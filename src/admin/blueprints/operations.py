@@ -2,7 +2,7 @@
 
 import asyncio
 import logging
-from typing import Any, NamedTuple
+from typing import Any
 
 from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from flask import Blueprint, request
@@ -10,7 +10,7 @@ from sqlalchemy import select
 
 from src.adapters import gam
 from src.admin.utils import approve_media_buy_through_writer, require_tenant_access
-from src.admin.utils.helpers import error_code_message
+from src.admin.utils.helpers import RefusalLine
 from src.core.database.models import PersistedMediaBuyStatus, PushNotificationConfig
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
@@ -238,15 +238,7 @@ def media_buy_detail(tenant_id, media_buy_id):
         )
 
 
-class DeliveryRefusal(NamedTuple):
-    """The refusal the operations page shows where the delivery metrics would be: its code, and
-    its code-table line (``error_code_message``), never text of the page's own."""
-
-    code: str
-    message: str
-
-
-def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any] | None, DeliveryRefusal | None]:
+def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any] | None, RefusalLine | None]:
     """The operations page's delivery metrics for an active or completed buy, or the refusal of them.
 
     Read as the buy's owner on the buy's own account, through the adapter of the buy's ad-server
@@ -275,7 +267,7 @@ def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any]
             adapter = BuyAdapters.of_owners(tenant_id, [media_buy_id]).one().adapter
         except AdCPSalesAgentError as refusal:
             logger.warning(f"Delivery metrics for media buy {media_buy_id} refused: {refusal!r}")
-            return None, DeliveryRefusal(refusal.error_code, error_code_message(refusal))
+            return None, RefusalLine.of(refusal)
 
         # The last 7 days, or the flight so far when it started less than 7 days ago, in UTC.
         end_date = datetime.now(UTC)

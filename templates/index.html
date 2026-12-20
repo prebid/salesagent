@@ -67,7 +67,9 @@
                     <br><small style="color: #999;">(Virtual Host)</small>
                 </td>
                 <td>
-                    {% if tenant.is_configured %}
+                    {% if tenant.ad_server_refusal %}
+                    <span class="status status-inactive ad-server-refusal" data-error-code="{{ tenant.ad_server_refusal.code }}">{{ tenant.ad_server_refusal.message }}</span>
+                    {% elif tenant.is_configured %}
                     <span class="status status-active">✓ Configured</span>
                     {% else %}
                     <span class="status status-inactive">⚠ Pending</span>

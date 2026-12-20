@@ -776,7 +776,9 @@ class MediaBuyCreateEnv(
         self.mock["adapter"].return_value.create_media_buy.side_effect = error
 
     @realize_e2e(_live_ad_server_on_the_live_stack)
-    def run_ad_server(self, adapter_type: str, *, gam_network_code: str | None = "123456789") -> None:
+    def run_ad_server(
+        self, adapter_type: str, *, gam_network_code: str | None = "123456789", gam_credential: bool = False
+    ) -> None:
         """Give the tenant a REAL ad-server configuration of *adapter_type*.
 
         Two halves, and the second is the reason this is not just a factory call.
@@ -786,7 +788,7 @@ class MediaBuyCreateEnv(
            ``google_ad_manager`` a network code goes with it: without one,
            selection refuses at its own ``network_code is required`` check and the
            scenario would grade a half-configured tenant rather than a reachable
-           ad server. No credential is seeded, and that is the point — the one
+           ad server. No credential is seeded unless *gam_credential*, and that is the point — the one
            thing a deployment with no GAM credential can honestly do with a live
            GAM selection is refuse it:
            ``gam.Adapter.__init__`` raises
@@ -804,7 +806,7 @@ class MediaBuyCreateEnv(
         The e2e branch does only half 1: the live server patches nothing, so the
         decision is already production's there.
         """
-        self._write_adapter_config(adapter_type, gam_network_code=gam_network_code)
+        self._write_adapter_config(adapter_type, gam_network_code=gam_network_code, gam_credential=gam_credential)
         self._run_the_tenant_adapter_here()
 
     @realize_e2e(_no_ad_server_record_on_the_live_stack)
@@ -830,17 +832,26 @@ class MediaBuyCreateEnv(
         stmt = select(CurrencyLimit).filter_by(tenant_id=self._tenant_id, currency_code=currency)
         return self.get_session().scalars(stmt).one()
 
-    def _write_adapter_config(self, adapter_type: str, *, gam_network_code: str | None) -> None:
+    def _write_adapter_config(
+        self, adapter_type: str, *, gam_network_code: str | None, gam_credential: bool = False
+    ) -> None:
         """The tenant's ``adapter_config`` record names *adapter_type*, committed.
 
-        A GAM record holds GAM's settings with *gam_network_code* and no credential; any other
-        record holds its adapter's defaults.
+        A GAM record holds GAM's settings with *gam_network_code*, and an OAuth refresh token as
+        its credential when *gam_credential*; any other record holds its adapter's defaults.
         """
         from src.adapters import gam
+        from src.adapters.gam.settings import OAuth
         from tests.factories.core import set_adapter_type
 
         self.setup_default_data()
-        settings = gam.Settings(network_code=gam_network_code) if adapter_type == gam.ID else None
+        settings = (
+            gam.Settings(
+                network_code=gam_network_code, auth=OAuth.for_token("bdd-refresh-token") if gam_credential else None
+            )
+            if adapter_type == gam.ID
+            else None
+        )
         set_adapter_type(self, self._tenant_id, adapter_type, settings)
 
     def _default_account_id(self) -> str:

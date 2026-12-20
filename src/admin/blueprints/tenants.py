@@ -21,15 +21,16 @@ from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
 from src.admin.utils import get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import stored_settings
+from src.admin.utils.helpers import RefusalLine
+from src.core.adapter_factory import AdServerAccount
 from src.core.config import get_settings
 from src.core.config_loader import is_single_tenant_mode
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
-from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.uow import TenantConfigUoW
-from src.core.operator_errors import ConnectionTestFailed, StateConflict, best_effort_call
+from src.core.exceptions import AdCPConfigurationError
+from src.core.operator_errors import ConnectionTestFailed, StateConflict
 from src.services.ai.factory import tenant_ai_enabled
 from src.services.setup_checklist_service import SetupChecklistService
 from src.services.slack_notifier import SlackNotifier
@@ -60,11 +61,6 @@ def get_available_currencies():
     return currencies
 
 
-def _setup_status_tile(tenant_id: str) -> dict | None:
-    """The setup checklist widget's data, or None so the page still renders when it cannot be built."""
-    return best_effort_call("Failed to load setup checklist", SetupChecklistService(tenant_id).get_setup_status)
-
-
 @tenants_bp.route("/<tenant_id>")
 @require_tenant_access()
 def dashboard(tenant_id):
@@ -91,8 +87,10 @@ def dashboard(tenant_id):
     features = config.get("features", {})
 
     # Get setup checklist status
-    # Show widget always (users can access recommended tasks even after critical complete)
-    setup_status = _setup_status_tile(tenant_id)
+    # Show widget always (users can access recommended tasks even after critical complete). A
+    # seller with no ad server, or an unknown one, is refused: the operator sees the refusal,
+    # which links to the ad-server settings (owner ruling 2026-12-20).
+    setup_status = SetupChecklistService(tenant_id).get_setup_status()
 
     return render_template(
         "tenant_dashboard.html",
@@ -167,14 +165,15 @@ def tenant_settings(tenant_id, section=None):
         # Whether the record names GAM: the template branches on this, never on the stored string.
         is_gam = tenant.adapter_type == gam.ID
 
-        # The adapter's typed settings, which the adapter's own template renders; none when the
-        # tenant has no record or one naming no registered adapter.
+        # The adapter's typed settings, which the adapter's own template renders. A seller with no
+        # ad server, an unknown one, or settings that do not validate has none: the page shows its
+        # refusal above the ad-server chooser instead, so the record can be repaired here.
         settings = None
-        if adapter_config_obj is not None:
-            try:
-                settings = stored_settings(adapter_config_obj)
-            except TenantNotConfiguredError:
-                settings = None
+        ad_server_refusal = None
+        try:
+            settings = AdServerAccount.of(tenant_id, adapter_config_obj).settings
+        except AdCPConfigurationError as refusal:
+            ad_server_refusal = RefusalLine.of(refusal)
         ad_server_currencies = settings.supported_currencies() if settings is not None else None
 
         # Get OAuth status for GAM
@@ -299,8 +298,8 @@ def tenant_settings(tenant_id, section=None):
         current_provider = ai_config.get("provider", "")
         current_model = ai_config.get("model", "")
 
-        # Get setup checklist status
-        setup_status = _setup_status_tile(tenant_id)
+        # Get setup checklist status; a refused seller's is its refusal, shown above the chooser
+        setup_status = SetupChecklistService(tenant_id).get_setup_status() if ad_server_refusal is None else None
 
         script_name = request.script_root or request.environ.get("SCRIPT_NAME", "")
 
@@ -318,6 +317,7 @@ def tenant_settings(tenant_id, section=None):
             active_adapter=active_adapter,
             is_gam=is_gam,
             settings=settings,
+            ad_server_refusal=ad_server_refusal,
             ad_server_currencies=sorted(ad_server_currencies) if ad_server_currencies else None,
             oauth_configured=oauth_configured,
             gam_oauth_configured=gam_oauth_configured,  # Environment check for GAM OAuth

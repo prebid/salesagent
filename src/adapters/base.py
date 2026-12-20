@@ -173,6 +173,8 @@ class AdapterCapabilities:
     uploads_html5_bundles: bool = False
     # Reporting: answers delivery by country and creative size (``format_delivery``)
     reports_format_delivery: bool = False
+    # Delivery: simulates its buys' delivery in process (the delivery simulator restarts them)
+    simulates_delivery: bool = False
 
 
 class CreativeTrafficker(Protocol):

@@ -6,6 +6,7 @@ to help new users understand what they need to do before taking their first orde
 
 import logging
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any, NoReturn
 
@@ -22,7 +23,6 @@ from src.core.database.models import (
     Product,
     Tenant,
 )
-from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.principal_lookup import count_principals_by_tenant
 from src.core.database.repositories.publisher import (
     NO_PUBLISHERS,
@@ -43,16 +43,18 @@ from src.services.ai.factory import seller_ai_enabled, tenant_ai_enabled
 logger = logging.getLogger(__name__)
 
 
-def _ad_server_configured(tenant_id: str) -> bool:
+def ad_server_configured(tenant_id: str) -> bool:
     """Whether the seller's ad server is configured, by its settings' ``is_configured``.
 
-    A seller with no ad server (no record, or a record naming no adapter id) has none configured.
     Opens a session of its own, so it is read before the checklist opens one (#1644).
+
+    Raises:
+        TenantNotConfiguredError: The seller has no ad server, or its record names one the
+            registry doesn't hold (owner ruling 2026-12-20: nothing answers "not configured" in
+            its place).
+        AdCPConfigurationError: The stored settings do not validate.
     """
-    try:
-        return seller_ad_server(tenant_id).settings.is_configured()
-    except TenantNotConfiguredError:
-        return False
+    return seller_ad_server(tenant_id).settings.is_configured()
 
 
 def _axe_keys_task(tenant_id: str, adapter_config: AdapterConfig | None) -> "SetupTask":
@@ -236,18 +238,22 @@ class SetupChecklistService:
         self.tenant_id = tenant_id
 
     @staticmethod
-    def get_bulk_setup_status(tenant_ids: list[str]) -> dict[str, dict[str, Any]]:
+    def get_bulk_setup_status(configured: Mapping[str, bool]) -> dict[str, dict[str, Any]]:
         """Get setup status for multiple tenants efficiently with bulk queries.
 
         Uses a simple time-based cache (5 minute TTL) to avoid expensive queries
         for dashboard views. Cache is cleared on tenant updates.
 
         Args:
-            tenant_ids: List of tenant IDs to check
+            configured: Each tenant to check, with whether its ad server is configured, as the
+                caller read it (``ad_server_configured``, or the factory's ``for_each_seller``
+                over the records it holds). A tenant whose ad server cannot be resolved is the
+                caller's to report: it has no checklist.
 
         Returns:
             Dict mapping tenant_id to setup status dict (same format as get_setup_status)
         """
+        tenant_ids = list(configured)
         if not tenant_ids:
             return {}
 
@@ -273,10 +279,6 @@ class SetupChecklistService:
 
         # Fetch uncached tenants
         now_utc = datetime.now(UTC)
-        # CEILING(#2890): one seller_ad_server read, with its own session, per uncached tenant.
-        # Owner decision 2 leaves the factory the only entry for work with no product, so no
-        # batch helper sits beside it; connections (#2890) reshape this read with the accounts.
-        ad_servers = {tenant_id: _ad_server_configured(tenant_id) for tenant_id in uncached_ids}
 
         with get_db_session() as session:
             tenants = TenantLookupRepository(session).find_by_ids(uncached_ids)
@@ -304,7 +306,7 @@ class SetupChecklistService:
                 service = SetupChecklistService(tenant_id)
                 status = service._build_status_from_data(
                     tenant=tenant,
-                    ad_server=ad_servers[tenant_id],
+                    ad_server=configured[tenant_id],
                     currency_count=currency_counts.get(tenant_id, 0),
                     budget_limit_count=budget_limit_counts.get(tenant_id, 0),
                     authorized=authorized_counts.get(tenant_id, NO_PUBLISHERS),
@@ -342,7 +344,7 @@ class SetupChecklistService:
         Returns:
             Dict with critical, recommended, optional tasks and overall progress.
         """
-        ad_server = _ad_server_configured(self.tenant_id)
+        ad_server = ad_server_configured(self.tenant_id)
         with get_db_session() as session:
             # Get tenant
             stmt = select(Tenant).filter_by(tenant_id=self.tenant_id)
@@ -390,7 +392,7 @@ class SetupChecklistService:
 
         Args:
             tenant: Tenant object
-            ad_server: Whether the seller's ad server is configured (``_ad_server_configured``)
+            ad_server: Whether the seller's ad server is configured (``ad_server_configured``)
             currency_count: Number of currency limits
             budget_limit_count: Number of currency limits with budget controls
             authorized: What the tenant's publishers' stored files authorize now
@@ -541,14 +543,13 @@ class SetupChecklistService:
     def _ad_server_task(self, tenant: Tenant, ad_server: bool) -> SetupTask:
         """The ad-server task: complete once the seller's ad server is configured.
 
-        *ad_server* is the adapter settings' answer (``_ad_server_configured``): GAM is configured
-        once it has a network code and a credential, the mock only in a testing deployment, and a
-        seller with no ad server is not. The details name the stored type when there is one.
+        *ad_server* is the adapter settings' answer (``ad_server_configured``): GAM is configured
+        once it has a network code and a credential, the mock only in a testing deployment. A
+        seller with no ad server has no checklist: it is refused before one is built. The details
+        name the stored type.
         """
         if ad_server:
             config_details = f"{tenant.adapter_type} configured - Test connection to verify"
-        elif tenant.adapter_type is None:
-            config_details = "No ad server configured"
         else:
             config_details = f"{tenant.adapter_type} adapter - verify configuration"
         ad_server_fully_configured = ad_server

@@ -19,13 +19,13 @@ from src.adapters import gam
 from src.adapters.gam.connection import require_gam_settings
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
-from src.core.adapter_factory import AdServerAccount, seller_ad_server
+from src.core.adapter_factory import SellerAdServer, seller_ad_servers_doing
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.adapter_config import (
     AdapterConfigRepository,
-    TenantNotConfiguredError,
-    list_with_ad_server,
 )
+from src.core.database.repositories.tenant_lookup import TenantLookupRepository
+from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.services.gam_inventory_service import db_session as gam_db_session
 
@@ -251,21 +251,18 @@ def get_sync_history(tenant_id: str) -> tuple[Response, int]:
         db_session.remove()
 
 
-def _inventory_syncing_tenants() -> list[tuple[Any, AdServerAccount]]:
-    """Every tenant with an ad server whose adapter syncs inventory, with its account.
+def _inventory_syncing_sellers() -> list[SellerAdServer]:
+    """Every active seller whose configured ad server syncs inventory, and every one refused.
 
-    Each tenant's adapter answers (``capabilities.supports_inventory_sync``); a tenant whose
-    adapter does not sync inventory, or whose record names no ad server, is passed by.
+    The factory's one cross-tenant selection (``seller_ad_servers_doing``); a refused seller is
+    listed with its code where the lists show it.
     """
-    listed = []
-    for tenant, _config in list_with_ad_server(db_session()):
-        try:
-            account = seller_ad_server(tenant.tenant_id)
-        except TenantNotConfiguredError:
-            continue
-        if account.adapter_class.capabilities.supports_inventory_sync:
-            listed.append((tenant, account))
-    return listed
+    return seller_ad_servers_doing(lambda capabilities: capabilities.supports_inventory_sync)
+
+
+def _refused_seller(seller: SellerAdServer, refusal: AdCPConfigurationError) -> dict[str, Any]:
+    """A seller whose ad server cannot be resolved, as the lists report it: its code, nothing in its place."""
+    return {"tenant_id": seller.tenant_id, "name": seller.tenant_name, "error_code": refusal.error_code}
 
 
 @sync_api.route("/tenants", methods=["GET"])
@@ -275,21 +272,26 @@ def list_tenants() -> tuple[Response, int]:
     try:
         db_session.remove()  # Start fresh
 
+        sellers = _inventory_syncing_sellers()
+        tenants = TenantLookupRepository(db_session()).find_by_ids(seller.tenant_id for seller in sellers)
         results: list[dict[str, Any]] = []
-        for tenant, account in _inventory_syncing_tenants():
-            settings = account.settings
+        for seller in sellers:
+            if isinstance(seller.answer, AdCPConfigurationError):
+                results.append(_refused_seller(seller, seller.answer))
+                continue
+            settings = seller.answer.settings
             # Get last sync info
             sync_stmt = (
                 select(SyncJob)
-                .where(SyncJob.tenant_id == tenant.tenant_id, SyncJob.status == "completed")
+                .where(SyncJob.tenant_id == seller.tenant_id, SyncJob.status == "completed")
                 .order_by(SyncJob.completed_at.desc())
             )
             last_sync = db_session.scalars(sync_stmt).first()
 
             tenant_info: dict[str, Any] = {
-                "tenant_id": tenant.tenant_id,
-                "name": tenant.name,
-                "subdomain": tenant.subdomain,
+                "tenant_id": seller.tenant_id,
+                "name": seller.tenant_name,
+                "subdomain": tenants[seller.tenant_id].subdomain,
                 # Every listed tenant is listed through its adapter_config record.
                 "has_adapter_config": True,
                 "last_sync": (
@@ -354,10 +356,14 @@ def get_sync_stats() -> tuple[Response, int]:
 
         # Get tenants that haven't synced recently
         stale_tenants: list[dict[str, Any]] = []
-        for tenant, _account in _inventory_syncing_tenants():
+        for seller in _inventory_syncing_sellers():
+            if isinstance(seller.answer, AdCPConfigurationError):
+                # Refused: it cannot sync at all, so it is listed with its code.
+                stale_tenants.append(_refused_seller(seller, seller.answer))
+                continue
             tenant_sync_stmt = (
                 select(SyncJob)
-                .where(SyncJob.tenant_id == tenant.tenant_id, SyncJob.status == "completed")
+                .where(SyncJob.tenant_id == seller.tenant_id, SyncJob.status == "completed")
                 .order_by(SyncJob.completed_at.desc())
             )
             last_sync = db_session.scalars(tenant_sync_stmt).first()
@@ -374,8 +380,8 @@ def get_sync_stats() -> tuple[Response, int]:
             if needs_sync:
                 stale_tenants.append(
                     {
-                        "tenant_id": tenant.tenant_id,
-                        "tenant_name": tenant.name,
+                        "tenant_id": seller.tenant_id,
+                        "tenant_name": seller.tenant_name,
                         "last_sync": (
                             last_sync.completed_at.isoformat() if (last_sync and last_sync.completed_at) else None
                         ),

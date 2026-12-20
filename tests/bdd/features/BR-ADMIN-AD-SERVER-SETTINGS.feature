@@ -52,3 +52,34 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | auth.refresh_token       | bdd-refresh-token |
       | network_currency         | EUR               |
       | manual_approval_required | true              |
+
+  # A seller whose record names an ad server the registry doesn't hold is refused for itself alone
+  # (owner ruling 2026-12-20): its row on the index shows the refusal's code and code-table line
+  # where its status would be, and the other rows still render. Named to sort first, so both rows
+  # are on the index's first page.
+  @T-ADMIN-ADSETTINGS-003
+  Scenario: The tenant index shows a seller whose ad server is unknown as its refusal, beside a configured one
+    Given the deployment serves many tenants
+    And the operator is signed in as "bdd-ad-server-admin@bdd-super-admin.example", found a super admin just now
+    And another tenant of this seller named "000 Configured Seller", whose ad server is "mock"
+    And another tenant of this seller named "000 Unknown Ad Server Seller", whose ad server is "__no_such_ad_server__"
+    When the operator opens the admin home page
+    Then the page returns status 200
+    And the tenant index shows "000 Configured Seller" as configured
+    And the tenant index shows "000 Unknown Ad Server Seller" refused with CONFIGURATION_ERROR
+
+  # The settings page of such a seller shows the same refusal above the ad-server chooser, and its
+  # operator repairs the record there: choosing an ad server the seller runs builds it.
+  @T-ADMIN-ADSETTINGS-004 @json
+  Scenario: A seller whose ad server is unknown is repaired on its settings page
+    Given the seller runs the "__no_such_ad_server__" ad server
+    When the operator opens the seller's settings page
+    Then the page returns status 200
+    And the settings page shows the ad server's refusal CONFIGURATION_ERROR above the ad-server chooser
+    When the settings page saves the seller's ad server as "mock" with:
+      | field                | value |
+      | mock_manual_approval | true  |
+    Then the page returns status 200
+    And the seller's ad server is built as "mock" with:
+      | field                    | value |
+      | manual_approval_required | true  |

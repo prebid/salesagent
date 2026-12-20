@@ -18,11 +18,13 @@ from src.core.database.models import (
     Tenant,
     TenantAuthConfig,
 )
+from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.uow import SigningKeyUoW
 from src.core.signing.keys import provision_signing_key
 from src.services.setup_checklist_service import (
     AdCPConfigurationError,
     SetupChecklistService,
+    ad_server_configured,
     get_incomplete_critical_tasks,
     validate_setup_complete,
 )
@@ -69,12 +71,15 @@ def setup_minimal_tenant(integration_db, test_tenant_id):
             # Required (NOT NULL) and UNIQUE; derived from the tenant_id so sibling
             # fixtures in this module stay distinct.
             virtual_host=f"{test_tenant_id}.adcp.test",
-            # No adapter_config record: no ad server configured
             created_at=now,
             updated_at=now,
             is_active=True,
         )
         db_session.add(tenant)
+        db_session.flush()
+        # Google Ad Manager chosen, with no network code or credential: no ad server configured.
+        # A tenant with no record at all is refused, not graded (owner ruling 2026-12-20).
+        seed_ad_server_record(db_session, tenant, "google_ad_manager")
         db_session.commit()
 
     yield tenant
@@ -379,7 +384,7 @@ class TestSetupChecklistService:
         with get_db_session() as db_session:
             now = datetime.now(UTC)
 
-            # Tenant 1: Minimal setup (no ad server, no products)
+            # Tenant 1: Minimal setup (an ad server chosen but not configured, no products)
             tenant1 = Tenant(
                 tenant_id=tenant_ids[0],
                 name="Bulk Test Tenant 1",
@@ -390,6 +395,8 @@ class TestSetupChecklistService:
                 is_active=True,
             )
             db_session.add(tenant1)
+            db_session.flush()
+            seed_ad_server_record(db_session, tenant1, "google_ad_manager")
 
             # Tenant 2: Partial setup (ad server configured, has products)
             tenant2 = Tenant(
@@ -504,7 +511,9 @@ class TestSetupChecklistService:
             provision_signing_key(uow.signing_keys, tenant_id=tenant_ids[2], alg="ed25519")
 
         # Call bulk setup status method
-        statuses = SetupChecklistService.get_bulk_setup_status(tenant_ids)
+        statuses = SetupChecklistService.get_bulk_setup_status(
+            {tenant_id: ad_server_configured(tenant_id) for tenant_id in tenant_ids}
+        )
 
         # Verify all tenants returned
         assert len(statuses) == 3
@@ -571,7 +580,7 @@ class TestSetupChecklistService:
 
     def test_bulk_setup_status_with_empty_list(self, integration_db):
         """Test bulk setup status handles empty tenant list."""
-        statuses = SetupChecklistService.get_bulk_setup_status([])
+        statuses = SetupChecklistService.get_bulk_setup_status({})
         assert statuses == {}
 
     def test_bulk_setup_status_matches_single_query(self, integration_db, setup_complete_tenant, test_tenant_id):
@@ -673,43 +682,18 @@ class TestTaskDetails:
             "AI features enabled" if is_complete else "Optional: Configure an AI provider API key for AI features"
         )
 
-    @pytest.mark.parametrize(
-        ("adapter_type", "ad_server", "inventory_details"),
-        [
-            (
-                "__no_such_ad_server__",
-                # The factory refuses it; the task names the stored type.
-                (False, "__no_such_ad_server__ adapter - verify configuration"),
-                None,
-            ),
-        ],
-        ids=["unknown-type"],
-    )
-    def test_ad_server_and_inventory_tasks_read_the_record_through_its_account(
-        self, integration_db, adapter_type, ad_server, inventory_details
-    ):
-        """The ad-server and inventory tasks answer from the seller's ad server (``seller_ad_server``).
+    def test_an_ad_server_the_factory_refuses_has_no_checklist(self, integration_db):
+        """A seller whose record names an ad server the registry doesn't hold is refused, not graded.
 
-        An ad server the factory refuses leaves the ad-server task incomplete, naming the stored
-        type. The inventory task, shown only once the ad server is configured, is absent. Both
-        enumeration paths answer alike.
+        The checklist reads the seller's ad server (``seller_ad_server``); with no adapter there
+        is no readiness to report, so nothing answers "not configured" in its place (owner
+        ruling 2026-12-20). The admin pages show the refusal (BR-ADMIN-AD-SERVER-SETTINGS).
         """
         with BareIntegrationEnv() as env:
-            TenantFactory(tenant_id="chk-adsrv", adapter_config__adapter_type=adapter_type)
+            TenantFactory(tenant_id="chk-adsrv", adapter_config__adapter_type="__no_such_ad_server__")
             env._commit_factory_data()
-            ad_server_task = checklist_task_on_both_paths("chk-adsrv", "critical", "ad_server_connected")
-            if inventory_details is None:
-                statuses = checklist_on_both_paths("chk-adsrv")
-            else:
-                inventory = checklist_task_on_both_paths("chk-adsrv", "critical", "inventory_synced")
-
-        assert (ad_server_task["is_complete"], ad_server_task["details"]) == ad_server
-        if inventory_details is None:
-            assert [
-                [task["key"] for task in status["critical"] if task["key"] == "inventory_synced"] for status in statuses
-            ] == [[], []]
-        else:
-            assert (inventory["is_complete"], inventory["details"]) == (True, inventory_details)
+            with pytest.raises(TenantNotConfiguredError):
+                SetupChecklistService("chk-adsrv").get_setup_status()
 
     @pytest.mark.parametrize(
         ("policy", "tenant_fields", "is_complete"),
@@ -786,10 +770,10 @@ class TestTaskDetails:
         assert "2 currencies" in currency_task["details"]
 
     def test_tenant_not_found_error(self, integration_db):
-        """Test that service raises error for non-existent tenant."""
+        """A tenant that does not exist has no ad server, so its checklist is refused."""
         service = SetupChecklistService("nonexistent_tenant")
 
-        with pytest.raises(ValueError, match="Tenant nonexistent_tenant not found"):
+        with pytest.raises(TenantNotConfiguredError):
             service.get_setup_status()
 
     def test_sso_is_optional_not_critical_in_multi_tenant_mode(self, integration_db, test_tenant_id):

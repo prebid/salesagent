@@ -21,16 +21,17 @@ relationship :func:`get_adapter` reads change.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NewType, overload
 
 from src.adapters import ADAPTERS, mock
-from src.adapters.base import AdapterModule, AdapterSettings, AdServerAdapter
+from src.adapters.base import AdapterCapabilities, AdapterModule, AdapterSettings, AdServerAdapter
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.exceptions import (
+    AdCPConfigurationError,
     AdCPInternalError,
     AdCPPersistedStateError,
     AdCPSalesAgentError,
@@ -76,6 +77,19 @@ class AdServerAccount:
     adapter_class: type[Adapter]
     _config: AdapterConfig
 
+    @classmethod
+    def of(cls, tenant_id: str, config: AdapterConfig | None) -> AdServerAccount:
+        """*tenant_id*'s account, from the record *config* a caller already read.
+
+        Raises:
+            TenantNotConfiguredError: *config* is ``None``, or names no registered adapter.
+        """
+        if config is None:
+            from src.core.database.repositories.adapter_config import TenantNotConfiguredError
+
+            raise TenantNotConfiguredError(tenant_id)
+        return cls(key=ConnectionKey(tenant_id), adapter_class=_module(config).Adapter, _config=config)
+
     def adapter(self, identity: PublicIdentity) -> Adapter:
         """The adapter of this account, acting for *identity*: a buyer, or the seller itself.
 
@@ -109,12 +123,75 @@ def seller_ad_server(tenant_id: str) -> AdServerAccount:
         TenantNotConfiguredError: The tenant has no ``adapter_config`` record, or the record names
             no adapter id.
     """
-    from src.core.database.repositories.adapter_config import TenantNotConfiguredError, read_adapter_config
+    from src.core.database.repositories.adapter_config import read_adapter_config
 
-    config = read_adapter_config(tenant_id)
-    if config is None:
-        raise TenantNotConfiguredError(tenant_id)
-    return AdServerAccount(key=ConnectionKey(tenant_id), adapter_class=_module(config).Adapter, _config=config)
+    return AdServerAccount.of(tenant_id, read_adapter_config(tenant_id))
+
+
+def registered_adapter_ids() -> frozenset[str]:
+    """The adapter ids the registry holds: a record naming another is one the factory refuses.
+
+    For a query that sorts records before the factory reads them (the admin index's
+    configured filter); only :func:`_module` turns a stored id into an adapter.
+    """
+    return frozenset(ADAPTERS)
+
+
+def for_each_seller[T](
+    records: Iterable[tuple[str, AdapterConfig | None]], read: Callable[[AdServerAccount], T]
+) -> dict[str, T | AdCPConfigurationError]:
+    """*read* of each seller's ad-server account, or that seller's refusal: the one per-seller answer.
+
+    For a page or job over many sellers. *records* are each tenant id with the record the caller
+    already read (``None`` when the tenant has none). A seller with no record, a record naming an
+    ad server the registry doesn't hold, or settings that do not validate is refused for itself
+    alone, and the others are still read: the refusal is reported where the seller appears, and
+    nothing answers in its place.
+    """
+    answers: dict[str, T | AdCPConfigurationError] = {}
+    for tenant_id, config in records:
+        try:
+            answers[tenant_id] = read(AdServerAccount.of(tenant_id, config))
+        except AdCPConfigurationError as refusal:
+            answers[tenant_id] = refusal
+    return answers
+
+
+@dataclass(frozen=True)
+class SellerAdServer:
+    """An active seller a cross-tenant job runs over: its ad-server account, or its refusal."""
+
+    tenant_id: str
+    tenant_name: str
+    answer: AdServerAccount | AdCPConfigurationError
+
+
+def seller_ad_servers_doing(work: Callable[[AdapterCapabilities], bool]) -> list[SellerAdServer]:
+    """Every active seller whose ad server does *work* and is configured, and every one refused.
+
+    The one tenant selection of the jobs across sellers (the scheduled inventory sync, the
+    format metrics, the sync API's tenant lists): an active seller whose adapter's capabilities
+    answer *work*, and whose settings are configured (``is_configured``). A seller whose ad
+    server cannot be resolved is listed with its refusal, so the job records it and goes on.
+    Each account is built from the record listed, read in one short session that closes before
+    the job writes anything.
+    """
+    from src.core.database.repositories.adapter_config import read_active_sellers
+
+    rows = read_active_sellers()
+    names = {tenant_id: name for tenant_id, name, _config in rows}
+
+    def doing(account: AdServerAccount) -> AdServerAccount | None:
+        if work(account.adapter_class.capabilities) and account.settings.is_configured():
+            return account
+        return None
+
+    answers = for_each_seller(((tenant_id, config) for tenant_id, _name, config in rows), doing)
+    return [
+        SellerAdServer(tenant_id, names[tenant_id], answer)
+        for tenant_id, answer in answers.items()
+        if answer is not None
+    ]
 
 
 def configured_ad_server(tenant_id: str) -> AdServerAccount:

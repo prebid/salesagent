@@ -30,6 +30,7 @@ from src.a2a_server.adcp_a2a_server import (
 )
 from src.a2a_server.context_builder import AdCPCallContextBuilder
 from src.admin.app import create_app
+from src.admin.utils.helpers import error_code_message
 from src.core.agent_identity import AGENT_CARD_PATH
 from src.core.auth_middleware import AuthChallengeResponder
 from src.core.config import Settings, get_settings, load_settings
@@ -637,6 +638,13 @@ async def _handle_landing_page(request: Request):
         try:
             html_content = await asyncio.to_thread(generate_tenant_landing_page, result.tenant)
             return HTMLResponse(content=html_content)
+        except AdCPSalesAgentError as refusal:
+            # The seller's typed refusal (a tenant with no ad server is one) reaches the visitor
+            # as itself: its code and code-table line, with its status.
+            logger.warning("Landing page for %s refused: %r", result.tenant.get("name", "tenant"), refusal)
+            return HTMLResponse(
+                content=generate_fallback_landing_page(error_code_message(refusal)), status_code=refusal.status_code
+            )
         except Exception as e:
             logger.error(f"Error generating landing page: {e}", exc_info=True)
             return HTMLResponse(

@@ -9,6 +9,8 @@ production ad server. This means:
 
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from src.core.database.repositories.publisher import AuthorizedCounts
 from tests.factories.core import stand_in_gam_settings
 from tests.helpers.setup_checklist import checklist_session
@@ -151,51 +153,25 @@ class TestSetupChecklistMockAdapter:
             assert inventory_task is not None, "Inventory sync task should exist"
             assert inventory_task["is_complete"] is True, "GAM adapter with synced inventory should be complete"
 
-    def test_no_adapter_selected_shows_minimal_tasks(self, tenant_row, scalars_by_entity):
-        """When no adapter is selected (None), only essential tasks appear."""
+    def test_no_adapter_selected_is_refused(self, tenant_row, scalars_by_entity):
+        """A tenant with no ad server has no checklist: it is refused (owner ruling 2026-12-20)."""
+        from src.core.database.repositories.adapter_config import TenantNotConfiguredError
         from src.services.setup_checklist_service import SetupChecklistService
 
         tenant_id = "test_tenant"
 
-        # Test in single-tenant mode (default) where SSO is critical
-        with patch.dict("os.environ", {"ADCP_MULTI_TENANT": "false"}, clear=False):
-            with checklist_session() as mock_db:
-                mock_session = MagicMock()
-                mock_db.return_value.__enter__.return_value = mock_session
+        with checklist_session() as mock_db:
+            mock_session = MagicMock()
+            mock_db.return_value.__enter__.return_value = mock_session
 
-                # A tenant row with no adapter selected: no adapter_config record
-                tenant = tenant_row(
-                    tenant_id=tenant_id, adapter_config=None, auth_setup_mode=True, virtual_host=vhost_for(tenant_id)
-                )
+            # A tenant row with no adapter selected: no adapter_config record
+            tenant = tenant_row(
+                tenant_id=tenant_id, adapter_config=None, auth_setup_mode=True, virtual_host=vhost_for(tenant_id)
+            )
+            mock_session.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
 
-                # Mock database queries
-                mock_session.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
-                mock_session.scalar.return_value = 0
-
-                # Get setup status
-                service = SetupChecklistService(tenant_id)
-                status = service.get_setup_status()
-
-                # Find critical tasks
-                critical_keys = {task["key"] for task in status["critical"]}
-
-                # In single-tenant mode, SSO is critical
-                assert "ad_server_connected" in critical_keys, "Ad server task should exist"
-                assert "sso_configuration" in critical_keys, "SSO is critical in single-tenant mode"
-                assert "authorized_properties" in critical_keys, "Properties task should exist"
-
-                # SSO should NOT be in optional tasks in single-tenant mode
-                optional_keys = {task["key"] for task in status["optional"]}
-                assert "sso_configuration" not in optional_keys, "SSO should not be optional in single-tenant mode"
-
-                # Inventory sync, currency_limits should NOT be present
-                # (these only appear after ad server is fully configured)
-                assert "inventory_synced" not in critical_keys, "Inventory task should not appear without ad server"
-                assert "currency_limits" not in critical_keys, "Currency task should not appear without ad server"
-
-                # Ad server should be marked incomplete
-                ad_server_task = next(t for t in status["critical"] if t["key"] == "ad_server_connected")
-                assert ad_server_task["is_complete"] is False, "Ad server should be incomplete when None"
+            with pytest.raises(TenantNotConfiguredError):
+                SetupChecklistService(tenant_id).get_setup_status()
 
     def test_sso_optional_in_multi_tenant_mode(self, tenant_row, scalars_by_entity):
         """In multi-tenant mode, SSO is optional."""

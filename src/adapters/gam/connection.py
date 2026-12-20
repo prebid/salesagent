@@ -11,11 +11,9 @@ their ad-server work moves behind adapter operations with the typed inventory an
 
 from __future__ import annotations
 
-from sqlalchemy.orm import Session
-
 from src.adapters import gam
-from src.core.database.models import AdapterConfig, Tenant
-from src.core.database.repositories.adapter_config import AdapterConfigRepository, list_by_adapter_type
+from src.core.database.models import AdapterConfig
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.operator_errors import AdServerNotConfigured, GAMNotChosen, NoAdapterConfigured
 
 
@@ -61,19 +59,3 @@ def require_gam_settings(repo: AdapterConfigRepository) -> gam.Settings:
     if not settings.is_configured():
         raise AdServerNotConfigured(f"Tenant {repo.tenant_id}'s Google Ad Manager is not configured")
     return settings
-
-
-def list_gam_connected_tenants(session: Session) -> list[tuple[Tenant, AdapterConfig]]:
-    """Every active tenant with a GAM connection, with its adapter configuration.
-
-    Cross-tenant by design, for the scheduled inventory sync. A tenant is connected by the rule
-    ``require_gam_settings`` refuses by, so a tenant on a service account is listed as one on an
-    OAuth refresh token is.
-    """
-    from src.core.adapter_factory import settings_of
-
-    return [
-        (tenant, config)
-        for tenant, config in list_by_adapter_type(session, gam.ID)
-        if tenant.is_active and settings_of(gam, config).is_configured()
-    ]

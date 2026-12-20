@@ -1203,6 +1203,10 @@ class AdminAccountEnv:
         """GET ``/admin/``, the page a sign-in lands on."""
         return self.client.request("get", "/admin/")
 
+    def open_tenant_settings(self) -> AdminResponse:
+        """GET this env's tenant's settings page, as a browser opens it."""
+        return self.client.request("get", f"/tenant/{self._tenant_id}/settings")
+
     def submit_tenant_form(self, tenant_id: str, path: str, form_data: dict[str, str]) -> AdminResponse:
         """POST *form_data* to *tenant_id*'s ``/tenant/<id>/<path>`` as a browser's form post from no page."""
         return self.client.submit(f"/tenant/{tenant_id}/{path}", form_data)

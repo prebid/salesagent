@@ -9,11 +9,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
 
 from src.adapters import ADAPTERS
 from src.core.utils.encryption import Secret
-from tests.bdd.steps.domain.admin_accounts import _datatable_to_form, _env
+from tests.bdd.steps.domain.admin_accounts import _datatable_to_form, _env, _require_admin_page
 
 #: The posted fields the settings page's script sends as JSON booleans.
 _FLAGS = {"mock_manual_approval", "gam_manual_approval"}
@@ -54,3 +55,40 @@ def then_ad_server_built_with(ctx: dict, adapter_type: str, datatable: list) -> 
     expected = _datatable_to_form(datatable)
     actual = {path: _setting_text(settings, path) for path in expected}
     assert actual == expected
+
+
+@given(parsers.parse('another tenant of this seller named "{name}", whose ad server is "{adapter_type}"'))
+def given_named_tenant_with_ad_server(ctx: dict, name: str, adapter_type: str) -> None:
+    _env(ctx).seed_tenant(adapter_type=adapter_type, name=name)
+
+
+@when("the operator opens the seller's settings page")
+def when_open_settings_page(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).open_tenant_settings()
+
+
+def _index_row_status(ctx: dict, name: str) -> Any:
+    """The status cell of the tenant index's row for the tenant named *name*."""
+    soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+    rows = [row for row in soup.find_all("tr") if row.find("strong", string=name)]
+    assert len(rows) == 1, f"the index lists {len(rows)} rows for {name!r}"
+    return rows[0].find_all("td")[2]
+
+
+@then(parsers.parse('the tenant index shows "{name}" as configured'))
+def then_index_row_configured(ctx: dict, name: str) -> None:
+    status = _index_row_status(ctx, name)
+    assert (status.find(class_="ad-server-refusal"), status.get_text(strip=True)) == (None, "✓ Configured")
+
+
+@then(parsers.parse('the tenant index shows "{name}" refused with {code}'))
+def then_index_row_refused(ctx: dict, name: str, code: str) -> None:
+    refusal = _index_row_status(ctx, name).find(class_="ad-server-refusal")
+    assert refusal is not None and refusal.get("data-error-code") == code, f"the row's status is {refusal}"
+
+
+@then(parsers.parse("the settings page shows the ad server's refusal {code} above the ad-server chooser"))
+def then_settings_page_shows_refusal(ctx: dict, code: str) -> None:
+    soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+    refusals = [card.get("data-error-code") for card in soup.select("#adserver .ad-server-refusal")]
+    assert refusals == [code], f"the ad-server section shows refusals {refusals}"

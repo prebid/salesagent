@@ -144,28 +144,30 @@ class AdapterConfigRepository:
         attributes.flag_modified(config, "config_json")
 
 
-def list_with_ad_server(session: Session) -> list[tuple[Tenant, AdapterConfig]]:
-    """Every tenant that has an ``adapter_config`` record, active or not, with its record.
+def read_active_sellers() -> list[tuple[str, str, AdapterConfig | None]]:
+    """Every active tenant's id and name, with its ``adapter_config`` record or ``None`` when it has none.
 
-    Cross-tenant by design, for the jobs that run over every tenant with an ad server; each job
-    asks the tenant's adapter whether it does the job's work.
+    Cross-tenant by design, for the jobs that run over every seller: the adapter factory turns
+    each record into the seller's ad server or that seller's refusal
+    (``adapter_factory.seller_ad_servers_doing``). Read in a short session of its own, which
+    closes before the job writes anything; the records are detached as ``read_adapter_config``
+    detaches one. This reads rows and knows no adapter.
     """
-    stmt = select(Tenant, AdapterConfig).join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-    return list(session.execute(stmt).tuples())
+    from src.core.database.database_session import get_db_session
 
-
-def list_by_adapter_type(session: Session, adapter_type: str) -> list[tuple[Tenant, AdapterConfig]]:
-    """Every tenant whose ``adapter_config`` record names *adapter_type*, active or not.
-
-    Cross-tenant by design, for the jobs and reports that run over every tenant on one ad
-    server. The caller names the adapter; this compares the stored string and knows no adapter.
-    """
     stmt = (
-        select(Tenant, AdapterConfig)
-        .join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-        .where(AdapterConfig.adapter_type == adapter_type)
+        select(Tenant.tenant_id, Tenant.name, AdapterConfig)
+        .outerjoin(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
+        .where(Tenant.is_active.is_(True))
+        .order_by(Tenant.tenant_id)
     )
-    return list(session.execute(stmt).tuples())
+    rows: list[tuple[str, str, AdapterConfig | None]] = []
+    with get_db_session() as session:
+        for tenant_id, name, config in session.execute(stmt).tuples():
+            if config is not None:
+                session.expunge(config)
+            rows.append((tenant_id, name, config))
+    return rows
 
 
 def read_adapter_config(tenant_id: str) -> AdapterConfig | None:

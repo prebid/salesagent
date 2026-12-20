@@ -806,16 +806,16 @@
                 <p>Connect and configure your ad serving platform</p>
             </div>
 
-            {% if active_adapter %}
-            <div class="status-card success">
-                <strong>✅ Connected to {{ active_adapter|title|replace('_', ' ') }}</strong>
-            </div>
-            {% else %}
-            <div class="status-card warning">
-                <strong>⚠️ No Ad Server Connected</strong>
+            {% if ad_server_refusal %}
+            <div class="status-card warning ad-server-refusal" data-error-code="{{ ad_server_refusal.code }}">
+                <strong>⚠️ {{ ad_server_refusal.message }}</strong>
                 <p style="margin: 0.25rem 0 0 0; font-size: 0.75rem;">
                     Select an ad server below to get started
                 </p>
+            </div>
+            {% else %}
+            <div class="status-card success">
+                <strong>✅ Connected to {{ active_adapter|title|replace('_', ' ') }}</strong>
             </div>
             {% endif %}
 

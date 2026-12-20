@@ -169,23 +169,37 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     When the seller opens the settings page
     Then the settings page tells its script the seller does not run Google Ad Manager
 
-  # The setup gate refuses first: the setup checklist marks the ad server not configured when
-  # the factory refuses it (seller_ad_server), and create_media_buy is gated on that task.
-  # missing_tasks is this seller's own details key, not a pinned one. The factory's own refusal
-  # is graded by -refused-update, -refused-delivery and -refused-snapshot, which no setup gate
-  # precedes, and through create_media_buy by -sandbox-unknown-create below.
+  # The setup gate refuses a seller whose ad server is not configured: the setup checklist's
+  # ad-server task asks the adapter's settings (is_configured), which for Google Ad Manager need a
+  # network code AND a credential, and create_media_buy is gated on that task. Each row lacks one
+  # half. missing_tasks is this seller's own details key, not a pinned one. On main, selecting GAM
+  # was enough for the task.
   @T-ADAPTER-FACTORY-refused-create @ad_server_factory_buys
-  Scenario Outline: create_media_buy is refused when the seller cannot build its ad server - <adapter_type>
+  Scenario Outline: create_media_buy is refused when the seller's ad server is not configured - <record>
     Given a valid create_media_buy request with packages
     And the account exists and is active
-    And the tenant runs the "<adapter_type>" ad server
+    And <record_state>
     When the Buyer Agent sends the create_media_buy request
     Then the response contains error code CONFIGURATION_ERROR
     And the wire error CONFIGURATION_ERROR details missing_tasks should be ["ad_server_connected"]
 
     Examples:
-      | adapter_type          |
-      | __no_such_ad_server__ |
+      | record                                  | record_state                                                                     |
+      | Google Ad Manager with no credential    | the tenant runs the "google_ad_manager" ad server                                |
+      | Google Ad Manager with no network code  | the tenant runs the "google_ad_manager" ad server with a credential and no network code |
+
+  # A seller whose record names an ad server the registry doesn't hold has no checklist to gate
+  # on: the factory's own refusal answers, CONFIGURATION_ERROR, terminal (owner ruling
+  # 2026-12-20). The factory's refusal is also graded by -refused-update, -refused-delivery and
+  # -refused-snapshot, which no setup gate precedes.
+  @T-ADAPTER-FACTORY-unknown-create @ad_server_factory_buys
+  Scenario: create_media_buy is refused for a seller whose ad server is unknown
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    And the tenant runs the "__no_such_ad_server__" ad server
+    When the Buyer Agent sends the create_media_buy request
+    Then the response contains error code CONFIGURATION_ERROR
+    And the error recovery should be "terminal"
 
   @T-ADAPTER-FACTORY-sandbox @ad_server_factory_buys
   Scenario Outline: create_media_buy on a sandbox account is answered by the simulating adapter - <adapter_type>

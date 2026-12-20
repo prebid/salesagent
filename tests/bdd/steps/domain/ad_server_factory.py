@@ -67,6 +67,11 @@ def given_ad_server_without_network_code(ctx: dict, adapter_type: str) -> None:
     ctx["env"].run_ad_server(adapter_type, gam_network_code=None)
 
 
+@given(parsers.parse('the tenant runs the "{adapter_type}" ad server with a credential and no network code'))
+def given_ad_server_with_credential_without_network_code(ctx: dict, adapter_type: str) -> None:
+    ctx["env"].run_ad_server(adapter_type, gam_network_code=None, gam_credential=True)
+
+
 @given("the seller deletes the product of the media buy it just created")
 def given_seller_deletes_created_buy_product(ctx: dict) -> None:
     """The operator deletes the buy's product through the admin console's own delete route.

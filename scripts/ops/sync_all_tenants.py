@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Sync all GAM-enabled tenants via the sync API.
+Sync every active seller whose configured ad server syncs inventory, via the sync API.
 This script is intended to be run as a cron job.
 """
 
@@ -13,9 +13,9 @@ import requests
 # Add parent directory to path to import modules
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.adapters.gam.connection import list_gam_connected_tenants
+from src.core.adapter_factory import seller_ad_servers_doing
 from src.core.config import get_settings
-from src.core.database.database_session import get_db_session
+from src.core.exceptions import AdCPConfigurationError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -25,27 +25,29 @@ SYNC_TRIGGER_PATH = "/api/sync/trigger/{tenant_id}"
 
 
 def sync_all_gam_tenants():
-    """Sync all tenants that have Google Ad Manager configured."""
+    """Sync every active seller whose configured ad server syncs inventory."""
     # The sync API stores only a digest of a minted key, so the job sends the configured one.
     api_key = get_settings().auth.sync_api_key
     if not api_key:
         logger.error("SYNC_API_KEY is not set; the scheduled sync cannot authenticate")
         sys.exit(1)
 
-    # Every active tenant whose adapter_config record is a connected GAM record
-    with get_db_session() as session:
-        tenants = list_gam_connected_tenants(session)
+    # Every active seller whose configured ad server syncs inventory, and every one refused
+    sellers = seller_ad_servers_doing(lambda capabilities: capabilities.supports_inventory_sync)
 
-    if not tenants:
-        logger.info("No GAM tenants found to sync")
+    if not sellers:
+        logger.info("No tenants found to sync")
         return
 
-    logger.info(f"Found {len(tenants)} GAM tenants to sync")
+    logger.info(f"Found {len(sellers)} tenants to sync")
 
-    # Sync each tenant
-    for tenant, _adapter_config in tenants:
-        tenant_id = tenant.tenant_id
-        tenant_name = tenant.name
+    # Sync each tenant; a refused one is recorded with its code, and the others still sync
+    for seller in sellers:
+        tenant_id = seller.tenant_id
+        tenant_name = seller.tenant_name
+        if isinstance(seller.answer, AdCPConfigurationError):
+            logger.error(f"Refused to sync {tenant_name} ({tenant_id}): {seller.answer.error_code}")
+            continue
 
         logger.info(f"Syncing tenant: {tenant_name} ({tenant_id})")
 

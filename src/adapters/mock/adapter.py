@@ -175,6 +175,7 @@ class Adapter(AdServerAdapter[Settings]):
         supported_pricing_models=["cpm", "vcpm", "cpcv", "cpp", "cpc", "cpv", "flat_rate"],
         supports_webhooks=False,
         supports_realtime_reporting=True,
+        simulates_delivery=True,
     )
 
     # Supported targeting dimensions (mock supports everything)

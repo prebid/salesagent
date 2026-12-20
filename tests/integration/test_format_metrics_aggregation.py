@@ -107,3 +107,29 @@ def test_a_key_the_job_cannot_decrypt_fails_only_its_own_tenant(
     # (the client retries a refused token request, so it may ask more than once).
     assert token_endpoint.requests, "The readable tenant never reached its token endpoint"
     assert {token_request_issuer(r.body) for r in token_endpoint.requests} == {service_account_email(PROJECT_ID)}
+
+
+@pytest.fixture
+def tenant_with_an_unknown_ad_server(factory_session):
+    """An active seller whose record names an ad server the registry doesn't hold."""
+    from tests.factories import TenantFactory
+
+    TenantFactory(
+        tenant_id="metrics_unknown_tenant", is_active=True, adapter_config__adapter_type="__no_such_ad_server__"
+    )
+    factory_session.commit()
+
+
+def test_a_seller_whose_ad_server_is_unknown_is_refused_and_the_next_is_still_processed(
+    service_account_tenant, tenant_with_an_unknown_ad_server, token_endpoint, monkeypatch, caplog
+):
+    """A seller the factory refuses is recorded with its code; the job goes on (owner ruling 2026-12-20)."""
+    with caplog.at_level(logging.INFO):
+        exit_code = _run_the_job(monkeypatch)
+
+    assert exit_code == 1, caplog.text
+    assert "0 successful, 2 failed out of 2 tenants" in caplog.text, caplog.text
+    refused = [r.getMessage() for r in caplog.records if "metrics_unknown_tenant" in r.getMessage()]
+    assert any("refused" in line and "TenantNotConfiguredError" in line for line in refused), refused
+    # The next seller was still processed: the job asked for its token as its account.
+    assert {token_request_issuer(r.body) for r in token_endpoint.requests} == {service_account_email(PROJECT_ID)}

@@ -1,7 +1,9 @@
 """Core application routes blueprint."""
 
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 from flask import (
     Blueprint,
@@ -20,7 +22,7 @@ from src.adapters import gam
 from src.adapters.gam.settings import OAuth
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
-from src.admin.utils.helpers import session_caller_email
+from src.admin.utils.helpers import RefusalLine, session_caller_email
 from src.core.config import get_settings
 from src.core.database.database_session import check_database_health, get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -92,10 +94,10 @@ def render_super_admin_index():
     from sqlalchemy import func
     from sqlalchemy.orm import joinedload
 
-    from src.core.database.models import MediaBuy
+    from src.core.adapter_factory import registered_adapter_ids
+    from src.core.database.models import AdapterConfig, MediaBuy
     from src.core.database.repositories.tenant_counts import count_by_tenant
-    from src.core.tenant_status import is_tenant_ad_server_configured
-    from src.services.setup_checklist_service import SetupChecklistService
+    from src.core.exceptions import AdCPConfigurationError
 
     with get_db_session() as db_session:
         # Pagination
@@ -110,11 +112,14 @@ def render_super_admin_index():
         # Helper function to apply filters consistently
         def apply_tenant_filters(query, config_filter, activity_filter):
             """Apply configuration and activity filters to tenant query."""
-            # Configuration filter: whether the tenant has an adapter_config record (EXISTS)
+            # Configuration filter: whether the tenant's record names an ad server the registry
+            # holds (EXISTS). "not-configured" is the tenants whose row is a refusal: no record, or
+            # one naming an ad server the seller cannot build.
+            names_an_ad_server = Tenant.adapter_config.has(AdapterConfig.adapter_type.in_(registered_adapter_ids()))
             if config_filter == "configured":
-                query = query.where(Tenant.adapter_config.has())
+                query = query.where(names_an_ad_server)
             elif config_filter == "not-configured":
-                query = query.where(~Tenant.adapter_config.has())
+                query = query.where(~names_an_ad_server)
 
             # Activity filter (use EXISTS for better performance than subquery)
             if activity_filter == "has-activity":
@@ -147,9 +152,8 @@ def render_super_admin_index():
         stmt = stmt.limit(per_page).offset(offset)
         tenants = db_session.scalars(stmt).all()
 
-        # Bulk fetch setup status for all tenants on this page (single query per metric)
         tenant_ids = [t.tenant_id for t in tenants]
-        setup_statuses = SetupChecklistService.get_bulk_setup_status(tenant_ids)
+        ad_servers, setup_statuses = _ad_servers_and_setup(tenants)
 
         # Bulk fetch media buy counts (total and recent) for all tenants on this page
         thirty_days_ago = datetime.now(UTC) - timedelta(days=30)
@@ -161,8 +165,8 @@ def render_super_admin_index():
 
         tenant_list = []
         for tenant in tenants:
-            # Check if configured
-            is_configured = is_tenant_ad_server_configured(tenant.tenant_id)
+            ad_server = ad_servers[tenant.tenant_id]
+            refusal = RefusalLine.of(ad_server) if isinstance(ad_server, AdCPConfigurationError) else None
 
             # Get counts from bulk queries (default to 0 if tenant has no buys)
             total_buys_count = total_buys_counts.get(tenant.tenant_id, 0)
@@ -181,7 +185,8 @@ def render_super_admin_index():
                     "created_at": tenant.created_at,
                     "adapter_type": tenant.adapter_type,
                     "is_gam": tenant.adapter_type == gam.ID,
-                    "is_configured": is_configured,
+                    "is_configured": refusal is None and ad_server is True,
+                    "ad_server_refusal": refusal,
                     "recent_buys_count": recent_buys_count,
                     "total_buys_count": total_buys_count,
                     "has_activity": total_buys_count > 0,
@@ -206,6 +211,25 @@ def render_super_admin_index():
         config_filter=config_filter,
         activity_filter=activity_filter,
     )
+
+
+def _ad_servers_and_setup(tenants: Sequence[Tenant]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """Each listed tenant's ad server, configured or not, or its refusal; and the setup status of those with one.
+
+    The refusal is that tenant's alone (``for_each_seller``): its row shows it, and the others
+    still render. The bulk checklist covers the tenants whose ad server resolved.
+    """
+    from src.core.adapter_factory import for_each_seller
+    from src.core.exceptions import AdCPConfigurationError
+    from src.services.setup_checklist_service import SetupChecklistService
+
+    ad_servers = for_each_seller(
+        ((t.tenant_id, t.adapter_config) for t in tenants), lambda account: account.settings.is_configured()
+    )
+    configured = {
+        tenant_id: answer for tenant_id, answer in ad_servers.items() if not isinstance(answer, AdCPConfigurationError)
+    }
+    return ad_servers, SetupChecklistService.get_bulk_setup_status(configured)
 
 
 @core_bp.route("/")

@@ -22,11 +22,27 @@ import logging
 import threading
 from datetime import datetime, timedelta
 
-from src.adapters import mock
 from src.core.thread_registry import ThreadRegistry
 from src.services.webhook_delivery_service import webhook_delivery_service
 
 logger = logging.getLogger(__name__)
+
+
+def _simulating_sellers() -> set[str]:
+    """The sellers whose ad server simulates delivery (the factory's one cross-tenant selection).
+
+    A seller whose ad server cannot be resolved is logged with its code, and the others are kept.
+    """
+    from src.core.adapter_factory import seller_ad_servers_doing
+    from src.core.exceptions import AdCPConfigurationError
+
+    simulating: set[str] = set()
+    for seller in seller_ad_servers_doing(lambda capabilities: capabilities.simulates_delivery):
+        if isinstance(seller.answer, AdCPConfigurationError):
+            logger.warning(f"Not restarting simulations for tenant {seller.tenant_id}: {seller.answer.error_code}")
+        else:
+            simulating.add(seller.tenant_id)
+    return simulating
 
 
 class DeliverySimulator:
@@ -75,9 +91,12 @@ class DeliverySimulator:
             from sqlalchemy import select
 
             from src.core.database.database_session import get_db_session
-            from src.core.database.models import MediaBuy, Product, PushNotificationConfig, Tenant
+            from src.core.database.models import MediaBuy, Product, PushNotificationConfig
 
             logger.info("🔄 Checking for active media buys to restart simulations...")
+
+            # Read before the session below opens: it reads in a session of its own.
+            simulating = _simulating_sellers()
 
             with get_db_session() as session:
                 # Find active media buys with webhook configs
@@ -97,8 +116,6 @@ class DeliverySimulator:
                 results = session.execute(stmt).all()
 
                 restarted_count = 0
-                # Each tenant's ad server, read once per tenant (None: no tenant row).
-                adapter_type_of: dict[str, str | None] = {}
                 for media_buy, _webhook_config in results:
                     # Check if simulation is already running (reaps dead
                     # entries on read — closes the prior missing-reap gap).
@@ -125,14 +142,8 @@ class DeliverySimulator:
                     if not product:
                         continue
 
-                    # The tenant's ad server (configured at tenant level, not product level)
-                    if media_buy.tenant_id not in adapter_type_of:
-                        tenant_stmt = select(Tenant).where(Tenant.tenant_id == media_buy.tenant_id)
-                        tenant = session.scalars(tenant_stmt).first()
-                        adapter_type_of[media_buy.tenant_id] = tenant.adapter_type if tenant else None
-
-                    # Only restart for mock adapter tenants (simulations only run with mock adapter)
-                    if adapter_type_of[media_buy.tenant_id] != mock.ID:
+                    # Only a seller whose ad server simulates delivery runs simulations
+                    if media_buy.tenant_id not in simulating:
                         continue
 
                     # Get simulation config from product

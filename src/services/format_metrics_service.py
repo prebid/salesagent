@@ -17,12 +17,12 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from src.adapters.base import AdServerAdapter, FormatDelivery
-from src.core.adapter_factory import configured_ad_server
+from src.core.adapter_factory import seller_ad_servers_doing
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import FormatPerformanceMetrics
-from src.core.database.repositories.adapter_config import list_with_ad_server
-from src.core.operator_errors import AdServerNotConfigured, safe_error_message
+from src.core.exceptions import AdCPConfigurationError
+from src.core.operator_errors import safe_error_message
 from src.core.resolved_identity import seller_identity
 
 logger = logging.getLogger(__name__)
@@ -206,10 +206,13 @@ class FormatMetricsAggregationService:
 
 def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
     """
-    Aggregate format metrics for every active tenant whose ad server reports format delivery.
+    Aggregate format metrics for every active seller whose configured ad server reports format delivery.
 
-    Each tenant's adapter answers whether it does (``reports_format_delivery``); a tenant whose
-    adapter does not, or whose ad server is not configured, is passed by.
+    The sellers are the factory's one cross-tenant selection (``seller_ad_servers_doing``): a
+    seller whose adapter does not report format delivery, or is not configured, is not this
+    job's. A seller whose ad server cannot be resolved is recorded as refused with its code, and
+    the job goes on with the others. Each seller's metrics are written in a session of its own,
+    so one seller's failure leaves the next one's write untouched.
 
     Args:
         period_days: Number of days to aggregate
@@ -219,57 +222,43 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
     """
     logger.info("Starting format metrics aggregation for all tenants")
 
-    with get_db_session() as db_session:
-        tenants = [tenant for tenant, _config in list_with_ad_server(db_session) if tenant.is_active]
+    sellers = seller_ad_servers_doing(lambda capabilities: capabilities.reports_format_delivery)
+    summary: dict[str, Any] = {
+        "total_tenants": len(sellers),
+        "successful": 0,
+        "failed": 0,
+        "details": [],
+    }
 
-        summary: dict[str, Any] = {
-            "total_tenants": 0,
-            "successful": 0,
-            "failed": 0,
-            "details": [],
-        }
-
-        for tenant in tenants:
-            tenant_id = tenant.tenant_id
-            try:
-                account = configured_ad_server(tenant_id)
-            except AdServerNotConfigured:
-                continue
-            if not account.adapter_class.capabilities.reports_format_delivery:
-                continue
-            summary["total_tenants"] += 1
-            logger.info(f"Processing tenant: {tenant.name} ({tenant_id})")
-
-            try:
-                adapter = account.adapter(seller_identity(tenant_id))
-
-                # Aggregate metrics
-                service = FormatMetricsAggregationService(db_session)
-                tenant_summary = service.aggregate_metrics_for_tenant(tenant_id, adapter, period_days)
-
-                summary["successful"] += 1
-                summary["details"].append(
-                    {
-                        "tenant_id": tenant_id,
-                        "tenant_name": tenant.name,
-                        "status": "success",
-                        "summary": tenant_summary,
-                    }
+    for seller in sellers:
+        tenant_id = seller.tenant_id
+        detail: dict[str, Any] = {"tenant_id": tenant_id, "tenant_name": seller.tenant_name}
+        if isinstance(seller.answer, AdCPConfigurationError):
+            logger.warning("Format metrics for tenant %s refused: %r", tenant_id, seller.answer)
+            summary["failed"] += 1
+            summary["details"].append(detail | {"status": "refused", "error_code": seller.answer.error_code})
+            continue
+        logger.info(f"Processing tenant: {seller.tenant_name} ({tenant_id})")
+        try:
+            adapter = seller.answer.adapter(seller_identity(tenant_id))
+            with get_db_session() as db_session:
+                tenant_summary = FormatMetricsAggregationService(db_session).aggregate_metrics_for_tenant(
+                    tenant_id, adapter, period_days
                 )
+            summary["successful"] += 1
+            summary["details"].append(detail | {"status": "success", "summary": tenant_summary})
+        except Exception as e:
+            summary["failed"] += 1
+            summary["details"].append(
+                detail
+                | {
+                    "status": "failed",
+                    "error": safe_error_message(e, f"Failed to aggregate metrics for tenant {tenant_id}"),
+                }
+            )
 
-            except Exception as e:
-                summary["failed"] += 1
-                summary["details"].append(
-                    {
-                        "tenant_id": tenant_id,
-                        "tenant_name": tenant.name,
-                        "status": "failed",
-                        "error": safe_error_message(e, f"Failed to aggregate metrics for tenant {tenant_id}"),
-                    }
-                )
-
-        logger.info(
-            f"Completed format metrics aggregation: {summary['successful']} successful, "
-            f"{summary['failed']} failed out of {summary['total_tenants']} tenants"
-        )
-        return summary
+    logger.info(
+        f"Completed format metrics aggregation: {summary['successful']} successful, "
+        f"{summary['failed']} failed out of {summary['total_tenants']} tenants"
+    )
+    return summary
