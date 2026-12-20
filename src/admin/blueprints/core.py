@@ -166,7 +166,7 @@ def render_super_admin_index():
         tenant_list = []
         for tenant in tenants:
             ad_server = ad_servers[tenant.tenant_id]
-            refusal = RefusalLine.of(ad_server) if isinstance(ad_server, AdCPConfigurationError) else None
+            refusal = RefusalLine.of_seller(ad_server) if isinstance(ad_server, AdCPConfigurationError) else None
 
             # Get counts from bulk queries (default to 0 if tenant has no buys)
             total_buys_count = total_buys_counts.get(tenant.tenant_id, 0)

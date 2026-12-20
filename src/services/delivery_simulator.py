@@ -33,13 +33,13 @@ def _simulating_sellers() -> set[str]:
 
     A seller whose ad server cannot be resolved is logged with its code, and the others are kept.
     """
-    from src.core.adapter_factory import seller_ad_servers_doing
+    from src.core.adapter_factory import refusal_code, seller_ad_servers_doing
     from src.core.exceptions import AdCPConfigurationError
 
     simulating: set[str] = set()
     for seller in seller_ad_servers_doing(lambda capabilities: capabilities.simulates_delivery):
         if isinstance(seller.answer, AdCPConfigurationError):
-            logger.warning(f"Not restarting simulations for tenant {seller.tenant_id}: {seller.answer.error_code}")
+            logger.warning(f"Not restarting simulations for tenant {seller.tenant_id}: {refusal_code(seller.answer)}")
         else:
             simulating.add(seller.tenant_id)
     return simulating

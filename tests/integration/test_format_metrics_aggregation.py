@@ -130,6 +130,6 @@ def test_a_seller_whose_ad_server_is_unknown_is_refused_and_the_next_is_still_pr
     assert exit_code == 1, caplog.text
     assert "0 successful, 2 failed out of 2 tenants" in caplog.text, caplog.text
     refused = [r.getMessage() for r in caplog.records if "metrics_unknown_tenant" in r.getMessage()]
-    assert any("refused" in line and "TenantNotConfiguredError" in line for line in refused), refused
+    assert any("refused" in line and "AdServerNotAvailable" in line for line in refused), refused
     # The next seller was still processed: the job asked for its token as its account.
     assert {token_request_issuer(r.body) for r in token_endpoint.requests} == {service_account_email(PROJECT_ID)}

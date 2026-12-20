@@ -13,7 +13,7 @@ import requests
 # Add parent directory to path to import modules
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.core.adapter_factory import seller_ad_servers_doing
+from src.core.adapter_factory import refusal_code, seller_ad_servers_doing
 from src.core.config import get_settings
 from src.core.exceptions import AdCPConfigurationError
 
@@ -46,7 +46,7 @@ def sync_all_gam_tenants():
         tenant_id = seller.tenant_id
         tenant_name = seller.tenant_name
         if isinstance(seller.answer, AdCPConfigurationError):
-            logger.error(f"Refused to sync {tenant_name} ({tenant_id}): {seller.answer.error_code}")
+            logger.error(f"Refused to sync {tenant_name} ({tenant_id}): {refusal_code(seller.answer)}")
             continue
 
         logger.info(f"Syncing tenant: {tenant_name} ({tenant_id})")

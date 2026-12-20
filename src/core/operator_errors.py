@@ -152,6 +152,12 @@ class NoAdapterConfigured(StateConflict):
     MESSAGE = "No adapter configured. Choose an ad server adapter first."
 
 
+class AdServerNotAvailable(StateConflict):
+    """A request needs the tenant's ad server, and its record names one this seller doesn't run."""
+
+    MESSAGE = "The ad server this tenant names is not available. Choose an ad server in Ad Server settings."
+
+
 # One RecordNotFound per kind of record. The repository for that kind names it as its
 # NOT_FOUND, and Repository.require (src/core/database/repositories/base.py) raises it.
 

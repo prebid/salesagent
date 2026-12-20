@@ -66,8 +66,9 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | manual_approval_required | true              |
 
   # A seller whose record names an ad server the registry doesn't hold is refused for itself alone
-  # (owner ruling 2026-12-20): its row on the index shows the refusal's code and code-table line
-  # where its status would be, and the other rows still render. Named to sort first, so both rows
+  # (owner ruling 2026-12-20): its row on the index shows its refusal, AdServerNotAvailable ("no
+  # adapter configured" would be false for a record that names one), where its status would be,
+  # and the other rows still render. Named to sort first, so both rows
   # are on the index's first page.
   @T-ADMIN-ADSETTINGS-003
   Scenario: The tenant index shows a seller whose ad server is unknown as its refusal, beside a configured one
@@ -78,7 +79,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     When the operator opens the admin home page
     Then the page returns status 200
     And the tenant index shows "000 Configured Seller" as configured
-    And the tenant index shows "000 Unknown Ad Server Seller" refused with CONFIGURATION_ERROR
+    And the tenant index shows "000 Unknown Ad Server Seller" refused with AdServerNotAvailable
 
   # The settings page of such a seller shows the same refusal above the ad-server chooser, and its
   # operator repairs the record there: choosing an ad server the seller runs builds it.
@@ -87,7 +88,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     Given the seller runs the "__no_such_ad_server__" ad server
     When the operator opens the seller's settings page
     Then the page returns status 200
-    And the settings page shows the ad server's refusal CONFIGURATION_ERROR above the ad-server chooser
+    And the settings page shows the ad server's refusal AdServerNotAvailable above the ad-server chooser
     When the settings page saves the seller's ad server as "mock" with:
       | field                | value |
       | mock_manual_approval | true  |
@@ -111,3 +112,20 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | field           | text                             |
       | axe_include_key | axe_include_key: GAM's setting   |
       | axe_macro_key   | axe_macro_key: GAM's setting     |
+
+  # A page that needs the seller's ad server refuses a seller with none, or with an unknown one,
+  # with one refusal per record state (owner ruling 2026-12-20): no record, NoAdapterConfigured; a
+  # record naming an ad server this seller doesn't run, AdServerNotAvailable. The error page links
+  # back to the ad-server settings, where the record is repaired.
+  @T-ADMIN-ADSETTINGS-006
+  Scenario Outline: The seller's dashboard refuses a seller with <record>, linking to the ad-server settings
+    Given <record_state>
+    When the operator opens the seller's dashboard
+    Then the page returns status 409
+    And the page shows the "<refusal>" refusal
+    And the page links back to the seller's ad-server settings
+
+    Examples:
+      | record               | record_state                                          | refusal              |
+      | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |

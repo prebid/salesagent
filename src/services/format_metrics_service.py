@@ -17,7 +17,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from src.adapters.base import AdServerAdapter, FormatDelivery
-from src.core.adapter_factory import seller_ad_servers_doing
+from src.core.adapter_factory import refusal_code, seller_ad_servers_doing
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import FormatPerformanceMetrics
@@ -234,9 +234,10 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
         tenant_id = seller.tenant_id
         detail: dict[str, Any] = {"tenant_id": tenant_id, "tenant_name": seller.tenant_name}
         if isinstance(seller.answer, AdCPConfigurationError):
-            logger.warning("Format metrics for tenant %s refused: %r", tenant_id, seller.answer)
+            code = refusal_code(seller.answer)
+            logger.warning("Format metrics for tenant %s refused: %s", tenant_id, code)
             summary["failed"] += 1
-            summary["details"].append(detail | {"status": "refused", "error_code": seller.answer.error_code})
+            summary["details"].append(detail | {"status": "refused", "error_code": code})
             continue
         logger.info(f"Processing tenant: {seller.tenant_name} ({tenant_id})")
         try:

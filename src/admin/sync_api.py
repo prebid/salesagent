@@ -19,7 +19,7 @@ from src.adapters import gam
 from src.adapters.gam.connection import require_gam_settings
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
-from src.core.adapter_factory import SellerAdServer, seller_ad_servers_doing
+from src.core.adapter_factory import SellerAdServer, refusal_code, seller_ad_servers_doing
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.adapter_config import (
     AdapterConfigRepository,
@@ -262,7 +262,7 @@ def _inventory_syncing_sellers() -> list[SellerAdServer]:
 
 def _refused_seller(seller: SellerAdServer, refusal: AdCPConfigurationError) -> dict[str, Any]:
     """A seller whose ad server cannot be resolved, as the lists report it: its code, nothing in its place."""
-    return {"tenant_id": seller.tenant_id, "name": seller.tenant_name, "error_code": refusal.error_code}
+    return {"tenant_id": seller.tenant_id, "name": seller.tenant_name, "error_code": refusal_code(refusal)}
 
 
 @sync_api.route("/tenants", methods=["GET"])

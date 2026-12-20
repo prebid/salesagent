@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 
     from flask import Response
 
-    from src.core.exceptions import AdCPSalesAgentError
+    from src.core.exceptions import AdCPConfigurationError, AdCPSalesAgentError
     from src.core.tools.media_buy_create import ApprovalResult
 
 logger = logging.getLogger(__name__)
@@ -825,6 +825,17 @@ class RefusalLine(NamedTuple):
     @classmethod
     def of(cls, error: AdCPSalesAgentError[Any]) -> RefusalLine:
         return cls(error.error_code, error_code_message(error))
+
+    @classmethod
+    def of_seller(cls, error: AdCPConfigurationError) -> RefusalLine:
+        """A seller the factory refuses, as its operator refusal (``seller_refusal``) names it."""
+        from src.core.adapter_factory import seller_refusal
+        from src.core.exceptions import AdCPSalesAgentError
+
+        refusal = seller_refusal(error)
+        if isinstance(refusal, AdCPSalesAgentError):
+            return cls.of(refusal)
+        return cls(type(refusal).__name__, refusal.MESSAGE)
 
 
 def approval_error_lines(error: AdCPSalesAgentError[Any]) -> list[str]:

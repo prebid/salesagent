@@ -44,6 +44,15 @@ class TenantNotConfiguredError(AdCPConfigurationError):
         super().__init__(details=ConfigurationDetails(tenant_id=tenant_id))
 
 
+class UnknownAdServerError(TenantNotConfiguredError):
+    """A tenant's record names an ad server the adapter registry doesn't hold.
+
+    Raised by the adapter factory's registry lookup alone. A tool answers it through its base,
+    CONFIGURATION_ERROR; an operator page answers it as its own refusal (``AdServerNotAvailable``),
+    since "no adapter configured" is false for a record that names one.
+    """
+
+
 class AdapterConfigRepository:
     """Tenant-scoped access for adapter configuration.
 

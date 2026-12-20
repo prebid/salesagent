@@ -116,3 +116,15 @@ def then_settings_page_shows_refusal(ctx: dict, code: str) -> None:
     soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
     refusals = [card.get("data-error-code") for card in soup.select("#adserver .ad-server-refusal")]
     assert refusals == [code], f"the ad-server section shows refusals {refusals}"
+
+
+@when("the operator opens the seller's dashboard")
+def when_open_dashboard(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).open_tenant_dashboard()
+
+
+@then("the page links back to the seller's ad-server settings")
+def then_page_links_to_ad_server_settings(ctx: dict) -> None:
+    soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+    links = [a.get("href") for a in soup.find_all("a") if "Go Back" in a.get_text()]
+    assert links == [f"/tenant/{_env(ctx).tenant_id}/settings/adapter"], f"the page links back to {links}"

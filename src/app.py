@@ -31,9 +31,11 @@ from src.a2a_server.adcp_a2a_server import (
 from src.a2a_server.context_builder import AdCPCallContextBuilder
 from src.admin.app import create_app
 from src.admin.utils.helpers import error_code_message
+from src.core.adapter_factory import seller_refusal
 from src.core.agent_identity import AGENT_CARD_PATH
 from src.core.auth_middleware import AuthChallengeResponder
 from src.core.config import Settings, get_settings, load_settings
+from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.domain_config import is_admin_domain
 from src.core.domain_routing import route_landing_page
 from src.core.errors.issues import issues_from_validation_error, pointer_for_pydantic_error
@@ -41,6 +43,7 @@ from src.core.exceptions import AdCPInvalidRequestError, AdCPSalesAgentError
 from src.core.http_utils import path_from_asgi_scope, requested_host
 from src.core.lifecycle import run_all_shutdown_callbacks
 from src.core.main import mcp
+from src.core.operator_errors import OperatorRefusal
 from src.core.resolved_identity import TransportProtocol, public_identity_for
 from src.core.signing.capture import SignedExchangeCapture
 from src.core.tools._boundary import failure_response
@@ -638,9 +641,15 @@ async def _handle_landing_page(request: Request):
         try:
             html_content = await asyncio.to_thread(generate_tenant_landing_page, result.tenant)
             return HTMLResponse(content=html_content)
+        except TenantNotConfiguredError as error:
+            # A tenant with no ad server, or one naming an ad server this seller doesn't run: the
+            # visitor sees that refusal itself, one per record state (seller_refusal).
+            logger.warning("Landing page for %s refused: %r", result.tenant.get("name", "tenant"), error)
+            refusal = seller_refusal(error)
+            assert isinstance(refusal, OperatorRefusal)  # a TenantNotConfiguredError always maps to one
+            return HTMLResponse(content=generate_fallback_landing_page(refusal.MESSAGE), status_code=refusal.STATUS)
         except AdCPSalesAgentError as refusal:
-            # The seller's typed refusal (a tenant with no ad server is one) reaches the visitor
-            # as itself: its code and code-table line, with its status.
+            # Any other typed refusal reaches the visitor as itself: its code and code-table line.
             logger.warning("Landing page for %s refused: %r", result.tenant.get("name", "tenant"), refusal)
             return HTMLResponse(
                 content=generate_fallback_landing_page(error_code_message(refusal)), status_code=refusal.status_code

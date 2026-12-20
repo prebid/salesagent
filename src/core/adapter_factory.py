@@ -40,6 +40,7 @@ from src.core.exceptions import (
 if TYPE_CHECKING:
     from src.core.database.models import AdapterConfig, MediaBuy, Product
     from src.core.database.repositories.uow import AdminCreativeUoW, MediaBuyUoW
+    from src.core.operator_errors import OperatorRefusal
     from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
 
 logger = logging.getLogger(__name__)
@@ -155,6 +156,33 @@ def for_each_seller[T](
         except AdCPConfigurationError as refusal:
             answers[tenant_id] = refusal
     return answers
+
+
+def seller_refusal(error: AdCPConfigurationError) -> OperatorRefusal | AdCPConfigurationError:
+    """How an operator page or a job names a seller the factory refuses: one refusal per record state.
+
+    No record is ``NoAdapterConfigured``; a record naming an ad server the registry doesn't hold is
+    ``AdServerNotAvailable``. Settings that do not validate are a defect, and stay themselves. A
+    tool answers all three as CONFIGURATION_ERROR, through *error* itself.
+    """
+    from src.core.database.repositories.adapter_config import TenantNotConfiguredError, UnknownAdServerError
+    from src.core.operator_errors import AdServerNotAvailable, NoAdapterConfigured
+
+    refusal: OperatorRefusal
+    if isinstance(error, UnknownAdServerError):
+        refusal = AdServerNotAvailable(f"Tenant {error.tenant_id}'s record names an ad server this seller doesn't run")
+    elif isinstance(error, TenantNotConfiguredError):
+        refusal = NoAdapterConfigured(f"Tenant {error.tenant_id} has no adapter_config record")
+    else:
+        return error
+    refusal.__cause__ = error
+    return refusal
+
+
+def refusal_code(error: AdCPConfigurationError) -> str:
+    """The code a job records for a seller the factory refuses (:func:`seller_refusal`)."""
+    refusal = seller_refusal(error)
+    return refusal.error_code if isinstance(refusal, AdCPConfigurationError) else type(refusal).__name__
 
 
 @dataclass(frozen=True)
@@ -526,13 +554,13 @@ def _module(config: AdapterConfig) -> AdapterModule[Any]:
     The record stores a plain string, which nothing else checks against the registered adapters.
 
     Raises:
-        TenantNotConfiguredError: The record names no registered adapter.
+        UnknownAdServerError: The record names no registered adapter (a TenantNotConfiguredError).
     """
-    from src.core.database.repositories.adapter_config import TenantNotConfiguredError
+    from src.core.database.repositories.adapter_config import UnknownAdServerError
 
     module = ADAPTERS.get(config.adapter_type)
     if module is None:
-        raise TenantNotConfiguredError(config.tenant_id)
+        raise UnknownAdServerError(config.tenant_id)
     return module
 
 

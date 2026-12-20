@@ -173,7 +173,7 @@ def tenant_settings(tenant_id, section=None):
         try:
             settings = AdServerAccount.of(tenant_id, adapter_config_obj).settings
         except AdCPConfigurationError as refusal:
-            ad_server_refusal = RefusalLine.of(refusal)
+            ad_server_refusal = RefusalLine.of_seller(refusal)
         ad_server_currencies = settings.supported_currencies() if settings is not None else None
 
         # Get OAuth status for GAM

@@ -16,7 +16,7 @@ from starlette.testclient import TestClient
 
 from src.adapters import gam
 from src.core.config import get_settings
-from src.core.database.repositories.adapter_config import TenantNotConfiguredError
+from src.core.operator_errors import AdServerNotAvailable
 from tests.factories import TenantFactory
 from tests.factories.core import stand_in_gam_settings
 from tests.harness._base import BareIntegrationEnv
@@ -61,7 +61,6 @@ def test_the_landing_page_is_pending_until_google_ad_manager_is_configured(integ
 def test_a_tenant_whose_ad_server_is_unknown_shows_the_refusal(integration_db):
     page = _landing_page("__no_such_ad_server__", None)
 
-    refusal = TenantNotConfiguredError("landing-ready")
-    assert page.status_code == refusal.status_code
-    assert f"{refusal.error_code}: {refusal.message}" in page.text
+    assert page.status_code == AdServerNotAvailable.STATUS
+    assert AdServerNotAvailable.MESSAGE in page.text
     assert "Error generating landing page" not in page.text
