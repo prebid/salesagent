@@ -38,7 +38,7 @@ The test should:
 
 - Fix the root cause, not symptoms
 - Keep the fix minimal and focused
-- Don't refactor surrounding code (separate PR)
+- Scope follows [engineering-standards.md § Keep the change to that outcome](../../../docs/development/engineering-standards.md#keep-the-change-to-that-outcome): refactoring the code the fix changes, its direct callers and its callees is in scope (for example, fixing a shared function once); unrelated refactoring is a separate PR
 
 ### 5. Quality Gates
 ```bash

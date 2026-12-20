@@ -562,7 +562,7 @@ Then check:
 
 - [ ] The [self-check](#keep-pull-requests-small) holds: every file justified, no lockfile or dependency changes, no whitespace-only files, only this PR's commits.
 - [ ] The title uses a Conventional Commits prefix, and the description fills every section of `.github/pull_request_template.md`: `Closes #`, Goal, Out of scope (an issue per item), Spec, Verification.
-- [ ] Each changed behavior has a scenario on all transports, and you confirmed each new test fails without the change.
+- [ ] Each changed behavior has a scenario on all transports (or the deferral [engineering-standards.md § Prove behavior with live BDD scenarios](docs/development/engineering-standards.md#prove-behavior-with-live-bdd-scenarios) allows), and you confirmed each new test fails without the change.
 - [ ] No allowlist, baseline, xfail or `known_failures` entry was added (`git diff main...HEAD` over those files shows removals only).
 - [ ] Docs and guide text whose rule the change alters are updated in the same PR, without restating a rule that already has a home.
 

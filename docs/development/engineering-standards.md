@@ -65,7 +65,8 @@ needs, not the files the change happens to open:
 - **Out of scope:** everything outside that set — pre-existing defects
   elsewhere, unrelated cleanup, guards the outcome does not need. List
   them under "Out of scope" in the pull request description and open an
-  issue for each. Pre-existing duplicates are paid down through
+  issue for each. An issue link is enough; the issue need not be
+  assigned. Pre-existing duplicates are paid down through
   `.duplication-baseline`, not folded into an unrelated change.
 - **Split independent work** when each part can be reviewed and merged on
   its own; keep coupled changes together rather than splitting to shrink
@@ -87,7 +88,8 @@ What that means for the diff:
   `.uv-version` so the lock's `revision` stays put.
 - **Only the change's own commits.** A change that depends on another
   open pull request says "stacked on #N" in its description and merges
-  after it; it never copies that pull request's changes.
+  after it; it never copies that pull request's changes. A stack names
+  every pull request in it in each description and merges bottom-up.
 - **Tests and docs ship with the change; nothing else does.** In: the
   tests and BDD scenario that prove it, the docs whose rule it alters,
   and the allowlist or baseline entries it removes. Out: tidying
@@ -112,13 +114,17 @@ there.
   behaves wrongly for an input the changed code reaches), or a standard
   the code the change writes breaks — including a changed behavior not
   proven by a live BDD scenario on all transports
-  ([§ Verify the change](#verify-the-change), item 6). Name the line, the
-  concrete impact, and the standard.
+  ([§ Verify the change](#verify-the-change), item 6), unless deferred as
+  [§ Prove behavior with live BDD scenarios](#prove-behavior-with-live-bdd-scenarios)
+  allows. Name the line, the concrete impact, and the standard.
 - **Follow-up:** a real problem outside the change's scope, or a
   pre-existing standards violation in a caller or callee the change does
   not edit, including one that standard's own section calls a defect,
   unless it makes the changed code behave wrongly. Name it so it becomes
   an issue; it is never a merge blocker.
+- **Live-GAM failures do not block a change that does not touch GAM.**
+  They are tracked separately; a change to the GAM adapter or its
+  callers is graded on them.
 - **An unverified concern is a question**, not a finding.
 - **Raise each concern once.** Group related findings into one comment,
   rather than a summary plus the same point inline.
@@ -361,6 +367,12 @@ claims a thoroughness that never executes.
   `test_architecture_bdd_wire_discipline.py` catches both.
   `ctx["result"].assert_wire_error(...)` reads the real wire and is
   correct; the accessor is preferred because it is guarded.
+- **A scenario that needs new harness capability may follow the fix.**
+  When proving a small fix on all transports needs harness work the fix
+  does not otherwise need, the fix may merge with an integration test
+  that covers the behavior and fails without the change, plus an open
+  issue for the BDD scenario, linked under "Out of scope". This is the
+  same deferral rule as for duplication: an open issue, linked.
 - **Cite schema divergence.** Generated `BR-*.feature` files can be
   edited locally (generation merges semantically); where a scenario is
   corrected against the pinned schema, add a comment citing the exact
