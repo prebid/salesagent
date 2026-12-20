@@ -40,6 +40,7 @@ from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.core.schemas import Principal
 from src.core.security.egress.response import OutboundResult
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativeToTraffic, TagUrlRepresentation, TrafficSize
+from tests.helpers.gam_credentials import encrypted_with_another_key
 
 
 class SoapObject(dict):
@@ -519,8 +520,9 @@ def build_gam_adapter(
     settings = settings or gam.Settings(
         network_code="123456",
         trafficker_id="trafficker_123",
-        # Never decrypted: the client manager stands in for the one that would sign in with it.
-        auth=OAuth.for_token("stand-in"),
+        # Never decrypted: the client manager stands in for the one that would sign in with it,
+        # so the token is ciphertext under a key of its own and needs no ENCRYPTION_KEY.
+        auth=OAuth(refresh_token=encrypted_with_another_key("stand-in")),
     )
     identity = PrincipalFactory.make_identity(
         principal_id=principal.principal_id,

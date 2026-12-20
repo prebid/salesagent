@@ -21,6 +21,7 @@ from src.adapters.gam.settings import OAuth
 from src.core.database.models import Product
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, PackageRequest
 from tests.helpers.gam_client import build_gam_adapter
+from tests.helpers.gam_credentials import encrypted_with_another_key
 
 
 @pytest.fixture
@@ -36,7 +37,10 @@ def mock_principal():
 @pytest.fixture
 def mock_gam_config():
     """Mock GAM configuration."""
-    return gam.Settings(network_code="123456", trafficker_id="456", auth=OAuth.for_token("stand-in"))
+    # Never decrypted (the client is a stand-in), so no ENCRYPTION_KEY is needed.
+    return gam.Settings(
+        network_code="123456", trafficker_id="456", auth=OAuth(refresh_token=encrypted_with_another_key("stand-in"))
+    )
 
 
 @pytest.fixture
