@@ -425,20 +425,13 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
     #: Tags each audit row with the adapter's ``ID``; each adapter builds its own.
     audit_logger: AuditLogger
 
-    def __init__(
-        self,
-        settings: SettingsT,
-        identity: PublicIdentity,
-        *,
-        creative_engine: CreativeEngineAdapter | None = None,
-    ):
+    def __init__(self, settings: SettingsT, identity: PublicIdentity):
         """*identity* is the buyer the adapter acts for, or the seller itself with no buyer
         (``seller_identity``), for operator work."""
         self.settings = settings
         self.identity = identity
         self.principal: Principal | None = identity.principal
         self.principal_id = identity.principal_id
-        self.creative_engine = creative_engine
         self.tenant_id = identity.tenant_id
         self.console = Console()
 

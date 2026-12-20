@@ -57,6 +57,10 @@ class Settings(AdapterSettings):
     test_behavior: TestBehavior | None = None
     delivery_simulation: DeliverySimulation = Field(default_factory=DeliverySimulation)
     currencies: list[str] | None = None
+    #: Whether the simulator takes creatives onto booked orders, as the ad server it stands in
+    #: for does. Set only by the factory, for a sandbox account (``adapter_factory._build``);
+    #: never stored.
+    traffics_creatives: bool = Field(default=False, exclude=True)
 
     def is_configured(self) -> bool:
         """Only in a testing deployment: the simulating ad server serves no real buyer."""

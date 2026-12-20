@@ -119,7 +119,7 @@ class Adapter(AdServerAdapter[Settings]):
         "notes": "Delivery measured by Google Ad Manager ad serving and reporting",
     }
 
-    def __init__(self, settings: Settings, identity: "PublicIdentity", *, creative_engine=None):
+    def __init__(self, settings: Settings, identity: "PublicIdentity"):
         """The GAM adapter on the network *settings* name, acting for *identity*.
 
         Reads no principal registration: the caller's advertiser (its ``platform_mappings``
@@ -130,7 +130,7 @@ class Adapter(AdServerAdapter[Settings]):
             AdCPConfigurationError: The settings name no network code (``field="network_code"``)
                 or hold no credential (``field="authentication"``).
         """
-        super().__init__(settings, identity, creative_engine=creative_engine)
+        super().__init__(settings, identity)
         self.audit_logger = get_audit_logger(ID, self.tenant_id)
 
         self.network_code = self._require_config(settings.network_code, field="network_code")

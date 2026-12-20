@@ -181,29 +181,22 @@ class Adapter(AdServerAdapter[Settings]):
     SUPPORTED_DEVICE_TYPES = {"mobile", "desktop", "tablet", "ctv", "dooh", "audio"}
     SUPPORTED_MEDIA_TYPES = {"olv", "display", "social", "streaming_audio", "dooh"}
 
-    def __init__(
-        self,
-        settings: Settings,
-        identity: "PublicIdentity",
-        *,
-        creative_engine=None,
-        traffics_creatives: bool = False,
-    ):
+    def __init__(self, settings: Settings, identity: "PublicIdentity"):
         """The simulating adapter, with the mock's *settings*, acting for *identity*.
 
         The order name reads the tenant's ``order_name_template`` and AI configuration off
         ``identity.tenant``.
 
-        ``traffics_creatives`` is set only by the factory, for a sandbox account whose seller's
-        ad server takes creatives onto booked orders (``adapter_factory._build``): the push,
-        the approval's upload and the hold then reach this simulator, never a live ad server.
+        ``settings.traffics_creatives`` is set only by the factory, for a sandbox account whose
+        seller's ad server takes creatives onto booked orders (``adapter_factory._build``): the
+        push, the approval's upload and the hold then reach this simulator, never a live ad server.
         """
-        super().__init__(settings, identity, creative_engine=creative_engine)
+        super().__init__(settings, identity)
         self.audit_logger = get_audit_logger(ID, self.tenant_id)
         self._order_name_template = identity.tenant.order_name_template
         self._tenant_ai_config = identity.tenant.ai_config
         self.creatives_manager: _SimulatedCreativesManager | None = None
-        if traffics_creatives:
+        if settings.traffics_creatives:
             self.capabilities = replace(type(self).capabilities, supports_creative_trafficking=True)
             self.creatives_manager = _SimulatedCreativesManager(self)
 

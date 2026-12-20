@@ -425,25 +425,21 @@ def _build(identity: PublicIdentity, config: AdapterConfig | None) -> Adapter:
             "adapter instead of the tenant's configured %r",
             config.adapter_type,
         )
-        return _instantiate(
-            mock.Adapter,
-            settings_of(mock, config) if module is mock else mock.Settings(),
-            identity,
-            traffics_creatives=module.Adapter.capabilities.supports_creative_trafficking,
-        )
+        simulated = settings_of(mock, config) if module is mock else mock.Settings()
+        # A copy: settings_of may answer the record's own instance.
+        traffics = module.Adapter.capabilities.supports_creative_trafficking
+        return _instantiate(mock.Adapter, simulated.model_copy(update={"traffics_creatives": traffics}), identity)
     return _instantiate(module.Adapter, settings_of(module, config), identity)
 
 
-def _instantiate(
-    adapter_class: type[Adapter], settings: AdapterSettings, identity: PublicIdentity, **options: Any
-) -> Adapter:
+def _instantiate(adapter_class: type[Adapter], settings: AdapterSettings, identity: PublicIdentity) -> Adapter:
     """Construct *adapter_class*: the one line that calls an adapter's constructor.
 
     Everything above it (the record read, the sandbox decision, the settings read and every
     refusal) runs in every test; an in-process test stands in for the ad server here and
     nowhere else (``tests/harness/_mixins.py``, ``stand_in_builders``).
     """
-    return adapter_class(settings, identity, **options)
+    return adapter_class(settings, identity)
 
 
 def _module(config: AdapterConfig) -> AdapterModule[Any]:

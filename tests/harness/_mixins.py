@@ -814,9 +814,9 @@ def stand_in_builders(builder: MagicMock, *, is_real: Callable[[], bool] = lambd
 
     original = adapter_factory._instantiate
 
-    def instantiate(adapter_class: Any, settings: Any, identity: Any, **options: Any) -> Any:
+    def instantiate(adapter_class: Any, settings: Any, identity: Any) -> Any:
         if is_real():
-            return original(adapter_class, settings, identity, **options)
+            return original(adapter_class, settings, identity)
         return builder(settings, identity)
 
     return patch.object(adapter_factory, "_instantiate", instantiate)
