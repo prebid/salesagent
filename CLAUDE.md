@@ -10,7 +10,7 @@ This guide surfaces the repository-specific rules for the Prebid Sales Agent cod
 
 ### Contents
 
-- [Keep pull requests small](#keep-pull-requests-small) — the scope rules, how to split work, the self-check, and what coding agents must not do
+- [Keep pull requests small](#keep-pull-requests-small) — a pointer to the scope rules, the self-check, and what coding agents must not do
 - [Common task patterns](#common-task-patterns), [Key files](#key-files-to-know), [DRY](#dry-dont-repeat-yourself--a-non-negotiable-invariant), [Structural guards](#structural-guards-automated-architecture-enforcement)
 - [AdCP spec version](#adcp-spec-version) and the spec-grounding gate
 - [Critical architecture patterns](#-critical-architecture-patterns) 1–11
@@ -21,33 +21,7 @@ This guide surfaces the repository-specific rules for the Prebid Sales Agent cod
 
 ### Keep pull requests small
 
-Over-scoped pull requests are the most common and most expensive problem in review here. Large PRs take several times longer to merge, collect most of the review comments, need more review rounds, and are the ones most often asked to split. A small PR usually merges after one round.
-
-The authority on scope is [engineering-standards.md § Keep the change to that outcome](docs/development/engineering-standards.md#keep-the-change-to-that-outcome): the change's scope is the code it writes, plus the callers and callees of every function it writes. Everything else is out of scope. Reviews grade that set and nothing outside it ([§ Review the change](docs/development/engineering-standards.md#review-the-change)). The rules below make that checkable.
-
-**Rules**
-
-1. **One outcome per PR.** A PR closes one issue's outcome. A second behavior change is a second PR, even when it is small and nearby. The PR title's type fits every commit: a `fix:` that also carries a `refactor:` is two PRs.
-2. **No unrelated refactors, renames or moves.** Don't rename, move, re-type, re-document or restructure code outside the change's scope, however much better it would be.
-3. **No formatting-only churn.** Don't reorder imports, rewrap comments or reword docstrings on lines the change does not otherwise need.
-4. **No dependency or lockfile changes the outcome doesn't need.** Version bumps and dependency floors go in their own PR. When the outcome does need one, regenerate `uv.lock` with the uv version in `.uv-version`, so the lock's `revision` doesn't change.
-5. **Carry only your own commits.** Branch from `main`. If the work depends on another open PR, say "stacked on #N" in the description and merge in order; never copy another PR's changes into yours.
-6. **Tests and docs ship with the change; nothing else does.** In: the tests and BDD scenario that prove the change, the doc or guide text whose rule the change alters, and the allowlist or baseline entries the change removes. Out: tidying neighbouring tests, docs for other features, and harness capabilities the change's own scenario does not need.
-7. **Follow-ups go into issues, not into the PR.** Everything you noticed and did not do goes under "Out of scope" in the description, with an issue link per item.
-8. **Review asks that widen scope get a follow-up issue, not more commits.** Fix must-fix findings inside the change's scope. For an ask outside it, reply that it is outside this PR's scope, open or offer an issue, and link it. Reviewers name such items as follow-ups, never as blockers.
-9. **Keep coupled changes together.** Don't split so that one PR leaves `main` broken, or ships code without the test that proves it.
-10. **Size target.** Aim for under about 500 changed lines across about 15 files of hand-written code (lockfiles, ratchet baselines and generated schema files don't count). When a PR has to be bigger, say in the description why it can't be split.
-
-**Splitting a change into a sequence**
-
-Each PR in a sequence passes `make quality`, leaves `main` green, and can be reviewed on its own:
-
-1. A preparatory `refactor:` with no behavior change, proven by the existing tests.
-2. The new helper or seam, with its tests and its first caller.
-3. Each further caller or adopter, one PR each.
-4. Deletion of the old path, and allowlist or baseline entries that the earlier PRs retired.
-
-For an SDK or spec-pin bump, land the bump (with only what it breaks) first, then each tool's behavior change separately. When a fix's scenario needs harness work bigger than the fix, land the harness work first as its own PR. For stacked PRs, base each branch on the one below, name the stack in each description, and merge bottom-up.
+Over-scoped pull requests are the most common and most expensive problem in review here: large PRs take several times longer to merge, collect most of the review comments, and are the ones most often asked to split. The rules, how to split work into a sequence, and the soft size target are in [engineering-standards.md § Keep the change to that outcome](docs/development/engineering-standards.md#keep-the-change-to-that-outcome). Reviews grade that scope and nothing outside it ([§ Review the change](docs/development/engineering-standards.md#review-the-change)). Read both before opening a PR; the self-check and the agent rules below apply them.
 
 **Self-check before you open the PR (and after each review round)**
 
@@ -63,7 +37,7 @@ Agents tend to improve the code around a change. Don't.
 
 - Do what the task asks and nothing else. No renames, helper extractions outside the change's scope, new type hints, docstring or comment rewrites, import reorders, or test cleanups in code the change doesn't otherwise need.
 - When you notice something worth fixing outside the scope, don't fix it. Report it to the user, or list it under "Out of scope" with a proposed issue.
-- DRY binds the code you write: if your new code repeats existing logic, reuse or extract it ([§ DRY](#dry-dont-repeat-yourself--a-non-negotiable-invariant)). Duplicates that already exist elsewhere are paid down through `.duplication-baseline`, not folded into your change.
+- DRY binds the code you write: if your new code repeats existing logic, reuse or extract it in the same change, unless an open issue names the follow-up ([§ DRY](#dry-dont-repeat-yourself--a-non-negotiable-invariant)). Duplicates that already exist elsewhere are paid down through `.duplication-baseline`, not folded into your change.
 - After running a fixer (`make lint-fix`, `ruff check --fix`), check `git status` and revert anything outside your change.
 - When addressing review, fix the findings inside the change's scope. For the rest, reply with a one-line reason and a follow-up issue, and tell the user.
 - Before you report the work done, run the self-check above and include the file list with one line per file.
@@ -91,7 +65,7 @@ Agents tend to improve the code around a change. Don't.
 
 **DRY is a correctness requirement, equivalent to type safety or test integrity — not "premature optimization," and not "refactoring beyond what was asked."**
 
-- If you write a block of logic that is structurally similar to a block already in the codebase (same pattern, different variables), you **MUST** extract a shared helper function. Pre-existing duplicates elsewhere are paid down through `.duplication-baseline`, not folded into an unrelated change.
+- If you write a block of logic that is structurally similar to a block already in the codebase (same pattern, different variables), you **MUST** extract a shared helper function in the same change; it may be deferred only when an open issue names the follow-up ([engineering-standards.md § Say each piece of logic once](docs/development/engineering-standards.md#say-each-piece-of-logic-once)). Pre-existing duplicates elsewhere are paid down through `.duplication-baseline`, not folded into an unrelated change.
 - If you are asked to refactor duplicated code, that is a **bug fix**, not an "improvement"
 - **NEVER** cite "avoid over-engineering" or "keep it simple" to justify leaving duplicated logic in place
 - Duplicated code is a defect. It means the next person who fixes a bug in one copy misses the other copy, and it has caused real bugs in this codebase

@@ -69,7 +69,36 @@ needs, not the files the change happens to open:
   `.duplication-baseline`, not folded into an unrelated change.
 - **Split independent work** when each part can be reviewed and merged on
   its own; keep coupled changes together rather than splitting to shrink
-  a diff.
+  a diff. A typical sequence: a preparatory `refactor:` with no behavior
+  change, then the new helper with its first caller, then each further
+  caller, then deletion of the old path. Each PR leaves `main` green.
+
+What that means for the diff:
+
+- **One behavior change per pull request.** A second one, however small
+  or close by, is a second pull request.
+- **No unrelated refactors, renames, moves or re-documentation** outside
+  the change's scope.
+- **No formatting-only churn**: no import reorders, rewrapped comments or
+  reworded docstrings on lines the change does not otherwise need.
+- **No dependency or lockfile changes the outcome does not need.**
+  Version bumps and dependency floors are their own pull request; when
+  the outcome needs one, regenerate `uv.lock` with the uv version in
+  `.uv-version` so the lock's `revision` stays put.
+- **Only the change's own commits.** A change that depends on another
+  open pull request says "stacked on #N" in its description and merges
+  after it; it never copies that pull request's changes.
+- **Tests and docs ship with the change; nothing else does.** In: the
+  tests and BDD scenario that prove it, the docs whose rule it alters,
+  and the allowlist or baseline entries it removes. Out: tidying
+  neighbouring tests, docs for other features, and harness capabilities
+  the change's own scenario does not need.
+- **Review asks outside the scope become follow-up issues**, linked
+  from "Out of scope", not more commits
+  ([§ Review the change](#review-the-change)).
+- **Size: a soft target of about 500 changed lines across about 15
+  files**, not counting `uv.lock`, ratchet baselines and generated
+  files. Above it, the description says why the change cannot be split.
 
 ## Review the change
 
@@ -178,6 +207,10 @@ Intentional repetition is fine: test parametrization,
 protocol-required boilerplate, and framework conventions repeat by
 design. The mechanical backstop is `check_code_duplication.py` in
 `make quality` — the `.duplication-baseline` count may not rise.
+
+Duplication in the code a change writes is a must-fix in that change.
+It may be deferred only when an open issue names the follow-up, and the
+pull request's "Out of scope" links it.
 
 ## Follow the codebase's own conventions
 
