@@ -98,8 +98,11 @@ Some work reaches an ad server without a product, so "adapter per product" doesn
   scheduled sync jobs behind them.
 
 A seller-wide answer asks `seller_ad_server(tenant_id)`, which returns the seller's ad-server
-account or raises `TenantNotConfiguredError`. There is no third answer. A caller with a correct
-answer for a seller without an ad server, such as an empty catalog, catches that error by name.
+account or raises `TenantNotConfiguredError`. There is no third answer, and no caller catches the
+error to substitute an answer of its own: with no adapter there is nothing to take defaults,
+formats, capabilities or readiness from. A seller with no ad-server record, or a record naming an
+id the registry doesn't hold, is answered with `CONFIGURATION_ERROR` on every tool and refused on
+every operator page.
 Operator work builds the ad server's client from the adapter's typed settings
 ([Adapters and their settings](#adapters-and-their-settings)), never from the record's columns.
 
@@ -404,10 +407,8 @@ Each invariant is enforced by a type, a single owner or a ban, in the step that 
   the refactor.
 - A buy whose product was archived keeps updating and reporting delivery, and `get_products` no
   longer lists the product.
-- An unknown ad server is refused with `CONFIGURATION_ERROR` by `create_media_buy`,
-  `update_media_buy` and `get_media_buy_delivery`. `get_products` answers with the generic
-  defaults, as it does for a tenant with no ad-server record: the catalog catches the factory's
-  `TenantNotConfiguredError` by name.
+- A seller with no ad server, or an unknown one, is refused with `CONFIGURATION_ERROR` by every
+  tool, `get_products`, `get_adcp_capabilities` and the creative tools included.
 - Each concern's step runs the same scenarios against the mock and the GAM adapter. Passing on
   both is the proof that the step is generic, and a new adapter runs them as its conformance
   suite.
@@ -522,6 +523,8 @@ Amendments approved by the owner on 2026-12-17 and 2026-12-18:
   products-and-inventory step, with the generic inventory and order models (2026-12-19).
 - "Configured" is one answer, the module's `Settings.is_configured()`, for every gate; the mock
   is configured only in a testing deployment (2026-12-19).
+- No ad server means raise, everywhere: no caller catches the factory's refusal to substitute
+  defaults, an empty answer or "not configured" (2026-12-20).
 
 A change to this page is an owner-approved amendment, in its own commit, listed in the pull
 request's description. When code and this page disagree, the code is wrong.
