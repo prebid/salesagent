@@ -6788,6 +6788,18 @@ ENV_ROUTES: list[EnvRoute] = [
         when=lambda m: any(t.startswith("T-ADMIN-SCOPE-") for t in m),
         env_builder=_admin_env_builder("tests.harness.admin_tenant_scoping.AdminTenantScopingEnv"),
     ),
+    # BR-ADMIN-FORM-PAGES (T-ADMIN-FORM-) and BR-ADMIN-REPORTING-LINKS (T-ADMIN-REPORTLINK-)
+    # drive routes of the same target tenant, so each is claimed for that harness too.
+    EnvRoute(
+        tag="admin-form-pages",
+        when=lambda m: any(t.startswith("T-ADMIN-FORM-") for t in m),
+        env_builder=_admin_env_builder("tests.harness.admin_tenant_scoping.AdminTenantScopingEnv"),
+    ),
+    EnvRoute(
+        tag="admin-reporting-links",
+        when=lambda m: any(t.startswith("T-ADMIN-REPORTLINK-") for t in m),
+        env_builder=_admin_env_builder("tests.harness.admin_tenant_scoping.AdminTenantScopingEnv"),
+    ),
     # BR-ADMIN-WORKFLOW-STEP-REVIEW (GHSA-2968-2px9-6rjm) carries T-ADMIN-STEPREVIEW- and
     # seeds a workflow step besides the target tenant, so it is claimed here the same way.
     EnvRoute(
