@@ -78,7 +78,8 @@ def reporting(tenant_id):
             "is_active": tenant_obj.is_active,
         }
 
-        # Check if tenant is using Google Ad Manager
+        # GAM reporting answers only for a tenant on Google Ad Manager: its adapter_config record
+        # names the GAM adapter.
         if tenant_obj.adapter_type != gam.ID:
             return (
                 render_template(

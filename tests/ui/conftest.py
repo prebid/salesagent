@@ -1,8 +1,9 @@
 """
 UI smoke test fixtures using Playwright.
 
-Requires a running Docker stack (docker compose up -d or ./scripts/test-stack.sh up).
-Auth signs its own admin session cookie (tests/helpers/admin_session).
+Requires the running test stack (./scripts/test-stack.sh up).
+Auth signs its own admin session cookie (tests/helpers/admin_session) with the key that
+stack pins; a stack started from docker-compose.yml signs with a different one.
 """
 
 import os

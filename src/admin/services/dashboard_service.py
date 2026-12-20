@@ -8,6 +8,7 @@ table for activity data, eliminating dependencies on workflow_steps, tasks, etc.
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from src.adapters import gam
 from src.admin.services.business_activity_service import get_business_activities
 from src.admin.services.media_buy_readiness_service import MediaBuyReadinessService
 from src.core.database.database_session import get_db_session
@@ -23,6 +24,7 @@ class DashboardService:
     def __init__(self, tenant_id: str):
         self.tenant_id = tenant_id
         self._tenant: Tenant | None = None
+        self._uses_gam = False
         self._validate_tenant_id()
 
     def _validate_tenant_id(self):
@@ -35,7 +37,19 @@ class DashboardService:
         if self._tenant is None:
             with get_db_session() as db_session:
                 self._tenant = TenantLookupRepository(db_session).find_by_id(self.tenant_id)
+                # Read while the row is attached: the property loads adapter_config lazily,
+                # and the row this method returns outlives its session.
+                self._uses_gam = self._tenant is not None and self._tenant.adapter_type == gam.ID
         return self._tenant
+
+    def uses_gam(self) -> bool:
+        """Whether the tenant's ``adapter_config`` record names Google Ad Manager (``gam.ID``).
+
+        The dashboard shows its Reports link on this answer, and ``operations.reporting``
+        refuses on the same comparison, so the link is shown exactly when the page answers.
+        """
+        self.get_tenant()
+        return self._uses_gam
 
     def get_dashboard_metrics(self) -> dict[str, Any]:
         """Get all dashboard metrics using single data source pattern.
