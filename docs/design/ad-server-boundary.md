@@ -79,8 +79,9 @@ connection key. A buy sits on one ad-server account, the tenant's, until #2483 b
 across keys (plan on each, then execute); a buy across keys is booked, never refused.
 
 A request that names a sandbox account gets the simulating adapter, decided inside the factory
-before anything live is read. The seller's adapters are GAM and the mock; Kevel, Triton,
-Broadstreet and Xandr were removed and each returns as its own pull request. A record that names
+before anything live is read. The seller's adapters are GAM and the mock. Kevel, Triton,
+Broadstreet and Xandr are temporarily removed while the adapter layer is refactored; none had a
+confirmed deployment, and each returns as its own pull request when the refactoring is finished. A record that names
 any other value is refused with `CONFIGURATION_ERROR` wherever an adapter is built. Nothing falls
 back to the mock adapter.
 

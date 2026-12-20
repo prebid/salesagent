@@ -104,8 +104,8 @@ The sales agent reports activity through Slack and webhooks. It sends no email.
 
 - **Slack**: Set **Task Notifications Webhook URL** under
   **Settings > Integrations > Slack Integration**. The channel gets a notice when a media
-  buy waits for approval, is created, or fails, and when the Google Ad Manager or
-  Broadstreet adapter needs a person to act on an order. For creatives, it gets a notice
+  buy waits for approval, is created, or fails, and when the Google Ad Manager
+  adapter needs a person to act on an order. For creatives, it gets a notice
   when a user approves or rejects a creative, and when an AI review after an upload
   finishes. In **Require human approval** mode, it also gets a notice for each creative
   that waits for review.

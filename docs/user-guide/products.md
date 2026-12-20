@@ -17,9 +17,8 @@ product and also has an **Add Product** button.
 
 The tenant's ad server decides which form opens. A Google Ad Manager tenant gets a form
 with Google Ad Manager inventory settings. A tenant on any other ad server gets the
-general form. On a Mock or Broadstreet tenant, the general form adds that ad server's
-product settings. A tenant with no ad server gets the Mock settings, and a Kevel or Triton
-Digital tenant gets none.
+general form, with the Mock's product settings. A tenant with no ad server is asked to choose
+one first.
 
 ## Product form
 

@@ -186,15 +186,13 @@ The MCP server exposes 16 AdCP tools (registered in
 
 Adapters live in [`src/adapters/`](src/adapters/), are registered in
 `src/adapters/__init__.py`, and are selected per tenant. The adapter interface is
-defined in `src/adapters/base.py`. Maturity varies — GAM is the most complete;
-the others are at earlier stages.
+defined in `src/adapters/base.py`.
+
+> Every ad server adapter except Google Ad Manager (Kevel, Triton Digital, Broadstreet and Xandr) is temporarily removed while the adapter layer is refactored (#2523). None of them had a confirmed deployment. Each one returns, in its own pull request, when the refactoring is finished.
 
 | Adapter | Key(s) | Notes |
 |---------|--------|-------|
-| **Google Ad Manager** | `gam`, `google_ad_manager` | The most developed adapter (`src/adapters/gam/`). Supports CPM, VCPM, CPC, and FLAT_RATE pricing with automatic line-item-type selection. See [docs/adapters/](docs/adapters/). |
-| **Broadstreet** | `broadstreet` | Broadstreet integration (`src/adapters/broadstreet/`), with Admin UI configuration. |
-| **Kevel** | `kevel` | Kevel integration (`src/adapters/kevel.py`). |
-| **Triton Digital** | `triton`, `triton_digital` | Triton Digital integration (`src/adapters/triton_digital.py`). |
+| **Google Ad Manager** | `google_ad_manager` | The most developed adapter (`src/adapters/gam/`). Supports CPM, VCPM, CPC, and FLAT_RATE pricing with automatic line-item-type selection. See [docs/adapters/](docs/adapters/). |
 | **Mock** | `mock` | Simulated ad server for testing and local development (`src/adapters/mock/adapter.py`). Supports all AdCP pricing models; zero real spend. |
 
 ## Capabilities

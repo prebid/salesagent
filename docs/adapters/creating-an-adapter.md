@@ -192,7 +192,7 @@ in `src/admin/blueprints/adapters.py`.
   `self.audit_logger` scoped to the adapter and tenant; log operations
   through it rather than constructing your own.
 - **Document the security boundary.** Each adapter carries a security note
-  alongside its code (for example `src/adapters/kevel_security.md`);
+  alongside its code;
   [`src/adapters/SECURITY_OVERVIEW.md`](../../src/adapters/SECURITY_OVERVIEW.md)
   describes the shared model.
 

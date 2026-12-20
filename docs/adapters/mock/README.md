@@ -321,7 +321,8 @@ and the [HITL configuration](#human-in-the-loop-simulation).
   simulation and async HITL completion send.
 - **No rate limiting** and no real ad server authentication.
 
-Use a real adapter (GAM, Kevel, Triton, or Broadstreet) for staging
+Use a real adapter (GAM; the others are temporarily removed, see the
+[Adapter overview](../README.md)) for staging
 validation, production, and anything adapter-specific — see
 [Adapter overview](../README.md).
 

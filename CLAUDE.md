@@ -470,10 +470,11 @@ for work on a product, and `seller_ad_server(tenant_id)` for work with no produc
 one group until #2483 books one buy across keys: `.one()` on the answer returns it, and
 refuses a stored buy that reaches no ad server. There is no fallback to the mock adapter.
 Tests stand in for the ad server where the factory constructs an adapter only (`_instantiate`; `AdServerStandInMixin`,
-`ad_server_stand_in` in `tests/harness/_mixins.py`). Registry keys: `gam`/`google_ad_manager`,
-`broadstreet`, `kevel`, `triton`/`triton_digital`, `mock`. GAM is by far the most complete; the
-factory refuses Broadstreet (#2024) and a live Triton configuration (#2539) with `CONFIGURATION_ERROR`.
-The Broadstreet integration lives at `src/adapters/broadstreet/`.
+`ad_server_stand_in` in `tests/harness/_mixins.py`). Registry keys: `google_ad_manager` (`gam.ID`) and
+`mock` (`mock.ID`); a record naming any other value is refused with `CONFIGURATION_ERROR`.
+Every ad server adapter except GAM (Kevel, Triton, Broadstreet, Xandr) is temporarily removed while
+the adapter layer is refactored (#2523). None had a confirmed deployment, and each returns in its own
+pull request when the refactoring is finished. The mock stays for testing and development.
 
 ### GAM adapter
 **Supported pricing**: CPM, VCPM, CPC, FLAT_RATE
