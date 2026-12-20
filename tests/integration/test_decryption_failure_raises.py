@@ -17,6 +17,7 @@ from src.core.exceptions import AdCPConfigurationError
 from src.core.utils.encryption import Secret
 from tests.factories import AdapterConfigFactory, TenantFactory
 from tests.harness._base import IntegrationEnv
+from tests.helpers.gam_credentials import encrypted_with_another_key
 
 pytestmark = [pytest.mark.requires_db, pytest.mark.integration]
 
@@ -48,7 +49,7 @@ class TestDecryptionFailureRaises:
             config = AdapterConfigFactory(
                 tenant=TenantFactory(tenant_id="t-decrypt2"),
                 adapter_type="google_ad_manager",
-                settings=gam.Settings(auth=ServiceAccount(key_json=Secret("not-valid-fernet-token"))),
+                settings=gam.Settings(auth=ServiceAccount(key_json=Secret(encrypted_with_another_key("{}")))),
             )
 
             auth = settings_of(gam, config).auth

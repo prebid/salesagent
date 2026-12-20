@@ -509,7 +509,6 @@ def build_gam_adapter(
     and the identity is the one ``PrincipalFactory`` builds for that principal.
     """
     from src.adapters.gam.settings import OAuth
-    from src.core.utils.encryption import Secret
     from tests.factories.principal import PrincipalFactory
 
     principal = principal or Principal(
@@ -521,7 +520,7 @@ def build_gam_adapter(
         network_code="123456",
         trafficker_id="trafficker_123",
         # Never decrypted: the client manager stands in for the one that would sign in with it.
-        auth=OAuth(refresh_token=Secret("stand-in-ciphertext")),
+        auth=OAuth.for_token("stand-in"),
     )
     identity = PrincipalFactory.make_identity(
         principal_id=principal.principal_id,

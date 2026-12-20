@@ -40,6 +40,11 @@ class OAuth(BaseModel):
     method: Literal["oauth"] = "oauth"
     refresh_token: Secret
 
+    @classmethod
+    def for_token(cls, refresh_token: str) -> OAuth:
+        """The credential for the refresh token *refresh_token*, encrypted."""
+        return cls(refresh_token=Secret.encrypt(refresh_token))
+
 
 class ServiceAccount(BaseModel):
     """Sign-in as a Google Cloud service account, with its key.

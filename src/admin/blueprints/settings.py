@@ -26,7 +26,7 @@ from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import caller_reads_json
 from src.admin.utils.secret_fields import KEEP, submitted_secret
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import stored_settings
+from src.core.adapter_factory import edited_settings
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -45,7 +45,6 @@ from src.core.operator_errors import (
     safe_error_message,
 )
 from src.core.security.outbound_http import OutboundError
-from src.core.utils.encryption import Secret
 from src.services.ai.config import DEFAULT_GOOGLE_MODEL, TenantAIConfig, uses_legacy_gemini_api_key
 from src.services.approximated_client import (
     OwnedDomain,
@@ -359,7 +358,7 @@ def _apply_posted_gam_settings(settings: gam.Settings, axe_keys: dict[str, str |
         if value := _posted_text(posted):
             setattr(settings, field, value)
     if refresh_token := _posted_text("gam_refresh_token"):
-        settings.auth = OAuth(refresh_token=Secret.encrypt(refresh_token))
+        settings.auth = OAuth.for_token(refresh_token)
     if request.is_json:
         settings.manual_approval_required = bool(request.json.get("gam_manual_approval", False))
         if network_currency := _posted_text("network_currency", limit=3).upper():
@@ -395,27 +394,28 @@ def update_adapter(tenant_id):
         adapter_configs = AdapterConfigRepository(db_session, tenant_id)
         new_adapter = new_adapter or adapter_configs.require_adapter_type()
 
-        adapter_config_obj = adapter_configs.choose_adapter(new_adapter)
+        axe_keys = _posted_axe_keys()
         # The adapter's typed settings, read and written whole; a choice naming no ad server
         # is refused.
-        settings = chosen_settings(adapter_config_obj)
-        axe_keys = _posted_axe_keys()
-
-        # Handle adapter-specific configuration
-        if isinstance(settings, gam.Settings):
-            _apply_posted_gam_settings(settings, axe_keys)
-        else:
-            if any(key is not None for key in axe_keys.values()):
-                # The AXE keys are GAM's custom-targeting keys; no other ad server has them.
-                raise InvalidFormInput(
-                    *(FormIssue(field, f"{field}: GAM's setting") for field, key in axe_keys.items() if key is not None)
-                )
-            if isinstance(settings, mock.Settings):
-                if request.is_json:
-                    settings.manual_approval_required = bool(request.json.get("mock_manual_approval", False))
-                else:
-                    settings.manual_approval_required = request.form.get("mock_manual_approval") == "on"
-        adapter_configs.store_settings(adapter_config_obj, settings)
+        with chosen_settings(adapter_configs.choose_adapter(new_adapter)) as settings:
+            # Handle adapter-specific configuration
+            if isinstance(settings, gam.Settings):
+                _apply_posted_gam_settings(settings, axe_keys)
+            else:
+                if any(key is not None for key in axe_keys.values()):
+                    # The AXE keys are GAM's custom-targeting keys; no other ad server has them.
+                    raise InvalidFormInput(
+                        *(
+                            FormIssue(field, f"{field}: GAM's setting")
+                            for field, key in axe_keys.items()
+                            if key is not None
+                        )
+                    )
+                if isinstance(settings, mock.Settings):
+                    if request.is_json:
+                        settings.manual_approval_required = bool(request.json.get("mock_manual_approval", False))
+                    else:
+                        settings.manual_approval_required = request.form.get("mock_manual_approval") == "on"
 
         tenant.updated_at = datetime.now(UTC)
         db_session.commit()
@@ -1079,9 +1079,8 @@ def update_business_rules(tenant_id):
                     tenant.human_review_required = manual_approval_value
                     # The tenant's ad server takes the same setting, whichever adapter it is.
                     if tenant.adapter_config:
-                        adapter_settings = stored_settings(tenant.adapter_config)
-                        adapter_settings.manual_approval_required = manual_approval_value
-                        AdapterConfigRepository.store_settings(tenant.adapter_config, adapter_settings)
+                        with edited_settings(tenant.adapter_config) as adapter_settings:
+                            adapter_settings.manual_approval_required = manual_approval_value
 
                 db_session.commit()
 

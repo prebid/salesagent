@@ -18,11 +18,9 @@ from sqlalchemy import select
 
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth, ServiceAccount
-from src.core.adapter_factory import settings_of
+from src.core.adapter_factory import edited_settings, settings_of
 from src.core.config import get_settings
 from src.core.database.models import AdapterConfig
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
-from src.core.utils.encryption import Secret
 from tests.helpers.gam_credentials import service_account_json
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -51,9 +49,7 @@ def gam_tenant(integration_db):
         AdapterConfigFactory(
             tenant=tenant,
             adapter_type="google_ad_manager",
-            settings=gam.Settings(
-                network_code=NETWORK["networkCode"], auth=OAuth(refresh_token=Secret.encrypt(STORED_TOKEN))
-            ),
+            settings=gam.Settings(network_code=NETWORK["networkCode"], auth=OAuth.for_token(STORED_TOKEN)),
         )
         yield env
 
@@ -100,9 +96,8 @@ def test_the_settings_page_never_contains_the_stored_token(gam_tenant, authentic
 def test_a_service_account_tenant_never_falls_back_to_a_stored_token(gam_tenant, google, authenticated_admin_client):
     session = gam_tenant.get_session()
     config = session.scalars(select(AdapterConfig).filter_by(tenant_id=TENANT_ID)).one()
-    settings = settings_of(gam, config)
-    settings.auth = ServiceAccount.for_key(service_account_json())
-    AdapterConfigRepository.store_settings(config, settings)
+    with edited_settings(config, gam) as settings:
+        settings.auth = ServiceAccount.for_key(service_account_json())
     session.commit()
 
     response = authenticated_admin_client.post(f"/tenant/{TENANT_ID}/gam/detect-network", json={"refresh_token": ""})

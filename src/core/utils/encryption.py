@@ -1,5 +1,7 @@
 """Encryption utilities for sensitive data."""
 
+import base64
+import binascii
 import logging
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -111,6 +113,17 @@ def generate_encryption_key() -> str:
     return Fernet.generate_key().decode()
 
 
+def _is_fernet_token(value: str) -> bool:
+    """Whether *value* has a Fernet token's form: URL-safe base64 of a version byte 0x80, a
+    timestamp, an IV, whole AES blocks and an HMAC. The form only, so no key is needed."""
+    try:
+        token = base64.urlsafe_b64decode(value.encode("ascii"))
+    except (UnicodeEncodeError, binascii.Error, ValueError):
+        return False
+    # 1 version + 8 timestamp + 16 IV + at least one 16-byte block + 32 HMAC
+    return len(token) >= 73 and token[0] == 0x80 and (len(token) - 57) % 16 == 0
+
+
 class Secret:
     """A stored secret: the Fernet ciphertext, decrypted only when read.
 
@@ -128,8 +141,13 @@ class Secret:
     __slots__ = ("_ciphertext",)
 
     def __init__(self, ciphertext: str) -> None:
-        if not ciphertext:
-            raise ValueError("A secret's ciphertext cannot be empty")
+        """Hold *ciphertext*, which must be a Fernet token: a plaintext value is refused, never stored.
+
+        Raises:
+            ValueError: *ciphertext* is not a Fernet token (pydantic reports it as a validation error).
+        """
+        if not _is_fernet_token(ciphertext):
+            raise ValueError("A secret holds a Fernet token, not a plaintext value")
         self._ciphertext = ciphertext
 
     @classmethod

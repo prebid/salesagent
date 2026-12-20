@@ -36,7 +36,6 @@ from src.adapters.gam.settings import OAuth
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Product
 from src.core.schemas import CreateMediaBuyRequest, MediaPackage, Principal, Targeting
-from src.core.utils.encryption import Secret
 from tests.factories.principal import PrincipalFactory
 
 
@@ -64,7 +63,7 @@ class GAMAutomationTester:
         self.gam_settings = gam.Settings(
             network_code=network_code,
             trafficker_id=trafficker_id,
-            auth=OAuth(refresh_token=Secret.encrypt(refresh_token)),
+            auth=OAuth.for_token(refresh_token),
         )
 
     def setup_test_products(self):

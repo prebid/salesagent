@@ -15,7 +15,6 @@ from src.adapters.constants import UPDATE_ACTIONS
 from src.adapters.gam.settings import OAuth
 from src.core.exceptions import AdCPAuthorizationError, AdCPCapabilityNotSupportedError
 from src.core.schemas import Principal
-from src.core.utils.encryption import Secret
 from tests.helpers.gam_client import build_gam_adapter
 
 
@@ -25,9 +24,7 @@ class TestGAMOrderLifecycleIntegration:
     @pytest.fixture
     def gam_config(self):
         """Standard GAM configuration for testing."""
-        return gam.Settings(
-            network_code="12345678", trafficker_id="987654", auth=OAuth(refresh_token=Secret("stand-in"))
-        )
+        return gam.Settings(network_code="12345678", trafficker_id="987654", auth=OAuth.for_token("stand-in"))
 
     @pytest.fixture
     def test_principals(self):

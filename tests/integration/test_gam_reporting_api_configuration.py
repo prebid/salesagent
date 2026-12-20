@@ -14,7 +14,6 @@ import pytest
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth
 from src.core.operator_errors import AdServerNotConfigured
-from src.core.utils.encryption import Secret
 from tests.factories import AdapterConfigFactory, PrincipalFactory, TenantFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -76,7 +75,7 @@ def test_a_principal_mapped_in_the_admin_ui_gets_its_reporting(
     [
         pytest.param(gam.Settings(), id="no-credentials"),
         # Never decrypted: the refusal comes before any client is built.
-        pytest.param(gam.Settings(auth=OAuth(refresh_token=Secret("stand-in"))), id="no-network-code"),
+        pytest.param(gam.Settings(auth=OAuth.for_token("stand-in")), id="no-network-code"),
         pytest.param(gam.Settings(network_code="12345678"), id="network-code-without-a-credential"),
     ],
 )

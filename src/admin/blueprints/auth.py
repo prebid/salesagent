@@ -26,6 +26,7 @@ from src.admin.gam_utils import GAMOAuthNotConfigured
 from src.admin.utils import is_super_admin, require_tenant_access
 from src.admin.utils.helpers import clear_session_identity, local_path
 from src.admin.utils.operator_errors import set_error_page_back_url
+from src.core.adapter_factory import edited_settings
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
@@ -867,9 +868,7 @@ def gam_callback():
         from src.adapters import gam
         from src.adapters.gam.connection import gam_record
         from src.adapters.gam.settings import OAuth
-        from src.core.adapter_factory import settings_of
         from src.core.database.repositories.adapter_config import AdapterConfigRepository
-        from src.core.utils.encryption import Secret
 
         tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
         if not tenant:
@@ -881,9 +880,8 @@ def gam_callback():
         adapter_config = gam_record(adapter_configs)
 
         # Store the refresh token as GAM's credential
-        settings = settings_of(gam, adapter_config)
-        settings.auth = OAuth(refresh_token=Secret.encrypt(refresh_token))
-        adapter_configs.store_settings(adapter_config, settings)
+        with edited_settings(adapter_config, gam) as settings:
+            settings.auth = OAuth.for_token(refresh_token)
 
         db_session.commit()
 

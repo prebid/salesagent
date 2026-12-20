@@ -23,7 +23,7 @@ from src.admin.form_validation import json_object_body, parse_json_field
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import settings_of
+from src.core.adapter_factory import edited_settings, settings_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -40,7 +40,6 @@ from src.core.operator_errors import (
     StateConflict,
     TenantNotFound,
 )
-from src.core.utils.encryption import Secret
 
 logger = logging.getLogger(__name__)
 
@@ -340,25 +339,23 @@ def configure_gam(tenant_id):
 
         # The tenant's GAM record, or a new one when it has none; another ad server is refused.
         adapter_configs = AdapterConfigRepository(db_session, tenant_id)
-        adapter_config = gam_record(adapter_configs)
-        settings = settings_of(gam, adapter_config)
-        settings.network_code = network_code
-        settings.trafficker_id = trafficker_id
-        settings.network_currency = network_currency
-        settings.secondary_currencies = secondary_currencies
-        settings.network_timezone = network_timezone
-        settings.order_name_template = order_name_template
-        settings.line_item_name_template = line_item_name_template
+        with edited_settings(gam_record(adapter_configs), gam) as settings:
+            settings.network_code = network_code
+            settings.trafficker_id = trafficker_id
+            settings.network_currency = network_currency
+            settings.secondary_currencies = secondary_currencies
+            settings.network_timezone = network_timezone
+            settings.order_name_template = order_name_template
+            settings.line_item_name_template = line_item_name_template
 
-        # The credential the auth method names
-        if auth_method == "oauth":
-            settings.auth = OAuth(refresh_token=Secret.encrypt(refresh_token))
-        elif service_account_json:
-            settings.auth = ServiceAccount.for_key(service_account_json)
-        elif not isinstance(settings.auth, ServiceAccount):
-            # A service-account save without a key keeps the stored key, and has none to keep.
-            settings.auth = None
-        adapter_configs.store_settings(adapter_config, settings)
+            # The credential the auth method names
+            if auth_method == "oauth":
+                settings.auth = OAuth.for_token(refresh_token)
+            elif service_account_json:
+                settings.auth = ServiceAccount.for_key(service_account_json)
+            elif not isinstance(settings.auth, ServiceAccount):
+                # A service-account save without a key keeps the stored key, and has none to keep.
+                settings.auth = None
 
         # Auto-create CurrencyLimit for GAM primary currency if it doesn't exist
         if network_currency:
@@ -643,7 +640,7 @@ def test_gam_connection(tenant_id):
 
         # Test if credentials are valid by trying to refresh
         _refresh_or_refuse(oauth2_client)
-        tested_auth: OAuth | ServiceAccount = OAuth(refresh_token=Secret.encrypt(refresh_token))
+        tested_auth: OAuth | ServiceAccount = OAuth.for_token(refresh_token)
 
     elif auth_method == "service_account":
         # Service account flow: the key stored in GAM's settings

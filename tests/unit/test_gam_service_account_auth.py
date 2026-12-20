@@ -44,7 +44,7 @@ def test_gam_auth_manager_accepts_service_account_json():
 
 def test_gam_auth_manager_accepts_oauth():
     """Test that GAMAuthManager accepts OAuth refresh token."""
-    auth_manager = GAMAuthManager(OAuth(refresh_token=Secret.encrypt("test_refresh_token")))
+    auth_manager = GAMAuthManager(OAuth.for_token("test_refresh_token"))
 
     assert auth_manager.get_auth_method() == "oauth"
 

@@ -20,7 +20,6 @@ from src.adapters.base import AdapterCreateRequest
 from src.adapters.gam.settings import OAuth
 from src.core.database.models import Product
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, PackageRequest
-from src.core.utils.encryption import Secret
 from tests.helpers.gam_client import build_gam_adapter
 
 
@@ -37,7 +36,7 @@ def mock_principal():
 @pytest.fixture
 def mock_gam_config():
     """Mock GAM configuration."""
-    return gam.Settings(network_code="123456", trafficker_id="456", auth=OAuth(refresh_token=Secret("stand-in")))
+    return gam.Settings(network_code="123456", trafficker_id="456", auth=OAuth.for_token("stand-in"))
 
 
 @pytest.fixture

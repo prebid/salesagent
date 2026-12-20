@@ -133,11 +133,12 @@ class AdapterConfigRepository:
         return config
 
     @staticmethod
-    def store_settings(config: AdapterConfig, settings: BaseModel) -> None:
+    def store_settings_document(config: AdapterConfig, settings: BaseModel) -> None:
         """Store *settings* as *config*'s settings document. The caller commits.
 
-        The repository stores the document and knows nothing of it: the adapter factory reads it
-        back with the module's ``Settings`` (``settings_of``).
+        The repository stores the document and knows nothing of it. Only the adapter factory
+        calls this (``store_settings``), after checking that the settings are those of the adapter
+        the record names; it reads them back with the module's ``Settings`` (``settings_of``).
         """
         config.config_json = settings
         attributes.flag_modified(config, "config_json")

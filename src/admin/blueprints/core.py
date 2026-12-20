@@ -27,7 +27,6 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
-from src.core.utils.encryption import Secret
 from src.services.tenant_provisioning import TenantSetup, build_tenant
 
 logger = logging.getLogger(__name__)
@@ -507,5 +506,5 @@ def _posted_gam_settings() -> gam.Settings:
     refresh_token = request.form.get("gam_refresh_token", "").strip()
     return gam.Settings(
         network_code=request.form.get("gam_network_code") or None,
-        auth=OAuth(refresh_token=Secret.encrypt(refresh_token)) if refresh_token else None,
+        auth=OAuth.for_token(refresh_token) if refresh_token else None,
     )

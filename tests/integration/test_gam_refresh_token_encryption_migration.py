@@ -16,6 +16,7 @@ from sqlalchemy import text
 
 from src.core.http_utils import hostname_of
 from src.core.utils.encryption import decrypt_api_key, encrypt_api_key
+from tests.helpers.gam_credentials import encrypted_with_another_key
 from tests.integration.migration_helpers import reset_to_revision, run_alembic_downgrade, run_alembic_upgrade
 from tests.utils.database_helpers import vhost_for
 
@@ -131,12 +132,8 @@ def test_upgrade_without_an_encryption_key_passes_when_no_token_is_stored(migrat
 _FOREIGN_TENANT = "mig_gam_token_foreign"
 
 
-def _encrypted_with_another_key(token: str) -> str:
-    return Fernet(Fernet.generate_key()).encrypt(token.encode()).decode()
-
-
 def test_upgrade_refuses_a_token_encrypted_with_another_key(migration_db, encryption_key):
-    foreign = _encrypted_with_another_key("1//token-from-another-deployment")
+    foreign = encrypted_with_another_key("1//token-from-another-deployment")
     engine, db_url = _seed(migration_db, {_PLAINTEXT_TENANT: _PLAINTEXT_TOKEN, _FOREIGN_TENANT: foreign})
 
     with pytest.raises(RuntimeError, match=_FOREIGN_TENANT) as raised:
@@ -151,7 +148,7 @@ def test_upgrade_refuses_a_token_encrypted_with_another_key(migration_db, encryp
 def test_downgrade_refuses_a_token_encrypted_with_another_key(migration_db, encryption_key):
     engine, db_url = _seed(migration_db, {_PLAINTEXT_TENANT: _PLAINTEXT_TOKEN, _FOREIGN_TENANT: _ENCRYPTED_TOKEN})
     run_alembic_upgrade(db_url, _REVISION)
-    foreign = _encrypted_with_another_key(_ENCRYPTED_TOKEN)
+    foreign = encrypted_with_another_key(_ENCRYPTED_TOKEN)
     with engine.begin() as conn:
         conn.execute(
             text("UPDATE adapter_config SET gam_refresh_token = :token WHERE tenant_id = :tid"),

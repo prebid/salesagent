@@ -17,7 +17,7 @@ from sqlalchemy import delete
 
 from src.adapters import gam, mock
 from src.adapters.gam.settings import OAuth, ServiceAccount
-from src.core.adapter_factory import settings_of
+from src.core.adapter_factory import settings_of, store_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
 from src.core.database.models import Tenant as ModelTenant
@@ -26,7 +26,7 @@ from src.core.database.repositories.adapter_config import (
     TenantNotConfiguredError,
     read_adapter_config,
 )
-from src.core.utils.encryption import Secret
+from src.core.exceptions import AdCPInternalError
 
 # Test encryption key
 _TEST_ENCRYPTION_KEY = Fernet.generate_key().decode()
@@ -72,7 +72,7 @@ def _tenants(integration_db, _encryption_key):
                 adapter_type="google_ad_manager",
                 config_json=gam.Settings(
                     network_code="111222333",
-                    auth=OAuth(refresh_token=Secret.encrypt("test_refresh")),
+                    auth=OAuth.for_token("test_refresh"),
                     trafficker_id="100",
                     manual_approval_required=True,
                     order_name_template="Order: {buyer}",
@@ -182,16 +182,26 @@ class TestAdapterConfigRepositoryWrite:
     """Test the write methods."""
 
     def test_store_settings_writes_the_document_settings_of_reads_back(self, _tenants, _encryption_key):
-        """The repository stores a settings model as the record's document, and the factory reads it back."""
+        """The factory stores a settings model as the record's document, and reads it back."""
         from tests.harness._base import IntegrationEnv
 
         with IntegrationEnv() as env:
             repo = AdapterConfigRepository(env.get_session(), "repo_test_mock")
-            repo.store_settings(repo.get_by_tenant(), mock.Settings(manual_approval_required=True, currencies=["EUR"]))
+            store_settings(repo.get_by_tenant(), mock.Settings(manual_approval_required=True, currencies=["EUR"]))
             env.get_session().commit()
         stored = settings_of(mock, read_adapter_config("repo_test_mock"))
         assert stored.manual_approval_required is True
         assert stored.supported_currencies() == frozenset({"EUR"})
+
+    def test_store_settings_refuses_another_adapters_settings(self, _tenants, _encryption_key):
+        """A record holds the settings of the adapter it names: GAM's settings on the mock's record are refused."""
+        from src.adapters import gam
+        from tests.harness._base import IntegrationEnv
+
+        with IntegrationEnv() as env:
+            record = AdapterConfigRepository(env.get_session(), "repo_test_mock").get_by_tenant()
+            with pytest.raises(AdCPInternalError):
+                store_settings(record, gam.Settings(network_code="123"))
 
     def test_choosing_another_adapter_starts_its_settings_afresh(self, _tenants, _encryption_key):
         """A record switched to another adapter holds that adapter's defaults, not the old document."""

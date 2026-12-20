@@ -12,10 +12,9 @@ from sqlalchemy import select, text
 
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth
-from src.core.adapter_factory import settings_of
+from src.core.adapter_factory import edited_settings, settings_of
 from src.core.database.models import AdapterConfig
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
-from src.core.utils.encryption import Secret, decrypt_api_key
+from src.core.utils.encryption import decrypt_api_key
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -57,10 +56,8 @@ def _stored_token(env) -> str | None:
 
 def _store_token(env, token: str | None) -> None:
     """Write *token* as GAM's credential, as every production writer does: read, change, store."""
-    config = _reloaded(env)
-    settings = settings_of(gam, config)
-    settings.auth = OAuth(refresh_token=Secret.encrypt(token)) if token else None
-    AdapterConfigRepository.store_settings(config, settings)
+    with edited_settings(_reloaded(env), gam) as settings:
+        settings.auth = OAuth.for_token(token) if token else None
     env.get_session().commit()
 
 
@@ -68,7 +65,7 @@ def _gam_config(token: str | None) -> AdapterConfig:
     from tests.factories import AdapterConfigFactory, TenantFactory
 
     tenant = TenantFactory(tenant_id=TENANT_ID)
-    auth = OAuth(refresh_token=Secret.encrypt(token)) if token else None
+    auth = OAuth.for_token(token) if token else None
     return AdapterConfigFactory(
         tenant=tenant, adapter_type="google_ad_manager", settings=gam.Settings(network_code="12345678", auth=auth)
     )

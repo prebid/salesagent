@@ -31,7 +31,6 @@ from src.core.database.models import Tenant as ModelTenant
 from src.core.database.repositories.adapter_config import read_adapter_config
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.tenant_context import TenantContext
-from src.core.utils.encryption import Secret
 from tests.factories.principal import PrincipalFactory
 from tests.helpers.gam_credentials import service_account_json
 
@@ -76,7 +75,7 @@ def oauth_tenant(integration_db, _encryption_key):
             adapter_type="google_ad_manager",
             config_json=gam.Settings(
                 network_code="123456789",
-                auth=OAuth(refresh_token=Secret.encrypt("test_oauth_refresh_token")),
+                auth=OAuth.for_token("test_oauth_refresh_token"),
                 trafficker_id="999",
             ),
         )

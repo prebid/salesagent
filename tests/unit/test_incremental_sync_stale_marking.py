@@ -12,7 +12,6 @@ from cryptography.fernet import Fernet
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth
 from src.core.database.models import AdapterConfig
-from src.core.utils.encryption import Secret
 
 # Imported at collection, before tests/unit/conftest.py's autouse fixture replaces
 # database_session.get_db_session with its blanket mock: the sync module and the unit of
@@ -108,7 +107,7 @@ def _run_sync_with_mode(sync_mode, mocks, monkeypatch):
     mock_adapter_config = AdapterConfigFactory.build(
         tenant_id="test-tenant",
         adapter_type="google_ad_manager",
-        settings=gam.Settings(network_code="12345", auth=OAuth(refresh_token=Secret.encrypt("fake-token"))),
+        settings=gam.Settings(network_code="12345", auth=OAuth.for_token("fake-token")),
     )
 
     # For incremental mode, we need a previous successful sync

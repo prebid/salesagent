@@ -421,12 +421,18 @@ class AdapterConfigFactory(UpdatedInPlaceMixin, factory.alchemy.SQLAlchemyModelF
 
     @classmethod
     def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
-        # A record switched to another adapter starts that adapter's settings afresh, as
-        # ``AdapterConfigRepository.choose_adapter`` does: the stored document is the old one's.
+        # With no settings given, the record names its adapter as the operator's choice does
+        # (``AdapterConfigRepository.choose_adapter``): switched to another adapter, its settings
+        # start afresh; a new record holds the adapter's defaults.
         if "config_json" not in kwargs:
-            existing = cls._meta.sqlalchemy_session.get(model_class, kwargs["tenant_id"])
-            if existing is None or existing.adapter_type != kwargs["adapter_type"]:
+            from src.core.database.repositories.adapter_config import AdapterConfigRepository
+
+            session = cls._meta.sqlalchemy_session
+            if session.get(model_class, kwargs["tenant_id"]) is None:
                 kwargs["config_json"] = {}
+            else:
+                chosen = AdapterConfigRepository(session, kwargs["tenant_id"]).choose_adapter(kwargs["adapter_type"])
+                kwargs["config_json"] = chosen.config_json
         return super()._create(model_class, *args, **kwargs)
 
     @classmethod
@@ -612,11 +618,8 @@ def stand_in_gam_settings(**fields: Any) -> Any:
     """
     from src.adapters import gam
     from src.adapters.gam.settings import OAuth
-    from src.core.utils.encryption import Secret
 
-    return gam.Settings(
-        **{"network_code": "123456", "auth": OAuth(refresh_token=Secret.encrypt("test_refresh_token")), **fields}
-    )
+    return gam.Settings(**{"network_code": "123456", "auth": OAuth.for_token("test_refresh_token"), **fields})
 
 
 def set_adapter_type(env: Any, tenant_id: str, adapter_type: str, settings: Any = None) -> AdapterConfig:

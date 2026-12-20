@@ -18,7 +18,6 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, Principal, Targeting
-from src.core.utils.encryption import Secret
 from tests.factories.principal import PrincipalFactory
 
 # Default agent URL for creating FormatId objects
@@ -52,7 +51,7 @@ class SupportedTargetingTester:
         self.gam_settings = gam.Settings(
             network_code=self.network_code,
             trafficker_id=self.trafficker_id,
-            auth=OAuth(refresh_token=Secret.encrypt(self.test_config["credentials"]["refresh_token"])),
+            auth=OAuth.for_token(self.test_config["credentials"]["refresh_token"]),
         )
 
         # The schema Principal declares principal_id, name and platform_mappings, and

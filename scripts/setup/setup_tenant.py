@@ -19,7 +19,6 @@ import sys
 
 from src.adapters import gam, mock
 from src.adapters.gam.settings import OAuth
-from src.core.utils.encryption import Secret
 from src.services.tenant_provisioning import (
     DEFAULT_CURRENCIES,
     CreatedTenant,
@@ -109,7 +108,7 @@ def _adapter_settings(args: argparse.Namespace) -> gam.Settings | mock.Settings:
     if args.adapter == gam.ID:
         return gam.Settings(
             network_code=args.gam_network_code,
-            auth=OAuth(refresh_token=Secret.encrypt(args.gam_refresh_token)) if args.gam_refresh_token else None,
+            auth=OAuth.for_token(args.gam_refresh_token) if args.gam_refresh_token else None,
             manual_approval_required=args.manual_approval,
         )
     return mock.Settings(manual_approval_required=args.manual_approval)

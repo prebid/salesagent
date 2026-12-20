@@ -60,11 +60,10 @@ from sqlalchemy import select
 
 from src.adapters import gam
 from src.adapters.gam.settings import ServiceAccount
-from src.core.adapter_factory import settings_of
+from src.core.adapter_factory import edited_settings, settings_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.operator_errors import GAMNotChosen, ServerNotConfigured, StateConflict, safe_error_message
 
 logger = logging.getLogger(__name__)
@@ -240,9 +239,8 @@ class GCPServiceAccountService:
 
                 # Store in database
                 # GAM's credential: the key, with its client_email
-                settings = settings_of(gam, adapter_config)
-                settings.auth = ServiceAccount.for_key(service_account_json)
-                AdapterConfigRepository.store_settings(adapter_config, settings)
+                with edited_settings(adapter_config, gam) as settings:
+                    settings.auth = ServiceAccount.for_key(service_account_json)
                 session.commit()
 
                 logger.info(f"Stored service account credentials for tenant {tenant_id}")
@@ -470,9 +468,8 @@ class GCPServiceAccountService:
                 self._delete_service_account_from_gcp(service_account_email)
 
                 # Clear GAM's credential, the key and its email with it
-                settings = settings_of(gam, adapter_config)
-                settings.auth = None
-                AdapterConfigRepository.store_settings(adapter_config, settings)
+                with edited_settings(adapter_config, gam) as settings:
+                    settings.auth = None
                 session.commit()
 
                 logger.info(f"Cleared service account for tenant {tenant_id}")

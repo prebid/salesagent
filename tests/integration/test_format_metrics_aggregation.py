@@ -23,10 +23,14 @@ import pytest
 
 from src.adapters import gam
 from src.adapters.gam.settings import ServiceAccount
-from src.core.adapter_factory import settings_of
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.adapter_factory import edited_settings
 from src.core.utils.encryption import Secret
-from tests.helpers.gam_credentials import service_account_email, service_account_json, token_request_issuer
+from tests.helpers.gam_credentials import (
+    encrypted_with_another_key,
+    service_account_email,
+    service_account_json,
+    token_request_issuer,
+)
 from tests.helpers.local_http_origin import run_local_origin
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -49,11 +53,10 @@ def _onboard_service_account_tenant(tenant_id: str, token_endpoint):
     from tests.utils.tenant_setup import onboard_gam
 
     config = onboard_gam(TenantFactory(tenant_id=tenant_id, is_active=True), trafficker_id="metrics_trafficker")
-    settings = settings_of(gam, config)
-    settings.auth = ServiceAccount.for_key(
-        service_account_json(project_id=PROJECT_ID, token_uri=f"{token_endpoint.base_url}/token")
-    )
-    AdapterConfigRepository.store_settings(config, settings)
+    with edited_settings(config, gam) as settings:
+        settings.auth = ServiceAccount.for_key(
+            service_account_json(project_id=PROJECT_ID, token_uri=f"{token_endpoint.base_url}/token")
+        )
     return config
 
 
@@ -67,9 +70,8 @@ def service_account_tenant(factory_session, token_endpoint):
 def tenant_with_an_unreadable_key(factory_session, token_endpoint):
     """A service-account tenant whose stored key this deployment cannot decrypt, as after a key rotation."""
     config = _onboard_service_account_tenant("metrics_unreadable_tenant", token_endpoint)
-    settings = settings_of(gam, config)
-    settings.auth = ServiceAccount(key_json=Secret("not-a-ciphertext-this-deployment-can-decrypt"))
-    AdapterConfigRepository.store_settings(config, settings)
+    with edited_settings(config, gam) as settings:
+        settings.auth = ServiceAccount(key_json=Secret(encrypted_with_another_key("{}")))
     factory_session.commit()
 
 

@@ -12,7 +12,7 @@ from src.adapters.gam.settings import OAuth
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object_body, validated_form_document
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import settings_of
+from src.core.adapter_factory import edited_settings, settings_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -25,13 +25,11 @@ from src.core.database.models import (
     User,
 )
 from src.core.database.repositories import TenantLookupRepository
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.core.schemas.advertising_policy import AdvertisingPolicy
-from src.core.utils.encryption import Secret
 from src.services.tenant_provisioning import TenantSetup, build_tenant, default_platform_mappings
 
 logger = logging.getLogger(__name__)
@@ -113,7 +111,7 @@ def _apply_gam_api_fields(settings: gam.Settings, data: dict) -> gam.Settings:
             setattr(settings, field, data[api_field])
     if "gam_refresh_token" in data:
         token = data["gam_refresh_token"]
-        settings.auth = OAuth(refresh_token=Secret.encrypt(token)) if token else None
+        settings.auth = OAuth.for_token(token) if token else None
     return settings
 
 
@@ -436,8 +434,8 @@ def update_tenant(tenant_id):
                 # GAM's settings under this API's field names; the mock has no connection fields
                 # this API can set.
                 if adapter.adapter_type == gam.ID:
-                    settings = _apply_gam_api_fields(settings_of(gam, adapter), adapter_data)
-                    AdapterConfigRepository.store_settings(adapter, settings)
+                    with edited_settings(adapter, gam) as settings:
+                        _apply_gam_api_fields(settings, adapter_data)
 
                 adapter.updated_at = datetime.now(UTC)
 

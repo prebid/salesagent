@@ -18,7 +18,6 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, User
 from src.core.database.repositories import TenantLookupRepository
 from src.core.database.repositories.principal import PrincipalRepository
-from src.core.utils.encryption import Secret
 from src.services.tenant_provisioning import (
     CurrencyLimitSetup,
     TenantSetup,
@@ -213,7 +212,7 @@ def provision_tenant():
         if adapter_type == gam.ID and session.get("gam_oauth_completed"):
             adapter_settings = gam.Settings(
                 network_code=session.pop("gam_network_code", None),
-                auth=OAuth(refresh_token=Secret.encrypt(session.pop("gam_refresh_token"))),
+                auth=OAuth.for_token(session.pop("gam_refresh_token")),
             )
             session.pop("gam_oauth_completed", None)
 

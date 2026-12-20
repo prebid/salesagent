@@ -23,6 +23,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
+from src.core.adapter_factory import edited_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, MediaBuy, Product, Tenant
 from tests.harness._realize import e2e_unsupported, realize_e2e
@@ -726,21 +727,18 @@ class AdminAccountEnv:
         """
         from src.adapters import gam
         from src.adapters.gam.settings import ServiceAccount
-        from src.core.adapter_factory import settings_of
-        from src.core.database.repositories.adapter_config import AdapterConfigRepository
         from tests.helpers.gam_credentials import service_account_json as key_document
         from tests.utils.tenant_setup import onboard_gam
 
         with self._seeding(tenant_id) as (_, tenant):
             config = onboard_gam(tenant, trafficker_id="bdd_trafficker")
-            settings = settings_of(gam, config)
             if service_account_email is not None:
                 service_account_json = key_document(client_email=service_account_email)
-            if service_account_json is not None:
-                settings.auth = ServiceAccount.for_key(service_account_json)
-            elif not connected:
-                settings.auth = None
-            AdapterConfigRepository.store_settings(config, settings)
+            with edited_settings(config, gam) as settings:
+                if service_account_json is not None:
+                    settings.auth = ServiceAccount.for_key(service_account_json)
+                elif not connected:
+                    settings.auth = None
 
     def seed_gam_line_item(self, line_item_id: str, **columns: Any) -> None:
         """Store the GAM line item *line_item_id* of this env's tenant, as an orders sync does; *columns* are ``GAMLineItem`` columns."""

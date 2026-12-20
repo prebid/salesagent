@@ -1,6 +1,7 @@
 """Adapters management blueprint."""
 
 import logging
+from contextlib import AbstractContextManager
 
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from pydantic import ValidationError
@@ -10,7 +11,7 @@ from src.adapters.base import AdapterSettings
 from src.admin.form_validation import form_number, required_values
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import stored_settings
+from src.core.adapter_factory import edited_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig, UserRole
 from src.core.database.repositories.adapter_config import AdapterConfigRepository, TenantNotConfiguredError
@@ -128,33 +129,32 @@ def save_adapter_config(tenant_id, **kwargs):
 
     with get_db_session() as session:
         repo = AdapterConfigRepository(session, tenant_id)
-        adapter_config = repo.choose_adapter(adapter_type)
-        settings = chosen_settings(adapter_config)
-        if unknown := [field for field in config_data if field not in type(settings).model_fields]:
-            raise InvalidFormInput(
-                *(FormIssue("config", f"config.{field}: {UNNAMED_ERROR_SENTENCE}") for field in unknown)
-            )
-        try:
-            for field, value in config_data.items():
-                setattr(settings, field, value)
-        except ValidationError as e:
-            # Locations and fixed sentences only: pydantic's own text echoes the submitted
-            # values, which can be credentials.
-            raise InvalidFormInput(*FormIssue.from_validation_error("config", e, config_data)) from e
-        repo.store_settings(adapter_config, settings)
+        with chosen_settings(repo.choose_adapter(adapter_type)) as settings:
+            if unknown := [field for field in config_data if field not in type(settings).model_fields]:
+                raise InvalidFormInput(
+                    *(FormIssue("config", f"config.{field}: {UNNAMED_ERROR_SENTENCE}") for field in unknown)
+                )
+            try:
+                for field, value in config_data.items():
+                    setattr(settings, field, value)
+            except ValidationError as e:
+                # Locations and fixed sentences only: pydantic's own text echoes the submitted
+                # values, which can be credentials.
+                raise InvalidFormInput(*FormIssue.from_validation_error("config", e, config_data)) from e
         session.commit()
         logger.info(f"Saved adapter config for tenant {tenant_id}: {adapter_type}")
 
     return jsonify({"success": True, "adapter_type": adapter_type})
 
 
-def chosen_settings(adapter_config: AdapterConfig) -> AdapterSettings:
-    """The settings of the adapter the operator chose; a choice naming no ad server is refused.
+def chosen_settings(adapter_config: AdapterConfig) -> AbstractContextManager[AdapterSettings]:
+    """The settings of the adapter the operator chose, to change (``edited_settings``); a choice
+    naming no ad server is refused.
 
     Raises:
         InvalidFormInput: The chosen ``adapter_type`` names no adapter this seller runs.
     """
     try:
-        return stored_settings(adapter_config)
+        return edited_settings(adapter_config)
     except TenantNotConfiguredError as e:
         raise InvalidFormInput(FormIssue("adapter_type", "adapter_type: names no ad server this seller runs")) from e

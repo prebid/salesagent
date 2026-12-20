@@ -21,10 +21,11 @@ relationship :func:`get_adapter` reads change.
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any, NewType
+from typing import TYPE_CHECKING, Any, NewType, overload
 
 from src.adapters import ADAPTERS, mock
 from src.adapters.base import AdapterModule, AdapterSettings, AdServerAdapter
@@ -470,6 +471,51 @@ def stored_settings(config: AdapterConfig) -> AdapterSettings:
         AdCPConfigurationError: The settings do not validate.
     """
     return settings_of(_module(config), config)
+
+
+def store_settings(config: AdapterConfig, settings: AdapterSettings) -> None:
+    """Store *settings* as *config*'s settings: the one write of an adapter's settings. The caller commits.
+
+    Raises:
+        AdCPInternalError: *settings* are not the ``Settings`` of the adapter *config* names.
+    """
+    from src.core.database.repositories.adapter_config import AdapterConfigRepository
+
+    module = _module(config)
+    if type(settings) is not module.Settings:
+        raise AdCPInternalError(
+            internal_detail=TypeError(f"{type(settings).__qualname__} stored on a record naming {module.ID!r}")
+        )
+    AdapterConfigRepository.store_settings_document(config, settings)
+
+
+@overload
+def edited_settings[SettingsT: AdapterSettings](
+    config: AdapterConfig, module: AdapterModule[SettingsT]
+) -> AbstractContextManager[SettingsT]: ...
+@overload
+def edited_settings(config: AdapterConfig) -> AbstractContextManager[AdapterSettings]: ...
+def edited_settings(
+    config: AdapterConfig, module: AdapterModule[Any] | None = None
+) -> AbstractContextManager[AdapterSettings]:
+    """*config*'s settings, to change in a ``with`` block: stored when the block exits cleanly. The caller commits.
+
+    The one edit path: read with *module*'s ``Settings`` (``settings_of``), or with the record's
+    own adapter's when no module is named (``stored_settings``), and written back by
+    :func:`store_settings`. A block that raises stores nothing.
+
+    Raises:
+        AdCPConfigurationError: *config* names another adapter than *module*, or its settings do
+            not validate.
+        TenantNotConfiguredError: No module is named and *config* names no registered adapter.
+    """
+    return _edited(config, stored_settings(config) if module is None else settings_of(module, config))
+
+
+@contextmanager
+def _edited[SettingsT: AdapterSettings](config: AdapterConfig, settings: SettingsT) -> Iterator[SettingsT]:
+    yield settings
+    store_settings(config, settings)
 
 
 def settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], config: AdapterConfig) -> SettingsT:

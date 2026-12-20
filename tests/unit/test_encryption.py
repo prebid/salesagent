@@ -323,12 +323,26 @@ class TestSecret:
         assert self.TOKEN not in stored
         assert Holder.model_validate_json(stored).token.reveal() == self.TOKEN
 
-    def test_a_value_that_does_not_decrypt_is_a_configuration_error(self, set_encryption_key):
+    def test_a_ciphertext_this_deployment_cannot_decrypt_is_a_configuration_error(self, set_encryption_key):
         from src.core.exceptions import AdCPConfigurationError
         from src.core.utils.encryption import Secret
+        from tests.helpers.gam_credentials import encrypted_with_another_key
 
         with pytest.raises(AdCPConfigurationError):
-            Secret(self.TOKEN).reveal()  # plaintext, as stored before encryption
+            Secret(encrypted_with_another_key(self.TOKEN)).reveal()
+
+    def test_a_plaintext_value_is_refused_and_never_stored(self, set_encryption_key):
+        from pydantic import BaseModel, ValidationError
+
+        from src.core.utils.encryption import Secret
+
+        class Holder(BaseModel):
+            token: Secret
+
+        with pytest.raises(ValidationError):
+            Holder(token=self.TOKEN)
+        with pytest.raises(ValidationError):
+            Holder.model_validate_json(f'{{"token": "{self.TOKEN}"}}')
 
     def test_the_value_never_shows_in_its_repr(self, set_encryption_key):
         from src.core.utils.encryption import Secret

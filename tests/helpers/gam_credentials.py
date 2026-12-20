@@ -83,3 +83,13 @@ def service_account_json(
 ) -> str:
     """The JSON string a GAM adapter's ``service_account_json`` config takes."""
     return json.dumps(service_account_key(project_id=project_id, client_email=client_email, token_uri=token_uri))
+
+
+def encrypted_with_another_key(value: str) -> str:
+    """*value* as a Fernet token under a key this deployment does not hold, as after a key rotation.
+
+    A well-formed ciphertext, so a ``Secret`` holds it, that this deployment cannot decrypt.
+    """
+    from cryptography.fernet import Fernet
+
+    return Fernet(Fernet.generate_key()).encrypt(value.encode()).decode()
