@@ -107,13 +107,11 @@ select = ["TID251", "ANN401"]
 # ANN401 — `Any` that PREDATES the ban: **kwargs response stubs, -> Any decode
 # returns, and genuinely dynamic logging/serializer inputs. Shrinks only.
 "src/adapters/base_inventory.py" = ["ANN401"]
-"src/adapters/broadstreet/client.py" = ["ANN401"]
 "src/adapters/gam/managers/targeting.py" = ["ANN401"]
 "src/adapters/gam/utils/error_handler.py" = ["ANN401"]
 "src/adapters/gam/utils/formatters.py" = ["ANN401"]
 "src/adapters/gam/utils/logging.py" = ["ANN401"]
 "src/adapters/gam/orders_discovery.py" = ["ANN401"]
-"src/adapters/xandr.py" = ["ANN401"]
 "src/core/security/egress/response.py" = ["ANN401"]
 "src/core/security/webhook_strict_json.py" = ["ANN401"]
 

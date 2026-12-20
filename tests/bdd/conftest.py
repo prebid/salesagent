@@ -514,27 +514,6 @@ _XFAIL_TAGS: dict[str, str] = {
         "ad server's add_creative_assets, which create_media_buy does; create and update "
         "disagree — prebid/salesagent#2483"
     ),
-    # A buy keeps updating and reporting delivery after the seller removes its product.
-    # Until #2483 stores each package's placement, BuyAdapters reaches the buy's ad server
-    # only through its products: an update is refused with CONFIGURATION_ERROR, and a delivery
-    # read reports the buy with zero metrics and the seller's persisted-value advisory, on every
-    # transport (local-ad-server-factory.feature).
-    "T-ADAPTER-FACTORY-product-removed-update": (
-        "a buy whose product the seller removed is refused CONFIGURATION_ERROR on update; "
-        "#2483: a buy whose product was archived keeps updating — prebid/salesagent#2483"
-    ),
-    "T-ADAPTER-FACTORY-product-removed-delivery": (
-        "a buy whose product the seller removed reports zero delivery with X_PREBID_PERSISTED_VALUE_UNRENDERABLE; "
-        "#2483: a buy whose product was archived keeps reporting delivery — prebid/salesagent#2483"
-    ),
-    # An inline creative that fails on its own merits (a format its agent does not publish) is
-    # refused SERVICE_UNAVAILABLE, recovery transient; the failure is correctable, and
-    # update_media_buy.mdx (v3.2.7, Compatibility transaction boundary) fails the request for
-    # the buyer's input. Graduates when the refusal is correctable (#2906).
-    "T-UC-003-ext-k-creative-named": (
-        "an inline creative that fails on its own is refused SERVICE_UNAVAILABLE (transient) where the "
-        "failure is correctable — prebid/salesagent#2906"
-    ),
     # The tenant arm of BR-RULE-017. Its Given now sets the tenant flag alone (see
     # given_tenant_human_review_flag), so the scenario grades the tenant column; before, the
     # Given also raised the adapter's flag and the pass rode the adapter arm.

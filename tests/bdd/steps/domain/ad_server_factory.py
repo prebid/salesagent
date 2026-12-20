@@ -79,14 +79,6 @@ def given_seller_deletes_created_buy_product(ctx: dict) -> None:
     ctx["env"].delete_product_as_seller(wire_field(ctx, "packages")[0]["product_id"])
 
 
-@then("the delivery report covers the media buy it just created, with no error")
-def then_delivery_covers_created_buy(ctx: dict) -> None:
-    """The delivery response carries no error and reports the created buy, read off the wire."""
-    errors = wire_advisory_errors(ctx)
-    assert errors == [], f"delivery for {ctx['created_media_buy_id']!r} carried {errors!r}"
-    then_delivery_reports_created_buy(ctx)
-
-
 @then("the delivery report covers the media buy it just created, with zero impressions and zero spend")
 def then_delivery_reports_created_buy_with_zero_metrics(ctx: dict) -> None:
     """``media_buy_deliveries`` reports the created buy, its totals zero impressions and zero spend, off the wire."""

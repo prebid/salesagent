@@ -9,16 +9,15 @@
 # defaults of the adapter its tenant's record names. AdCP 3.2.7 core/product-filters.json
 # `channels`: "Filter by advertising channels"; core/product.json `delivery_measurement`:
 # "Measurement vendors and methodology for delivery metrics". The adapters declare different
-# defaults (src/adapters/mock/adapter.py, gam/adapter.py, kevel.py), so each example
+# defaults (src/adapters/mock/adapter.py, src/adapters/gam/adapter.py), so each example
 # fails when the defaults come from anywhere but the record. The product_filter_behavior
 # storyboard grades the channel filter on products that declare their channels, so the
 # adapter-default fallback is ungraded by the storyboards.
 #
-# create_media_buy on a production account builds the adapter the record names. A Kevel record
-# with no credentials, for a principal with no Kevel advertiser, refuses at construction with
-# CONFIGURATION_ERROR naming that setting, which tells on the wire that the Kevel adapter was
-# built. Google Ad Manager is graded where it runs for real (local-gam-seller.feature): a GAM
-# record without synced inventory is refused by the setup gate before an adapter is built. A
+# create_media_buy on a production account builds the adapter the record names. A record naming
+# an ad server the seller cannot build is refused by the setup gate, before an adapter is built.
+# Google Ad Manager is graded where it runs for real (local-gam-seller.feature): a GAM record
+# without synced inventory is refused by the setup gate before an adapter is built. A
 # sandbox account is answered by the simulating adapter whatever registered ad server the record
 # names (sandbox.mdx 3.2.7 :11, :232); an unknown one is refused, as everywhere.
 #
@@ -33,16 +32,16 @@
 # A tenant with no ad-server record, and a Google Ad Manager record with no network code, are
 # the same deployment misconfiguration, refused with the setting named where there is one. A
 # Google Ad Manager record with no credentials builds Google Ad Manager, which then refuses for
-# want of them. A record names its ad server by the adapter's id alone (AdServerAdapter.id):
-# any other spelling is an unknown ad server. A stored buy reaches its ad server through the products its packages book; when
-# the seller deletes that product, the buyer still sees no change: the buy keeps updating and
-# reporting delivery (#2483). Those two scenarios are strict xfails until #2483 lands; meanwhile
-# the seller refuses the update with CONFIGURATION_ERROR, reports the buy in a delivery read with
+# want of them. A record names its ad server by the adapter module's id alone (the module's
+# ID): any other spelling is an unknown ad server. A stored buy reaches its ad server through the
+# products its packages book. When the seller deletes that product, the buyer should see no
+# change: the buy keeps updating and reporting delivery (#2483). Until #2483 lands, the seller
+# refuses the update with CONFIGURATION_ERROR, reports the buy in a delivery read with
 # zero metrics, and answers a snapshot read with SNAPSHOT_UNSUPPORTED for its packages, each read
 # with its seller-specific advisory X_PREBID_PERSISTED_VALUE_UNRENDERABLE (terminal): a success
 # response cannot carry CONFIGURATION_ERROR (enums/error-code.json, "Wire placement"), and
 # transport-errors.mdx "Seller-Specific Error Codes" gives the X_{VENDOR}_{CODE} spelling. The
-# interim scenarios grade those answers until #2483 rewrites them.
+# interim scenarios grade those answers until the pull request that fixes #2483 replaces them.
 #
 # The scenarios are the factory's decision table, one row per case: the record (none, unknown,
 # an adapter id) by the account (sandbox or not) by the path (class facts for get_products, a
@@ -301,33 +300,12 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response contains error code CONFIGURATION_ERROR
     And the response error field is network_code
 
-  # The seller removing a product does not change what a buyer of a buy booked on it sees:
-  # the buy keeps updating and reporting delivery (#2483: "A buy whose product was archived
-  # keeps updating and reporting delivery"; "Products are archived, not deleted"). Until
-  # #2483 stores each package's placement, the buy reaches its ad server only through its
-  # products: the seller refuses the update with CONFIGURATION_ERROR, and reports the buy's
-  # delivery with zero metrics and an advisory. Both scenarios are strict xfails against #2483
-  # (tests/bdd/conftest.py _XFAIL_TAGS) and graduate when it lands.
-  @T-ADAPTER-FACTORY-product-removed-update @ad_server_factory_buys
-  Scenario: update_media_buy succeeds after the seller removes the buy's product
-    Given a valid create_media_buy request with packages
-    And the account exists and is active
-    When the Buyer Agent sends the create_media_buy request
-    Then the response should succeed
-    Given the seller deletes the product of the media buy it just created
-    When the Buyer Agent changes the budget of the media buy it just created
-    Then the response should succeed
-
-  @T-ADAPTER-FACTORY-product-removed-delivery @ad_server_factory_buys
-  Scenario: get_media_buy_delivery reports a buy after the seller removes its product
-    Given a valid create_media_buy request with packages
-    And the account exists and is active
-    When the Buyer Agent sends the create_media_buy request
-    Then the response should succeed
-    Given the seller deletes the product of the media buy it just created
-    When the Buyer Agent requests delivery for the media buy it just created
-    Then the delivery report covers the media buy it just created, with no error
-
+  # The seller removing a product does not change what a buyer of a buy booked on it sees: the
+  # buy keeps updating and reporting delivery (#2483: "A buy whose product was archived keeps
+  # updating and reporting delivery"; "Products are archived, not deleted"). Until #2483 stores
+  # each package's placement, the buy reaches its ad server only through its products, so the
+  # -interim scenarios below grade what the seller answers today. The pull request that fixes
+  # #2483 replaces them with the scenarios it makes pass.
   # What holds before #2483 and after it. The read reports the buy: get_media_buy_delivery.mdx:19
   # (AdCP 3.2.7) "the seller returns the buy in media_buy_deliveries with zero or partial
   # metrics; the seller does not omit it". And a successful response never carries
@@ -346,7 +324,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the delivery report covers the media buy it just created
     And the response's errors carry no CONFIGURATION_ERROR
 
-  # Interim: rewritten when #2483 graduates -product-removed-*. What a buyer gets today for a buy
+  # Interim: replaced by the pull request that fixes #2483. What a buyer gets today for a buy
   # whose product the seller removed (owner ruling 2026-12-15). The update is refused
   # CONFIGURATION_ERROR, terminal: the buy reaches no ad server, a seller-side defect the buyer
   # cannot repair (AdCP 3.2.7 enums/error-code.json). Ungraded by the storyboards.
@@ -361,7 +339,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response contains error code CONFIGURATION_ERROR
     And the refusal names the media buy it just created
 
-  # Interim: rewritten when #2483 graduates -product-removed-*. The delivery read reports the buy
+  # Interim: replaced by the pull request that fixes #2483. The delivery read reports the buy
   # with zero metrics (get_media_buy_delivery.mdx:19, AdCP 3.2.7) and one terminal advisory for
   # seller-owned stored state naming it (X_PREBID_PERSISTED_VALUE_UNRENDERABLE, local policy).
   # Ungraded by the storyboards.
@@ -378,7 +356,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And response.errors[] should carry exactly 1 advisories with code "X_PREBID_PERSISTED_VALUE_UNRENDERABLE" and recovery "terminal"
     And the response's advisory names the media buy it just created at "media_buy_deliveries[0]"
 
-  # Interim: rewritten when #2483 graduates -product-removed-*. A snapshot read answers
+  # Interim: replaced by the pull request that fixes #2483. A snapshot read answers
   # SNAPSHOT_UNSUPPORTED for the buy's packages (get_media_buys.mdx:651, AdCP 3.2.7:
   # "SNAPSHOT_UNSUPPORTED: the seller does not support package snapshots for this integration"),
   # with the same advisory. Ungraded by the storyboards.
@@ -394,7 +372,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And response.errors[] should carry exactly 1 advisories with code "X_PREBID_PERSISTED_VALUE_UNRENDERABLE" and recovery "terminal"
     And the response's advisory names the media buy it just created at "media_buys[0]"
 
-  # Interim: rewritten when #2483 graduates -product-removed-*. The seller's scheduled delivery
+  # Interim: replaced by the pull request that fixes #2483. The seller's scheduled delivery
   # report carries the delivery read's answer: the buy with zero metrics and the advisory naming
   # it, with partial_data set (get-media-buy-delivery-response.json, AdCP 3.2: "Indicates if any
   # media buys in this webhook have missing/delayed data"). Publishers commit to one notification
