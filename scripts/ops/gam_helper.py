@@ -4,8 +4,7 @@ import logging
 
 from googleads import ad_manager
 
-from src.adapters import gam
-from src.adapters.gam.connection import require_gam_config
+from src.adapters.gam.connection import gam_settings, require_gam_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
@@ -20,15 +19,14 @@ def get_ad_manager_client_for_tenant(tenant_id: str) -> ad_manager.AdManagerClie
     API call.
 
     Raises:
-        AdServerNotConfigured: If the tenant has no GAM network code or no credentials.
+        NoAdapterConfigured: The tenant has no record.
+        GAMNotChosen: The tenant's ad server is not GAM.
+        AdServerNotConfigured: The tenant has no GAM network code or no credentials.
     """
     from src.adapters.gam.client import GAMClientManager
 
     with get_db_session() as db_session:
-        adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
-        from src.core.adapter_factory import settings_of
-
-        return GAMClientManager(settings_of(gam, adapter_config)).get_client()
+        return GAMClientManager(require_gam_settings(AdapterConfigRepository(db_session, tenant_id))).get_client()
 
 
 def test_gam_connection(tenant_id: str) -> dict:
@@ -121,7 +119,7 @@ def ensure_network_timezone(tenant_id: str) -> str:
             return "America/New_York"
 
 
-def get_gam_config_for_tenant(tenant_id: str) -> dict | None:
+def get_gam_config_for_tenant(tenant_id: str) -> dict:
     """
     Get the GAM configuration for a tenant.
 
@@ -129,18 +127,17 @@ def get_gam_config_for_tenant(tenant_id: str) -> dict | None:
         tenant_id: The tenant ID
 
     Returns:
-        A dict with GAM configuration, or None if not configured
+        A dict with GAM configuration
+
+    Raises:
+        NoAdapterConfigured: The tenant has no record.
+        GAMNotChosen: The tenant's ad server is not GAM.
     """
     with get_db_session() as db_session:
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).find_by_tenant()
-
-        if not adapter_config or adapter_config.adapter_type != gam.ID:
-            return None
+        settings = gam_settings(AdapterConfigRepository(db_session, tenant_id).find_by_tenant(), tenant_id)
 
         from src.adapters.gam.settings import OAuth
-        from src.core.adapter_factory import settings_of
 
-        settings = settings_of(gam, adapter_config)
         return {
             "network_code": settings.network_code,
             "has_refresh_token": isinstance(settings.auth, OAuth),

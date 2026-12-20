@@ -16,14 +16,14 @@ from src.adapters.gam.client import (
     current_network,
     current_network_user,
 )
-from src.adapters.gam.connection import gam_record, require_gam_config
+from src.adapters.gam.connection import gam_record, gam_settings, require_gam_settings
 from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam.settings import OAuth, ServiceAccount, usable_client_email
 from src.admin.form_validation import json_object_body, parse_json_field
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import edited_settings, settings_of
+from src.core.adapter_factory import edited_settings
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -58,10 +58,7 @@ def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str
     """
     if isinstance(presented, str) and presented.strip():
         return presented.strip()
-    config = read_adapter_config(tenant_id)
-    if config is None or config.adapter_type != gam.ID:
-        return ""
-    auth = settings_of(gam, config).auth
+    auth = gam_settings(read_adapter_config(tenant_id), tenant_id).auth
     return auth.refresh_token.reveal() if isinstance(auth, OAuth) else ""
 
 
@@ -424,10 +421,7 @@ def get_gam_custom_targeting_keys(tenant_id):
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
-        adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
-        from src.core.adapter_factory import settings_of
-
-        client = GAMClientManager(settings_of(gam, adapter_config)).get_client()
+        client = GAMClientManager(require_gam_settings(AdapterConfigRepository(db_session, tenant_id))).get_client()
         discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
 
         # Get custom targeting keys
@@ -644,9 +638,8 @@ def test_gam_connection(tenant_id):
 
     elif auth_method == "service_account":
         # Service account flow: the key stored in GAM's settings
-        config = read_adapter_config(tenant_id)
-        stored = settings_of(gam, config) if config is not None and config.adapter_type == gam.ID else None
-        if stored is None or not isinstance(stored.auth, ServiceAccount):
+        stored = gam_settings(read_adapter_config(tenant_id), tenant_id)
+        if not isinstance(stored.auth, ServiceAccount):
             return (
                 jsonify(
                     {

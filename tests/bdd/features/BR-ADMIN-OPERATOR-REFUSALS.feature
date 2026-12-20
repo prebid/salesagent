@@ -170,7 +170,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     When the settings page creates a GAM service account
     Then the page returns status 409
     And the JSON response has "success" as false
-    And the JSON error is the "TenantAdapterConfigMissing" refusal
+    And the JSON error is the "NoAdapterConfigured" refusal
 
   @T-ADMIN-REFUSAL-011 @json @service-account
   Scenario: A second service account for a tenant is refused
@@ -644,7 +644,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON error is the "GAMNotChosen" refusal
 
   # A request that needs the tenant's GAM connection is refused by one class, AdServerNotConfigured,
-  # wherever it is asked: require_gam_config (src.adapters.gam.connection) is the one gate. The tenant
+  # wherever it is asked: require_gam_settings (src.adapters.gam.connection) is the one gate. The tenant
   # chose GAM and stores its network code, but no credentials (OAuth or service account).
   @T-ADMIN-REFUSAL-053 @json @gam-not-connected
   Scenario Outline: A request for <request> of a tenant whose GAM is not connected is refused as a conflict
@@ -678,9 +678,41 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | an inventory sync |
       | an orders sync    |
 
+  # Each state of the tenant's record has one refusal on GAM's own routes (src.adapters.gam.connection):
+  # no record, NoAdapterConfigured; GAM not configured, AdServerNotConfigured (T-ADMIN-REFUSAL-053,
+  # -054); another ad server, GAMNotChosen, a conflict, as T-ADMIN-REFUSAL-069 refuses GAM's
+  # settings for it. On main the sync routes answered a tenant on another ad server with 400 and
+  # their own sentences.
+  @T-ADMIN-REFUSAL-070 @json @gam-not-chosen
+  Scenario Outline: A request for <request> of a tenant running another ad server is refused as a conflict
+    Given another tenant of this seller
+    When a page's script asks for <request> of that tenant
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "GAMNotChosen" refusal
+
+    Examples:
+      | request                       |
+      | the GAM custom targeting keys |
+      | an orders sync                |
+      | an inventory sync             |
+
+  @T-ADMIN-REFUSAL-071 @json @gam-not-chosen @sync-api
+  Scenario Outline: The sync API refuses <sync> of a tenant running another ad server as a conflict
+    Given another tenant of this seller
+    When the sync API is asked for <sync> of that tenant
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "GAMNotChosen" refusal
+
+    Examples:
+      | sync              |
+      | an inventory sync |
+      | an orders sync    |
+
   # A tenant with no ad-server record has no ad server to sync. Both inventory-sync entry points
-  # refuse it the same way: AdapterConfigRepository.require_adapter_type raises NoAdapterConfigured,
-  # a conflict, as T-ADMIN-REFUSAL-019 refuses an adapter update for that tenant.
+  # refuse it the same way: GAM's reader (gam_settings) raises NoAdapterConfigured, a conflict, as
+  # T-ADMIN-REFUSAL-019 refuses an adapter update for that tenant.
   @T-ADMIN-REFUSAL-068 @json @adapter @sync-api
   Scenario Outline: An inventory sync of a tenant with no ad server chosen is refused as a conflict - <entry>
     Given another tenant of this seller, with no ad server chosen

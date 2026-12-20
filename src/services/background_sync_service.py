@@ -13,10 +13,11 @@ from typing import Any
 
 from sqlalchemy import select
 
+from src.adapters import gam
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.uow import SyncJobUoW
-from src.core.operator_errors import AdServerNotConfigured, StateConflict
+from src.core.operator_errors import AdServerNotConfigured, GAMNotChosen, NoAdapterConfigured, StateConflict
 from src.core.thread_registry import ThreadRegistry
 from src.services.sync_jobs import SyncFailed, recording_job_failure
 
@@ -49,19 +50,17 @@ class SyncAlreadyRunning(StateConflict):
 
 def start_inventory_sync_background(
     tenant_id: str,
-    adapter_type: str,
     sync_mode: str = "incremental",
     sync_types: list[str] | None = None,
     custom_targeting_limit: int | None = None,
     audience_segment_limit: int | None = None,
 ) -> str:
     """
-    Start an inventory sync in the background.
+    Start Google Ad Manager's inventory sync in the background, for a tenant the caller has
+    gated (``require_gam_settings``).
 
     Args:
         tenant_id: Tenant ID to sync
-        adapter_type: The tenant's ad server, read from its adapter_config record by the caller,
-            which refuses a tenant with none (NoAdapterConfigured)
         sync_mode: "full" (delete all and resync) or "incremental" (only sync changed items since last successful sync)
         sync_types: Optional list of inventory types to sync
         custom_targeting_limit: Optional limit on custom targeting values
@@ -114,7 +113,7 @@ def start_inventory_sync_background(
         uow.sync_jobs.create(
             sync_id,
             "inventory",
-            adapter_type=adapter_type,
+            adapter_type=gam.ID,
             status="running",
             triggered_by="admin_ui",
             triggered_by_id="system",
@@ -187,18 +186,15 @@ def _run_sync_thread(
             if not tenant:
                 raise SyncFailed(sync_id, "Tenant not found")
 
-            from src.adapters.gam.connection import require_gam_config
+            from src.adapters.gam.connection import require_gam_settings
             from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
             try:
-                adapter_config = require_gam_config(AdapterConfigRepository(db, tenant_id))
-            except AdServerNotConfigured as e:
-                raise SyncFailed(sync_id, AdServerNotConfigured.MESSAGE) from e
+                settings = require_gam_settings(AdapterConfigRepository(db, tenant_id))
+            except (NoAdapterConfigured, GAMNotChosen, AdServerNotConfigured) as e:
+                raise SyncFailed(sync_id, e.MESSAGE) from e
 
-            from src.adapters import gam
-            from src.core.adapter_factory import settings_of
-
-            client = GAMClientManager(settings_of(gam, adapter_config)).get_client()
+            client = GAMClientManager(settings).get_client()
 
         # Get last successful sync time for incremental mode
         last_sync_time = None

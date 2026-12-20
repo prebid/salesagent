@@ -16,10 +16,10 @@ from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
 from src.adapters import gam
-from src.adapters.gam.connection import require_gam_config
+from src.adapters.gam.connection import require_gam_settings
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
-from src.core.adapter_factory import AdServerAccount, seller_ad_server, settings_of
+from src.core.adapter_factory import AdServerAccount, seller_ad_server
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.adapter_config import (
     AdapterConfigRepository,
@@ -75,13 +75,8 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        # A tenant with no record is refused NoAdapterConfigured (409), as the inventory page's
-        # sync refuses it; one whose ad server is not GAM has nothing this route syncs (400).
-        adapter_configs = AdapterConfigRepository(db_session(), tenant_id)
-        if adapter_configs.require_adapter_type() != gam.ID:
-            return jsonify({"error": "Only Google Ad Manager sync is currently supported"}), 400
-
-        adapter_config = require_gam_config(adapter_configs)
+        # GAM's settings, configured; each other state of the record is refused as a conflict.
+        settings = require_gam_settings(AdapterConfigRepository(db_session(), tenant_id))
 
         # Get request parameters
         data = json_object_body()
@@ -125,7 +120,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         from src.adapters.gam.client import GAMClientManager
         from src.adapters.gam.managers import GAMInventoryManager, GAMOrdersManager, GAMSyncManager
 
-        client_manager = GAMClientManager(settings_of(gam, adapter_config))
+        client_manager = GAMClientManager(settings)
         sync_manager = GAMSyncManager(
             client_manager,
             GAMInventoryManager(client_manager, tenant_id),
@@ -415,14 +410,14 @@ def sync_tenant_orders(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        adapter_config = require_gam_config(AdapterConfigRepository(db_session(), tenant_id))
+        settings = require_gam_settings(AdapterConfigRepository(db_session(), tenant_id))
 
         # A failure marks the job failed and raises SyncFailed, which the admin error
         # handler answers with the text the job stores.
         from src.services.gam_orders_service import GAMOrdersService
 
         answer = GAMOrdersService(db_session()).sync_tenant_orders_as_job(
-            adapter_config, triggered_by="api", triggered_by_id="tenant_management_api"
+            tenant_id, settings, triggered_by="api", triggered_by_id="tenant_management_api"
         )
         return jsonify(answer), 200
 

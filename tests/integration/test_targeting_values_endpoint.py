@@ -8,7 +8,7 @@ from unittest.mock import ANY, call, patch
 
 import pytest
 
-from src.core.operator_errors import AdServerNotConfigured
+from src.core.operator_errors import GAMNotChosen
 from tests.factories import AdapterConfigFactory, GAMInventoryFactory, TenantFactory
 from tests.factories.core import stand_in_gam_settings
 
@@ -148,13 +148,13 @@ def test_get_targeting_values_is_never_cached(authenticated_admin_session, gam_c
 
 
 def test_get_targeting_values_tenant_isolation(authenticated_admin_session, bound_factory_session):
-    """A tenant with no ad server credentials is refused, never answered from another tenant's GAM."""
+    """A tenant running another ad server (the mock) is refused, never answered from another tenant's GAM."""
     key = GAMInventoryFactory(inventory_type="custom_targeting_key")
 
     response = authenticated_admin_session.get(_values_url(key.tenant_id, key.inventory_id))
 
     assert response.status_code == 409
-    assert response.json == {"success": False, "error": AdServerNotConfigured.MESSAGE}
+    assert response.json == {"success": False, "error": GAMNotChosen.MESSAGE}
 
 
 def test_get_targeting_values_requires_auth(admin_client, bound_factory_session):

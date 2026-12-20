@@ -71,18 +71,21 @@ def test_a_principal_mapped_in_the_admin_ui_gets_its_reporting(
 
 
 @pytest.mark.parametrize(
-    "settings",
+    "settings_for",
     [
-        pytest.param(gam.Settings(), id="no-credentials"),
-        # Never decrypted: the refusal comes before any client is built.
-        pytest.param(gam.Settings(auth=OAuth.for_token("stand-in")), id="no-network-code"),
-        pytest.param(gam.Settings(network_code="12345678"), id="network-code-without-a-credential"),
+        pytest.param(gam.Settings, id="no-credentials"),
+        # Never decrypted: the refusal comes before any client is built. Built in the test, not at
+        # collection, which has no ENCRYPTION_KEY to encrypt with.
+        pytest.param(lambda: gam.Settings(auth=OAuth.for_token("stand-in")), id="no-network-code"),
+        pytest.param(lambda: gam.Settings(network_code="12345678"), id="network-code-without-a-credential"),
     ],
 )
-def test_a_gam_tenant_not_set_up_for_reporting_is_refused(authenticated_admin_session, bound_factory_session, settings):
+def test_a_gam_tenant_not_set_up_for_reporting_is_refused(
+    authenticated_admin_session, bound_factory_session, settings_for
+):
     """Each is a configuration the admin UI writes, so the operator is told what to fix, not a 500."""
     tenant = TenantFactory()
-    AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager", settings=settings)
+    AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager", settings=settings_for())
 
     response = authenticated_admin_session.get(
         f"/api/tenant/{tenant.tenant_id}/gam/reporting/advertiser/123/summary?date_range=today"

@@ -7,7 +7,7 @@ from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import String, func, or_, select
 
 from src.adapters import gam
-from src.adapters.gam.connection import require_gam_config
+from src.adapters.gam.connection import require_gam_settings
 from src.admin.form_validation import json_object_body
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
@@ -201,13 +201,12 @@ def get_targeting_values(tenant_id, key_id):
 
         # Query GAM in real-time for values
         logger.info(f"Fetching targeting values for tenant={tenant_id}, key_id={key_id}")
-        adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
+        settings = require_gam_settings(AdapterConfigRepository(db_session, tenant_id))
 
         from src.adapters.gam.client import GAMClientManager
         from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
-        from src.core.adapter_factory import settings_of
 
-        gam_ad_manager_client = GAMClientManager(settings_of(gam, adapter_config)).get_client()
+        gam_ad_manager_client = GAMClientManager(settings).get_client()
         gam_client = GAMInventoryDiscovery(client=gam_ad_manager_client, tenant_id=tenant_id)
 
         # Fetch values from GAM (max 1000 to avoid timeout)
@@ -314,9 +313,9 @@ def sync_orders(tenant_id):
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
-        adapter_config = require_gam_config(AdapterConfigRepository(db_session, tenant_id))
+        settings = require_gam_settings(AdapterConfigRepository(db_session, tenant_id))
         answer = GAMOrdersService(db_session).sync_tenant_orders_as_job(
-            adapter_config, triggered_by="admin_ui", triggered_by_id="system"
+            tenant_id, settings, triggered_by="admin_ui", triggered_by_id="system"
         )
         return jsonify(answer)
 
@@ -554,19 +553,8 @@ def sync_inventory(tenant_id):
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        # Check adapter type - inventory sync is only for GAM
-        adapter_type = AdapterConfigRepository(db_session, tenant_id).require_adapter_type()
-        if adapter_type != gam.ID:
-            return (
-                jsonify(
-                    {
-                        "error": f"Inventory sync is only available for Google Ad Manager. Your tenant is using the '{adapter_type}' adapter which does not require inventory sync."
-                    }
-                ),
-                400,
-            )
-
-        require_gam_config(AdapterConfigRepository(db_session, tenant_id))
+        # Inventory sync is GAM's; each other state of the record is refused as a conflict.
+        require_gam_settings(AdapterConfigRepository(db_session, tenant_id))
 
     # Parse request body
     data = json_object_body()
@@ -579,7 +567,6 @@ def sync_inventory(tenant_id):
     # admin error handler answers with its MESSAGE and sync_id.
     sync_id = start_inventory_sync_background(
         tenant_id=tenant_id,
-        adapter_type=adapter_type,
         sync_mode=sync_mode,
         sync_types=sync_types,
         custom_targeting_limit=custom_targeting_limit,
