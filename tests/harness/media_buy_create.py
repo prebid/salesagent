@@ -65,7 +65,11 @@ def _no_ad_server_record_on_the_live_stack(self: MediaBuyCreateEnv) -> None:
 
 
 def _live_ad_server_on_the_live_stack(
-    self: MediaBuyCreateEnv, adapter_type: str, *, gam_network_code: str | None = "123456789"
+    self: MediaBuyCreateEnv,
+    adapter_type: str,
+    *,
+    gam_network_code: str | None = "123456789",
+    gam_credential: bool = False,
 ) -> None:
     """Realize ``run_ad_server`` on the live e2e stack: the row, and only the row.
 
@@ -80,7 +84,7 @@ def _live_ad_server_on_the_live_stack(
     and claiming to have set something in a process that is not the server's is the
     silent lie :func:`realize_e2e` exists to prevent.
     """
-    self._write_adapter_config(adapter_type, gam_network_code=gam_network_code)
+    self._write_adapter_config(adapter_type, gam_network_code=gam_network_code, gam_credential=gam_credential)
 
 
 #: Audit operation the Mock adapter writes, one row per creative push, as
