@@ -43,7 +43,7 @@ class TestGetAdapterConfig:
 
     def test_returns_none_when_missing(self, integration_db):
         with _RepoEnv() as env:
-            TenantFactory(tenant_id="tcr_no_config", adapter_config=None)
+            TenantFactory(tenant_id="tcr_no_config", ad_server=None)
 
             session = env.get_session()
             repo = TenantConfigRepository(session, "tcr_no_config")

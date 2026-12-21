@@ -22,8 +22,7 @@ def test_inventory_sync_checks_gam_inventory_not_products(tenant_row, scalars_by
         # The tenant, as the real ORM row (unset columns keep their model defaults)
         tenant = tenant_row(
             tenant_id=tenant_id,
-            adapter_config__adapter_type="google_ad_manager",
-            adapter_config__settings=stand_in_gam_settings(),
+            ad_server=stand_in_gam_settings(),
             authorized_emails=["test@example.com"],
             virtual_host=vhost_for(tenant_id),
         )
@@ -74,8 +73,7 @@ def test_inventory_sync_incomplete_when_no_gam_inventory(tenant_row, scalars_by_
         # The tenant, as the real ORM row (unset columns keep their model defaults)
         tenant = tenant_row(
             tenant_id=tenant_id,
-            adapter_config__adapter_type="google_ad_manager",
-            adapter_config__settings=stand_in_gam_settings(),
+            ad_server=stand_in_gam_settings(),
             authorized_emails=["test@example.com"],
             virtual_host=vhost_for(tenant_id),
         )

@@ -122,9 +122,32 @@ def save_posted_settings(
 ) -> AdapterSettings:
     """Store the ad-server settings *posted* for *tenant_id*, and answer them all: the one way posted values are stored.
 
+    :func:`posted_settings`, then ``adapter_factory.store_settings``. The caller commits.
+    """
+    settings = posted_settings(
+        session, tenant_id, posted, field=field, module=module, chosen=chosen, chosen_field=chosen_field
+    )
+    store_settings(session, tenant_id, settings)
+    return settings
+
+
+def posted_settings(
+    session: Session,
+    tenant_id: str,
+    posted: Mapping[str, object],
+    *,
+    field: str | None,
+    module: AdapterModule[Any] | None = None,
+    chosen: object = None,
+    chosen_field: str = "adapter",
+) -> AdapterSettings:
+    """The ad-server settings *tenant_id* has once *posted* is applied, validated and not stored.
+
     *posted* is merged into the tenant's settings, setting by setting, so one it does not name
     keeps its value. The adapter's ``Settings`` say what each may be. *field* is the field that
-    held *posted*, or None when its names are fields of the request itself. The caller commits.
+    held *posted*, or None when its names are fields of the request itself. A route that creates
+    a tenant hands the answer to ``tenant_provisioning.add_tenant``; any other stores it
+    (:func:`save_posted_settings`).
 
     The ad server is the one the tenant runs, unless *module* names the one whose own route this
     is, or *chosen* is the id the operator posted as *chosen_field*
@@ -146,9 +169,7 @@ def save_posted_settings(
         current = settings_for_edit(session, tenant_id)
     posted_as = {POSTED_SETTINGS.get(name, name): name for name in posted}
     changes = {POSTED_SETTINGS.get(name, name): value for name, value in posted.items()}
-    settings = validated_form_document(type(current), field, {**dict(current), **changes}, posted_as=posted_as)
-    store_settings(session, tenant_id, settings)
-    return settings
+    return validated_form_document(type(current), field, {**dict(current), **changes}, posted_as=posted_as)
 
 
 def required_values(data: dict[str, Any], *fields: str) -> list[Any]:

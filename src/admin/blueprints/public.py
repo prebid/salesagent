@@ -9,7 +9,7 @@ from sqlalchemy import select
 
 from src.adapters import gam, mock
 from src.admin.blueprints.core import get_tenant_from_hostname
-from src.admin.form_validation import save_posted_settings
+from src.admin.form_validation import posted_settings
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
 from src.core.config import get_settings
@@ -21,6 +21,7 @@ from src.core.database.repositories.principal import PrincipalRepository
 from src.services.tenant_provisioning import (
     CurrencyLimitSetup,
     TenantSetup,
+    add_tenant,
     build_admin_user,
     build_currency_limits,
     build_tenant,
@@ -225,24 +226,19 @@ def provision_tenant():
             currency_limits=(CurrencyLimitSetup("USD", Decimal("100"), Decimal("10000")),),
         )
         new_tenant = build_tenant(tenant_setup, now=now)
+        # The ad server the signup chose starts with its defaults and is configured in the
+        # tenant's settings. One this seller doesn't run is refused before anything is written.
+        settings = posted_settings(db_session, tenant_id, {}, field=None, chosen=adapter_type)
         # Both ids are freshly generated above (a uuid4 and its first 8 chars), so a
         # collision here would be a generator accident, not two users racing for the
         # same name — the SELECT above is a paranoia fast path, not a claim check.
         # The user-facing subdomain race is answered in tenant_management_api.
-        db_session.add(new_tenant)  # structural-guard: uniqueness-index-verdict - generated ids, no user race
-
-        # GAM's settings from the OAuth sign-in the signup completed; any other adapter starts
-        # with its defaults and is configured in the tenant's settings. A refused ad server rolls
-        # the tenant back.
-        signed_in_to_gam = adapter_type == gam.ID and session.get("gam_oauth_completed")
-        posted = (
-            {name: session.get(name) for name in ("gam_network_code", "gam_refresh_token")} if signed_in_to_gam else {}
+        add_tenant(
+            db_session,
+            new_tenant,
+            settings,
+            currency_limits=build_currency_limits(tenant_id, tenant_setup.currency_limits),
         )
-        save_posted_settings(db_session, tenant_id, posted, field=None, chosen=adapter_type)
-
-        # Create default currency limit (USD with $10,000 daily budget)
-        currency_limit = build_currency_limits(tenant_id, tenant_setup.currency_limits)[0]
-        db_session.add(currency_limit)
 
         # Create or update admin user
         # Adopt an existing user for this tenant rather than inserting.
@@ -289,9 +285,6 @@ def provision_tenant():
         db_session.commit()
 
         # Clear signup flow session flags
-        if signed_in_to_gam:
-            for name in ("gam_oauth_completed", "gam_network_code", "gam_refresh_token"):
-                session.pop(name, None)
         session.pop("signup_flow", None)
         session.pop("signup_step", None)
 

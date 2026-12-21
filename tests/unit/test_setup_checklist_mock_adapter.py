@@ -45,7 +45,6 @@ class TestSetupChecklistMockAdapter:
                 # A tenant row with mock adapter
                 tenant = tenant_row(
                     tenant_id=tenant_id,
-                    adapter_config__adapter_type="mock",
                     auth_setup_mode=True,
                     virtual_host=vhost_for(tenant_id),
                 )
@@ -92,8 +91,7 @@ class TestSetupChecklistMockAdapter:
             # A tenant row with GAM adapter
             tenant = tenant_row(
                 tenant_id=tenant_id,
-                adapter_config__adapter_type="google_ad_manager",
-                adapter_config__settings=stand_in_gam_settings(),
+                ad_server=stand_in_gam_settings(),
                 auth_setup_mode=True,
                 virtual_host=vhost_for(tenant_id),
             )
@@ -127,8 +125,7 @@ class TestSetupChecklistMockAdapter:
             # A tenant row with GAM adapter
             tenant = tenant_row(
                 tenant_id=tenant_id,
-                adapter_config__adapter_type="google_ad_manager",
-                adapter_config__settings=stand_in_gam_settings(),
+                ad_server=stand_in_gam_settings(),
                 auth_setup_mode=True,
                 virtual_host=vhost_for(tenant_id),
             )
@@ -166,7 +163,7 @@ class TestSetupChecklistMockAdapter:
 
             # A tenant row with no adapter selected: no adapter_config record
             tenant = tenant_row(
-                tenant_id=tenant_id, adapter_config=None, auth_setup_mode=True, virtual_host=vhost_for(tenant_id)
+                tenant_id=tenant_id, ad_server=None, auth_setup_mode=True, virtual_host=vhost_for(tenant_id)
             )
             mock_session.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
 
@@ -188,7 +185,6 @@ class TestSetupChecklistMockAdapter:
                 # A tenant row
                 tenant = tenant_row(
                     tenant_id=tenant_id,
-                    adapter_config__adapter_type="mock",
                     auth_setup_mode=True,
                     virtual_host=vhost_for(tenant_id),
                 )
@@ -226,8 +222,7 @@ class TestSetupChecklistMockAdapter:
                 # A tenant row with GAM adapter - all critical tasks complete
                 tenant = tenant_row(
                     tenant_id=tenant_id,
-                    adapter_config__adapter_type="google_ad_manager",
-                    adapter_config__settings=stand_in_gam_settings(),
+                    ad_server=stand_in_gam_settings(),
                     auth_setup_mode=True,
                     authorized_domains=["example.com"],
                     virtual_host=vhost_for(tenant_id),

@@ -18,6 +18,7 @@ from typing import Any, Protocol
 import factory
 from factory import LazyAttribute, RelatedFactory, Sequence, SubFactory
 
+from src.adapters import mock
 from src.core.database.models import (
     AdapterConfig,
     CreativeAgent,
@@ -351,14 +352,36 @@ class TenantFactory(factory.alchemy.SQLAlchemyModelFactory):
         "tests.factories.core.CurrencyLimitFactory",
         factory_related_name="tenant",
     )
-    #: The tenant's ``adapter_config`` record, which every production path that creates a tenant
-    #: writes and the adapter factory reads (#2523): the mock adapter unless a test names
-    #: another, ``TenantFactory(adapter_config__adapter_type="google_ad_manager")``.
-    #: ``adapter_config=None`` makes a tenant that has chosen no ad server.
-    adapter_config = RelatedFactory(
-        "tests.factories.core.AdapterConfigFactory",
-        factory_related_name="tenant",
-    )
+    #: The settings of the tenant's ad server: the mock's unless a test names another adapter's,
+    #: ``TenantFactory(ad_server=gam.Settings(...))``. ``ad_server=None`` is a tenant that has
+    #: chosen no ad server. A record naming an ad server this seller doesn't run is not settings,
+    #: so a test that needs one writes it after (``AdapterConfigFactory(adapter_type=...)``).
+    ad_server = factory.LazyFunction(mock.Settings)
+
+    @classmethod
+    def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
+        """Create the tenant the way production does (``tenant_provisioning.add_tenant``), with the
+        records a real tenant comes with, so a scenario never runs against one production can't
+        create (salesagent-8mynh)."""
+        from src.services.tenant_provisioning import add_tenant
+
+        settings = kwargs.pop("ad_server")
+        session = cls._meta.sqlalchemy_session
+        tenant = model_class(*args, **kwargs)
+        add_tenant(session, tenant, settings)
+        session.commit()
+        return tenant
+
+    @classmethod
+    def _build(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
+        """An unsaved tenant, holding its unsaved ad-server record as a saved one would."""
+        from src.core.adapter_factory import adapter_id_of
+
+        settings = kwargs.pop("ad_server")
+        tenant = super()._build(model_class, *args, **kwargs)
+        if settings is not None:
+            AdapterConfigFactory.build(tenant=tenant, adapter_type=adapter_id_of(settings), settings=settings)
+        return tenant
 
 
 class AdvertisingPolicyFactory(factory.Factory):
@@ -439,7 +462,8 @@ class AdapterConfigFactory(UpdatedInPlaceMixin, factory.alchemy.SQLAlchemyModelF
         return super()._build(model_class, *args, **kwargs)
 
     # ``tenant_id`` is the primary key, and ``TenantFactory`` already creates the record every
-    # production tenant has: a caller naming a tenant is asking for THAT record.
+    # production tenant has (``tenant_provisioning.add_tenant``): a caller naming a tenant is
+    # asking for THAT record.
     @classmethod
     def _in_place_key(cls, kwargs: Mapping[str, Any]) -> Any:
         return kwargs["tenant_id"]

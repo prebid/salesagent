@@ -31,7 +31,7 @@ import json
 import pytest
 from sqlalchemy import select
 
-from src.adapters import mock
+from src.adapters import ADAPTERS, mock
 from src.core.database.models import InventoryProfile, Product
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
 from src.core.product_conversion import convert_product_model_to_schema
@@ -106,7 +106,7 @@ TEMPLATE_SELECTING_ADAPTERS = ["mock", "google_ad_manager"]
 
 @pytest.mark.parametrize("adapter_type", TEMPLATE_SELECTING_ADAPTERS)
 def test_the_create_form_carries_the_canonical_editor(factory_session, adapter_type):
-    tenant = TenantFactory(adapter_config__adapter_type=adapter_type)
+    tenant = TenantFactory(ad_server=ADAPTERS[adapter_type].Settings())
     factory_session.commit()
     app = admin_test_app()
     with app.test_client() as client:
@@ -120,7 +120,7 @@ def test_the_create_form_carries_the_canonical_editor(factory_session, adapter_t
 @pytest.mark.parametrize("adapter_type", TEMPLATE_SELECTING_ADAPTERS)
 def test_the_edit_form_shows_the_declaration_the_product_carries(factory_session, adapter_type):
     """Pre-filled from the row: an editor that opens empty silently clears the arm."""
-    tenant = TenantFactory(adapter_config__adapter_type=adapter_type)
+    tenant = TenantFactory(ad_server=ADAPTERS[adapter_type].Settings())
     ProductFactory(tenant=tenant, product_id="canonical_product", format_ids=None, format_options=[IMAGE_DECLARATION])
     factory_session.commit()
     app = admin_test_app()

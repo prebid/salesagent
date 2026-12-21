@@ -77,7 +77,7 @@ def approval_env(bound_factory_session):
     """
     from tests.factories import TenantFactory
 
-    tenant = TenantFactory(tenant_id="approval_tenant", adapter_config=None)
+    tenant = TenantFactory(tenant_id="approval_tenant", ad_server=None)
     yield _ApprovalEnv(tenant_id=tenant.tenant_id, session=bound_factory_session)
 
 

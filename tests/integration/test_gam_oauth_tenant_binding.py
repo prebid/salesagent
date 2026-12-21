@@ -45,12 +45,12 @@ def token_exchange(monkeypatch) -> list[str]:
 
 @pytest.fixture
 def own_tenant(bound_factory_session) -> Tenant:
-    return TenantFactory(adapter_config=None)
+    return TenantFactory(ad_server=None)
 
 
 @pytest.fixture
 def other_tenant(bound_factory_session) -> Tenant:
-    return TenantFactory(adapter_config=None)
+    return TenantFactory(ad_server=None)
 
 
 @pytest.fixture

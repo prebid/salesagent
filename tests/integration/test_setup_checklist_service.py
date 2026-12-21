@@ -28,7 +28,7 @@ from src.services.setup_checklist_service import (
     get_incomplete_critical_tasks,
     validate_setup_complete,
 )
-from tests.factories import AdvertisingPolicyFactory, TenantFactory
+from tests.factories import AdapterConfigFactory, AdvertisingPolicyFactory, TenantFactory
 from tests.factories.core import stand_in_gam_settings
 from tests.factories.principal import plaintext_token_for
 from tests.harness._base import BareIntegrationEnv
@@ -690,7 +690,7 @@ class TestTaskDetails:
         ruling 2026-12-20). The admin pages show the refusal (BR-ADMIN-AD-SERVER-SETTINGS).
         """
         with BareIntegrationEnv() as env:
-            TenantFactory(tenant_id="chk-adsrv", adapter_config__adapter_type="__no_such_ad_server__")
+            AdapterConfigFactory(tenant=TenantFactory(tenant_id="chk-adsrv"), adapter_type="__no_such_ad_server__")
             env._commit_factory_data()
             with pytest.raises(TenantNotConfiguredError):
                 SetupChecklistService("chk-adsrv").get_setup_status()

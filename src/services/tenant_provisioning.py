@@ -14,7 +14,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
@@ -32,10 +32,14 @@ from src.core.database.models import (
     Tenant,
     User,
 )
+from src.core.database.repositories.tenant_provisioning import TenantProvisioningRepository
 from src.core.database.repositories.uow import TenantProvisioningUoW
 from src.core.json_validators import format_options_document
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.services.publisher_ingest import seed_publisher_document, website_document, website_property_id
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 
 #: The currencies a new tenant can be bought in. USD is required for budget validation.
 DEFAULT_CURRENCIES = ("USD", "EUR", "GBP")
@@ -227,7 +231,7 @@ def seeded_product(tenant_id: str, spec: ProductSpec, publisher_selectors: list[
 def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup, settings: AdapterSettings) -> CreatedTenant:
     session = uow.session
     assert session is not None
-    assert uow.tenants is not None and uow.provisioning is not None and uow.principals is not None
+    assert uow.tenants is not None and uow.principals is not None
     tenant_id = setup.resolved_tenant_id
     subdomain = setup.resolved_subdomain
     if uow.tenants.find_by_id_or_subdomain(tenant_id, subdomain) is not None:
@@ -236,13 +240,13 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup, settings: Adapte
         raise TenantAlreadyExistsError(f"a tenant is already served at {setup.virtual_host!r}")
 
     now = datetime.now(UTC)
-    admin_email = setup.admin_email.lower() if setup.admin_email else None
-    uow.provisioning.add_tenant(
+    add_tenant(
+        session,
         build_tenant(setup, now=now),
-        build_currency_limits(tenant_id, setup.currency_limits),
-        admin_user=build_admin_user(setup, now=now) if admin_email else None,
+        settings,
+        currency_limits=build_currency_limits(tenant_id, setup.currency_limits),
+        admin_user=build_admin_user(setup, now=now) if setup.admin_email else None,
     )
-    store_settings(session, tenant_id, settings)
 
     token = setup.principal_token if setup.principal_token is not None else mint_token()
     principal_id = setup.principal_id or f"{tenant_id}_default"
@@ -255,12 +259,36 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup, settings: Adapte
     return CreatedTenant(tenant_id=tenant_id, subdomain=subdomain, principal_id=principal_id, token=token)
 
 
+def add_tenant(
+    session: Session,
+    tenant: Tenant,
+    settings: AdapterSettings | None,
+    *,
+    currency_limits: Iterable[CurrencyLimit] = (),
+    admin_user: User | None = None,
+) -> None:
+    """Add *tenant* with the records a tenant comes with: the one way a tenant is created.
+
+    Signup, the create-tenant form, the tenant management API, :func:`create_tenant` (behind the
+    setup commands) and the CI and storyboard seeds call it, and so does the tests'
+    ``TenantFactory``: a tenant a test runs against has every record a real one has
+    (salesagent-8mynh, where a fixture without the ad-server record took another branch). A caller
+    sets its own values on *tenant* before, and adds its other rows after.
+
+    *settings* are its ad server's, stored as every change to them is
+    (``adapter_factory.store_settings``); ``None`` is a tenant that has chosen no ad server yet,
+    which the tenant management API and the create-tenant form create. *currency_limits* and
+    *admin_user* are added with it. The caller commits.
+    """
+    TenantProvisioningRepository(session, tenant.tenant_id).add_tenant(tenant, currency_limits, admin_user=admin_user)
+    if settings is not None:
+        store_settings(session, tenant.tenant_id, settings)
+
+
 def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
     """Build the tenant row for every provisioning entry point; the caller owns persistence.
 
-    The tenant has no ad server yet: the caller stores one's settings once the tenant is added, as
-    any change to them is stored (``adapter_factory.store_settings``, or the posted-settings entry
-    ``save_posted_settings``).
+    The caller adds it with :func:`add_tenant`, which stores its ad server's settings.
     """
     now = now or datetime.now(UTC)
     emails = setup.authorized_emails

@@ -52,7 +52,6 @@ from src.core.database.repositories.signing_key import SigningKeyRepository
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
-from src.core.database.repositories.tenant_provisioning import TenantProvisioningRepository
 from src.core.database.repositories.workflow import WorkflowRepository
 
 logger = logging.getLogger(__name__)
@@ -639,13 +638,11 @@ class TenantProvisioningUoW(BaseUoW):
     """
 
     tenants: TenantLookupRepository | None
-    provisioning: TenantProvisioningRepository | None
     principals: PrincipalRepository | None
     publishers: PublisherRepository | None
     products: ProductRepository | None
 
     _REPOSITORIES: ClassVar[Mapping[str, type]] = {
-        "provisioning": TenantProvisioningRepository,
         "principals": PrincipalRepository,
         "publishers": PublisherRepository,
         "products": ProductRepository,

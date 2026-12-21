@@ -13,6 +13,7 @@ from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import (
     POSTED_SETTINGS,
     json_object_body,
+    posted_settings,
     save_posted_settings,
     validated_form_document,
 )
@@ -35,7 +36,7 @@ from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.core.schemas.advertising_policy import AdvertisingPolicy
-from src.services.tenant_provisioning import TenantSetup, build_tenant, default_platform_mappings
+from src.services.tenant_provisioning import TenantSetup, add_tenant, build_tenant, default_platform_mappings
 
 logger = logging.getLogger(__name__)
 
@@ -248,21 +249,14 @@ def create_tenant():
                 return jsonify({"error": "Subdomain already exists"}), 409
             return None
 
-        # Only the tenant INSERT is contested. Its ad server's settings and the default
-        # principal are added after, so a conflict returns 409 before either is staged.
-        conflict = resolve_or_write(
-            db_session,
-            conflict=host_or_subdomain_taken,
-            write=lambda: db_session.add(new_tenant),
-            constraint=("tenants_subdomain_key", "ux_tenants_virtual_host_name"),
-        )
-        if conflict is not None:
-            return conflict
-
-        # ``null`` is a tenant with no ad server yet. A refused one rolls the tenant back.
-        adapter_id = None
-        if data["ad_server"] is not None:
-            settings = save_posted_settings(
+        # A taken host answers 409 before a refused ad-server setting answers 400.
+        if (taken := host_or_subdomain_taken()) is not None:
+            return taken
+        # ``null`` is a tenant with no ad server yet.
+        settings = (
+            None
+            if data["ad_server"] is None
+            else posted_settings(
                 db_session,
                 tenant_id,
                 _posted_settings(data),
@@ -270,7 +264,19 @@ def create_tenant():
                 chosen=data["ad_server"],
                 chosen_field="ad_server",
             )
-            adapter_id = adapter_id_of(settings)
+        )
+
+        # Only the tenant INSERT is contested. The default principal is added after, so a
+        # conflict returns 409 before it is staged.
+        conflict = resolve_or_write(
+            db_session,
+            conflict=host_or_subdomain_taken,
+            write=lambda: add_tenant(db_session, new_tenant, settings),
+            constraint=("tenants_subdomain_key", "ux_tenants_virtual_host_name"),
+        )
+        if conflict is not None:
+            return conflict
+        adapter_id = adapter_id_of(settings) if settings is not None else None
 
         # Create default principal if requested
         principal_token = None

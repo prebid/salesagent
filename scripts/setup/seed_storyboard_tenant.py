@@ -246,7 +246,6 @@ def seed_storyboard_tenant() -> str:
     from scripts.setup.seed_advertising_policy import unchecked_advertising_policy
     from scripts.setup.seed_products import canonical_declaration, seed_product, seed_verified_website
     from src.adapters import mock
-    from src.core.adapter_factory import store_settings
     from src.core.credentials import hash_token
     from src.core.database.database_session import get_db_session
     from src.core.database.models import (
@@ -263,6 +262,7 @@ def seed_storyboard_tenant() -> str:
         CurrencyLimitSetup,
         ProductSpec,
         TenantSetup,
+        add_tenant,
         build_currency_limits,
         build_tenant,
     )
@@ -309,31 +309,29 @@ def seed_storyboard_tenant() -> str:
         else:
             tenant_id = str(uuid.uuid4())
             now = datetime.now(UTC)
-            session.add(
-                build_tenant(
-                    TenantSetup(
-                        tenant_id=tenant_id,
-                        name="Storyboard Conformance Tenant",
-                        subdomain=STORYBOARD_SUBDOMAIN,
-                        virtual_host=STORYBOARD_VIRTUAL_HOST,
-                        account_sandbox=account_sandbox,
-                        billing_plan="test",
-                        enable_axe_signals=False,
-                        is_active=True,
-                        authorized_emails=["storyboard@example.com"],
-                        authorized_domains=None,
-                        advertising_policy=unchecked_advertising_policy(),
-                        auto_approve_format_ids=["display_300x250_image", "display_728x90_image", "video_standard_30s"],
-                        human_review_required=False,
-                        auth_setup_mode=False,
-                        principal_token=STORYBOARD_TOKEN,
-                        currency_limits=currency_limits,
-                    ),
-                    now=now,
-                )
+            tenant = build_tenant(
+                TenantSetup(
+                    tenant_id=tenant_id,
+                    name="Storyboard Conformance Tenant",
+                    subdomain=STORYBOARD_SUBDOMAIN,
+                    virtual_host=STORYBOARD_VIRTUAL_HOST,
+                    account_sandbox=account_sandbox,
+                    billing_plan="test",
+                    enable_axe_signals=False,
+                    is_active=True,
+                    authorized_emails=["storyboard@example.com"],
+                    authorized_domains=None,
+                    advertising_policy=unchecked_advertising_policy(),
+                    auto_approve_format_ids=["display_300x250_image", "display_728x90_image", "video_standard_30s"],
+                    human_review_required=False,
+                    auth_setup_mode=False,
+                    principal_token=STORYBOARD_TOKEN,
+                    currency_limits=currency_limits,
+                ),
+                now=now,
             )
             try:
-                store_settings(session, tenant_id, mock.Settings())
+                add_tenant(session, tenant, mock.Settings())
                 session.commit()
                 print(f"  ✓ Created tenant (ID: {tenant_id})")
             except Exception as e:

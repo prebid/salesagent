@@ -111,11 +111,10 @@ def test_a_key_the_job_cannot_decrypt_fails_only_its_own_tenant(
 @pytest.fixture
 def tenant_with_an_unknown_ad_server(factory_session):
     """An active seller whose record names an ad server the registry doesn't hold."""
-    from tests.factories import TenantFactory
+    from tests.factories import AdapterConfigFactory, TenantFactory
 
-    TenantFactory(
-        tenant_id="metrics_unknown_tenant", is_active=True, adapter_config__adapter_type="__no_such_ad_server__"
-    )
+    tenant = TenantFactory(tenant_id="metrics_unknown_tenant", is_active=True)
+    AdapterConfigFactory(tenant=tenant, adapter_type="__no_such_ad_server__")
     factory_session.commit()
 
 

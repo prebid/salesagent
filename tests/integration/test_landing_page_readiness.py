@@ -15,9 +15,10 @@ import pytest
 from starlette.testclient import TestClient
 
 from src.adapters import gam
+from src.adapters.base import AdapterSettings
 from src.core.config import get_settings
 from src.core.operator_errors import AdServerNotAvailable
-from tests.factories import TenantFactory
+from tests.factories import AdapterConfigFactory, TenantFactory
 from tests.factories.core import stand_in_gam_settings
 from tests.harness._base import BareIntegrationEnv
 
@@ -27,17 +28,19 @@ HOST = "landing.readiness.example.com"
 PENDING = "Pending Configuration"
 
 
-def _landing_page(adapter_type: str, settings: object):
+def _landing_page(settings: AdapterSettings | None, *, unknown_ad_server: str | None = None):
+    """The landing page of a tenant on *settings*, or on a record naming *unknown_ad_server*."""
     from src.app import app
 
     with BareIntegrationEnv() as env:
-        TenantFactory(
+        tenant = TenantFactory(
             tenant_id="landing-ready",
             name="Readiness Publisher",
             virtual_host=HOST,
-            adapter_config__adapter_type=adapter_type,
-            adapter_config__settings=settings,
+            ad_server=settings,
         )
+        if unknown_ad_server is not None:
+            AdapterConfigFactory(tenant=tenant, adapter_type=unknown_ad_server)
         env._commit_factory_data()
         with patch.object(get_settings().runtime, "adcp_multi_tenant", True):
             return TestClient(app).get("/", headers={"Host": HOST}, follow_redirects=False)
@@ -52,14 +55,14 @@ def _landing_page(adapter_type: str, settings: object):
     ],
 )
 def test_the_landing_page_is_pending_until_google_ad_manager_is_configured(integration_db, settings_for, pending):
-    page = _landing_page(gam.ID, settings_for())
+    page = _landing_page(settings_for())
 
     assert page.status_code == 200, page.text[:300]
     assert (PENDING in page.text) is pending
 
 
 def test_a_tenant_whose_ad_server_is_unknown_shows_the_refusal(integration_db):
-    page = _landing_page("__no_such_ad_server__", None)
+    page = _landing_page(None, unknown_ad_server="__no_such_ad_server__")
 
     assert page.status_code == AdServerNotAvailable.STATUS
     assert AdServerNotAvailable.MESSAGE in page.text

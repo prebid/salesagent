@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from src.adapters import gam
 from tests.factories import GAMLineItemFactory, TenantFactory
 from tests.helpers.admin_session import admin_auth_session
 
@@ -20,7 +21,7 @@ _TENANT_ID = "gam_li_viewer_t1"
 
 @pytest.fixture
 def stored_line_item(factory_session):
-    tenant = TenantFactory(tenant_id=_TENANT_ID, adapter_config__adapter_type="google_ad_manager")
+    tenant = TenantFactory(tenant_id=_TENANT_ID, ad_server=gam.Settings())
     return GAMLineItemFactory(tenant=tenant, line_item_id="987654", name="Stored Line Item")
 
 

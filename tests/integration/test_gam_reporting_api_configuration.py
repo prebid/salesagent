@@ -37,7 +37,7 @@ def reporting_service():
 def test_a_tenant_on_gam_through_its_adapter_config_gets_reporting(
     authenticated_admin_session, bound_factory_session, reporting_service
 ):
-    tenant = TenantFactory(adapter_config__adapter_type="google_ad_manager")
+    tenant = TenantFactory(ad_server=gam.Settings())
 
     response = authenticated_admin_session.get(
         f"/api/tenant/{tenant.tenant_id}/gam/reporting/advertiser/123/summary?date_range=today"
@@ -53,7 +53,7 @@ def test_a_tenant_on_gam_through_its_adapter_config_gets_reporting(
 def test_a_principal_mapped_in_the_admin_ui_gets_its_reporting(
     authenticated_admin_session, bound_factory_session, reporting_service
 ):
-    tenant = TenantFactory(adapter_config__adapter_type="google_ad_manager")
+    tenant = TenantFactory(ad_server=gam.Settings())
     principal = PrincipalFactory(tenant=tenant, platform_mappings={"google_ad_manager": {"advertiser_id": "4242"}})
 
     response = authenticated_admin_session.get(

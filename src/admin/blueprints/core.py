@@ -19,7 +19,7 @@ from flask import (
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.admin.form_validation import save_posted_settings
+from src.admin.form_validation import posted_settings
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import RefusalLine, session_caller_email
@@ -29,7 +29,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
-from src.services.tenant_provisioning import TenantSetup, build_tenant
+from src.services.tenant_provisioning import TenantSetup, add_tenant, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -476,24 +476,29 @@ def create_tenant():
         # Set feature flags
         new_tenant.max_daily_budget = float(request.form.get("max_daily_budget", "10000"))
 
-        conflict = resolve_or_write(
-            db_session,
-            conflict=lambda: _tenant_already_exists(db_session, tenant_id, subdomain),
-            write=lambda: db_session.add(new_tenant),
-            constraint=("tenants_pkey", "tenants_subdomain_key"),
-        )
-        if conflict is not None:
-            return conflict
-
-        # A tenant that chose no ad server configures one in its settings. A refused one rolls the
-        # tenant back.
+        # A taken id answers before a refused ad-server setting does.
+        if (taken := _tenant_already_exists(db_session, tenant_id, subdomain)) is not None:
+            return taken
+        # A tenant that chose no ad server configures one in its settings.
+        settings = None
         if ad_server:
             posted = {
                 name: value
                 for name in ("gam_network_code", "gam_refresh_token")
                 if (value := request.form.get(name, "").strip())
             }
-            save_posted_settings(db_session, tenant_id, posted, field=None, chosen=ad_server, chosen_field="ad_server")
+            settings = posted_settings(
+                db_session, tenant_id, posted, field=None, chosen=ad_server, chosen_field="ad_server"
+            )
+
+        conflict = resolve_or_write(
+            db_session,
+            conflict=lambda: _tenant_already_exists(db_session, tenant_id, subdomain),
+            write=lambda: add_tenant(db_session, new_tenant, settings),
+            constraint=("tenants_pkey", "tenants_subdomain_key"),
+        )
+        if conflict is not None:
+            return conflict
         db_session.commit()
 
         # Note: No default principal created - principals must be added manually

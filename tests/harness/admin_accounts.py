@@ -1166,24 +1166,27 @@ class AdminAccountEnv:
 
         With *gam*, the tenant is onboarded to Google Ad Manager (:meth:`onboard_gam`), so the
         sync API builds its adapter without calling Google. *adapter_type* is the type of the
-        tenant's ``adapter_config`` record; ``None`` is a tenant that has chosen none (no record).
+        tenant's ``adapter_config`` record, with that adapter's defaults; ``None`` is a tenant that
+        has chosen none (no record), and an id no adapter has is a record naming it.
         *columns* are further ``Tenant`` columns.
         Returns the tenant id.
         """
         import uuid
 
-        from tests.factories import TenantFactory
+        from src.adapters import ADAPTERS
+        from tests.factories import AdapterConfigFactory, TenantFactory
 
         tenant_id = f"bdd_admin_{uuid.uuid4().hex[:10]}"
+        module = ADAPTERS.get(adapter_type) if adapter_type is not None else None
         with self._factory_session():
-            TenantFactory(
+            tenant = TenantFactory(
                 tenant_id=tenant_id,
                 virtual_host=f"{tenant_id.replace('_', '-')}.example.com",
-                **(
-                    {"adapter_config": None} if adapter_type is None else {"adapter_config__adapter_type": adapter_type}
-                ),
+                ad_server=module.Settings() if module is not None else None,
                 **columns,
             )
+            if adapter_type is not None and module is None:
+                AdapterConfigFactory(tenant=tenant, adapter_type=adapter_type)
         if gam:
             self.onboard_gam(tenant_id=tenant_id)
         return tenant_id

@@ -37,6 +37,7 @@ import json
 import pytest
 from sqlalchemy import select
 
+from src.adapters import gam
 from src.core.database.models import Product
 from tests.factories import TenantFactory
 from tests.factories.core import seed_property_tag_selection
@@ -64,7 +65,7 @@ def gam_seller(factory_session):
     ``adapter_type`` and only that value reaches the GAM branch -- the one that seeds a GAM
     ``implementation_config``.
     """
-    tenant = TenantFactory(adapter_config__adapter_type="google_ad_manager")
+    tenant = TenantFactory(ad_server=gam.Settings())
     selection = seed_property_tag_selection(tenant)
     factory_session.commit()
     return tenant, selection
