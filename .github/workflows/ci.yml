@@ -945,12 +945,15 @@ jobs:
   # the matrices' fail-fast above still stops the sibling shards.
   #
   # The first job defines the condition, permissions and steps; the other two
-  # alias them, so each job states only its suite in `needs` and its name.
-  # `failure()` is true when any ancestor failed, including the quick gates the
-  # suites need. `contains(needs.*.result, 'failure')` narrows it to the suite
-  # this job needs: a suite skipped after a failed gate does not start it.
-  # `failure()` stays, because without a status function the job never runs
-  # once something has failed.
+  # alias them, so each job states only its name and its `needs`.
+  # `failure()` is true when any ancestor failed, and the suites need the
+  # quick gates, so each job also needs those gates and requires that they
+  # succeeded: the failure is then the suite's. A failed gate skips the suites
+  # and leaves all three jobs skipped. The gates are named rather than matched
+  # with `contains(needs.*.result, 'failure')`, because in a job-level `if` that
+  # wildcard also sees a failed gate behind a skipped suite. `failure()` stays,
+  # because without a status function the job never runs once something has
+  # failed.
   #
   # Each job is skipped unless its suite failed, so it takes no runner on a
   # passing run. `needs` waits for every row of a matrix, which is why the
@@ -958,10 +961,12 @@ jobs:
   # matrix at once.
   cancel-run-on-bdd-failure:
     name: Cancel run (BDD shard failed)
-    needs: bdd-tests-shard
+    needs: [quality-gate, type-check, unit-tests, bdd-tests-shard]
     if: &cancel-run-if >-
       failure()
-      && contains(needs.*.result, 'failure')
+      && needs.quality-gate.result == 'success'
+      && needs.type-check.result == 'success'
+      && needs.unit-tests.result == 'success'
       && github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
@@ -982,7 +987,7 @@ jobs:
 
   cancel-run-on-integration-failure:
     name: Cancel run (Integration failed)
-    needs: integration-tests
+    needs: [quality-gate, type-check, unit-tests, integration-tests]
     if: *cancel-run-if
     runs-on: ubuntu-latest
     permissions: *cancel-run-permissions
@@ -991,7 +996,7 @@ jobs:
 
   cancel-run-on-admin-ui-failure:
     name: Cancel run (Admin UI Tests failed)
-    needs: admin-ui-tests
+    needs: [quality-gate, type-check, unit-tests, admin-ui-tests]
     if: *cancel-run-if
     runs-on: ubuntu-latest
     permissions: *cancel-run-permissions
