@@ -65,14 +65,15 @@ needs, not the files the change happens to open:
 - **Out of scope:** everything outside that set — pre-existing defects
   elsewhere, unrelated cleanup, guards the outcome does not need. List
   them under "Out of scope" in the pull request description and open an
-  issue for each. An issue link is enough; the issue need not be
-  assigned. Pre-existing duplicates are paid down through
+  issue for each. Pre-existing duplicates are paid down through
   `.duplication-baseline`, not folded into an unrelated change.
 - **Split independent work** when each part can be reviewed and merged on
   its own; keep coupled changes together rather than splitting to shrink
   a diff. A typical sequence: a preparatory `refactor:` with no behavior
   change, then the new helper with its first caller, then each further
-  caller, then deletion of the old path. Each PR leaves `main` green.
+  caller, then deletion of the old path. Harness support that a
+  scenario needs can land first, as its own pull request. Each PR leaves
+  `main` green.
 
 What that means for the diff:
 
@@ -114,9 +115,8 @@ there.
   behaves wrongly for an input the changed code reaches), or a standard
   the code the change writes breaks — including a changed behavior not
   proven by a live BDD scenario on all transports
-  ([§ Verify the change](#verify-the-change), item 6), unless deferred as
-  [§ Prove behavior with live BDD scenarios](#prove-behavior-with-live-bdd-scenarios)
-  allows. Name the line, the concrete impact, and the standard.
+  ([§ Verify the change](#verify-the-change), item 6). Name the line, the
+  concrete impact, and the standard.
 - **Follow-up:** a real problem outside the change's scope, or a
   pre-existing standards violation in a caller or callee the change does
   not edit, including one that standard's own section calls a defect,
@@ -215,8 +215,6 @@ design. The mechanical backstop is `check_code_duplication.py` in
 `make quality` — the `.duplication-baseline` count may not rise.
 
 Duplication in the code a change writes is a must-fix in that change.
-It may be deferred only when an open issue names the follow-up, and the
-pull request's "Out of scope" links it.
 
 ## Follow the codebase's own conventions
 
@@ -367,12 +365,10 @@ claims a thoroughness that never executes.
   `test_architecture_bdd_wire_discipline.py` catches both.
   `ctx["result"].assert_wire_error(...)` reads the real wire and is
   correct; the accessor is preferred because it is guarded.
-- **A scenario that needs new harness capability may follow the fix.**
-  When proving a small fix on all transports needs harness work the fix
-  does not otherwise need, the fix may merge with an integration test
-  that covers the behavior and fails without the change, plus an open
-  issue for the BDD scenario, linked under "Out of scope". This is the
-  same deferral rule as for duplication: an open issue, linked.
+- **The scenario ships with the behavior.** Harness work the scenario
+  needs is part of the change, or a pull request that lands before it.
+  The one exception is an urgent production fix: it may merge first, and
+  its scenario is the next pull request.
 - **Cite schema divergence.** Generated `BR-*.feature` files can be
   edited locally (generation merges semantically); where a scenario is
   corrected against the pinned schema, add a comment citing the exact

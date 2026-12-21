@@ -10,7 +10,7 @@ This guide surfaces the repository-specific rules for the Prebid Sales Agent cod
 
 ### Contents
 
-- [Keep pull requests small](#keep-pull-requests-small) — a pointer to the scope rules, the self-check, and what coding agents must not do
+- [Keep pull requests small](#keep-pull-requests-small) — a pointer to the scope rules, the self-check, and notes for coding agents
 - [Common task patterns](#common-task-patterns), [Key files](#key-files-to-know), [DRY](#dry-dont-repeat-yourself--a-non-negotiable-invariant), [Structural guards](#structural-guards-automated-architecture-enforcement)
 - [AdCP spec version](#adcp-spec-version) and the spec-grounding gate
 - [Critical architecture patterns](#-critical-architecture-patterns) 1–11
@@ -26,18 +26,13 @@ Over-scoped pull requests are the most common and most expensive problem in revi
 **Self-check before you open the PR (and after each review round)**
 
 1. `git diff --stat main...HEAD`. For every file, write one line saying why this outcome needs it. Remove any file you can't justify (`git restore --source="$(git merge-base main HEAD)" -- <path>`), or move it to its own branch.
-2. `git diff main...HEAD -- pyproject.toml uv.lock` is empty unless the outcome is a dependency change.
+2. `git diff main...HEAD -- pyproject.toml uv.lock` is empty unless the outcome needs the dependency change.
 3. `git diff -w --stat main...HEAD` lists the same files as step 1. A file that appears only without `-w` carries whitespace-only changes.
 4. `git log --oneline main..HEAD` holds only this PR's commits, each fitting the title's type.
 5. The description's "Out of scope" names everything you noticed and left, each with an issue link. For a PR over about 10 files, put the step 1 file list in the description.
 
 **For coding agents**
 
-Agents tend to improve the code around a change. Don't.
-
-- Do what the task asks and nothing else. No renames, helper extractions outside the change's scope, new type hints, docstring or comment rewrites, import reorders, or test cleanups in code the change doesn't otherwise need.
-- When you notice something worth fixing outside the scope, don't fix it. Report it to the user, or list it under "Out of scope" with a proposed issue.
-- DRY binds the code you write: if your new code repeats existing logic, reuse or extract it in the same change, unless an open issue names the follow-up ([§ DRY](#dry-dont-repeat-yourself--a-non-negotiable-invariant)). Duplicates that already exist elsewhere are paid down through `.duplication-baseline`, not folded into your change.
 - After running a fixer (`make lint-fix`, `ruff check --fix`), check `git status` and revert anything outside your change.
 - When addressing review, fix the findings inside the change's scope. For the rest, reply with a one-line reason and a follow-up issue, and tell the user.
 - Before you report the work done, run the self-check above and include the file list with one line per file.
@@ -65,7 +60,7 @@ Agents tend to improve the code around a change. Don't.
 
 **DRY is a correctness requirement, equivalent to type safety or test integrity — not "premature optimization," and not "refactoring beyond what was asked."**
 
-- If you write a block of logic that is structurally similar to a block already in the codebase (same pattern, different variables), you **MUST** extract a shared helper function in the same change; it may be deferred only when an open issue names the follow-up ([engineering-standards.md § Say each piece of logic once](docs/development/engineering-standards.md#say-each-piece-of-logic-once)). Pre-existing duplicates elsewhere are paid down through `.duplication-baseline`, not folded into an unrelated change.
+- If you write a block of logic that is structurally similar to a block already in the codebase (same pattern, different variables), you **MUST** extract a shared helper function in the same change ([engineering-standards.md § Say each piece of logic once](docs/development/engineering-standards.md#say-each-piece-of-logic-once)). Pre-existing duplicates elsewhere are paid down through `.duplication-baseline`, not folded into an unrelated change.
 - If you are asked to refactor duplicated code, that is a **bug fix**, not an "improvement"
 - **NEVER** cite "avoid over-engineering" or "keep it simple" to justify leaving duplicated logic in place
 - Duplicated code is a defect. It means the next person who fixes a bug in one copy misses the other copy, and it has caused real bugs in this codebase
@@ -485,7 +480,7 @@ Follow these rules:
 These are the points reviewers raise most often on merged PRs, by area. Each one applies to the code the change writes ([§ Keep pull requests small](#keep-pull-requests-small)); the standards behind them are in [engineering-standards.md](docs/development/engineering-standards.md).
 
 **Every PR**
-- The diff matches one outcome, and the self-check holds: no unrelated files, no dependency or lockfile changes, no other branch's commits.
+- The diff matches one outcome, and the self-check holds: no unrelated files, no dependency or lockfile changes the outcome doesn't need, no other branch's commits.
 - The description matches the head commit: the goal in the issue's terms, where the solution lives, "Out of scope" with an issue per item, the spec citation, and how you verified. Reviewers re-read it each round, and a stale description is a finding.
 - Comments and docstrings describe the code at the head. Stale counts, wording from an earlier design, and comments that contradict the line below them are findings.
 - Committed files never cite gitignored paths, local review notes or local tracker ids, and living docs name code by symbol, never by line number (`test_architecture_docs_no_line_numbers.py` enforces it).
@@ -500,11 +495,11 @@ These are the points reviewers raise most often on merged PRs, by area. Each one
 - Every changed behavior is graded by a scenario that runs on all transports, dispatched through the harness and asserted with the generic wire Then steps.
 - Reuse the steps in `tests/bdd/steps/generic/` and existing outline rows; a second step with the same body is a finding. `tests/bdd/CLAUDE.md` says how steps are written.
 - If a scenario can't pass, the harness or production is wrong: fix it, or file an issue and cite it. Don't bring back unit tests that grade nothing in its place.
-- Removing a `known_failures` or xfail entry goes with the scenario actually passing; `make check-dormant` reports unwired scenarios.
+- Removing a `known_failures` or xfail entry goes with the scenario actually passing. Prove a new or changed scenario executes, as rule 5 ("Prove it executes") of [tests/CLAUDE.md § BDD authoring discipline](tests/CLAUDE.md#bdd-authoring-discipline-the-five-rules) says.
 
 **Spec and storyboard compliance**
 - Protocol behavior cites the spec section at the pinned version and the storyboard step, or "ungraded" ([§ Spec-grounding gate](#spec-grounding-gate-mandatory-before-implementing-protocol-behavior)).
-- Enum values, required fields and recovery classes are read from the pinned schema, never copied as literals. A field the pinned schema requires is never refused.
+- Status, error-code and enum values exist in the pinned spec's enum definitions ([engineering-standards.md § Ground protocol behavior in the spec](docs/development/engineering-standards.md#ground-protocol-behavior-in-the-spec)). A field the pinned schema requires is never refused.
 - Storyboard ledgers and the comments describing them agree with each other and with the code.
 
 **Errors on the wire**
@@ -551,7 +546,6 @@ make quality              # quality-ci (format check, ruff incl. egress/boundary
 uv run pytest tests/unit/test_adcp_contract.py                 # schema changes
 scripts/run-test.sh tests/integration/test_foo.py -x           # one integration test (starts Postgres)
 make test-bdd TARGET=tests/bdd/ ARGS="-k uc004"                # the scenarios you changed
-make check-dormant                                             # BDD wiring and liveness guards
 tox -e integration        # refactors
 ./run_all_tests.sh        # protocol or schema changes (make quality-full = make quality + ./run_all_tests.sh ci)
 ```
@@ -560,9 +554,9 @@ tox -e integration        # refactors
 
 Then check:
 
-- [ ] The [self-check](#keep-pull-requests-small) holds: every file justified, no lockfile or dependency changes, no whitespace-only files, only this PR's commits.
+- [ ] The [self-check](#keep-pull-requests-small) holds: every file justified, no dependency changes the outcome doesn't need, no whitespace-only files, only this PR's commits.
 - [ ] The title uses a Conventional Commits prefix, and the description fills every section of `.github/pull_request_template.md`: `Closes #`, Goal, Out of scope (an issue per item), Spec, Verification.
-- [ ] Each changed behavior has a scenario on all transports (or the deferral [engineering-standards.md § Prove behavior with live BDD scenarios](docs/development/engineering-standards.md#prove-behavior-with-live-bdd-scenarios) allows), and you confirmed each new test fails without the change.
+- [ ] Each changed behavior has a scenario on all transports; after touching step files you ran the slice and read the output (rule 5 of [tests/CLAUDE.md § BDD authoring discipline](tests/CLAUDE.md#bdd-authoring-discipline-the-five-rules)); and you confirmed each new test fails without the change.
 - [ ] No allowlist, baseline, xfail or `known_failures` entry was added (`git diff main...HEAD` over those files shows removals only).
 - [ ] Docs and guide text whose rule the change alters are updated in the same PR, without restating a rule that already has a home.
 
