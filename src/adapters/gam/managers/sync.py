@@ -14,19 +14,14 @@ sync orchestration within the modular GAM architecture.
 
 import json
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
-
-from sqlalchemy import func, select
-from sqlalchemy.orm import Session
 
 from src.adapters.gam.client import GAMClientManager
 from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam.managers.inventory import GAMInventoryManager
 from src.adapters.gam.managers.orders import GAMOrdersManager
-from src.core.database.models import SyncJob
-from src.core.database.repositories.sync_job import SyncJobRepository
 from src.services.sync_jobs import recording_job_failure
 
 logger = logging.getLogger(__name__)
@@ -62,18 +57,30 @@ class GAMSyncManager:
 
         logger.info(f"Initialized GAMSyncManager for tenant {tenant_id}")
 
-    def sync_inventory(
-        self,
-        force: bool = False,
-        fetch_custom_targeting_values: bool = False,
-        custom_targeting_limit: int = 1000,
-    ) -> dict[str, Any]:
+    # ``InventorySync`` (src/adapters/base.py): each call returns the id of the job it recorded.
+
+    def full(self, *, force: bool, custom_targeting_limit: int) -> str:
+        return self._sync_full(force=force, custom_targeting_limit=custom_targeting_limit)["sync_id"]
+
+    def inventory(self, *, force: bool, custom_targeting_limit: int) -> str:
+        return self._sync_inventory(force=force, custom_targeting_limit=custom_targeting_limit)["sync_id"]
+
+    def selective(
+        self, *, kinds: Sequence[str], custom_targeting_limit: int, audience_segment_limit: int | None
+    ) -> str:
+        return self._sync_selective(
+            kinds=kinds, custom_targeting_limit=custom_targeting_limit, audience_segment_limit=audience_segment_limit
+        )["sync_id"]
+
+    def _sync_inventory(self, *, force: bool, custom_targeting_limit: int) -> dict[str, Any]:
         """Synchronize inventory data from GAM to database.
+
+        Custom targeting values are not fetched: a page reads a key's values from GAM live
+        (lazy loading), so *custom_targeting_limit*, which bounds fetched values, bounds none here.
 
         Args:
             force: Force sync even if recent sync exists
-            fetch_custom_targeting_values: Whether to fetch custom targeting values (default False for lazy loading)
-            custom_targeting_limit: Maximum number of values per custom targeting key (only used if fetch_custom_targeting_values=True)
+            custom_targeting_limit: Maximum number of values per custom targeting key, were values fetched
 
         Returns:
             Sync summary with timing and results
@@ -90,15 +97,13 @@ class GAMSyncManager:
 
         def work() -> dict[str, Any]:
             # Perform actual inventory sync with custom targeting parameters
-            summary = self.inventory_manager.sync_all_inventory(
-                custom_targeting_limit=custom_targeting_limit, fetch_values=fetch_custom_targeting_values
-            )
+            summary = self.inventory_manager.sync_all_inventory(custom_targeting_limit=custom_targeting_limit)
             self._save_inventory(self.inventory_manager._get_discovery())
             return summary
 
         return self._run_job(sync_type, "Inventory", work)
 
-    def sync_orders(self, force: bool = False) -> dict[str, Any]:
+    def _sync_orders(self, *, force: bool) -> dict[str, Any]:
         """Synchronize orders and line items from GAM to database.
 
         Args:
@@ -131,7 +136,7 @@ class GAMSyncManager:
 
         return self._run_job(sync_type, "Orders", work)
 
-    def sync_full(self, force: bool = False, custom_targeting_limit: int = 1000) -> dict[str, Any]:
+    def _sync_full(self, *, force: bool, custom_targeting_limit: int) -> dict[str, Any]:
         """Perform full synchronization of both inventory and orders.
 
         Args:
@@ -153,11 +158,11 @@ class GAMSyncManager:
             }
 
             # Sync inventory first with custom targeting limit
-            inventory_result = self.sync_inventory(force=True, custom_targeting_limit=custom_targeting_limit)
+            inventory_result = self._sync_inventory(force=True, custom_targeting_limit=custom_targeting_limit)
             combined_summary["inventory"] = inventory_result.get("summary", {})
 
             # Then sync orders
-            orders_result = self.sync_orders(force=True)
+            orders_result = self._sync_orders(force=True)
             combined_summary["orders"] = orders_result.get("summary", {})
 
             # Calculate total duration
@@ -167,23 +172,20 @@ class GAMSyncManager:
 
         return self._run_job("full", "Full", work)
 
-    def sync_selective(
-        self,
-        sync_types: list[str],
-        custom_targeting_limit: int = 1000,
-        audience_segment_limit: int | None = None,
+    def _sync_selective(
+        self, *, kinds: Sequence[str], custom_targeting_limit: int, audience_segment_limit: int | None
     ) -> dict[str, Any]:
         """Perform selective synchronization of specific inventory types.
 
         Args:
-            sync_types: List of inventory types to sync (ad_units, placements, labels, custom_targeting, audience_segments)
+            kinds: Inventory types to sync (ad_units, placements, labels, custom_targeting, audience_segments)
             custom_targeting_limit: Maximum number of values per custom targeting key (default 1000)
             audience_segment_limit: Maximum number of audience segments to sync (None = unlimited)
 
         Returns:
             Sync summary with timing and results
         """
-        logger.info(f"Starting selective sync for tenant {self.tenant_id}: {sync_types}")
+        logger.info(f"Starting selective sync for tenant {self.tenant_id}: {list(kinds)}")
 
         def work() -> dict[str, Any]:
             # Get discovery instance
@@ -191,7 +193,7 @@ class GAMSyncManager:
 
             # Perform selective sync using the discovery's sync_selective method
             summary = discovery.sync_selective(
-                sync_types=sync_types,
+                sync_types=list(kinds),
                 custom_targeting_limit=custom_targeting_limit,
                 audience_segment_limit=audience_segment_limit,
             )
@@ -240,125 +242,6 @@ class GAMSyncManager:
         with GAMInventoryUoW(self.tenant_id) as uow:
             assert uow.inventory is not None
             uow.inventory.save_discovery(discovery)
-
-    def get_sync_status(self, db_session: Session, sync_id: str) -> dict[str, Any] | None:
-        """Get status of a specific sync job.
-
-        Args:
-            db_session: Database session
-            sync_id: Sync job identifier
-
-        Returns:
-            Sync job status information or None if not found
-        """
-        stmt = select(SyncJob).filter_by(sync_id=sync_id, tenant_id=self.tenant_id)
-        sync_job = db_session.scalars(stmt).first()
-
-        if not sync_job:
-            return None
-
-        status_info: dict[str, Any] = {
-            "sync_id": sync_job.sync_id,
-            "tenant_id": sync_job.tenant_id,
-            "sync_type": sync_job.sync_type,
-            "status": sync_job.status,
-            "started_at": sync_job.started_at.isoformat(),
-            "triggered_by": sync_job.triggered_by,
-        }
-
-        if sync_job.completed_at:
-            status_info["completed_at"] = sync_job.completed_at.isoformat()
-            # Type narrowing: completed_at is datetime (not None) within this block
-            duration = sync_job.completed_at - sync_job.started_at
-            status_info["duration_seconds"] = duration.total_seconds()
-
-        if sync_job.summary:
-            status_info["summary"] = json.loads(sync_job.summary)
-
-        if sync_job.error_message:
-            status_info["error"] = sync_job.error_message
-
-        return status_info
-
-    def get_sync_history(
-        self,
-        db_session: Session,
-        limit: int = 10,
-        offset: int = 0,
-        status_filter: str | None = None,
-    ) -> dict[str, Any]:
-        """Get sync history for the tenant.
-
-        Args:
-            db_session: Database session
-            limit: Number of records to return
-            offset: Offset for pagination
-            status_filter: Optional status filter
-
-        Returns:
-            Sync history with pagination info
-        """
-        stmt = select(SyncJob).filter_by(tenant_id=self.tenant_id)
-
-        if status_filter:
-            stmt = stmt.filter_by(status=status_filter)
-
-        # Get total count
-        count_stmt = select(func.count()).select_from(SyncJob).where(SyncJob.tenant_id == self.tenant_id)
-        if status_filter:
-            count_stmt = count_stmt.where(SyncJob.status == status_filter)
-        total = db_session.scalar(count_stmt)
-
-        # Get results
-        stmt = stmt.order_by(SyncJob.started_at.desc()).limit(limit).offset(offset)
-        sync_jobs = db_session.scalars(stmt).all()
-
-        results = []
-        for job in sync_jobs:
-            result: dict[str, Any] = {
-                "sync_id": job.sync_id,
-                "sync_type": job.sync_type,
-                "status": job.status,
-                "started_at": job.started_at.isoformat(),
-                "triggered_by": job.triggered_by,
-            }
-
-            if job.completed_at:
-                result["completed_at"] = job.completed_at.isoformat()
-                # Type narrowing: completed_at is datetime (not None) within this block
-                duration = job.completed_at - job.started_at
-                result["duration_seconds"] = duration.total_seconds()
-
-            if job.summary:
-                result["summary"] = json.loads(job.summary)
-
-            if job.error_message:
-                result["error"] = job.error_message
-
-            results.append(result)
-
-        return {
-            "total": total,
-            "limit": limit,
-            "offset": offset,
-            "results": results,
-        }
-
-    def needs_sync(self, db_session: Session, sync_type: str, max_age_hours: int = 24) -> bool:
-        """Check if sync is needed based on last successful sync time.
-
-        Args:
-            db_session: Database session
-            sync_type: Type of sync to check
-            max_age_hours: Maximum age in hours before sync is considered needed
-
-        Returns:
-            True if sync is needed, False otherwise
-        """
-        cutoff_time = datetime.now(UTC) - timedelta(hours=max_age_hours)
-
-        last = SyncJobRepository(db_session, self.tenant_id).last_completed(sync_type)
-        return last is None or last.completed_at is None or last.completed_at < cutoff_time
 
     def _get_recent_sync(self, sync_type: str) -> dict[str, Any] | None:
         """Get recent sync if it exists (today).
@@ -425,61 +308,3 @@ class GAMSyncManager:
 
         logger.info(f"Created sync job {sync_id} for tenant {self.tenant_id}")
         return sync_id
-
-    def get_sync_stats(self, db_session: Session, hours: int = 24) -> dict[str, Any]:
-        """Get sync statistics for the tenant.
-
-        Args:
-            db_session: Database session
-            hours: Number of hours to look back
-
-        Returns:
-            Sync statistics
-        """
-        since = datetime.now(UTC) - timedelta(hours=hours)
-
-        # Count by status
-        status_counts = {}
-        for status in ["pending", "running", "completed", "failed"]:
-            count_stmt = (
-                select(func.count())
-                .select_from(SyncJob)
-                .where(
-                    SyncJob.tenant_id == self.tenant_id,
-                    SyncJob.status == status,
-                    SyncJob.started_at >= since,
-                )
-            )
-            count = db_session.scalar(count_stmt)
-            status_counts[status] = count
-
-        # Get recent failures
-        stmt = (
-            select(SyncJob)
-            .where(
-                SyncJob.tenant_id == self.tenant_id,
-                SyncJob.status == "failed",
-                SyncJob.started_at >= since,
-            )
-            .order_by(SyncJob.started_at.desc())
-            .limit(5)
-        )
-        recent_failures = db_session.scalars(stmt).all()
-
-        failures = []
-        for job in recent_failures:
-            failures.append(
-                {
-                    "sync_id": job.sync_id,
-                    "sync_type": job.sync_type,
-                    "started_at": job.started_at.isoformat(),
-                    "error": job.error_message,
-                }
-            )
-
-        return {
-            "tenant_id": self.tenant_id,
-            "status_counts": status_counts,
-            "recent_failures": failures,
-            "since": since.isoformat(),
-        }

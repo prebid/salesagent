@@ -712,18 +712,22 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | a GAM service account         |
       | a GAM connection test         |
 
+  # The sync API's inventory sync asks the tenant's adapter for it (adapter.inventory_sync), and
+  # an adapter that syncs no inventory, such as the mock, refuses it: AdServerOperationUnsupported.
+  # The orders sync is still GAM's own code, which refuses another ad server's tenant as above,
+  # until it moves behind an adapter operation with products and inventory.
   @T-ADMIN-REFUSAL-071 @json @gam-not-chosen @sync-api
   Scenario Outline: The sync API refuses <sync> of a tenant running another ad server as a conflict
     Given another tenant of this seller
     When the sync API is asked for <sync> of that tenant
     Then the page returns status 409
     And the JSON response has "success" as false
-    And the JSON error is the "AnotherAdServerChosen" refusal
+    And the JSON error is the "<refusal>" refusal
 
     Examples:
-      | sync              |
-      | an inventory sync |
-      | an orders sync    |
+      | sync              | refusal                      |
+      | an inventory sync | AdServerOperationUnsupported |
+      | an orders sync    | AnotherAdServerChosen        |
 
   # A tenant with no ad-server record has no ad server to sync. Both inventory-sync entry points
   # refuse it the same way: the factory's gate, answered NoAdapterConfigured, a conflict, as

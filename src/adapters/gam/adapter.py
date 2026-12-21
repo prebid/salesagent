@@ -185,8 +185,8 @@ class Adapter(AdServerAdapter[Settings]):
         return GAMCreativesManager(self.client_manager, self.advertiser_id) if self.advertiser_id else None
 
     @cached_property
-    def sync_manager(self) -> GAMSyncManager:
-        """The inventory and orders sync manager."""
+    def inventory_sync(self) -> GAMSyncManager:
+        """GAM's inventory sync (``InventorySync``), on this adapter's client and managers: the one place it is built."""
         return GAMSyncManager(self.client_manager, self.inventory_manager, self.orders_manager, self.tenant_id)
 
     def _ensure_trafficker_id(self) -> None:
@@ -1549,32 +1549,3 @@ class Adapter(AdServerAdapter[Settings]):
     def validate_inventory_access(self, ad_unit_ids):
         """Validate inventory access (delegated to inventory manager)."""
         return self.inventory_manager.validate_inventory_access(ad_unit_ids)
-
-    # Sync management methods - delegated to sync manager
-    def sync_inventory(self, force=False, custom_targeting_limit=1000):
-        """Synchronize inventory data from GAM (delegated to sync manager)."""
-        return self.sync_manager.sync_inventory(force, custom_targeting_limit)
-
-    def sync_orders(self, force=False):
-        """Synchronize orders data from GAM (delegated to sync manager)."""
-        return self.sync_manager.sync_orders(force)
-
-    def sync_full(self, force=False, custom_targeting_limit=1000):
-        """Perform full synchronization (delegated to sync manager)."""
-        return self.sync_manager.sync_full(force, custom_targeting_limit)
-
-    def sync_selective(self, sync_types, custom_targeting_limit=1000, audience_segment_limit=None):
-        """Perform selective synchronization (delegated to sync manager)."""
-        return self.sync_manager.sync_selective(sync_types, custom_targeting_limit, audience_segment_limit)
-
-    def get_sync_status(self, db_session, sync_id):
-        """Get sync status (delegated to sync manager)."""
-        return self.sync_manager.get_sync_status(db_session, sync_id)
-
-    def get_sync_history(self, db_session, limit=10, offset=0, status_filter=None):
-        """Get sync history (delegated to sync manager)."""
-        return self.sync_manager.get_sync_history(db_session, limit, offset, status_filter)
-
-    def needs_sync(self, db_session, sync_type, max_age_hours=24):
-        """Check if sync is needed (delegated to sync manager)."""
-        return self.sync_manager.needs_sync(db_session, sync_type, max_age_hours)

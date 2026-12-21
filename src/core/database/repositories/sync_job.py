@@ -74,15 +74,21 @@ class SyncJobRepository(Repository):
             stmt = stmt.where(SyncJob.sync_type == sync_type)
         return self._session.scalars(stmt.order_by(SyncJob.completed_at.desc().nulls_last()).limit(1)).first()
 
-    def find_recent(self, sync_type: str, since: datetime) -> SyncJob | None:
-        """A job of *sync_type* started at or after *since* that is running or completed, or ``None``."""
+    def find_recent(self, sync_type: str | None, since: datetime) -> SyncJob | None:
+        """A job of *sync_type* (``None``: of any type) started at or after *since* that is running or completed, or ``None``."""
+        stmt = select(SyncJob).where(
+            SyncJob.tenant_id == self._tenant_id,
+            SyncJob.status.in_(["running", "completed"]),
+            SyncJob.started_at >= since,
+        )
+        if sync_type is not None:
+            stmt = stmt.where(SyncJob.sync_type == sync_type)
+        return self._session.scalars(stmt).first()
+
+    def latest(self) -> SyncJob | None:
+        """This tenant's most recently started job of any type and status, or ``None``."""
         return self._session.scalars(
-            select(SyncJob).where(
-                SyncJob.tenant_id == self._tenant_id,
-                SyncJob.sync_type == sync_type,
-                SyncJob.status.in_(["running", "completed"]),
-                SyncJob.started_at >= since,
-            )
+            select(SyncJob).where(SyncJob.tenant_id == self._tenant_id).order_by(SyncJob.started_at.desc()).limit(1)
         ).first()
 
     def mark_running(self, sync_id: str) -> SyncJob | None:

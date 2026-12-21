@@ -195,6 +195,30 @@ class CreativeTrafficker(Protocol):
     def set_creative_serving(self, creative_id: str, /, *, serving: bool) -> None: ...
 
 
+class InventorySync(Protocol):
+    """Reads the ad server's inventory into the seller's store, each call as one recorded sync job.
+
+    Each method returns the id of the sync job it recorded, which the caller reads back for the
+    job's status and summary. The arguments are keyword-only, so a limit cannot reach another
+    parameter. The methods mirror the calls the sync API makes; their data waits for the generic
+    inventory models of the products-and-inventory step.
+    """
+
+    def full(self, *, force: bool, custom_targeting_limit: int) -> str:
+        """The inventory and the orders; *force* runs it although a sync ran today."""
+        ...
+
+    def inventory(self, *, force: bool, custom_targeting_limit: int) -> str:
+        """The inventory: ad units, placements, labels, custom targeting keys, audience segments."""
+        ...
+
+    def selective(
+        self, *, kinds: Sequence[str], custom_targeting_limit: int, audience_segment_limit: int | None
+    ) -> str:
+        """Only the inventory *kinds* named, each fetched in full up to its limit."""
+        ...
+
+
 class AdapterSettings(BaseModel):
     """What every adapter's settings hold: the base of each module's ``Settings``.
 
@@ -474,6 +498,15 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
             AdServerOperationUnsupported: The adapter does not report it.
         """
         raise AdServerOperationUnsupported(f"{type(self).__module__} reports no format delivery")
+
+    @property
+    def inventory_sync(self) -> InventorySync:
+        """The ad server's inventory sync (``supports_inventory_sync``), built from this adapter's parts.
+
+        Raises:
+            AdServerOperationUnsupported: The adapter syncs no inventory.
+        """
+        raise AdServerOperationUnsupported(f"{type(self).__module__} syncs no inventory")
 
     @property
     def buyer(self) -> Principal:

@@ -338,3 +338,29 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | tenant         | row                                                                                         |
       | Configured GAM | {"tenant_name": "Configured GAM", "last_sync": null}                                        |
       | Unknown Seller | {"tenant_name": "Unknown Seller", "last_sync": null, "error_code": "AdServerNotAvailable"}  |
+
+  # The sync API's inventory sync asks the tenant's adapter for it (adapter.inventory_sync) with
+  # keyword-only arguments, so each value reaches the parameter its name says. An inventory sync
+  # stores the custom targeting keys and fetches no values: a page reads a key's values from GAM
+  # live when it asks for them, as the full sync and the inventory page's sync already do. The
+  # limit bounds the values a sync fetches, so here it bounds nothing. On main the route passed
+  # the limit by position into the flag that fetches values, so any limit fetched every key's
+  # values, up to 1000 each.
+  @T-ADMIN-ADSETTINGS-018 @json @sync-api @gam
+  Scenario: The sync API's inventory sync stores the custom targeting keys and fetches none of their values
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the sync API syncs that tenant's inventory with a custom targeting limit of 5
+    Then the page returns status 200
+    And the sync job's summary loads the custom targeting values on demand, having fetched none
+
+  # Test Connection lists the advertisers of the network the tested credentials reach, through
+  # the adapter built for those credentials before they are saved (AdServerAccount.unsaved, then
+  # list_advertisers), as the advertiser list does for saved ones. In-process GAM is the stand-in
+  # network; on e2e it is the configured network.
+  @T-ADMIN-ADSETTINGS-019 @json @connection-test @gam
+  Scenario: A GAM connection test lists the advertisers of the network the tested credentials reach
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the settings page tests that tenant's GAM connection with its service account
+    Then the page returns status 200
+    And the JSON response has "success" as true
+    And the connection test lists the advertiser that network holds

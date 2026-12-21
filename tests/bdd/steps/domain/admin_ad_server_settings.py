@@ -307,3 +307,32 @@ def then_listed_rows(ctx: dict, datatable: list) -> None:
 @then("the stale rows of those tenants are:")
 def then_stale_rows(ctx: dict, datatable: list) -> None:
     _rows_of_those_tenants(ctx, "stale_tenants", datatable)
+
+
+@given("another tenant of this seller, on Google Ad Manager on a network its credentials reach")
+def given_another_tenant_on_a_reached_gam_network(ctx: dict) -> None:
+    env = _env(ctx)
+    ctx["admin_other_tenant_id"] = env.seed_tenant()
+    env.onboard_gam_on_a_network_it_reaches(tenant_id=ctx["admin_other_tenant_id"])
+
+
+@when(parsers.parse("the sync API syncs that tenant's inventory with a custom targeting limit of {limit:d}"))
+def when_sync_api_syncs_inventory_with_limit(ctx: dict, limit: int) -> None:
+    body = {"sync_type": "inventory", "force": True, "custom_targeting_limit": limit}
+    ctx["admin_page"] = _env(ctx).trigger_sync_by_api(ctx["admin_other_tenant_id"], body)
+
+
+@then("the sync job's summary loads the custom targeting values on demand, having fetched none")
+def then_sync_summary_loads_values_on_demand(ctx: dict) -> None:
+    targeting = _require_admin_page(ctx).get_json()["summary"]["custom_targeting"]
+    assert targeting["values_fetched"] is False, f"Expected no values fetched, got {targeting}"
+    assert targeting["total_values"] == 0, f"Expected no values fetched, got {targeting}"
+
+
+@then("the connection test lists the advertiser that network holds")
+def then_connection_test_lists_the_networks_advertiser(ctx: dict) -> None:
+    companies = _require_admin_page(ctx).get_json()["companies"]
+    advertiser_id = _env(ctx).advertiser_on_the_reached_network()
+    listed = [company for company in companies if company["id"] == advertiser_id]
+    assert len(listed) == 1, f"Expected the advertiser {advertiser_id} once in {companies}"
+    assert listed[0]["type"] == "ADVERTISER", listed[0]

@@ -22,7 +22,13 @@ from src.admin.form_validation import json_object_body, parse_json_field, save_p
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import configured_ad_server, seller_ad_server, settings_for_edit, store_settings
+from src.core.adapter_factory import (
+    AdServerAccount,
+    configured_ad_server,
+    seller_ad_server,
+    settings_for_edit,
+    store_settings,
+)
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -39,6 +45,7 @@ from src.core.operator_errors import (
     StateConflict,
     TenantNotFound,
 )
+from src.core.resolved_identity import seller_identity
 
 logger = logging.getLogger(__name__)
 
@@ -718,14 +725,11 @@ def test_gam_connection(tenant_id):
 
             client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup", network_code=network_code)
 
-            # Fetch ALL advertisers with the credentials just tested, through a client built
-            # from GAM's settings for them.
-            from src.adapters.gam.client import GAMClientManager
-            from src.adapters.gam.managers import GAMOrdersManager
-
+            # Every advertiser of the network, asked of the adapter built for the credentials just
+            # tested, before they are saved, acting for no buyer.
             tested = gam.Settings(network_code=network_code, auth=tested_auth)
-            companies = GAMOrdersManager(GAMClientManager(tested)).get_advertisers(fetch_all=True)
-            result["companies"] = companies
+            adapter = AdServerAccount.unsaved(tenant_id, tested).adapter(seller_identity(tenant_id))
+            result["companies"] = [advertiser.model_dump() for advertiser in adapter.list_advertisers(fetch_all=True)]
 
             # Get current user info
             current_user = current_network_user(client)

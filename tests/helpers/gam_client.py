@@ -163,6 +163,10 @@ STAND_IN_NETWORK_TIME_ZONE = "America/Los_Angeles"
 #: The GAM user the stand-in client signs in as when a test states none.
 STAND_IN_CURRENT_USER_ID = "2000009"
 
+#: The network the stand-in client answers as: its ``Network.networkCode``. The stand-in answers
+#: to any network code a client is built with; this is the one it reports.
+STAND_IN_NETWORK_CODE = "21700001"
+
 
 def gam_fault(reason: str) -> GoogleAdsServerFault:
     """What googleads raises for a SOAP fault: GAM's ``[<reason> @ ]`` text, for an ``ApiError`` reason."""
@@ -194,6 +198,7 @@ def stub_gam_client(
     ad_units_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
     all_networks: tuple[SoapObject, ...] = (),
+    companies: tuple[SoapObject, ...] = (),
 ) -> MagicMock:
     """An ``AdManagerClient`` stand-in: one recorded GAM network.
 
@@ -208,16 +213,21 @@ def stub_gam_client(
       given an id, so a test states every value its targeting resolves.
 
     * ``NetworkService.getCurrentNetwork`` answers a network whose ``timeZone`` is
-      ``network_time_zone``. Any other network field raises ``AttributeError``, so a new
-      reader of the network record fails loudly instead of reading a ``MagicMock``. Given
+      ``network_time_zone``, with the ``id``, ``displayName`` and ``networkCode``
+      (:data:`STAND_IN_NETWORK_CODE`) a connection test reports. Any other network field raises
+      ``AttributeError``, so a new reader of the network record fails loudly instead of reading
+      a ``MagicMock``. Given
       ``network_fault``, an ``ApiError`` reason such as ``"QuotaError.EXCEEDED_QUOTA"``, it
       refuses instead, raising ``gam_fault``.
     * ``NetworkService.getAllNetworks`` answers ``all_networks``, the networks an OAuth
       user's token reaches.
     * ``UserService.getCurrentUser`` answers a Zeep value (item/attribute access, no ``.get``),
-      whose ``id`` is ``current_user_id``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
+      whose ``id`` is ``current_user_id``, with a ``name`` and an ``email``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
       instead, raising ``gam_fault``: every time, or the first ``current_user_refusals`` times and
       then answers.
+    * ``CompanyService.getCompaniesByStatement`` answers ``companies``, all of them on one page
+      (``totalResultSetSize`` is their number). Ceiling: it evaluates no PQL, so a type or name
+      filter is not applied.
     * ``InventoryService.getAdUnitsByStatement``, given ``ad_units_fault``, an ``ApiError`` reason,
       refuses with ``gam_fault``. Without it the service is an unconfigured stand-in.
     * ``LineItemService.getLineItemsByStatement`` answers the line items the network holds,
@@ -270,9 +280,11 @@ def stub_gam_client(
     """
     ids = itertools.count(9000001)
     created: dict[tuple[str, str], list[SoapObject]] = {}
-    current_user = xsd.ComplexType(xsd.Sequence([xsd.Element("id", xsd.Long()), xsd.Element("name", xsd.String())]))(
-        id=int(current_user_id), name="Stand-in trafficker"
-    )
+    current_user = xsd.ComplexType(
+        xsd.Sequence(
+            [xsd.Element("id", xsd.Long()), xsd.Element("name", xsd.String()), xsd.Element("email", xsd.String())]
+        )
+    )(id=int(current_user_id), name="Stand-in trafficker", email="trafficker@stand-in.example")
     client = MagicMock()
     client.line_items = list(line_items)
     client.refused_line_items = {}
@@ -330,13 +342,23 @@ def stub_gam_client(
         "OrderService": MagicMock(performOrderAction=MagicMock(side_effect=_order_action)),
         "NetworkService": MagicMock(
             getCurrentNetwork=MagicMock(
-                return_value=SoapObject(timeZone=network_time_zone),
+                return_value=SoapObject(
+                    id=4217,
+                    displayName="Stand-in network",
+                    networkCode=STAND_IN_NETWORK_CODE,
+                    timeZone=network_time_zone,
+                ),
                 side_effect=None if network_fault is None else gam_fault(network_fault),
             ),
             getAllNetworks=MagicMock(return_value=list(all_networks)),
         ),
         "UserService": MagicMock(
             getCurrentUser=MagicMock(side_effect=_refusing(current_user_fault, current_user_refusals, current_user))
+        ),
+        "CompanyService": MagicMock(
+            getCompaniesByStatement=MagicMock(
+                side_effect=lambda *_args: SoapObject(results=list(companies), totalResultSetSize=len(companies))
+            )
         ),
         "CustomTargetingService": MagicMock(
             getCustomTargetingValuesByStatement=MagicMock(

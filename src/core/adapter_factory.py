@@ -37,6 +37,7 @@ from src.core.database.repositories.adapter_config import (
     TenantNotConfiguredError,
     read_active_sellers,
     read_adapter_config,
+    unsaved_record,
 )
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.exceptions import (
@@ -115,6 +116,14 @@ class AdServerAccount:
         if config is None:
             raise TenantNotConfiguredError(tenant_id)
         return cls(key=ConnectionKey(tenant_id), adapter_class=_module(config).Adapter, _config=config)
+
+    @classmethod
+    def unsaved(cls, tenant_id: str, settings: AdapterSettings) -> AdServerAccount:
+        """*tenant_id*'s account for *settings* that are not saved, such as those a connection test tries.
+
+        The settings ride an in-memory record, never added to a session, through :meth:`of`.
+        """
+        return cls.of(tenant_id, unsaved_record(tenant_id, adapter_id_of(settings), settings))
 
     def adapter(self, identity: PublicIdentity) -> Adapter:
         """The adapter of this account, acting for *identity*: a buyer, or the seller itself.

@@ -187,7 +187,7 @@ def when_sync_api_syncs_inventory(ctx: dict) -> None:
 
 @then("the JSON error is that tenant's inventory sync failure with a reference")
 def then_json_error_is_sync_failure(ctx: dict) -> None:
-    # The context recording_failure's caller names (GAMSyncManager.sync_inventory).
+    # The context recording_failure's caller names (GAMSyncManager.inventory).
     _assert_json_error_is_logged_failure(ctx, f"Inventory sync failed for tenant {_other_tenant_id(ctx)}")
 
 

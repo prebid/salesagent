@@ -87,6 +87,10 @@ _NO_BROADSTREET_STAND_IN_ON_E2E = e2e_unsupported(
 #: cannot reach, as the stand-in network's keywords (``stub_gam_client``).
 _CONFIGURED_GAM_REFUSAL = {"network_fault": "AuthenticationError.NETWORK_NOT_FOUND"}
 
+#: The one advertiser (GAM company) the stand-in network of
+#: ``AdminAccountEnv.onboard_gam_on_a_network_it_reaches`` holds.
+STAND_IN_ADVERTISER_ID = "3000777"
+
 
 class PendingApproval(NamedTuple):
     """The ids of a media buy awaiting the seller's approval, and of its approval step."""
@@ -927,6 +931,42 @@ class AdminAccountEnv:
         from tests.helpers.gam_credentials import service_account_json
 
         self.onboard_gam(tenant_id=tenant_id, service_account_json=service_account_json())
+
+    def _onboard_gam_on_the_configured_network(self, *, tenant_id: str) -> None:
+        """*tenant_id* onboarded to the configured network, by its key and its own network code."""
+        from tests.harness.gam_network import configured_network
+        from tests.utils.tenant_setup import onboard_gam
+
+        with self._seeding(tenant_id) as (_, tenant):
+            onboard_gam(tenant, trafficker_id=None, network=configured_network())
+
+    @realize_e2e(_onboard_gam_on_the_configured_network)
+    def onboard_gam_on_a_network_it_reaches(self, *, tenant_id: str) -> None:
+        """*tenant_id* onboarded to Google Ad Manager on a network its credentials reach.
+
+        In-process the tenant holds a throwaway service account key, and GAM is the stand-in
+        network (:meth:`serve_gam_network`), which answers for any network code and holds one
+        advertiser, :data:`STAND_IN_ADVERTISER_ID`. On e2e it is the configured network
+        (``ToolingSettings.gam_suite_network``): its key and its network code, so the live server
+        calls Google for a network Google lets the key reach.
+        """
+        from tests.helpers.gam_client import SoapObject
+        from tests.helpers.gam_credentials import service_account_json
+
+        self.onboard_gam(tenant_id=tenant_id, service_account_json=service_account_json())
+        self.serve_gam_network(
+            companies=(SoapObject(id=int(STAND_IN_ADVERTISER_ID), name="Stand-in advertiser", type="ADVERTISER"),)
+        )
+
+    def _configured_network_advertiser_id(self) -> str:
+        from tests.harness.gam_network import configured_network
+
+        return configured_network().advertiser_id
+
+    @realize_e2e(_configured_network_advertiser_id)
+    def advertiser_on_the_reached_network(self) -> str:
+        """An advertiser the network of :meth:`onboard_gam_on_a_network_it_reaches` holds: its company id."""
+        return STAND_IN_ADVERTISER_ID
 
     def spell_adapter_type(self, spelling: str, settings: Any = None) -> None:
         """This env's tenant's ``adapter_config`` record names its ad server *spelling*.

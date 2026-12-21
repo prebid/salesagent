@@ -58,9 +58,6 @@ ORM_MODEL_NAMES = _discover_orm_model_names()
 ALLOWLIST: set[tuple[str, str]] = {
     # ── Adapters ──
     # create_line_items removed — uses pre-loaded template param
-    ("src/adapters/gam/managers/sync.py", "get_sync_history"),
-    ("src/adapters/gam/managers/sync.py", "get_sync_stats"),
-    ("src/adapters/gam/managers/sync.py", "get_sync_status"),
     ("src/adapters/gam/adapter.py", "create_media_buy"),
     ("src/adapters/gam/adapter.py", "get_packages_snapshot"),
     # ── Admin app ──
