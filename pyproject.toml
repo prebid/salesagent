@@ -21,7 +21,7 @@ dependencies = [
     "oauthlib>=4.0.0",  # GHSA-xpv3-w29h-x7cv / PYSEC-2026-4114; transitive via googleads -> google-auth-oauthlib -> requests-oauthlib
     # FastAPI 0.137 nests included routers in app.routes (_IncludedRouter), which
     # tests/harness/address_table.py walks to find the REST routes.
-    "fastapi>=0.133.0,<0.169",  # 0.133.0 adds starlette 1.0+ support (PYSEC-2026-161)
+    "fastapi>=0.133.0,<0.137",  # 0.133.0 adds starlette 1.0+ support (PYSEC-2026-161)
     "starlette>=1.0.1",  # PYSEC-2026-161 / CVE-2026-48710 (BadHost); explicit pin — fastapi allows 0.50.x
     "uvicorn>=0.23.0",
     # aiohttp dropped (93a35c946): retry_utils imported it only for exception
@@ -34,7 +34,7 @@ dependencies = [
     "alembic>=1.13.0",
     # SQLAlchemy 2.1 maps postgresql:// to psycopg 3 (we ship psycopg2) and drops
     # the sqlalchemy.ext.mypy plugin mypy.ini loads.
-    "sqlalchemy>=2.0.0,<2.2",
+    "sqlalchemy>=2.0.0,<2.1",
     "waitress>=3.0.0",
     "pytz>=2024.1",
     "httpx>=0.28.1",
