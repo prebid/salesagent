@@ -119,7 +119,7 @@ docker tag "salesagent:$T" salesagent:current
 Compose runs `salesagent:current`. Keeping the commit-named tag is what makes a rollback one
 `docker tag` (see [Upgrades and rollback](#upgrades-and-rollback)).
 
-To skip the build, pull a release image instead:
+To skip the build, pull a release image instead. Image tags have no `v`, for example `3.1.0`:
 `docker pull ghcr.io/prebid/salesagent:<version> && docker tag ghcr.io/prebid/salesagent:<version> salesagent:current`.
 You still need the clone for the example files and the creative agent script.
 
