@@ -726,6 +726,23 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | inventory page | a page's script asks for an inventory sync of that tenant  |
       | sync API       | the sync API is asked for an inventory sync of that tenant |
 
+  # The advertiser list asks the tenant's own ad server (configured_ad_server), and names a tenant
+  # it cannot build one for by the same refusal per record state as every operator page
+  # (seller_refusal): no record, NoAdapterConfigured; a record naming an ad server this seller
+  # doesn't run, AdServerNotAvailable. GAM not configured is T-ADMIN-REFUSAL-053.
+  @T-ADMIN-REFUSAL-072 @json @adapter
+  Scenario Outline: The advertiser list of a tenant with <record> is refused as a conflict
+    Given <record_state>
+    When a page's script asks for the GAM advertisers of that tenant
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "<refusal>" refusal
+
+    Examples:
+      | record               | record_state                                                                            | refusal              |
+      | no ad-server record  | another tenant of this seller, with no ad server chosen                                 | NoAdapterConfigured  |
+      | an unknown ad server | another tenant of this seller, whose record names the "__no_such_ad_server__" ad server | AdServerNotAvailable |
+
   # The line item routes show what the orders sync stored; they never ask GAM. A line item
   # it did not store is refused by GAMLineItemRepository.require, as a script's request is
   # in T-ADMIN-REFUSAL-040.

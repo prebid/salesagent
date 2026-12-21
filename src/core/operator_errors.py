@@ -118,10 +118,9 @@ class ConnectionTestFailed(UpstreamFailure):
 class AdServerNotConfigured(StateConflict):
     """A request needs the tenant's ad server configured, and it is not.
 
-    Raised by ``configured_ad_server`` (``src.core.adapter_factory``) when the tenant has no ad
-    server or its adapter's settings lack a value its operations need (``is_configured``), and
-    by ``require_gam_config`` (``src.adapters.gam.connection``) for GAM's inventory and orders
-    sync.
+    Raised by ``configured_ad_server`` (``src.core.adapter_factory``) when the tenant's adapter
+    settings lack a value its operations need (``is_configured``), and by ``require_gam_settings``
+    (``src.adapters.gam.connection``) for GAM's inventory and orders sync.
     """
 
     MESSAGE = "Configure your ad server first. Go to Ad Server settings to complete its configuration."

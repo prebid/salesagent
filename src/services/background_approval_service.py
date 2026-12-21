@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 
 from src.core.adapter_factory import configured_ad_server
 from src.core.database.repositories import MediaBuyUoW, WorkflowUoW
-from src.core.operator_errors import AdServerNotConfigured, safe_error_message
+from src.core.operator_errors import OperatorRefusal, safe_error_message
 from src.core.resolved_identity import seller_identity
 from src.core.thread_registry import ThreadRegistry
 
@@ -93,8 +93,8 @@ def _run_approval_polling_thread(
         try:
             adapter = configured_ad_server(tenant_id).adapter(seller_identity(tenant_id))
 
-        except AdServerNotConfigured:
-            _mark_approval_failed(tenant_id, workflow_step_id, AdServerNotConfigured.MESSAGE)
+        except OperatorRefusal as refusal:
+            _mark_approval_failed(tenant_id, workflow_step_id, refusal.MESSAGE)
             return
         except Exception as e:
             _mark_approval_failed(

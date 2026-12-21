@@ -228,7 +228,9 @@ def configured_ad_server(tenant_id: str) -> AdServerAccount:
     The adapter's own answer decides it (``settings.is_configured``), whichever adapter it is.
 
     Raises:
-        AdServerNotConfigured: The tenant has no ad server, or its ad server is not configured.
+        NoAdapterConfigured: The tenant has no ad-server record (:func:`seller_refusal`).
+        AdServerNotAvailable: Its record names an ad server the registry doesn't hold.
+        AdServerNotConfigured: Its ad server is not configured.
         AdCPConfigurationError: The stored settings do not validate.
     """
     from src.core.database.repositories.adapter_config import TenantNotConfiguredError
@@ -237,7 +239,7 @@ def configured_ad_server(tenant_id: str) -> AdServerAccount:
     try:
         account = seller_ad_server(tenant_id)
     except TenantNotConfiguredError as e:
-        raise AdServerNotConfigured(f"Tenant {tenant_id} has no ad server") from e
+        raise seller_refusal(e) from e
     if not account.settings.is_configured():
         raise AdServerNotConfigured(f"Tenant {tenant_id}'s ad server is not configured")
     return account

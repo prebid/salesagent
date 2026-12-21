@@ -119,6 +119,11 @@ def given_another_tenant_without_ad_server(ctx: dict) -> None:
     ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(adapter_type=None)
 
 
+@given(parsers.parse('another tenant of this seller, whose record names the "{adapter_type}" ad server'))
+def given_another_tenant_naming_ad_server(ctx: dict, adapter_type: str) -> None:
+    ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(adapter_type=adapter_type)
+
+
 def script_accept(accept: str) -> str | None:
     """The ``Accept`` a scenario's "sending Accept" names: ``(none)`` sends no ``Accept`` at all."""
     return None if accept == "(none)" else accept

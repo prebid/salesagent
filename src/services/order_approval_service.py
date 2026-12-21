@@ -17,7 +17,7 @@ from src.adapters import gam
 from src.core.adapter_factory import configured_ad_server
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
-from src.core.operator_errors import AdServerNotConfigured, safe_error_message
+from src.core.operator_errors import OperatorRefusal, safe_error_message
 from src.core.resolved_identity import seller_identity
 from src.core.security.webhook_egress import deliver_webhook
 from src.core.signing.outbound import delivery_signer_for_tenant
@@ -200,10 +200,8 @@ def _run_approval_thread(
         # buyer's registration.
         try:
             adapter = configured_ad_server(tenant_id).adapter(seller_identity(tenant_id))
-        except AdServerNotConfigured:
-            _mark_approval_failed(
-                approval_id, AdServerNotConfigured.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id
-            )
+        except OperatorRefusal as refusal:
+            _mark_approval_failed(approval_id, refusal.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id)
             return
 
         # Poll GAM approval endpoint
