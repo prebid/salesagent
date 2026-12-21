@@ -340,7 +340,7 @@ class TestBaseClassContract:
             MCP_TOOL = "get_products"
             RESPONSE_MODEL = _Resp
 
-            def _run_mcp_client(self, tool, model, **kwargs):
+            def _run_mcp_client(self, tool, **kwargs):
                 return DeliverResult(payload={"ok": True}, wire_response={"ok": True})
 
         env = _TestEnv()

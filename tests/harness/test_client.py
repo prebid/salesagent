@@ -15,6 +15,7 @@ design (§1 "MediaBuyDualEnv is the reductio").
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager, nullcontext
 
 import pytest
 
@@ -39,6 +40,18 @@ def _origin_env(origin, *, env_cls=BaseTestEnv, a2a_over_http=False, a2a_skill=N
     if a2a_over_http:
         env._run_a2a_handler = env._run_a2a_over_http
     return env
+
+
+@contextmanager
+def _in_process_origin_env(origin, *, tenant_host=None):
+    """An in-process env whose app client dials *origin*, so the requests it sends are recorded."""
+    import httpx
+
+    env = _origin_env(origin, a2a_over_http=True, tenant_host=tenant_host)
+    env.e2e_config = None
+    with httpx.Client(base_url=origin.base_url) as client:
+        env.get_rest_client = lambda: client
+        yield env
 
 
 @pytest.mark.parametrize("deliver", [BaseTestEnv.deliver_a2a, BaseTestEnv.deliver_mcp])
@@ -68,8 +81,8 @@ class TestMcpEnvironmentReader:
                 raise original
             return GetProductsResponse.revive(data)
 
-        def deliver(tool, model, **kwargs):
-            deliveries.append((tool, model, kwargs))
+        def deliver(tool, **kwargs):
+            deliveries.append((tool, kwargs))
             return DeliverResult(payload=body.copy(), wire_response=body.copy())
 
         monkeypatch.setattr(env, "response_parser", lambda tool: read)
@@ -77,7 +90,7 @@ class TestMcpEnvironmentReader:
         result = env.deliver_mcp(credential={})
 
         assert isinstance(result, TransportResult)
-        assert deliveries == [("get_products", dict, {"credential": {}})]
+        assert deliveries == [("get_products", {"credential": {}})]
         assert reads == [body]
         assert result.has_wire
         assert result.wire_response == body
@@ -146,9 +159,11 @@ class TestSharedErrorEnvelopeReader:
         # The primitive MCP sender captures ToolError through this reader and
         # carries the returned body on WireError into the shared error unwrap.
         mcp = unwrap_mcp_error(WireError(_mcp_wire_envelope(ToolError(json.dumps(body)))))
+        # A ToolError no sender captured is recognized by the same rule.
+        raw_mcp = unwrap_mcp_error(ToolError(json.dumps(body)))
         assert rest.raw_response is response
         assert native.envelope["task"] == task
-        for result in (native, rest, mcp):
+        for result in (native, rest, mcp, raw_mcp):
             assert result.is_error
             assert result.error_envelope() == body
             if shape == "both":
@@ -189,9 +204,17 @@ class TestSharedErrorEnvelopeReader:
 
     @pytest.mark.parametrize("body", [None, [], {}, {"adcp_error": None}, {"adcp_error": "invalid"}, {"errors": []}])
     def test_unrecognized_bodies_remain_unrecognized(self, body):
-        from tests.harness.transport import _wire_envelope
+        from fastmcp.exceptions import ToolError
+
+        from tests.harness.client import unwrap_mcp_error
+        from tests.harness.transport import DERIVED_STATUS_TRANSPORT_FAULT, _wire_envelope
 
         assert _wire_envelope(body) is None
+        original = ToolError(json.dumps(body))
+        mcp = unwrap_mcp_error(original)
+        assert mcp.error is original
+        assert mcp.wire_error_envelope is None
+        assert mcp.envelope["status"] == DERIVED_STATUS_TRANSPORT_FAULT
 
 
 class TestClientMcpDispatchNoDb:
@@ -372,164 +395,70 @@ class TestUnwrapRestResponse:
 
 class TestClientE2eRestDelivery:
     """E2E_REST DELIVER (``_deliver_e2e_rest``, the wire-grading work) — real
-    HTTP through nginx to a live Docker stack. Mocks ``httpx.Client`` so
-    coverage does not require a live server; genuine e2e-with-real-server
-    verification happens in ``tests/e2e/``."""
+    HTTP, here to a local origin so coverage does not require a live server;
+    genuine e2e-with-real-server verification happens in ``tests/e2e/``."""
 
-    def _make_env_with_e2e_config(self):
-        from tests.harness._base import BaseTestEnv
-        from tests.harness.transport import E2EConfig
-
-        class _UnitEnv(BaseTestEnv):
-            pass
-
-        return _UnitEnv(e2e_config=E2EConfig(base_url="http://e2e-stack.test", postgres_url="postgresql://x/y"))
-
-    def test_e2e_rest_delivery_sends_real_http_request(self, monkeypatch):
-        import httpx
-
-        captured = {}
-
-        class _FakeResponse:
-            status_code = 200
-            headers = {"content-type": "application/json"}
-
-            def json(self):
-                return {"products": []}
-
-        class _FakeClient:
-            def __init__(self, *, base_url, timeout):
-                captured["base_url"] = base_url
-                captured["timeout"] = timeout
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc_info):
-                return False
-
-            def post(self, url, *, json, headers):
-                captured["url"] = url
-                captured["json"] = json
-                captured["headers"] = headers
-                return _FakeResponse()
-
-        monkeypatch.setattr(httpx, "Client", _FakeClient)
+    def test_e2e_rest_delivery_sends_real_http_request(self):
+        from tests.helpers.local_http_origin import run_local_origin
 
         credential = credential_headers(token="tok_abc", tenant="t1")
-
-        with self._make_env_with_e2e_config() as env:
-            client = AdCPTestClient(env)
-            result = client.call("get_products", {"brief": "video ads"}, Transport.E2E_REST, credential=credential)
-
-        assert result.is_success, result.error
-        assert captured["base_url"] == "http://e2e-stack.test"
-        assert captured["url"] == "/api/v1/products"
-        assert captured["json"] == {"brief": "video ads"}
-        assert captured["headers"]["Authorization"] == "Bearer tok_abc"
-        assert captured["headers"]["x-adcp-tenant"] == "t1"
-
-    def test_e2e_rest_delivery_sends_exactly_the_shared_producers_headers(self, monkeypatch):
-        """``_deliver_e2e_rest`` must emit the header set ``credential()`` produces, and
-        nothing else.
-
-        ``RestE2EDispatcher`` used to build these inline until commit 4363757dc routed
-        delivery through the shared producer. e2e_rest is a live caller (real HTTP to the
-        Docker stack), so a regression here silently drops a header a real server request
-        depends on -- or adds one no seller reads. The set is Authorization +
-        x-adcp-tenant plus the content type: the third header this case used to check,
-        x-dry-run, is gone with the testing-hook channel (commit a1b79d22d), and asserting
-        the dict WHOLE is what keeps it gone."""
-        import httpx
-
-        captured = {}
-
-        class _FakeResponse:
-            status_code = 200
-            headers = {"content-type": "application/json"}
-
-            def json(self):
-                return {"products": []}
-
-        class _FakeClient:
-            def __init__(self, *, base_url, timeout):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc_info):
-                return False
-
-            def post(self, url, *, json, headers):
-                captured["headers"] = headers
-                return _FakeResponse()
-
-        monkeypatch.setattr(httpx, "Client", _FakeClient)
-
-        from tests.harness.transport import E2EConfig
-
-        class _UnitEnv(BaseTestEnv):
-            pass
-
-        env = _UnitEnv(
-            principal_id="p1",
-            tenant_id="t1",
-            e2e_config=E2EConfig(base_url="http://e2e-stack.test", postgres_url="postgresql://x/y"),
-        )
-        with env:
-            client = AdCPTestClient(env)
-            result = client.call("get_products", {"brief": "video ads"}, Transport.E2E_REST)
+        with run_local_origin() as origin:
+            origin.respond_with(200, body=json.dumps({"products": []}).encode())
+            result = AdCPTestClient(_origin_env(origin)).call(
+                "get_products", {"brief": "video ads"}, Transport.E2E_REST, credential=credential
+            )
+            (request,) = origin.requests
 
         assert result.is_success, result.error
-        assert captured["headers"] == {
-            "Content-Type": "application/json",
-            "Authorization": env.credential()["Authorization"],
-            "x-adcp-tenant": "t1",
+        assert request.method == "POST"
+        assert request.path == "/api/v1/products"
+        assert request.json() == {"brief": "video ads"}
+        assert request.headers["Authorization"] == "Bearer tok_abc"
+        assert request.headers["x-adcp-tenant"] == "t1"
+
+    def test_e2e_rest_delivery_sends_exactly_the_shared_producers_headers(self):
+        """Live REST sends the header set ``credential()`` produces, and nothing else.
+
+        e2e_rest is a live caller (real HTTP to the Docker stack), so a regression here
+        silently drops a header a real server request depends on -- or adds one no seller
+        reads. The set is Authorization + x-adcp-tenant plus the content type; asserting it
+        WHOLE, less what the HTTP client itself frames a request with, is what keeps a
+        deleted header such as x-dry-run gone."""
+        from tests.helpers.local_http_origin import run_local_origin
+
+        client_framing = {"host", "accept", "accept-encoding", "connection", "user-agent", "content-length"}
+        with run_local_origin() as origin:
+            origin.respond_with(200, body=json.dumps({"products": []}).encode())
+            env = _origin_env(origin)
+            result = AdCPTestClient(env).call("get_products", {"brief": "video ads"}, Transport.E2E_REST)
+            (request,) = origin.requests
+
+        assert result.is_success, result.error
+        sent = {name.lower(): value for name, value in request.headers.items()}
+        assert {name: value for name, value in sent.items() if name not in client_framing} == {
+            "content-type": "application/json",
+            "authorization": env.credential()["Authorization"],
+            "x-adcp-tenant": env.credential()["x-adcp-tenant"],
         }
 
-    def test_e2e_rest_delivery_unauthenticated_omits_auth_header(self, monkeypatch):
-        import httpx
-
+    def test_e2e_rest_delivery_unauthenticated_omits_auth_header(self):
         from src.core.exceptions import AdCPAuthRequiredError
         from tests.helpers.envelope_assertions import envelope_for
+        from tests.helpers.local_http_origin import run_local_origin
 
         # ADR-010: ``AdCPSalesAgentError.__init__`` is keyword-only and has no
         # ``message`` parameter — ``message``/``suggestion``/``recovery``/``status_code``
         # are read-only properties resolved from CODE_TABLE, so the class alone
         # yields the envelope.
         wire_body = envelope_for(AdCPAuthRequiredError())
-        captured = {}
+        with run_local_origin() as origin:
+            origin.respond_with(401, body=json.dumps(wire_body).encode())
+            result = AdCPTestClient(_origin_env(origin)).call(
+                "get_products", {"brief": "x"}, Transport.E2E_REST, credential={}
+            )
+            (request,) = origin.requests
 
-        class _FakeResponse:
-            status_code = 401
-            headers = {"content-type": "application/json"}
-            text = '{"errors": [{"code": "AUTH_MISSING"}]}'
-
-            def json(self):
-                return wire_body
-
-        class _FakeClient:
-            def __init__(self, *, base_url, timeout):
-                pass
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *exc_info):
-                return False
-
-            def post(self, url, *, json, headers):
-                captured["headers"] = headers
-                return _FakeResponse()
-
-        monkeypatch.setattr(httpx, "Client", _FakeClient)
-
-        with self._make_env_with_e2e_config() as env:
-            client = AdCPTestClient(env)
-            result = client.call("get_products", {"brief": "x"}, Transport.E2E_REST, credential={})
-
-        assert "Authorization" not in captured["headers"]
+        assert "authorization" not in {name.lower() for name in request.headers}
         assert result.is_error
         # AUTH_MISSING, not the deprecated AUTH_REQUIRED: the pinned AdCP 3.1.1
         # ``enums/error-code.json`` marks AUTH_REQUIRED "**Deprecated** — use
@@ -1256,8 +1185,11 @@ class TestA2AHttpResultContract:
 
     @pytest.mark.parametrize(
         "route,capability",
-        [(route, capability) for route in ("a2a", "rest_post", "update_put") for capability in (False, True)]
-        + [("e2e_rest_post", True), ("e2e_rest_get", True)],
+        [
+            (route, capability)
+            for route in ("a2a", "rest_post", "update_put", "e2e_rest_post", "e2e_rest_get")
+            for capability in (False, True)
+        ],
     )
     @pytest.mark.parametrize("trailing_slash", [False, True])
     @pytest.mark.parametrize("signed", [False, True])
@@ -1494,9 +1426,55 @@ class TestClientE2eA2aDelivery:
             assert {"signature", "signature-input"}.isdisjoint(name.lower() for name in request.headers)
             assert request.json()["params"]["message"]["parts"][0]["data"]["parameters"] == payload
 
-    @pytest.mark.parametrize("entrypoint", ["client", "dispatcher"])
+    @pytest.mark.parametrize(
+        ("rest", "a2a"),
+        [(Transport.E2E_REST, Transport.E2E_A2A), (Transport.REST, Transport.A2A)],
+        ids=["live", "in_process"],
+    )
+    @pytest.mark.parametrize("can_sign", [False, True])
+    @pytest.mark.parametrize("credential", [credential_headers(token="wrong-token", tenant="wrong-tenant"), {}])
+    def test_rest_and_a2a_present_the_same_identity(self, rest, a2a, can_sign, credential):
+        """One generic call presents one caller and one tenant, whichever HTTP leg carries it."""
+        from tests.harness.signing_capability import SigningCapability
+        from tests.helpers.local_http_origin import run_local_origin
+        from tests.helpers.signing import keypair_for
+
+        body = self._MINIMAL_GET_PRODUCTS_ARTIFACT
+        answers = {rest: body, a2a: self._rpc_success_body(artifact_data=body)}
+        tenant_host = "seller.example" if can_sign else None
+        identities = {}
+        with run_local_origin() as origin:
+            live = rest is Transport.E2E_REST
+            with (
+                nullcontext(_origin_env(origin, tenant_host=tenant_host))
+                if live
+                else _in_process_origin_env(origin, tenant_host=tenant_host)
+            ) as env:
+                if can_sign:
+                    key, jwks = keypair_for("identity-parity")
+                    env._signing = SigningCapability(key, jwks, "capability-token", "identity-parity", origin.base_url)
+                for transport, answer in answers.items():
+                    origin.respond_with(200, body=json.dumps(answer).encode())
+                    result = AdCPTestClient(env).call("get_products", {}, transport, credential=credential)
+                    assert result.is_success, result.error
+                    headers = {name.lower(): value for name, value in origin.last_request.headers.items()}
+                    assert "signature" not in headers
+                    identities[transport] = {
+                        name: headers.get(name) for name in ("authorization", "x-adcp-tenant", "host")
+                    }
+
+        assert identities[rest] == identities[a2a]
+        # The signing capability owns the bearer; the caller decides only whether one is presented.
+        presented = "Bearer capability-token" if can_sign else "Bearer wrong-token"
+        assert identities[rest]["authorization"] == (presented if credential else None)
+
+    @pytest.mark.parametrize("entrypoint", ["client", "dispatcher", "http_route"])
     def test_unknown_tenant_reaches_the_live_resolver(self, entrypoint):
-        """Live delivery creates no tenant, so the server's TENANT_UNDEFINED reaches the result."""
+        """Live delivery creates no tenant, so the server's TENANT_UNDEFINED reaches the result.
+
+        ``http_route`` is the sender both delivery modes share: the rule belongs to it, so a
+        live caller needs no copy of the send that leaves the seeding out.
+        """
         from tests.harness.dispatchers import DISPATCHERS
         from tests.helpers.local_http_origin import run_local_origin
 
@@ -1511,13 +1489,31 @@ class TestClientE2eA2aDelivery:
             env._ensure_tenant_for_audit = seeded.append
             if entrypoint == "client":
                 result = AdCPTestClient(env).call("get_products", {}, Transport.E2E_A2A, credential=credential)
-            else:
+            elif entrypoint == "dispatcher":
                 result = DISPATCHERS[Transport.E2E_A2A].dispatch(env, tool_name="get_products", credential=credential)
+            else:
+                result = env._run_a2a_over_http("get_products", credential=credential)
             (request,) = origin.requests
 
         assert seeded == []
         assert {name.lower(): value for name, value in request.headers.items()}["x-adcp-tenant"] == "ghost-tenant"
         result.assert_wire_error("TENANT_UNDEFINED", recovery="terminal")
+
+    def test_in_process_http_delivery_prepares_the_addressed_tenant(self):
+        """The same sender in process still creates the tenant row the handler's audit log needs."""
+        from tests.helpers.local_http_origin import run_local_origin
+
+        frame = self._rpc_success_body(artifact_data=self._MINIMAL_GET_PRODUCTS_ARTIFACT)
+        credential = credential_headers(token="tok123", tenant="ghost-tenant")
+        seeded: list[str] = []
+        with run_local_origin() as origin, _in_process_origin_env(origin) as env:
+            origin.respond_with(200, body=json.dumps(frame).encode())
+            env.use_real_db = True
+            env._ensure_tenant_for_audit = seeded.append
+            result = env._run_a2a_over_http("get_products", credential=credential)
+
+        assert result.is_success, result.error
+        assert seeded == ["ghost-tenant"]
 
     def test_missing_e2e_config_raises(self):
         class _UnitEnv(BaseTestEnv):

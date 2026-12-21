@@ -303,15 +303,11 @@ class RestE2EDispatcher:
     create/update routing), an explicit non-goal of the transport-generic
     client design (see ``tests/harness/client.py``).
 
-    DELIVER (the actual httpx call) is NOT hand-rolled here — it delegates to
-    ``tests.harness.client._deliver_e2e_rest``, the single delivery
-    implementation also used by ``AdCPTestClient.call(..., Transport.E2E_REST)``
-    (the wire-grading work; design doc §5). THE ONE EXCEPTION is an env that CAN
-    SIGN: a signature requires the ``wire_request`` seam (serialize once, send
-    exactly those bytes), which that delivery function does not go through, so
-    the signable path delegates to ``env._http_request``. This is the only leg
-    that leaves the process, and the owner's D1 ruling — "the http path is the
-    only really truthful one" — makes it the one that matters most.
+    DELIVER is ``env._http_request``, signed or not: the one HTTP sender the
+    in-process REST leg, A2A and ``AdCPTestClient`` use, so one rule decides which
+    identity the request carries. This is the only leg that leaves the process, and
+    the owner's D1 ruling — "the http path is the only really truthful one" — makes
+    it the one that matters most.
 
     UNWRAP (the status-code/envelope handling) delegates to
     ``tests.harness.client.unwrap_rest_response`` —
@@ -327,9 +323,7 @@ class RestE2EDispatcher:
     """
 
     def dispatch(self, env: BaseTestEnv, *, signed: SignatureRealization = False, **kwargs: Any) -> TransportResult:
-        from tests.harness.address_table import ToolAddress
-        from tests.harness.client import _deliver_e2e_rest, _presented, unwrap_rest_response
-        from tests.harness.transport import NO_IDENTITY_OVERRIDE
+        from tests.harness.client import unwrap_rest_response
 
         env._refuse_unsignable(signed)
         if not env.e2e_config:
@@ -337,29 +331,23 @@ class RestE2EDispatcher:
                 error=RuntimeError("E2E dispatch requires env.e2e_config (pass e2e_config= to env)"), has_wire=False
             )  # no e2e_config: refused before any httpx call
 
-        # NO_IDENTITY_OVERRIDE default (not ``{}``): an omitted credential must fall
-        # back to env.credential() inside the delivery function, the same default every
-        # other transport's omitted-credential dispatch gets — a bare ``{}`` default
-        # here would send every omitted-credential call unauthenticated instead. An
-        # EXPLICIT ``credential={}`` still means "present nothing", which is the only
-        # way this leg reaches the verifier's refusal branch at all: security.mdx
-        # :1269 makes an unsigned request carrying a valid bearer a correct 200.
-        credential = kwargs.pop("credential", NO_IDENTITY_OVERRIDE)
+        # An omitted credential falls back to env.credential(), the same default every
+        # other transport's omitted-credential dispatch gets. An EXPLICIT
+        # ``credential={}`` still means "present nothing", which is the only way this
+        # leg reaches the verifier's refusal branch at all: security.mdx :1269 makes an
+        # unsigned request carrying a valid bearer a correct 200.
+        credential = env._pop_credential(kwargs)
         body = env.build_rest_body(**kwargs)
         endpoint = env.REST_ENDPOINT  # type: ignore[attr-defined]
         method = _effective_rest_method(getattr(env, "REST_METHOD", "post"), has_params=bool(kwargs))
 
-        if env.can_sign:
-            response = env._http_request(
-                method.upper(),
-                endpoint,
-                body=None if method == "get" else body,
-                credential=_presented(env, credential),
-                signed=signed,
-            )
-        else:
-            address = ToolAddress(Transport.E2E_REST, name=endpoint, method=method)
-            response = _deliver_e2e_rest(env, address, {"url": endpoint, "body": body}, credential)
+        response = env._http_request(
+            method.upper(),
+            endpoint,
+            body=None if method == "get" else body,
+            credential=credential,
+            signed=signed,
+        )
         return unwrap_rest_response(env, response, Transport.E2E_REST, env.parse_rest_response)
 
 

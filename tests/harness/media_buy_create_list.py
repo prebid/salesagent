@@ -59,9 +59,9 @@ class MediaBuyCreateListEnv(DeliveryDispatchMixin, MediaBuyListDispatchMixin, Me
 
     A ``req=GetMediaBuyDeliveryRequest(...)`` kwarg routes to the delivery path, a
     ``req=GetMediaBuysRequest(...)`` to the list path, and anything else falls through to
-    the inherited create path. ``req=`` is a free discriminator because the dispatchers
-    this env actually uses — ``_run_a2a_handler`` and ``_run_mcp_client`` — already
-    flatten a request model into the flat skill/tool parameters those wrappers accept.
+    the inherited create path. ``req=`` is a free discriminator because the shared
+    dispatch core flattens a request model into the flat skill/tool parameters the
+    transports accept.
 
     No extra patches: get_media_buys is a pure DB read, and get_media_buy_delivery reaches
     the production adapter (see the module docstring).

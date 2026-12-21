@@ -14,7 +14,6 @@ Usage::
 from __future__ import annotations
 
 import copy
-import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -221,21 +220,6 @@ def _wire_envelope_from_exception(exc: Exception) -> dict[str, Any] | None:
     """
     real_wire = getattr(exc, "envelope", None)
     return real_wire if isinstance(real_wire, dict) else None
-
-
-def _envelope_from_mcp_error(exc: Exception) -> dict[str, Any] | None:
-    """Extract the wire envelope from an MCP ToolError's JSON string."""
-    from fastmcp.exceptions import ToolError
-
-    if not isinstance(exc, ToolError):
-        return None
-    try:
-        envelope = json.loads(str(exc))
-        if isinstance(envelope, dict) and "errors" in envelope:
-            return envelope
-    except (json.JSONDecodeError, TypeError):
-        pass
-    return None
 
 
 class Transport(StrEnum):

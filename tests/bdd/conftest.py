@@ -2355,7 +2355,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         #   status "submitted" asserted on the typed payload parsed from the live wire.
         #   That pass rode the adapter flag its Given also raised; with the Given setting the
         #   tenant flag alone it is xfailed in _XFAIL_TAGS against #2483 on every transport.
-        # - T-UC-003-approval-adapter → GRADUATE — BR-RULE-017 INV-3: same real-wire path;
+        # - T-UC-003-approval-adapter → GRADUATE — BR-RULE-017 INV-3: same real-wire path.
         # No UC-003 entries remain in e2e_rest_known_failures.txt — no sibling conflict.
 
         # Graduated: eleven of the twelve scenarios of the _UC005_E2E_FIXTURE_INJECTION_TAGS
@@ -6793,6 +6793,18 @@ ENV_ROUTES: list[EnvRoute] = [
     EnvRoute(
         tag="admin-tenant-scoping",
         when=lambda m: any(t.startswith("T-ADMIN-SCOPE-") for t in m),
+        env_builder=_admin_env_builder("tests.harness.admin_tenant_scoping.AdminTenantScopingEnv"),
+    ),
+    # BR-ADMIN-FORM-PAGES (T-ADMIN-FORM-) and BR-ADMIN-REPORTING-LINKS (T-ADMIN-REPORTLINK-)
+    # drive routes of the same target tenant, so each is claimed for that harness too.
+    EnvRoute(
+        tag="admin-form-pages",
+        when=lambda m: any(t.startswith("T-ADMIN-FORM-") for t in m),
+        env_builder=_admin_env_builder("tests.harness.admin_tenant_scoping.AdminTenantScopingEnv"),
+    ),
+    EnvRoute(
+        tag="admin-reporting-links",
+        when=lambda m: any(t.startswith("T-ADMIN-REPORTLINK-") for t in m),
         env_builder=_admin_env_builder("tests.harness.admin_tenant_scoping.AdminTenantScopingEnv"),
     ),
     # BR-ADMIN-WORKFLOW-STEP-REVIEW (GHSA-2968-2px9-6rjm) carries T-ADMIN-STEPREVIEW- and

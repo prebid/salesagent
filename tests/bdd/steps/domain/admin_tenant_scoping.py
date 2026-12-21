@@ -1,4 +1,8 @@
-"""BDD step definitions for BR-ADMIN-TENANT-SCOPING: tenant-scoped admin routes (#2203, #2204).
+"""BDD step definitions for the features that drive one target tenant through ``AdminTenantScopingEnv``.
+
+BR-ADMIN-TENANT-SCOPING (tenant-scoped admin routes, #2203, #2204), BR-ADMIN-FORM-PAGES (the
+method a form page submits on, #2293) and BR-ADMIN-REPORTING-LINKS (links to reporting and
+campaign pages, #2293) share the Background, the callers and the request step below.
 
 Steps for the routes that take ``<tenant_id>`` from the URL. The harness
 (``AdminTenantScopingEnv``) is provided by the ``_harness_env`` fixture in
@@ -11,6 +15,7 @@ tests/bdd/steps/domain/admin_accounts.py and read the same ``ctx["admin_page"]``
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
@@ -86,6 +91,39 @@ def given_caller_super_admin_elsewhere(ctx: dict) -> None:
     _env(ctx).login_as_super_admin_of_other_tenant()
 
 
+@given("the caller's session carries only test-credential keys naming a super admin of the target tenant")
+def given_caller_test_credential_session(ctx: dict) -> None:
+    """No sign-in at all: only the keys the removed test-credential login wrote."""
+    _env(ctx).state_test_credential_session()
+
+
+@given(
+    "the caller is an active member of a different tenant, whose session also carries test-credential keys "
+    "naming a super admin of the target tenant"
+)
+def given_caller_member_elsewhere_with_test_credential_keys(ctx: dict) -> None:
+    """A real sign-in at another tenant, with the removed login's keys beside it."""
+    _env(ctx).state_test_credential_session(signed_in_elsewhere=True)
+
+
+@given("the target tenant holds an account, a creative agent and a signals agent")
+def given_target_form_rows(ctx: dict) -> None:
+    """The rows the edit forms open, beside the advertiser the Background's media buy belongs to."""
+    _env(ctx).seed_form_rows()
+
+
+@given("the target tenant's media buy has a creative assigned")
+def given_creative_on_media_buy(ctx: dict) -> None:
+    """The creative review page then lists the media buy among that creative's campaigns."""
+    _env(ctx).assign_creative_to_media_buy()
+
+
+@given(parsers.parse("the target tenant is on Google Ad Manager, named by its {setting}"))
+def given_target_on_gam(ctx: dict, setting: str) -> None:
+    """The tenant's ``ad server`` column, or its ``adapter config`` alone, names Google Ad Manager."""
+    _env(ctx).put_target_on_gam(named_by=setting)
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # WHEN steps
 # ═══════════════════════════════════════════════════════════════════════════
@@ -101,6 +139,12 @@ def when_caller_sends(ctx: dict, method: str, route: str) -> None:
 def when_caller_sends_asking_for_json(ctx: dict, method: str, route: str) -> None:
     """The same request from a caller that asks for a JSON answer, so a refusal states its reason."""
     ctx["admin_page"] = _env(ctx).send(method, route, asks_for_json=True)
+
+
+@when("the caller sends HEAD to the create tenant page, carrying the filled-in form")
+def when_caller_sends_head_with_create_tenant_form(ctx: dict) -> None:
+    """The deployment's create tenant page: it names no tenant, and only a super admin reaches it."""
+    ctx["admin_page"] = _env(ctx).send_head_with_create_tenant_form()
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -120,10 +164,10 @@ def then_redirect_to_tenant_page(ctx: dict, page: str) -> None:
 
 @then("the target tenant's stored data is unchanged")
 def then_target_unchanged(ctx: dict) -> None:
-    """A rejected request leaves the tenant's stored data as the request found it.
+    """A request that must write nothing leaves the tenant's stored data as the request found it.
 
-    The env says what that data is (``target_state``): here the tenant's row counts and
-    advertising policy; for the publisher routes (``PublisherAuthorizationEnv``) every column
+    The env says what that data is (``target_state``): here the tenant's row counts and every
+    column of the rows its forms write; for the publisher routes (``PublisherAuthorizationEnv``) every column
     of its publisher rows and of what was derived from them.
     """
     env = _env(ctx)
@@ -170,7 +214,7 @@ def then_reloaded_policy_page_shows_posted_form(ctx: dict) -> None:
     Graded through the page, not the database: the defect of #2692 was on the read side,
     where the page rendered its defaults over whatever the save had stored.
     """
-    shown = rendered_form(_env(ctx).reload_policy_page())
+    shown = rendered_form(_env(ctx).load_page("policy page"))
     expected = {name: [value] for name, value in POLICY_FORM.items()}
     assert shown == expected, f"Expected the form {expected!r}, got {shown!r}"
 
@@ -186,3 +230,32 @@ def then_policy_page_has_no_saved_policy(ctx: dict) -> None:
         f"Expected both checks off, got enabled={form.get('enabled')!r}, "
         f"require_manual_review={form.get('require_manual_review')!r}"
     )
+
+
+@then("the deployment holds no tenant the form names")
+def then_form_created_no_tenant(ctx: dict) -> None:
+    """Read from the database: a HEAD request that ran the form's POST handler would have stored the tenant."""
+    assert not _env(ctx).create_tenant_form_stored_a_tenant(), "the HEAD request created the tenant its form names"
+
+
+def _links_to(ctx: dict, page: str) -> bool:
+    """Whether the page the When loaded has a link whose path is the named page of the target tenant."""
+    links = BeautifulSoup(_require_admin_page(ctx).data, "html.parser").find_all("a", href=True)
+    return _env(ctx).path_of(page) in {urlsplit(link["href"]).path for link in links}
+
+
+@then(parsers.parse("the page links to the {page} of the target tenant"))
+def then_page_links_to(ctx: dict, page: str) -> None:
+    assert _links_to(ctx, page), f"the page has no link to the {page} of the target tenant"
+
+
+@then(parsers.parse("the page has no link to the {page} of the target tenant"))
+def then_page_has_no_link_to(ctx: dict, page: str) -> None:
+    assert not _links_to(ctx, page), f"the page links to the {page} of the target tenant"
+
+
+@then(parsers.parse("the {page} of the target tenant answers the caller with status {code:d}"))
+def then_linked_page_answers(ctx: dict, page: str, code: int) -> None:
+    """The page a link opens, loaded by the same caller: the link and the page agree."""
+    response = _env(ctx).load_page(page)
+    assert response.status_code == code, f"Expected the {page} to answer {code}, got {response.status_code}"

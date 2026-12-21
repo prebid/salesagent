@@ -24,7 +24,6 @@ from tests.harness.transport import (
     DeliverResult,
     Transport,
     TransportResult,
-    _envelope_from_mcp_error,
     _wire_envelope_from_exception,
     derive_error_status,
     parse_response_result,
@@ -54,7 +53,7 @@ def _with_credential(payload: dict[str, Any], credential: Any) -> dict[str, Any]
 
 
 def _presented(env: BaseTestEnv, credential: Any) -> dict[str, str]:
-    """The headers an E2E leg sends: *credential*, or the env's own when none was passed."""
+    """The headers a leg sends: *credential*, or the env's own when none was passed."""
     return env.credential() if credential is NO_IDENTITY_OVERRIDE else dict(credential)
 
 
@@ -139,16 +138,13 @@ WRAP: dict[Transport, Callable[[ToolAddress, dict[str, Any]], Any]] = {
 #
 # In-process DELIVER reuses the env primitives named in the transport-family
 # table verbatim (``_run_mcp_client``, ``_run_a2a_handler``,
-# ``get_rest_client``) — these already own factory-commit / middleware
+# ``_http_request``) — these already own factory-commit / middleware
 # plumbing; DELIVER only adds the tool-name-generic call shape.
 
 
 def _deliver_mcp(env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any) -> DeliverResult:
     kwargs = _with_credential(wrapped, credential)
-    # response_cls=dict: _run_mcp_client ends with `response_cls(**structured_content)`;
-    # `dict(**d)` is `d`, so this yields the raw structured_content dict instead of a
-    # per-tool Pydantic model the client has no way to know generically.
-    return env._run_mcp_client(address.name, dict, **kwargs)
+    return env._run_mcp_client(address.name, **kwargs)
 
 
 def _deliver_a2a(env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any) -> TransportResult:
@@ -157,46 +153,30 @@ def _deliver_a2a(env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any]
 
 
 def _deliver_rest(env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any) -> Any:
-    headers = env._pop_credential(_with_credential({}, credential))
+    """REST DELIVER: one request through the env's shared HTTP route, which picks the target.
+
+    ``_http_request`` decides which identity the request carries, as it does for A2A, so a
+    generic call presents the same caller on both. *wrapped* is ``{"url": ..., "body": ...}``,
+    the shape ``_wrap_rest`` produces; a GET carries no body.
+    """
     env._commit_factory_data()
-    client = env.get_rest_client()
-    method = address.method or "post"
-    # The credential rides the request, the same headers ``_run_rest_request`` sends: the
-    # boundary resolves the caller from them, and a request without them is a request
-    # from nobody, answered AUTH_MISSING on a protected tool whatever principal the env names.
-    return getattr(client, method)(wrapped["url"], json=wrapped["body"], headers=headers)
+    method = (address.method or "post").upper()
+    return env._http_request(
+        method,
+        wrapped["url"],
+        body=None if method == "GET" else wrapped["body"],
+        credential=_presented(env, credential),
+    )
 
 
 def _deliver_e2e_rest(env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any) -> Any:
-    """E2E_REST DELIVER: real HTTP through nginx to the live Docker stack.
+    """E2E_REST DELIVER: the same request, over real HTTP through nginx to the live Docker stack.
 
-    The single implementation of e2e_rest delivery (the wire-grading work)
-    — ``RestE2EDispatcher`` (``tests/harness/dispatchers.py``) delegates
-    here instead of hand-rolling its own header-building/httpx-client
-    construction, matching the DELIVER-function split: WRAP
-    (``_wrap_rest`` above) and UNWRAP already serve both ``Transport.REST``
-    and ``Transport.E2E_REST`` unchanged; only DELIVER differed, and now it
-    is one function reused by both the generic client and the dispatcher.
-
-    *wrapped* is ``{"url": ..., "body": ...}`` — the shape ``_wrap_rest``
-    produces. Returns the raw ``httpx.Response``; UNWRAP (status-code /
-    envelope handling) is the caller's responsibility — ``_unwrap_rest``
-    below for the generic ``AdCPTestClient.call()`` path,
-    ``RestE2EDispatcher``'s own status-code handling for the dispatcher
-    path (see that class's docstring for why the two UNWRAP paths are not
-    unified: the e2e_rest envelope/non-JSON-error shape is the standing
-    regression baseline and must not shift silently).
+    Returns the raw ``httpx.Response``; ``unwrap_rest_response`` reads its status and envelope.
     """
-    import httpx
-
     if not env.e2e_config:
         raise RuntimeError("E2E dispatch requires env.e2e_config (pass e2e_config= to env)")
-
-    headers = {"Content-Type": "application/json", **_presented(env, credential)}
-    method = address.method or "post"
-
-    with httpx.Client(base_url=env.e2e_config.base_url, timeout=30) as client:
-        return getattr(client, method)(wrapped["url"], json=wrapped["body"], headers=headers)
+    return _deliver_rest(env, address, wrapped, credential)
 
 
 def _deliver_e2e_mcp(
@@ -273,23 +253,12 @@ def _deliver_e2e_mcp(
 def _deliver_e2e_a2a(
     env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any
 ) -> TransportResult:
-    """Send the live A2A frame through the env's HTTP route and shared reader.
-
-    Seeds no tenant: the live server resolves the addressed tenant from its own
-    database, so a request naming a tenant no row matches reaches the resolver's
-    TENANT_UNDEFINED branch. The audit-tenant preamble belongs to in-process legs.
-    """
-    from tests.harness._base import _a2a_message_send_body
-
+    """Send the live A2A frame through the env's HTTP route and shared reader."""
     if not env.e2e_config:
         raise RuntimeError("E2E dispatch requires env.e2e_config (pass e2e_config= to env)")
-    kwargs = _with_credential(wrapped, credential)
-    presented = env._pop_credential(kwargs)
-    env._commit_factory_data()
-    body = _a2a_message_send_body(address.name, env._a2a_skill_parameters(kwargs))
-    # Generic live A2A calls have no signing option and may reuse an environment
-    # whose previous call set a signing realization for another dispatcher.
-    return env.send_a2a(body, presented, signed=False)
+    # Unsigned explicitly: generic live A2A calls have no signing option and may reuse an
+    # environment whose previous call set a signing realization for another dispatcher.
+    return env._run_a2a_over_http(address.name, False, **_with_credential(wrapped, credential))
 
 
 DELIVER: dict[Transport, Callable[[BaseTestEnv, ToolAddress, Any, Any], Any]] = {
@@ -593,7 +562,7 @@ def unwrap_mcp_error(exc: Exception, transport: Transport = Transport.MCP) -> Tr
     ``unwrap_rest_response`` follow, so an E2E dispatch is never mislabeled
     in-process.
     """
-    from tests.harness._base import WireError
+    from tests.harness._base import WireError, _mcp_wire_envelope
 
     # _run_mcp_client already raises WireError carrying the ToolError's envelope
     # verbatim, which _wire_envelope_from_exception reads back off ``.envelope``;
@@ -603,7 +572,7 @@ def unwrap_mcp_error(exc: Exception, transport: Transport = Transport.MCP) -> Tr
     # than reconstructed into a production error class: the code -> class map is
     # deleted, and result.error then resolves to the real wire code instead of
     # "AdCPToolError" without any harness-side re-typing.
-    raw_tool_error_envelope = _envelope_from_mcp_error(exc)
+    raw_tool_error_envelope = _mcp_wire_envelope(exc)
     wire = raw_tool_error_envelope or _wire_envelope_from_exception(exc)
     error = WireError(raw_tool_error_envelope) if raw_tool_error_envelope is not None else exc
     return TransportResult(

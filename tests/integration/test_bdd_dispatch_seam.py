@@ -2,9 +2,9 @@
 
 ``when_request._call_via`` used to flatten ``req.model_dump(exclude_none=True)`` into
 the kwargs FOR MCP ONLY and pass ``req=`` on a2a/rest. Folding it into
-``dispatch_request`` deleted that branch, on the ground that the env's own
-``deliver_mcp`` already performs the identical dump (``_run_mcp_client`` pops ``req``
-and merges ``req.model_dump(exclude_none=True)`` under the caller's explicit kwargs).
+``dispatch_request`` deleted that branch, on the ground that the dispatch
+core already performs the dump (``flatten_payload`` merges
+``req.model_dump(mode="json", exclude_none=True)`` under the caller's explicit kwargs).
 
 That ground is an argument, and an argument is not a measurement. The measurement is
 here: send a ``format_ids`` FILTER through the seam on every transport and require the
@@ -13,11 +13,7 @@ filter would be dropped and every format the product declares would come back â€
 on exactly the regression the deletion could have caused, rather than restating the
 implementation.
 
-The equivalence is real but NOT universal: an env on the base client-core path would
-send ``{"req": <model>}`` as the MCP arguments and filter nothing. Both remaining
-``req``-passing callers dispatch on ``CreativeFormatsEnv``, which overrides
-``deliver_mcp``; the next env to use this seam has to check that for itself, and this
-test is where it will find out.
+The core flattens ``req`` for every env, so no env needs its own check.
 """
 
 from __future__ import annotations

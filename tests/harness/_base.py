@@ -1620,8 +1620,8 @@ class BaseTestEnv:
         An INSTANCE hook rather than a class attribute: two envs select the
         parser from request CONTENT (create_media_buy / update_media_buy), which
         a class attribute cannot express because it cannot bind ``self``.
-        Receives ``**data`` — the shape ``_run_a2a_handler`` / ``_run_mcp_client``
-        already call.
+        The core's ``_response_reader`` calls it as ``parser(**data)``, or through
+        ``revive`` when it has one.
 
         Defaults to the tool's pinned response model. An env whose tool has no
         pinned model (create_media_buy, update_media_buy, sync_creatives,
@@ -1704,25 +1704,11 @@ class BaseTestEnv:
         protocol_push_config = kwargs.pop("a2a_push_notification_config", None)
         context = _a2a_call_context(credential)
         self._seed_ambient_tenant(credential)
-        message = create_a2a_message_with_skill(skill_name=skill_name, parameters=self._a2a_skill_parameters(kwargs))
+        message = create_a2a_message_with_skill(skill_name=skill_name, parameters=kwargs)
         request = SendMessageRequest(message=message)
         if protocol_push_config is not None:
             request.configuration.CopyFrom(_a2a_send_message_configuration(protocol_push_config))
         return send_inprocess_a2a(request, context)
-
-    @staticmethod
-    def _a2a_skill_parameters(kwargs: dict[str, Any]) -> dict[str, Any]:
-        """Flat A2A skill parameters from dispatch kwargs (``req`` unpacked).
-
-        A2A skills accept a flat parameter dict, not a request model. Shared by
-        the in-process handler leg and the HTTP leg so the two cannot send
-        different parameters for the same call.
-        """
-        req = kwargs.pop("req", None)
-        if req is not None and hasattr(req, "model_dump"):
-            req_fields = req.model_dump(mode="json", exclude_none=True)
-            return {**req_fields, **kwargs}
-        return dict(kwargs)
 
     def _refuse_unsignable(self, signed: SignatureRealization) -> None:
         """Use the signing capability's diagnostic before an unsigned fallback."""
@@ -1786,16 +1772,11 @@ class BaseTestEnv:
         credential = self._pop_credential(kwargs)
         self._commit_factory_data()
         self._seed_ambient_tenant(credential)
-        body = _a2a_message_send_body(skill_name, self._a2a_skill_parameters(kwargs))
+        body = _a2a_message_send_body(skill_name, kwargs)
         realization = self._signed_dispatch if signed is None else signed
         return self.send_a2a(body, credential, signed=realization)
 
-    def _run_mcp_client(
-        self,
-        tool_name: str,
-        response_cls: type,
-        **kwargs: Any,
-    ) -> Any:
+    def _run_mcp_client(self, tool_name: str, **kwargs: Any) -> DeliverResult:
         """MCP dispatch via in-memory Client — exercises full FastMCP pipeline.
 
         Uses FastMCP's in-memory transport (FastMCPTransport) to go through the
@@ -1814,13 +1795,12 @@ class BaseTestEnv:
 
         Args:
             tool_name: MCP tool name (e.g., "get_products").
-            response_cls: Pydantic model class to parse structured_content into.
-            **kwargs: Tool arguments. ``credential`` is popped and presented as the
-                request headers; ``req`` is popped and its fields unpacked into the
-                arguments dict.
+            **kwargs: Tool arguments, already flat: the shared core unpacks ``req`` and
+                parses the response. ``credential`` is popped and presented as the
+                request headers.
         """
         if self.can_sign:
-            return self._run_mcp_over_http(tool_name, response_cls, **kwargs)
+            return self._run_mcp_over_http(tool_name, **kwargs)
 
         import asyncio
         from unittest.mock import patch
@@ -1836,8 +1816,6 @@ class BaseTestEnv:
         if credential is NO_IDENTITY_OVERRIDE:
             credential = self.credential()
 
-        arguments = self._mcp_tool_arguments(kwargs)
-
         # ONE patch, at the source. src/core/main.py imports get_http_headers from
         # fastmcp.server.dependencies inside the call, so patching the DEFINING module is
         # what a function-local import actually sees, and it covers any further importer
@@ -1845,14 +1823,13 @@ class BaseTestEnv:
         async def _call():
             with patch("fastmcp.server.dependencies.get_http_headers", return_value=dict(credential)) as patched:
                 async with Client(mcp) as client:
-                    result = await client.call_tool(tool_name, arguments)
+                    result = await client.call_tool(tool_name, kwargs)
                     assert patched.called, (
                         f"Auth chain not exercised for {tool_name} — get_http_headers was never called"
                     )
-                    return DeliverResult(
-                        payload=response_cls(**result.structured_content),
-                        wire_response=result.structured_content,
-                    )
+                    structured = result.structured_content
+                    assert structured is not None, f"MCP tools/call for {tool_name!r} returned no structuredContent"
+                    return DeliverResult(payload=structured, wire_response=structured)
 
         try:
             return asyncio.run(_call())
@@ -1862,27 +1839,7 @@ class BaseTestEnv:
                 raise WireError(envelope) from exc
             raise
 
-    @staticmethod
-    def _mcp_tool_arguments(kwargs: dict[str, Any]) -> dict[str, Any]:
-        """Flat MCP tool arguments from dispatch kwargs (``req`` unpacked).
-
-        MCP tools accept individual params, not a request model; explicit kwargs
-        win over ``req`` fields. Shared by the in-memory leg and the HTTP leg so
-        one call cannot become two different tool invocations.
-
-        NO NARROWING. This used to filter the DTO's fields down to a hand-written
-        wrapper's parameter list -- "accepted = DTO fields INTERSECT wrapper
-        parameters" -- which is exactly the intersection the registry removed. The
-        DTO IS the accepted shape on every transport now, so a field the request
-        carries is a field the tool takes, and filtering could only drop one.
-        """
-        req = kwargs.pop("req", None)
-        if req is not None and hasattr(req, "model_dump"):
-            req_fields = req.model_dump(exclude_none=True)
-            return {**req_fields, **kwargs}
-        return dict(kwargs)
-
-    def _run_mcp_over_http(self, tool_name: str, response_cls: type, **kwargs: Any) -> Any:
+    def _run_mcp_over_http(self, tool_name: str, **kwargs: Any) -> DeliverResult:
         """MCP dispatch as real streamable-HTTP POSTs to ``/mcp/`` on ``src.app.app``.
 
         The leg the signing capability needs. FastMCP exposes no per-request
@@ -1954,8 +1911,6 @@ class BaseTestEnv:
         self._commit_factory_data()
         self._seed_ambient_tenant(credential)
 
-        arguments = self._mcp_tool_arguments(kwargs)
-
         # ``credential={}`` is "send without a credential" (see ``_run_a2a_over_http``);
         # it applies to the handshake frames too, because a session opened under a
         # bearer and used without one would differ from the anonymous request under
@@ -1965,7 +1920,7 @@ class BaseTestEnv:
             session_id = self._mcp_open_session(client, credentialed=credentialed)
             envelope, response = self._mcp_post(
                 client,
-                _mcp_jsonrpc_request(2, "tools/call", {"name": tool_name, "arguments": arguments}),
+                _mcp_jsonrpc_request(2, "tools/call", {"name": tool_name, "arguments": kwargs}),
                 session_id=session_id,
                 credentialed=credentialed,
             )
@@ -1986,7 +1941,7 @@ class BaseTestEnv:
         # return value the dispatchers read the wire off. Returning the response
         # alone would strand the real HTTP wire on the one leg that actually has
         # one.
-        return DeliverResult(payload=response_cls(**structured), wire_response=structured)
+        return DeliverResult(payload=structured, wire_response=structured)
 
     def _mcp_open_session(self, client: Any, *, credentialed: bool = True) -> str | None:
         """Run the handshake and return the server's session id, if it mints one.
@@ -2560,23 +2515,19 @@ class BaseTestEnv:
             self._session.commit()
 
     def _seed_ambient_tenant(self, credential: dict[str, str]) -> None:
-        """In-process A2A preamble: audit-log tenant row and the ambient tenant ContextVar.
+        """In-process preamble: the tenant row the handler's audit log needs, created if absent.
 
-        Both are keyed on the tenant the credential ADDRESSES (``x-adcp-tenant``), which is
-        what the resolver will read; a credential addressing no tenant seeds nothing, so a
-        scenario whose subject is tenant resolution gets the resolver's answer and not the
-        harness's.
+        Keyed on the tenant the credential ADDRESSES (``x-adcp-tenant``), which is what the
+        resolver will read; a credential addressing no tenant seeds nothing, so a scenario
+        whose subject is tenant resolution gets the resolver's answer and not the harness's.
 
-        The real A2A handler writes audit logs that need the tenant FK, so the row is
-        created if absent (integration mode only). The ContextVar seed is the ambient
-        channel salesagent-02rgd Phase 2 removes; until then it stays for the readers that
-        have not moved to ``identity.tenant``. Not identity resolution: the resolver still
-        detects the tenant from the headers itself.
+        A live server owns its tenants, so e2e delivery seeds none: a row created here would
+        resolve a request that names an unknown tenant, which the server refuses with
+        TENANT_UNDEFINED. Not identity resolution: the resolver still detects the tenant from
+        the headers itself.
         """
         tenant_id = _addressed_tenant(credential)
-        if not tenant_id:
-            return
-        if self.use_real_db:
+        if tenant_id and self.use_real_db and not self.is_e2e:
             self._ensure_tenant_for_audit(tenant_id)
 
     def _track_persisted_tenant(self, _session: Any, instance: Any) -> None:
@@ -3153,6 +3104,21 @@ class IntegrationEnv(BaseTestEnv):
             if tenant is not None and hasattr(tenant, field):
                 setattr(tenant, field, value)
                 self._session.commit()
+
+    def set_product_columns(self, product_id: str, **columns: Any) -> None:
+        """Rewrite columns of a product an earlier Given seeded, in the row every transport reads.
+
+        The one writer for a seeded catalog row. Over e2e the env's session is the live
+        server's database, so the same write reaches it and no e2e realization is needed.
+        """
+        from src.core.database.models import Product
+
+        assert self._session is not None, "set_product_columns() needs the env's database session"
+        product = self._session.get(Product, (self._tenant_id, product_id))
+        assert product is not None, f"no product {product_id!r} on tenant {self._tenant_id!r}"
+        for column, value in columns.items():
+            setattr(product, column, value)
+        self._commit_factory_data()
 
     # -- Public query API (step functions must use these, not env._session) ----
 
