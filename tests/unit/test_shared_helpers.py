@@ -54,21 +54,6 @@ class TestResolveAdvertiserFromMappings:
         mappings = {"mock": {"id": "second", "company_id": "third"}}
         assert resolve_adapter_id(mappings, mock.ID) == "second"
 
-    def test_old_field_name_fallback_gam(self):
-        """Falls back to legacy gam_advertiser_id field."""
-        mappings = {"gam_advertiser_id": "legacy-gam-99"}
-        assert resolve_adapter_id(mappings, gam.ID) == "legacy-gam-99"
-
-    def test_old_field_name_fallback_mock(self):
-        """Falls back to legacy mock_advertiser_id field."""
-        mappings = {"mock_advertiser_id": "legacy-mock-7"}
-        assert resolve_adapter_id(mappings, mock.ID) == "legacy-mock-7"
-
-    def test_nested_takes_priority_over_old_field(self):
-        """Nested format is preferred over legacy flat field."""
-        mappings = {"google_ad_manager": {"advertiser_id": "nested-1"}, "gam_advertiser_id": "legacy-2"}
-        assert resolve_adapter_id(mappings, gam.ID) == "nested-1"
-
     def test_empty_platform_mappings(self):
         """Empty platform_mappings dict returns None."""
         assert resolve_adapter_id({}, gam.ID) is None

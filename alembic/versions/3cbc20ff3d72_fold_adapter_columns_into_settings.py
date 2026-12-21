@@ -29,7 +29,14 @@ UPGRADE, per record, by ``adapter_type``:
 A per-adapter column that names another adapter than the record's (a GAM column on a mock
 record, other than the currencies) was read by nothing for that record and is not carried.
 
-DOWNGRADE recreates the columns with their previous types and defaults and writes each value
+The same upgrade folds each principal's flat ``<x>_advertiser_id`` keys, which an older form
+wrote, under the adapter's id: ``{"gam_advertiser_id": "9"}`` becomes
+``{"google_ad_manager": {"advertiser_id": "9"}}``, the one form every reader looks at
+(``src/core/platform_mappings.py``). Main's reader preferred a nested advertiser to a flat key,
+so a mapping that has both keeps the nested one, and a flat key that names no advertiser goes.
+
+DOWNGRADE leaves the principals' nested advertisers, which main's reader looks at first. It
+recreates the columns with their previous types and defaults and writes each value
 back from the document, decrypting the removed adapters' API keys, and leaves in the document
 only what it held before: the mock's ``test_behavior`` and any key the previous model did not
 read from a column. A key the upgrade dropped was read by nothing and does not return.
@@ -108,6 +115,53 @@ _COLUMNS: dict[str, dict[str, Any]] = {
 }
 
 
+#: Each flat advertiser key main's reader fell back to, and the adapter id it was read for: a frozen
+#: copy of main's ``_OLD_FIELD_MAP`` and ``ADAPTER_PLATFORM_MAP``. A migration is a snapshot, so
+#: these ids are not a second registry. The removed adapters' keys are folded too, so their
+#: principals are ready when those adapters return.
+_FLAT_ADVERTISER_KEYS = {
+    "gam_advertiser_id": _GAM,
+    "kevel_advertiser_id": "kevel",
+    "triton_advertiser_id": "triton",
+    "broadstreet_advertiser_id": "broadstreet",
+    "mock_advertiser_id": _MOCK,
+}
+
+#: The fields main's reader took a nested advertiser from, in its order.
+_ADVERTISER_FIELDS = ("advertiser_id", "id", "company_id")
+
+
+def _folded_mappings(mappings: dict[str, Any]) -> dict[str, Any]:
+    """*mappings* with each flat advertiser key moved under its adapter's id, as main read it."""
+    folded = dict(mappings)
+    for flat_key, adapter_id in _FLAT_ADVERTISER_KEYS.items():
+        if flat_key not in folded:
+            continue
+        value = folded.pop(flat_key)
+        nested = folded.get(adapter_id)
+        nested = nested if isinstance(nested, dict) else {}
+        if any(field in nested for field in _ADVERTISER_FIELDS) or not value:
+            continue  # main read the nested advertiser, or the flat key named none
+        folded[adapter_id] = {**nested, "advertiser_id": value}
+    return folded
+
+
+def _fold_flat_advertiser_keys() -> None:
+    """Rewrite every principal whose mapping holds a flat advertiser key (:func:`_folded_mappings`)."""
+    bind = op.get_bind()
+    rows = bind.execute(sa.text("SELECT tenant_id, principal_id, platform_mappings FROM principals")).all()
+    for tenant_id, principal_id, mappings in rows:
+        if not isinstance(mappings, dict) or mappings.keys().isdisjoint(_FLAT_ADVERTISER_KEYS):
+            continue
+        bind.execute(
+            sa.text(
+                "UPDATE principals SET platform_mappings = CAST(:mappings AS jsonb) "
+                "WHERE tenant_id = :tenant_id AND principal_id = :principal_id"
+            ),
+            {"mappings": json.dumps(_folded_mappings(mappings)), "tenant_id": tenant_id, "principal_id": principal_id},
+        )
+
+
 def _rows(columns: Sequence[str]) -> list[dict[str, Any]]:
     """Every record, with ``tenant_id``, ``adapter_type``, ``config_json`` and *columns*."""
     selected = ", ".join(("tenant_id", "adapter_type", "config_json", *columns))
@@ -170,7 +224,8 @@ def _write_document(tenant_id: str, document: dict[str, Any]) -> None:
 
 
 def upgrade() -> None:
-    """Write each record's settings document from its columns, then drop the columns."""
+    """Write each record's settings document from its columns, drop the columns, and fold the
+    principals' flat advertiser keys."""
     for row in _rows([*_GAM_FIELDS, *_GAM_AUTH_COLUMNS, *_KEVEL_TRITON, "mock_manual_approval_required"]):
         if row["adapter_type"] == _GAM:
             document = _gam_document(row)
@@ -181,6 +236,7 @@ def upgrade() -> None:
         _write_document(row["tenant_id"], document)
     for column in _COLUMNS:
         op.drop_column("adapter_config", column)
+    _fold_flat_advertiser_keys()
 
 
 def _gam_columns(document: dict[str, Any]) -> dict[str, Any]:

@@ -3,7 +3,9 @@ Resolver for a principal's adapter-specific advertiser ID.
 
 This lives in the core layer because it is consumed by both ORM models
 (``src/core/database/models.py``) and Pydantic schemas (``src/core/schemas/_base.py``).
-A principal's ``platform_mappings`` is keyed by the adapter's id (``AdServerAdapter.id``).
+A principal's ``platform_mappings`` is keyed by the adapter's id (``AdServerAdapter.id``). The flat
+``<x>_advertiser_id`` keys an older form wrote were folded under those ids by revision
+3cbc20ff3d72, so nothing here knows which adapters exist.
 """
 
 
@@ -18,14 +20,4 @@ def resolve_adapter_id(platform_mappings: dict, adapter_id: str) -> str | None:
         for field in ["advertiser_id", "id", "company_id"]:
             if field in platform_data:
                 return str(platform_data[field]) if platform_data[field] else None
-
-    # Fallback to old format for backwards compatibility: the legacy field name of each
-    # adapter's advertiser id. Imported here: the adapters import this module, through
-    # src.adapters.constants.
-    from src.adapters import gam, mock
-
-    old_field = {gam.ID: "gam_advertiser_id", mock.ID: "mock_advertiser_id"}[adapter_id]
-    if old_field in platform_mappings:
-        return str(platform_mappings[old_field]) if platform_mappings[old_field] else None
-
     return None

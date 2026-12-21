@@ -94,7 +94,8 @@ def build_parser() -> argparse.ArgumentParser:
         'default (e.g. "nytimes.example.com" or "nytimes.example.com:8443"). The agent '
         "card publishes this string verbatim, and it is how a request names the tenant.",
     )
-    parser.add_argument("--adapter", choices=[mock.ID, gam.ID], default=mock.ID, help="Primary ad server adapter")
+    # No list of ids here: the settings store refuses one this seller doesn't run (UnknownAdServerError).
+    parser.add_argument("--adapter", default=mock.ID, help="Primary ad server adapter, by its id")
     parser.add_argument(
         "--gam-network-code",
         help="Google Ad Manager network code (optional - will be auto-detected from refresh token)",

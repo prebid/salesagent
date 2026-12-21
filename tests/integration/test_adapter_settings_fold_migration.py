@@ -173,3 +173,56 @@ def test_the_downgrade_restores_the_columns(at_previous):
     assert (kevel["kevel_network_id"], kevel["kevel_api_key"]) == ("net-1", "plain-api-key")
     assert kevel["kevel_manual_approval_required"] is True
     assert kevel["config_json"] == {}
+
+
+#: Principals at the revision before, each mapping as stored, and the mapping the upgrade leaves.
+#: A flat ``<short>_advertiser_id`` key is the form main's reader fell back to; the upgrade moves
+#: it under the adapter's id, where every reader looks, unless that id already names an
+#: advertiser, which the reader preferred. An empty flat key named no advertiser and goes.
+_PRINCIPAL_MAPPINGS = {
+    "p_flat_gam": ({"gam_advertiser_id": "123"}, {"google_ad_manager": {"advertiser_id": "123"}}),
+    "p_both": (
+        {"google_ad_manager": {"advertiser_id": "nested"}, "gam_advertiser_id": "flat"},
+        {"google_ad_manager": {"advertiser_id": "nested"}},
+    ),
+    "p_nested": ({"mock": {"advertiser_id": "m1"}}, {"mock": {"advertiser_id": "m1"}}),
+    "p_removed_adapter": (
+        {"kevel_advertiser_id": "k9", "mock_advertiser_id": ""},
+        {"kevel": {"advertiser_id": "k9"}},
+    ),
+}
+
+
+def _insert_principals(engine) -> None:
+    with engine.begin() as conn:
+        for principal_id, (stored, _folded) in _PRINCIPAL_MAPPINGS.items():
+            conn.execute(
+                text(
+                    "INSERT INTO principals (tenant_id, principal_id, name, platform_mappings, token_hash, "
+                    "token_prefix) VALUES ('t_gam_oauth', :pid, :pid, CAST(:mappings AS jsonb), :pid, :prefix)"
+                ),
+                {"pid": principal_id, "prefix": principal_id[:16], "mappings": json.dumps(stored)},
+            )
+
+
+def _principal_mappings(engine) -> dict[str, dict]:
+    with engine.connect() as conn:
+        return dict(
+            conn.execute(text("SELECT principal_id, platform_mappings FROM principals WHERE tenant_id = 't_gam_oauth'"))
+            .tuples()
+            .all()
+        )
+
+
+def test_the_upgrade_folds_flat_advertiser_keys_under_the_adapter_id_and_the_downgrade_keeps_them(at_previous):
+    engine, db_url, _token, _key = at_previous
+    _insert_principals(engine)
+
+    run_alembic_upgrade(db_url, _REVISION)
+
+    folded = {principal_id: expected for principal_id, (_stored, expected) in _PRINCIPAL_MAPPINGS.items()}
+    assert {pid: m for pid, m in _principal_mappings(engine).items() if pid in folded} == folded
+
+    # The nested form is what main's reader looks at first, so the downgrade leaves it.
+    run_alembic_downgrade(db_url, _PREVIOUS)
+    assert {pid: m for pid, m in _principal_mappings(engine).items() if pid in folded} == folded

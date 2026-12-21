@@ -132,6 +132,18 @@ def test_the_setup_command_refuses_a_flag_its_ad_server_has_no_setting_for(bound
     assert _counts(bound_factory_session) == before
 
 
+def test_the_setup_command_refuses_an_ad_server_this_seller_doesnt_run(bound_factory_session, capsys):
+    """The command lists no ids: the settings store refuses the one it doesn't hold, and nothing is written."""
+    before = _counts(bound_factory_session)
+
+    with pytest.raises(SystemExit) as exited:
+        setup_main(["Unknown", "--virtual-host", "unknown.adcp.test", "--adapter", "__no_such_ad_server__"])
+
+    assert exited.value.code == 2
+    assert "--adapter __no_such_ad_server__: names no ad server this seller runs" in capsys.readouterr().err
+    assert _counts(bound_factory_session) == before
+
+
 def test_explicit_provisioning_preserves_the_callers_seed_configuration(bound_factory_session):
     """Fixed CI credentials and caller-specific flags/budgets survive shared row construction."""
     setup = TenantSetup(

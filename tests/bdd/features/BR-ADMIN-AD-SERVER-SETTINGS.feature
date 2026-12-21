@@ -364,3 +364,20 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     Then the page returns status 200
     And the JSON response has "success" as true
     And the connection test lists the advertiser that network holds
+
+  # A new tenant's principal is the advertiser of the ad server the tenant runs: its platform
+  # mapping names that ad server's id, the key the adapter reads, with the advertiser chosen per
+  # principal in the Admin UI (default_platform_mappings, the one writer of it). Signup's form
+  # chooses Google Ad Manager. On main signup wrote a mapping of its own under the mock whatever
+  # ad server was chosen, so a GAM seller's first principal named no GAM advertiser.
+  @T-ADMIN-ADSETTINGS-020 @create-tenant
+  Scenario Outline: The principal of a tenant <route> creates is mapped to the ad server it runs - <ad_server>
+    When <route> is asked to create a tenant with <posted>
+    Then that tenant is stored
+    And that tenant's one principal is mapped to the "<ad_server>" ad server alone
+
+    Examples:
+      | route                     | posted                             | ad_server         |
+      | signup                    | {"adapter": "google_ad_manager"}   | google_ad_manager |
+      | signup                    | {"adapter": "mock"}                | mock              |
+      | the tenant management API | {"ad_server": "google_ad_manager"} | google_ad_manager |

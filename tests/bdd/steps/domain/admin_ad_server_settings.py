@@ -130,6 +130,13 @@ def then_new_tenant_stored(ctx: dict) -> None:
     )
 
 
+@then(parsers.parse('that tenant\'s one principal is mapped to the "{adapter_type}" ad server alone'))
+def then_new_tenants_principal_mapped_to(ctx: dict, adapter_type: str) -> None:
+    mappings = _env(ctx).principal_mappings_of(ctx["admin_other_tenant_id"])
+    assert len(mappings) == 1, f"the tenant has {len(mappings)} principals, not one"
+    assert list(mappings[0]) == [adapter_type], f"the principal is mapped to {sorted(mappings[0])}"
+
+
 @then("that tenant is not stored")
 def then_new_tenant_not_stored(ctx: dict) -> None:
     assert _env(ctx).tenant_id_named(ctx["admin_new_tenant_name"]) is None

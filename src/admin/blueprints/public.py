@@ -12,6 +12,7 @@ from src.admin.blueprints.core import get_tenant_from_hostname
 from src.admin.form_validation import posted_settings
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
+from src.core.adapter_factory import adapter_id_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -25,6 +26,7 @@ from src.services.tenant_provisioning import (
     build_admin_user,
     build_currency_limits,
     build_tenant,
+    default_platform_mappings,
 )
 
 logger = logging.getLogger(__name__)
@@ -273,12 +275,8 @@ def provision_tenant():
         default_principal, demo_token = PrincipalRepository(db_session, tenant_id).issue(
             principal_id=f"{tenant_id}_default",
             name=f"{publisher_name} Demo Principal",
-            platform_mappings={
-                mock.ID: {
-                    "advertiser_id": f"default_{tenant_id[:8]}",
-                    "advertiser_name": f"{publisher_name} Demo",
-                }
-            },
+            # Mapped to the ad server the tenant runs, under the key its adapter reads.
+            platform_mappings=default_platform_mappings(tenant_id, adapter_id_of(settings)),
             created_at=now,
         )
 

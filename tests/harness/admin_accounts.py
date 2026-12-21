@@ -521,6 +521,15 @@ class AdminAccountEnv:
             headers={"Accept": "application/json"},
         )
 
+    def principal_mappings_of(self, tenant_id: str) -> list[dict[str, Any]]:
+        """The platform mapping of each principal of *tenant_id*, as stored."""
+        from src.core.database.repositories.principal import PrincipalRepository
+
+        with get_db_session() as session:
+            return [
+                dict(principal.platform_mappings) for principal in PrincipalRepository(session, tenant_id).list_all()
+            ]
+
     def tenant_id_named(self, name: str) -> str | None:
         """The id of the stored tenant named *name*, or None."""
         from sqlalchemy import select
