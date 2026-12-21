@@ -111,8 +111,16 @@ class AdapterConfigRepository:
             config.config_json = settings
 
 
-def read_active_sellers() -> list[tuple[str, str, AdapterConfig | None]]:
+def unsaved_record(tenant_id: str, adapter_type: str, settings: BaseModel) -> AdapterConfig:
+    """A record of *tenant_id* naming *adapter_type* with *settings*, as :meth:`AdapterConfigRepository.save`
+    writes one, held in memory and never added to a session: settings tried before they are saved."""
+    return AdapterConfig(tenant_id=tenant_id, adapter_type=adapter_type, config_json=settings)
+
+
+def read_active_sellers(*, include_inactive: bool = False) -> list[tuple[str, str, AdapterConfig | None]]:
     """Every active tenant's id and name, with its ``adapter_config`` record or ``None`` when it has none.
+
+    *include_inactive* adds the inactive tenants, for a report on every tenant (``check_tenants.py``).
 
     Cross-tenant by design, for the jobs that run over every seller: the adapter factory turns
     each record into the seller's ad server or that seller's refusal
@@ -125,9 +133,10 @@ def read_active_sellers() -> list[tuple[str, str, AdapterConfig | None]]:
     stmt = (
         select(Tenant.tenant_id, Tenant.name, AdapterConfig)
         .outerjoin(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-        .where(Tenant.is_active.is_(True))
         .order_by(Tenant.tenant_id)
     )
+    if not include_inactive:
+        stmt = stmt.where(Tenant.is_active.is_(True))
     rows: list[tuple[str, str, AdapterConfig | None]] = []
     with get_db_session() as session:
         for tenant_id, name, config in session.execute(stmt).tuples():
