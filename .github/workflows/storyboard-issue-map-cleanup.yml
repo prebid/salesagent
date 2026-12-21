@@ -101,11 +101,10 @@ jobs:
           else
             lease='--force'
           fi
-          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
-          echo "::add-mask::$auth"
+          # gh answers git's credential requests with GH_TOKEN.
+          gh auth setup-git
           push_branch() {
-            git -c http.extraheader="AUTHORIZATION: basic $auth" \
-              push "$lease" "https://github.com/${REPO}.git" "$1"
+            git push "$lease" "https://github.com/${REPO}.git" "$1"
           }
 
           # Every mapped issue is open again: an open cleanup PR would now remove live
