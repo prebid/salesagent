@@ -285,3 +285,28 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | save                            | field             | value    | setting         |
       | the GAM setup form              | gam_trafficker_id | 7654321  | trafficker_id   |
       | the targeting browser's AXE key | axe_include_key   | audience | axe_include_key |
+
+  # The adapter settings route reads a JSON object whose config is the settings by name, as the
+  # tenant management API reads its adapter_config (@T-ADMIN-REFUSAL-082). A body or a config that
+  # is not an object is refused for that field, and the stored settings are kept.
+  @T-ADMIN-ADSETTINGS-016 @json @adapter-config
+  Scenario Outline: An adapter settings save whose <field> is not a JSON object is refused for that field - <posted>
+    Given the seller runs the "mock" ad server with:
+      | field                    | value |
+      | manual_approval_required | true  |
+    When the adapter settings save the body <posted>
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text                          |
+      | <field> | <field> must be a JSON object |
+    And the seller's ad server is built as "mock" with:
+      | field                    | value |
+      | manual_approval_required | true  |
+
+    Examples:
+      | posted                                    | field  |
+      | [1]                                       | body   |
+      | "mock"                                    | body   |
+      | {"adapter_type": "mock", "config": [1]}   | config |
+      | {"adapter_type": "mock", "config": null}  | config |

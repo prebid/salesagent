@@ -5,7 +5,7 @@ import logging
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy.orm import attributes
 
-from src.admin.form_validation import form_number, required_values, save_posted_settings
+from src.admin.form_validation import form_number, json_object, required_values, save_posted_settings
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.database.database_session import get_db_session
@@ -113,14 +113,11 @@ def save_adapter_config(tenant_id, **kwargs):
         "config": { ... adapter-specific settings ... }
     }
     """
-    # get_json, not json_object_body: a body that is not JSON is refused by Flask (415).
-    data = request.get_json()
-    if not isinstance(data, dict):
-        data = {}
+    # get_json, not json_object_body: a body that is not JSON is refused by Flask (415). JSON that
+    # is not an object, as a body or as its config, is refused for that field.
+    data = json_object("body", request.get_json())
     [adapter_type] = required_values(data, "adapter_type")
-    config_data = data.get("config", {})
-    if not isinstance(config_data, dict):
-        config_data = {}
+    config_data = json_object("config", data.get("config", {}))
 
     with get_db_session() as session:
         save_posted_settings(

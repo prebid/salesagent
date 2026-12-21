@@ -239,3 +239,8 @@ def then_page_links_back(ctx: dict, page: str) -> None:
     links = [a.get("href") for a in soup.find_all("a") if "Go Back" in a.get_text()]
     path = {"ad-server settings": "/settings/adapter", "dashboard": ""}[page]
     assert links == [f"/tenant/{_env(ctx).tenant_id}{path}"], f"the page links back to {links}"
+
+
+@when(parsers.parse("the adapter settings save the body {posted}"))
+def when_adapter_settings_save_body(ctx: dict, posted: str) -> None:
+    ctx["admin_page"] = _env(ctx).post_adapter_config(json.loads(posted))
