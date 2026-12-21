@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 import yaml
 
+from scripts.audit import ledger
 from scripts.audit import prune_closed_issues as prune
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -148,7 +149,7 @@ def test_the_real_map_can_be_rewritten_in_place(state: str) -> None:
     Closing every issue must leave every row with ``issues: []`` and change nothing
     else; keeping every issue open must change nothing at all.
     """
-    text = (REPO_ROOT / prune.ISSUE_MAP).read_text(encoding="utf-8")
+    text = (REPO_ROOT / ledger.ISSUE_MAP).read_text(encoding="utf-8")
 
     pruned, removed = prune.prune(text, lambda _: state == "open")
 

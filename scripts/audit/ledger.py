@@ -228,8 +228,12 @@ def load_issue_map(repo: Path) -> dict[str, dict[str, Any]]:
     path = repo / ISSUE_MAP
     if not path.is_file():
         return {}
-    loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return loaded.get("storyboards") or {}
+    return issue_map_rows(yaml.safe_load(path.read_text(encoding="utf-8")))
+
+
+def issue_map_rows(document: Any) -> dict[str, dict[str, Any]]:
+    """The ``storyboards`` rows of a parsed issue-map document; empty when it has none."""
+    return (document or {}).get("storyboards") or {}
 
 
 WIREABILITY = Path("docs") / "test-obligations" / "storyboard-wireability.yaml"
