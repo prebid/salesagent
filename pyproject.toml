@@ -107,7 +107,7 @@ dev = [
     # exemption in tests/ is written in the form the pinned version honours. A floor
     # would let CI resolve a version that silently un-suppresses all of them;
     # tests/unit/test_ast_grep_credential_header_ban.py grades the pin for that reason.
-    "ast-grep-cli==0.51.3",
+    "ast-grep-cli==0.51.4",
     "factory-boy>=3.3.0",
     "mypy>=1.18.2",
     # pytest 9.1 changes the log handlers tests/unit/test_log_safe.py inspects, and
