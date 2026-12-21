@@ -293,22 +293,38 @@ def on_path_from_vendored_index(repo: Path, index: dict[str, Any]) -> set[str]:
 
 
 def covered_storyboards(repo: Path) -> dict[str, list[str]]:
-    """Storyboard stems our @storyboard-v3.1 scenarios claim, by scenario identifier."""
-    claims: dict[str, list[str]] = {}
-    for scenario in storyboard_spec.tagged_scenarios(repo / "tests" / "bdd" / "features"):
+    """Storyboard stems our BDD scenarios claim, by scenario identifier.
+
+    Two kinds of claim. A ``@storyboard-v3.1`` scenario claims the storyboards it names
+    itself and the one its first ``@source`` footer cites. Any identified scenario, tagged
+    or not, also claims every storyboard an ``@source`` line of its cites by phase or step
+    (``phase=``, ``step=`` or ``pointer=phases/...``).
+    """
+    features = repo / "tests" / "bdd" / "features"
+    claims: dict[str, set[str]] = {}
+
+    def claim(rel: str, identifier: str) -> None:
+        key = storyboard_spec.storyboard_key(storyboard_spec.normalize_cited_path(rel))
+        claims.setdefault(key, set()).add(identifier)
+
+    for scenario in storyboard_spec.tagged_scenarios(features):
         if scenario.identifier is None:
             continue  # without a stable identity, its claim cannot be joined to liveness
         # Prefer the scenario's self-declared storyboard name over its (often wrong) @source.
         for name in scenario.self_declared_names:
-            claims.setdefault(name, []).append(scenario.identifier)
+            claims.setdefault(name, set()).add(scenario.identifier)
         try:
             footer = storyboard_spec.parse_source_footer(scenario.block)
         except storyboard_spec.SourceFooterError:
             continue  # malformed footer -- reported by the make quality guard, not this map
         if footer and "schemas" not in footer.path:
-            rel = storyboard_spec.normalize_cited_path(footer.path)
-            claims.setdefault(storyboard_spec.storyboard_key(rel), []).append(scenario.identifier)
-    return claims
+            claim(footer.path, scenario.identifier)
+    for scenario in storyboard_spec.tagged_scenarios(features, tag="@"):
+        if scenario.identifier is None:
+            continue
+        for citation in storyboard_spec.storyboard_citations(scenario.block):
+            claim(citation.path, scenario.identifier)
+    return {key: sorted(ids) for key, ids in claims.items()}
 
 
 #: The four coverage verdicts one on-path storyboard can hold. ``CLAIMED`` and
@@ -372,9 +388,8 @@ def build(repo: Path, adcp: Path, *, liveness: dict[str, dict[str, Any]] | None 
 
     # The join `storyboard_check_index` already performs, performed HERE so that this
     # map and the roadmap built on it stop publishing a tag CLAIM under a heading that
-    # reads as coverage. `covered_by` is presence of a `@storyboard-v3.1` tag plus a
-    # `@source` footer and nothing more — a tagged scenario with zero bound steps has
-    # counted as coverage since this map was written.
+    # reads as coverage. `covered_by` is a claim and nothing more (see
+    # covered_storyboards) — a claiming scenario with zero bound steps is not coverage.
     joined = scenario_liveness_join.build_index({s for ids in claims.values() for s in ids}, records=liveness)
     liveness_measured = any(f.measured_this_run for f in joined.values())
 
@@ -459,8 +474,8 @@ def render(result: dict[str, Any]) -> str:
         f"- storyboards examined: **{totals['storyboards']}** — on path **{on_path}**, "
         f"gated {totals['gated']}, off path {totals['off_path']}, "
         f"**UNCLASSIFIED {totals['unknown']}**",
-        f"- claimed by a `@storyboard-v3.1` scenario: **{on_path - totals['on_path_uncovered']} of {on_path}** "
-        "on-path storyboards. A claim is a TAG, not coverage:",
+        f"- claimed by a BDD scenario: **{on_path - totals['on_path_uncovered']} of {on_path}** "
+        "on-path storyboards. A claim is a tag or citation, not coverage:",
         live_line,
         f"- **on-path with NO scenario at all: {totals['on_path_uncovered']} of {on_path}**",
         f"- off-path/gated but claimed by a scenario: **{totals['off_path_but_claimed']}**",

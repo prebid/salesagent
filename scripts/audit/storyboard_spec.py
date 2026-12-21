@@ -335,23 +335,29 @@ _REQUIRES_SCENARIOS_RE = re.compile(r"^requires_scenarios:\n((?:\s+-\s+\S+\n)+)"
 
 #: The pinned contract every runner's output follows, relative to the compliance root.
 RUNNER_OUTPUT_CONTRACT = "universal/runner-output-contract.yaml"
-_SKIP_RESULT_BLOCK_RE = re.compile(r"^skip_result:[ \t]*\n(?P<body>(?:(?:[ \t]+.*)?\n)*)", re.M)
+_SKIP_RESULT_BLOCK_RE = re.compile(
+    r"^skip_result:[ \t]*(?P<inline>\{.*\})?[ \t]*\n(?P<body>(?:(?:[ \t]+.*)?\n)*)", re.M
+)
 
 
 def skip_reasons(dist: Path) -> dict[str, str]:
     """``skip_result.reasons`` from the pinned runner-output contract: reason -> its first paragraph.
 
-    Only that one block goes to the YAML parser, for the reason the module docstring gives.
-    The first paragraph is the definition; the rest is the detail each reason MUST carry.
+    The block is read through :func:`_gate_block`, so a malformed contract raises
+    :class:`StoryboardAuditError` rather than a parser traceback. The first paragraph is the
+    definition; the rest is the detail each reason MUST carry.
     """
     path = dist / RUNNER_OUTPUT_CONTRACT
     if not path.is_file():
         raise StoryboardAuditError(f"missing runner-output contract: {path}")
-    block = _SKIP_RESULT_BLOCK_RE.search(path.read_text(encoding="utf-8"))
-    if block is None:
-        raise StoryboardAuditError(f"{path} has no top-level skip_result block")
-    parsed = yaml.safe_load("skip_result:\n" + block["body"])["skip_result"] or {}
+    parsed = _gate_block(_SKIP_RESULT_BLOCK_RE, path.read_text(encoding="utf-8"), f"{path} skip_result")
+    if parsed is None:
+        raise StoryboardAuditError(f"{path} has no top-level skip_result block, or it is empty")
+    if not isinstance(parsed, dict):
+        raise StoryboardAuditError(f"{path} skip_result must be a mapping, got {type(parsed).__name__}")
     reasons = parsed.get("reasons") or {}
+    if not isinstance(reasons, dict):
+        raise StoryboardAuditError(f"{path} skip_result.reasons must be a mapping, got {type(reasons).__name__}")
     # The contract nests one note about narrower runner-side reasons under ``reasons`` as
     # ``description``; it is documentation of the enum, not a member of it.
     return {
@@ -362,7 +368,7 @@ def skip_reasons(dist: Path) -> dict[str, str]:
 
 
 def _gate_block(pattern: re.Pattern[str], text: str, name: str) -> Any:
-    """One top-level gate block of a storyboard, parsed; None when the storyboard has none.
+    """One top-level block of a pinned YAML file, parsed; None when the file has none.
 
     *pattern* captures the flow form as ``inline`` and the block form as ``body``. Only
     the block goes to the YAML parser, for the reason the module docstring gives.
@@ -373,7 +379,7 @@ def _gate_block(pattern: re.Pattern[str], text: str, name: str) -> Any:
     fragment = match.group("inline") or textwrap.dedent(match.group("body"))
     try:
         return yaml.safe_load(fragment)
-    except yaml.YAMLError as exc:  # a malformed gate must not read as "no gate"
+    except yaml.YAMLError as exc:  # a malformed block must not read as "no block"
         raise StoryboardAuditError(f"{name} block is not parseable YAML: {exc}") from exc
 
 
@@ -566,6 +572,25 @@ def step_tools(text: str, step_id: str) -> set[str]:
     """
     window = _phase_window(text, step_id)
     return set(_STEP_TOOL_RE.findall(window[1])) if window else set()
+
+
+#: The tool a storyboard runner calls to seed or force state; salesagent does not expose it.
+CONTROLLER_TOOL = "comply_test_controller"
+
+
+def requires_controller(text: str, step_id: str | None = None) -> bool:
+    """Whether grading needs ``comply_test_controller``: the one rule every generator uses.
+
+    True when the storyboard-level ``requires:`` gate names ``controller`` (the runner then
+    skips the whole storyboard as ``requirement_unmet``), or when the step *step_id* calls the
+    tool through ``task:`` or ``requires_tool:``. With no *step_id*, any step calling it counts.
+    ``required_tools`` plays no part: it is an any-of list, so the tool appearing there does
+    not by itself make it required.
+    """
+    if "controller" in runtime_requires(text):
+        return True
+    called = step_tools(text, step_id) if step_id is not None else set(_STEP_TOOL_RE.findall(text))
+    return CONTROLLER_TOOL in called
 
 
 def checks_by_owner(text: str) -> list[tuple[str, str, str | None]]:
@@ -1125,6 +1150,52 @@ def parse_source_footer(block: str) -> SourceFooter | None:
         phase=values.get("phase"),
         step=values.get("step"),
     )
+
+
+@dataclass(frozen=True)
+class StoryboardCitation:
+    """One ``@source`` line that names a storyboard phase or step.
+
+    ``path`` is as written (``#L..`` fragment stripped); callers normalise it with
+    :func:`normalize_cited_path`. At least one of ``phase`` and ``step`` is set.
+    """
+
+    path: str
+    phase: str | None
+    step: str | None
+
+
+_POINTER_STEP_RE = re.compile(r"^/?phases/(?P<phase>[^/\s]+)(?:/steps/(?P<step>[^/\s]+))?/?$")
+
+
+def storyboard_citations(block: str) -> list[StoryboardCitation]:
+    """Every ``@source`` line in *block* that names a storyboard phase or step, in order.
+
+    A line names one through ``phase=``/``step=`` keys or a ``pointer=phases/<phase>[/steps/<step>]``
+    JSON pointer. Its ``key=value`` tokens are read up to the first token that is not one, so a
+    trailing parenthetical note does not hide the citation. Lines citing a schema, or naming no
+    phase or step, are not storyboard citations and are skipped. Grammar enforcement is
+    :func:`parse_source_footer`'s job; this reader is for counting what scenarios cite.
+    """
+    found: list[StoryboardCitation] = []
+    for match in _SOURCE_LINE_RE.finditer(block):
+        values: dict[str, str] = {}
+        for token in match.group("rest").split():
+            kv = _KV_TOKEN_RE.match(token)
+            if kv is None:
+                break
+            values.setdefault(kv.group(1), kv.group(2))
+        path = values.get("path", "").split("#", 1)[0]
+        if not path or "schemas" in path:
+            continue
+        phase, step = values.get("phase"), values.get("step")
+        pointer = _POINTER_STEP_RE.match(values.get("pointer", ""))
+        if pointer:
+            phase = phase or pointer["phase"]
+            step = step or pointer["step"]
+        if phase or step:
+            found.append(StoryboardCitation(path=path, phase=phase, step=step))
+    return found
 
 
 def normalize_cited_path(raw_path: str) -> str:

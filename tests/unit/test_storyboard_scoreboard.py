@@ -259,6 +259,24 @@ def test_the_contract_reader_takes_only_the_skip_result_reasons(tmp_path: Path) 
         storyboard_spec.skip_reasons(tmp_path / "missing")
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        "skip_result:\n  reasons: [\n",  # unparseable YAML
+        "skip_result:\n  - not_a_mapping\n",
+        "skip_result:\n  reasons:\n    - not_a_mapping\n",
+        "skip_result:\n",  # empty
+        "step_result:\n  description: no skip_result here\n",
+    ],
+)
+def test_a_malformed_contract_is_a_clean_error_not_a_traceback(tmp_path: Path, body: str) -> None:
+    contract = tmp_path / "compliance" / storyboard_spec.RUNNER_OUTPUT_CONTRACT
+    contract.parent.mkdir(parents=True)
+    contract.write_text(body, encoding="utf-8")
+    with pytest.raises(storyboard_spec.StoryboardAuditError, match="skip_result"):
+        storyboard_spec.skip_reasons(tmp_path / "compliance")
+
+
 def test_areas_group_step_dispositions_by_track_and_storyboard(repo: Path) -> None:
     areas = {a["track"]: a for a in _build(repo)["areas"]}
     core = areas["core"]

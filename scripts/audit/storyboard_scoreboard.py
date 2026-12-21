@@ -43,10 +43,11 @@ Output, under ``--out``:
                       divergence, coverage, scenarios, tracking_issues,
                       tracking_coverage, note}]}
                     status comes from THIS run: failing (a failed step), ungradable
-                    (its ``requires:`` gate names ``controller``, so it needs
-                    comply_test_controller and its status is unknown until salesagent
-                    supports it), no_failures, not_run (the run graded no step of it:
-                    absent, or only skipped) or not_measured. measured_by is ``steps``
+                    (``storyboard_spec.requires_controller``: its ``requires:`` gate
+                    names ``controller`` or a step calls comply_test_controller, so its
+                    status is unknown until salesagent supports the tool), no_failures,
+                    not_run (the run graded no step of it: absent, or only skipped) or
+                    not_measured. measured_by is ``steps``
                     when the run graded steps of it, ``bundle`` when the record carries
                     none but the runner's one-storyboard bundle_results says
                     ``passing``, else null. run_failed is the run's failed steps, null
@@ -278,8 +279,9 @@ def _totals(roadmap: dict[str, Any], items: list[dict[str, Any]], *, measured: b
     """The roadmap's totals, with ``failing`` counted from this run (None when unmeasured).
 
     The roadmap's own ``failing`` counts ledgered storyboards; it is kept as
-    ``ledgered_failing``. ``ungradable`` counts the on-path storyboards whose ``requires:``
-    gate names ``controller``, whatever this run did with them.
+    ``ledgered_failing``. ``ungradable`` counts the on-path storyboards that need
+    ``comply_test_controller`` (``storyboard_spec.requires_controller``), whatever this run
+    did with them.
     """
     failing = sum(1 for i in items if i["status"] == storyboard_roadmap.STATUS_FAILING) if measured else None
     totals = roadmap["totals"]
