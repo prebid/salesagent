@@ -372,7 +372,7 @@ def seed() -> None:
         bearer_id = trust_kit_at_bearer(principals, jwks)
         print(f"   kit JWKS trusted at the bearer's principal {bearer_id} ({BEARER_AGENT_URL})")
 
-        _seed_webhook_storyboard_account(session, tenant.tenant_id)
+        _seed_webhook_storyboard_account(session, tenant.tenant_id, bearer_id)
         session.commit()
 
 
@@ -402,7 +402,7 @@ def trust_kit_at_bearer(principals: PrincipalRepository, jwks: dict[str, Any]) -
     return bearer.principal_id
 
 
-def _seed_webhook_storyboard_account(session: Session, tenant_id: str) -> None:
+def _seed_webhook_storyboard_account(session: Session, tenant_id: str, bearer_id: str) -> None:
     """The account ``webhook_emission`` transacts against, plus the grant that exposes it.
 
     BOTH halves, and the grant is the half that is easy to miss: account resolution is
@@ -414,24 +414,7 @@ def _seed_webhook_storyboard_account(session: Session, tenant_id: str) -> None:
     """
     from sqlalchemy import select
 
-    from src.core.credentials import hash_token
     from src.core.database.models import Account, AgentAccountAccess
-    from src.core.database.repositories.principal_lookup import find_principal_by_token_hash
-
-    # The principal the RUNNER authenticates as. The grant has to name that principal,
-    # not the counterparty one above: the counterparty is who the runner's SIGNATURE
-    # establishes, while the account is read on the bearer's behalf.
-    #
-    # STORYBOARD_TOKEN, because that is what ``tox.ini`` sends as STORYBOARD_AUTH_TOKEN.
-    # The CI tenant's token would resolve a principal belonging to a DIFFERENT tenant, and
-    # the grant below is keyed (tenant_id, principal_id) -- a foreign key this tenant
-    # cannot satisfy.
-    principal = find_principal_by_token_hash(session, hash_token(STORYBOARD_TOKEN))
-    if principal is None:
-        raise SystemExit(
-            f"No principal for the runner's bearer in tenant {tenant_id!r}. "
-            "Run scripts.setup.seed_storyboard_tenant first."
-        )
 
     seeded: list[str] = []
     for brand_domain, operator in STORYBOARD_ACCOUNT_KEYS:
@@ -472,7 +455,7 @@ def _seed_webhook_storyboard_account(session: Session, tenant_id: str) -> None:
     # granting only the bearer leaves every bearer-less signed request answering
     # ACCOUNT_NOT_FOUND — indistinguishably from no account row
     # at all, which is exactly how this went undiagnosed through one full run.
-    for principal_id in sorted({principal.principal_id, COUNTERPARTY_PRINCIPAL_ID}):
+    for principal_id in sorted({bearer_id, COUNTERPARTY_PRINCIPAL_ID}):
         for account_id in seeded:
             grant = session.scalars(
                 select(AgentAccountAccess).filter_by(
@@ -486,7 +469,7 @@ def _seed_webhook_storyboard_account(session: Session, tenant_id: str) -> None:
 
     _seed_vector_product(session, tenant_id)
     _mint_tenant_signing_key(session, tenant_id)
-    _assert_account_resolves(session, tenant_id, grantees=sorted({principal.principal_id, COUNTERPARTY_PRINCIPAL_ID}))
+    _assert_account_resolves(session, tenant_id, grantees=sorted({bearer_id, COUNTERPARTY_PRINCIPAL_ID}))
 
 
 def _seed_vector_product(session: Session, tenant_id: str) -> None:

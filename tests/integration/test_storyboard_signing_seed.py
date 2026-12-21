@@ -17,18 +17,17 @@ reads the pinned compliance bundle's test kits, which the integration job does n
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import pytest
 
-from tests.factories.request import CreateMediaBuyRequestFactory
 from tests.harness._base import BareIntegrationEnv
 from tests.helpers.signing import (
+    REWRITTEN_ADCP_PATH,
     VERIFIER_RESULT,
     declared_posture,
     rejection_code,
-    signed_headers,
+    signed_create_media_buy,
     verifier_spy,
 )
 from tests.helpers.signing_vectors import kit_private_key
@@ -38,7 +37,6 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 #: The key the runner signs ordinary storyboard calls with (``functional_dispatch.signing_keyid``).
 KIT_KEYID = "test-ed25519-2026"
 
-_CREATE_MEDIA_BUY_PATH = "/api/v1/media-buys"
 _TENANT_ID = "storyboard"
 _PRINCIPAL_ID = "storyboard-bearer"
 
@@ -63,18 +61,13 @@ def _post_kit_signed_create(env: BareIntegrationEnv) -> Any:
     from scripts.setup.seed_storyboard_tenant import STORYBOARD_TOKEN
     from scripts.setup.storyboard_signing import STORYBOARD_VIRTUAL_HOST
 
-    body = json.dumps(CreateMediaBuyRequestFactory.payload()).encode()
-    headers = signed_headers(
+    headers, body = signed_create_media_buy(
         kit_private_key(KIT_KEYID),
         STORYBOARD_TOKEN,
-        method="POST",
-        path=_CREATE_MEDIA_BUY_PATH,
-        body=body,
-        extra={"Content-Type": "application/json"},
         key_id=KIT_KEYID,
         origin=f"http://{STORYBOARD_VIRTUAL_HOST}",
     )
-    return env.get_rest_client().post(_CREATE_MEDIA_BUY_PATH, content=body, headers=headers)
+    return env.get_rest_client().post(REWRITTEN_ADCP_PATH, content=body, headers=headers)
 
 
 def _seed_storyboard_tenant_and_bearer() -> None:
