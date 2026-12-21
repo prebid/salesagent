@@ -768,29 +768,16 @@ class GAMInventoryDiscovery:
 
         return suggestions
 
-    def sync_all(
-        self, fetch_custom_targeting_values: bool = False, max_custom_targeting_values_per_key: int = 1000
-    ) -> dict[str, Any]:
+    def sync_all(self) -> dict[str, Any]:
         """
-        Sync all inventory data from GAM.
-
-        Args:
-            fetch_custom_targeting_values: Whether to fetch custom targeting values during sync.
-                                           Default False (lazy load values on demand).
-                                           Set to True only if you need all values immediately.
-            max_custom_targeting_values_per_key: Maximum number of values to fetch per key (only if fetch_custom_targeting_values=True).
-                                                 Default 1000 to prevent timeouts with large datasets.
+        Sync all inventory data from GAM. Custom targeting values are not fetched: a page reads a
+        key's values from GAM live when it asks for them (lazy loading).
 
         Returns:
             Summary of synced data
         """
         logger.info(f"Starting full inventory sync for tenant {self.tenant_id}")
-        if not fetch_custom_targeting_values:
-            logger.info("Custom targeting: Keys only (values will be lazy loaded on demand)")
-        else:
-            logger.info(
-                f"Custom targeting: Keys + values (limit: {max_custom_targeting_values_per_key} values per key)"
-            )
+        logger.info("Custom targeting: Keys only (values will be lazy loaded on demand)")
 
         start_time = datetime.now(UTC)
 
@@ -806,9 +793,7 @@ class GAMInventoryDiscovery:
         ad_units = self.discover_ad_units()
         placements = self.discover_placements()
         labels = self.discover_labels()
-        custom_targeting = self.discover_custom_targeting(
-            max_values_per_key=max_custom_targeting_values_per_key, fetch_values=fetch_custom_targeting_values
-        )
+        custom_targeting = self.discover_custom_targeting(fetch_values=False)
         audience_segments = self.discover_audience_segments()
 
         self.last_sync = datetime.now(UTC)
@@ -829,12 +814,8 @@ class GAMInventoryDiscovery:
                 "total_values": custom_targeting.get("total_values", 0),
                 "predefined_keys": len([k for k in self.custom_targeting_keys.values() if k.type == "PREDEFINED"]),
                 "freeform_keys": len([k for k in self.custom_targeting_keys.values() if k.type == "FREEFORM"]),
-                "values_fetched": custom_targeting.get("values_fetched", False),
-                "note": (
-                    "Values lazy loaded on demand"
-                    if not custom_targeting.get("values_fetched")
-                    else f"Values fetched (limit: {max_custom_targeting_values_per_key} per key)"
-                ),
+                "values_fetched": False,
+                "note": "Values lazy loaded on demand",
             },
             "audience_segments": {
                 "total": len(audience_segments),

@@ -59,11 +59,14 @@ class GAMSyncManager:
 
     # ``InventorySync`` (src/adapters/base.py): each call returns the id of the job it recorded.
 
+    # A full or an inventory sync fetches no custom targeting values (a page reads a key's values
+    # from GAM live), so *custom_targeting_limit*, which bounds fetched values, bounds nothing there.
+
     def full(self, *, force: bool, custom_targeting_limit: int) -> str:
-        return self._sync_full(force=force, custom_targeting_limit=custom_targeting_limit)["sync_id"]
+        return self._sync_full(force=force)["sync_id"]
 
     def inventory(self, *, force: bool, custom_targeting_limit: int) -> str:
-        return self._sync_inventory(force=force, custom_targeting_limit=custom_targeting_limit)["sync_id"]
+        return self._sync_inventory(force=force)["sync_id"]
 
     def selective(
         self, *, kinds: Sequence[str], custom_targeting_limit: int, audience_segment_limit: int | None
@@ -72,15 +75,11 @@ class GAMSyncManager:
             kinds=kinds, custom_targeting_limit=custom_targeting_limit, audience_segment_limit=audience_segment_limit
         )["sync_id"]
 
-    def _sync_inventory(self, *, force: bool, custom_targeting_limit: int) -> dict[str, Any]:
-        """Synchronize inventory data from GAM to database.
-
-        Custom targeting values are not fetched: a page reads a key's values from GAM live
-        (lazy loading), so *custom_targeting_limit*, which bounds fetched values, bounds none here.
+    def _sync_inventory(self, *, force: bool) -> dict[str, Any]:
+        """Synchronize inventory data from GAM to database, custom targeting values not fetched.
 
         Args:
             force: Force sync even if recent sync exists
-            custom_targeting_limit: Maximum number of values per custom targeting key, were values fetched
 
         Returns:
             Sync summary with timing and results
@@ -96,8 +95,7 @@ class GAMSyncManager:
                 return recent_sync
 
         def work() -> dict[str, Any]:
-            # Perform actual inventory sync with custom targeting parameters
-            summary = self.inventory_manager.sync_all_inventory(custom_targeting_limit=custom_targeting_limit)
+            summary = self.inventory_manager.sync_all_inventory()
             self._save_inventory(self.inventory_manager._get_discovery())
             return summary
 
@@ -136,12 +134,11 @@ class GAMSyncManager:
 
         return self._run_job(sync_type, "Orders", work)
 
-    def _sync_full(self, *, force: bool, custom_targeting_limit: int) -> dict[str, Any]:
+    def _sync_full(self, *, force: bool) -> dict[str, Any]:
         """Perform full synchronization of both inventory and orders.
 
         Args:
             force: Force sync even if recent sync exists
-            custom_targeting_limit: Maximum number of values per custom targeting key (default 1000)
 
         Returns:
             Combined sync summary
@@ -157,8 +154,8 @@ class GAMSyncManager:
                 "sync_time": start_time.isoformat(),
             }
 
-            # Sync inventory first with custom targeting limit
-            inventory_result = self._sync_inventory(force=True, custom_targeting_limit=custom_targeting_limit)
+            # Sync inventory first
+            inventory_result = self._sync_inventory(force=True)
             combined_summary["inventory"] = inventory_result.get("summary", {})
 
             # Then sync orders

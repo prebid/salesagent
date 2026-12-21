@@ -10,7 +10,7 @@ from src.adapters import gam
 from src.admin.form_validation import json_object_body
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import configured_ad_server, seller_ad_server, settings_of
+from src.core.adapter_factory import configured_ad_server, seller_ad_server, seller_inventory_sync, settings_of
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.gam_order import GAMOrderRepository
@@ -518,8 +518,8 @@ def sync_inventory(tenant_id):
     Returns:
         202 Accepted with sync_id for tracking
         404 Not Found if tenant doesn't exist
-        409 Conflict if the tenant has no ad server, an unknown one, another than GAM, or one not
-            configured, or if a sync is already running
+        409 Conflict if the tenant has no ad server, an unknown one, one not configured, or one
+            that syncs no inventory, or if a sync is already running
     """
     # Validate tenant exists
     with get_db_session() as db_session:
@@ -527,8 +527,11 @@ def sync_inventory(tenant_id):
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-    # Inventory sync is GAM's; each other state of the record is refused as a conflict.
-    configured_ad_server(tenant_id).settings_of(gam)
+    # The tenant's inventory sync, as the sync API asks for it: each state of the record is refused
+    # as a conflict, and an ad server that syncs no inventory refuses the sync. This page's own
+    # sync still runs GAM's code in the background (start_inventory_sync_background) until the
+    # products-and-inventory step moves it behind the adapter's inventory sync.
+    seller_inventory_sync(tenant_id)
 
     # Parse request body
     data = json_object_body()
