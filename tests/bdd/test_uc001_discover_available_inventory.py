@@ -5,11 +5,11 @@ collected; coverage requires both a binding and verified execution of its steps.
 
 The bindings cover BR-RULE-001 brand access policies, anonymous discovery, BR-RULE-002
 advertising-policy checks (including admin Policy page saves), BR-RULE-003
-allowed_principal_ids visibility, BR-RULE-005 AI ranking on the seller's own
-configuration, the no-saved-policy refusal and channels filter partitions. Steps:
-``tests/bdd/steps/domain/uc001_discovery.py``. At the pinned AdCP 3.2.7, brand access
-policy, advertising-policy checks, allowed_principal_ids and ranking are
-implementation-only and ungraded by upstream storyboards. Anonymous discovery is specified by get_products.mdx's
+allowed_principal_ids visibility, BR-RULE-004 pricing suppression for anonymous callers,
+BR-RULE-005 AI ranking on the seller's own configuration, the no-saved-policy refusal and
+channels filter partitions. Steps: ``tests/bdd/steps/domain/uc001_discovery.py``. At the
+pinned AdCP 3.2.7, brand access policy, advertising-policy checks, allowed_principal_ids and
+ranking are implementation-only and ungraded by upstream storyboards. Anonymous discovery is specified by get_products.mdx's
 "Authentication Behavior" section; ``filters.channels`` is graded by the upstream
 ``media_buy_seller/product_filter_behavior`` storyboard.
 """
@@ -84,6 +84,26 @@ def test_principal_restriction_partitions() -> None:
 @scenario(FEATURE, "allowed_principal_ids boundary validation - <boundary_point>")
 def test_principal_restriction_boundaries() -> None:
     """The allowed_principal_ids boundaries, graded on products[]."""
+
+
+@scenario(FEATURE, "BR-RULE-004 INV-1 holds - anonymous request, pricing suppressed")
+def test_anonymous_pricing_suppressed() -> None:
+    """An anonymous caller gets each option's metadata without its price."""
+
+
+@scenario(FEATURE, "BR-RULE-004 INV-2 holds - authenticated request, full pricing retained")
+def test_authenticated_pricing_retained() -> None:
+    """An authenticated caller gets the seeded price."""
+
+
+@scenario(FEATURE, "anonymous_pricing partition validation - <partition>")
+def test_anonymous_pricing_partitions() -> None:
+    """Authenticated and anonymous callers, graded on pricing_options."""
+
+
+@scenario(FEATURE, "anonymous_pricing boundary validation - <boundary_point>")
+def test_anonymous_pricing_boundaries() -> None:
+    """Authenticated and anonymous callers at the boundary, graded on pricing_options."""
 
 
 @scenario(FEATURE, "BR-RULE-002 INV-1 violated - policy enabled and brief BLOCKED")
