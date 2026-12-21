@@ -118,6 +118,7 @@ def _register(env: MediaBuyPushRegistrationEnv, what: str, **kwargs: Any) -> Any
     stash at all, and a case that then found no delivery would report a signing
     defect for a request the seller never accepted.
     """
+    env.require_pending_registration()
     env.enable_request_signing()
     result = env.call_via(Transport.MCP, signed=True, **kwargs)
     assert result.is_success, (

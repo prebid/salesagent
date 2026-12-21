@@ -29,7 +29,6 @@ from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import wire_field
 from tests.bdd.steps.generic._dispatch import dispatch_via_client
-from tests.factories import ContextFactory, WorkflowStepFactory
 from tests.harness.admin_workflow_step_review import (
     WEBHOOK_CREDENTIAL,
     WEBHOOK_TOKEN,
@@ -95,20 +94,19 @@ def _seed_table(now: datetime) -> list[_SeededTask]:
 def given_seeded_tasks(ctx: dict) -> None:
     """Seed the six tasks under the caller's own principal, keyed by their step id.
 
-    Through the env-bound factories, so on e2e_rest the rows land in the live server's
-    database. One context owns them all: list_tasks scopes by the context's principal.
+    Through the real env's factories, so on e2e_rest the rows land in the live
+    database. Every task has the actual caller's principal and account ownership.
     """
-    context = ContextFactory(principal=ctx["principal"])
     seeded: dict[str, _SeededTask] = {}
     for task in _seed_table(datetime.now(UTC)):
-        step = WorkflowStepFactory(
-            context=context,
+        step_id, account_id = ctx["env"].seed_account_task(
             tool_name=task.tool_name,
             status=task.stored_status,
             created_at=task.created_at,
             completed_at=task.completed_at,
         )
-        seeded[str(step.step_id)] = task
+        seeded[step_id] = task
+        ctx["task_query_account_id"] = account_id
     ctx["seeded_tasks"] = seeded
 
 
@@ -155,7 +153,11 @@ def given_task_sort(ctx: dict, member: str, value: str) -> None:
 @when("the Buyer Agent queries the task list")
 def when_query_task_list(ctx: dict) -> None:
     """Send list_tasks with the query the Givens built, on the scenario's transport."""
-    dispatch_via_client(ctx, "list_tasks", dict(ctx.get("task_query", {})))
+    dispatch_via_client(
+        ctx,
+        "list_tasks",
+        {**ctx.get("task_query", {}), "account": {"account_id": ctx["task_query_account_id"]}},
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -251,8 +253,7 @@ def given_task_with_webhook_secrets(ctx: dict, tool: str, document: str, registr
     """
     request_data, response_data = stored_webhook_documents(document, registration)
     now = datetime.now(UTC)
-    step = WorkflowStepFactory(
-        context=ContextFactory(principal=ctx["principal"]),
+    step_id, account_id = ctx["env"].seed_account_task(
         tool_name=tool,
         status="completed",
         created_at=now - timedelta(minutes=10),
@@ -260,13 +261,22 @@ def given_task_with_webhook_secrets(ctx: dict, tool: str, document: str, registr
         request_data=request_data,
         response_data=response_data,
     )
-    ctx["history_task_id"] = str(step.step_id)
+    ctx["history_task_id"] = step_id
+    ctx["history_account_id"] = account_id
 
 
 @when("the Buyer Agent reads that task with include_history true")
 def when_read_task_history(ctx: dict) -> None:
     """Send get_task_status for the seeded task with include_history, on the scenario's transport."""
-    dispatch_via_client(ctx, "get_task_status", {"task_id": ctx["history_task_id"], "include_history": True})
+    dispatch_via_client(
+        ctx,
+        "get_task_status",
+        {
+            "task_id": ctx["history_task_id"],
+            "account": {"account_id": ctx["history_account_id"]},
+            "include_history": True,
+        },
+    )
 
 
 @then(parsers.parse("the task history shows the {registration} url the task stores"))

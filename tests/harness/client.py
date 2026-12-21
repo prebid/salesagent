@@ -357,6 +357,21 @@ def _artifact_data_from_json(artifact: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+def _a2a_success_data_from_json(task: dict[str, Any]) -> dict[str, Any]:
+    """Read the actual interim message or completed artifact (L0/a2a-response-format.mdx)."""
+    if task.get("status", {}).get("state") == "TASK_STATE_SUBMITTED":
+        message = task.get("status", {}).get("message") or {}
+        submitted_wire = _artifact_data_from_json(message)
+        if not submitted_wire:
+            raise ValueError(f"A submitted Task carried no data part in status.message.parts: {task.get('status')!r}")
+        return submitted_wire
+
+    artifacts = task.get("artifacts") or []
+    if not artifacts:
+        raise ValueError(f"Task has no artifacts. Status: {task.get('status')}")
+    return _artifact_data_from_json(artifacts[0])
+
+
 def _deliver_e2e_a2a(
     env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any
 ) -> dict[str, Any]:
@@ -437,25 +452,9 @@ def _deliver_e2e_a2a(
                 raise WireError(envelope)
         raise RuntimeError(f"A2A task failed: {task.get('status')}")
 
-    if state == "TASK_STATE_SUBMITTED":
-        # An interim status carries its payload in ``status.message.parts[]``, not in
-        # ``artifacts`` (pinned L0/a2a-response-format.mdx). Read it there rather than
-        # synthesizing a two-key wire, which would hide every other field the server sent —
-        # including the envelope ``context`` the buyer is owed on every outcome.
-        message = task.get("status", {}).get("message") or {}
-        submitted_wire = _artifact_data_from_json(message)
-        if not submitted_wire:
-            raise ValueError(f"A submitted Task carried no data part in status.message.parts: {task.get('status')!r}")
-        return DeliverResult(payload=submitted_wire, wire_response=dict(submitted_wire))
-
-    artifacts = task.get("artifacts") or []
-    if not artifacts:
-        raise ValueError(f"Task has no artifacts. Status: {task.get('status')}")
-    artifact_data = _artifact_data_from_json(artifacts[0])
-    # Real A2A wire, unstripped — captured BEFORE stripping (mirrors
-    # _run_a2a_handler's own capture order).
-    wire_response = dict(artifact_data)
-    return DeliverResult(payload=artifact_data, wire_response=wire_response)
+    artifact_data = _a2a_success_data_from_json(task)
+    # Capture the actual wire before the receiving model strips its envelope.
+    return DeliverResult(payload=artifact_data, wire_response=dict(artifact_data))
 
 
 DELIVER: dict[Transport, Callable[[BaseTestEnv, ToolAddress, Any, Any], Any]] = {

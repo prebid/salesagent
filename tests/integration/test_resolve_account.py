@@ -17,7 +17,7 @@ from adcp.types import (
 
 from src.core.database.repositories.account_lookup import find_account
 from src.core.database.repositories.uow import AccountUoW
-from src.core.exceptions import AdCPAccountNotFoundError, AdCPAuthorizationError
+from src.core.exceptions import AdCPAccountNotFoundError
 from tests.factories.account import AccountFactory, AgentAccountAccessFactory
 from tests.harness.account_sync import AccountSyncEnv
 
@@ -55,7 +55,10 @@ class TestResolveAccountById:
                     find_account(uow.accounts, ref, env.identity.principal)
 
     def test_no_access_raises(self, integration_db):
-        """Account exists but agent has no access → AdCPAuthorizationError."""
+        """An inaccessible account has the same internal refusal as an absent one.
+
+        Actual wire privacy is graded by the task BDD absent/revoked controls.
+        """
         with AccountSyncEnv(tenant_id="resolve_t3", principal_id="agent_r3") as env:
             tenant, _principal = env.setup_default_data()
             # Create account but DON'T grant access
@@ -65,7 +68,7 @@ class TestResolveAccountById:
             ref = AccountReferenceById(account_id="acc_noaccess")
             with AccountUoW(tenant.tenant_id) as uow:
                 assert uow.accounts is not None
-                with pytest.raises(AdCPAuthorizationError):
+                with pytest.raises(AdCPAccountNotFoundError):
                     find_account(uow.accounts, ref, env.identity.principal)
 
 

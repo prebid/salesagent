@@ -198,7 +198,7 @@ class TestWorkflowRepositoryPrincipalIsolation:
     It grades CAPABILITY, not the call: a method either filters DBContext.principal_id or
     is named in WORKFLOW_PRINCIPAL_SCOPE_EXEMPT with a reason. Whether each caller actually
     passes one is graded where it can be observed -- on the wire, in
-    tests/integration/test_get_task_principal_scope.py -- because a text scan cannot see a
+    tests/bdd/test_local_uc002_task_review_status.py -- because a text scan cannot see a
     caller.
     """
 

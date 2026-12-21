@@ -931,6 +931,19 @@ class MediaBuyCreateEnv(
         return cast("CreateMediaBuyResult", CreateMediaBuyResult.revive(data))
 
 
+class RealMediaBuyCreateEnv(MediaBuyCreateEnv):
+    """Reuse row setup and dispatch without replacing production collaborators."""
+
+    EXTERNAL_PATCHES: dict[str, str] = {}
+
+    def _configure_mocks(self) -> None:
+        """All collaborators remain real in this environment."""
+
+    def adapter_mocks(self) -> list[MagicMock]:
+        """Configuration is persisted; there are no adapter doubles."""
+        return []
+
+
 class RealFormatResolverMediaBuyCreateEnv(MediaBuyCreateEnv):
     """``MediaBuyCreateEnv`` with the format-spec fetch left UNPATCHED.
 

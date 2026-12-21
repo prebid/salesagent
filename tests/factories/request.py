@@ -519,7 +519,7 @@ class GetTaskStatusRequestFactory(_RequestFactory):
 
 
 class CompleteTaskRequestFactory(_RequestFactory):
-    """A complete_task request. ``task_id`` and ``status`` are both required.
+    """A seller complete_task request: account, task_id and status are required.
 
     ``status`` used to be left unset here, on the reasoning that which terminal
     status a completion carries is what most scenarios grade, so picking one
@@ -536,5 +536,6 @@ class CompleteTaskRequestFactory(_RequestFactory):
     class Meta:
         model = dto("complete_task")
 
+    account = factory.LazyFunction(lambda: dict(SAMPLE_ACCOUNT))
     task_id = "task-baseline"
     status = "completed"

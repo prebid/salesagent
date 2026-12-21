@@ -27,8 +27,8 @@ from typing import TYPE_CHECKING, Any
 
 from tests.factories.mint import mint
 from tests.factories.webhook import PushNotificationConfigRequestFactory
-from tests.harness._mixins import LocalOriginMixin
 from tests.harness.media_buy_dual import MediaBuyDualEnv
+from tests.harness.task_review import TaskReviewWebhookEnv
 from tests.helpers.adcp_factories import create_test_media_buy_request_dict
 
 if TYPE_CHECKING:
@@ -72,17 +72,23 @@ class _AuthDroppingStash(dict):
         super().__setitem__(key, _drop_registered_auth(value))
 
 
-class MediaBuyPushRegistrationEnv(LocalOriginMixin, MediaBuyDualEnv):
-    """``create_media_buy`` / ``update_media_buy`` register; the WORKFLOW STEP delivers.
+class MediaBuyPushRegistrationEnv(TaskReviewWebhookEnv, MediaBuyDualEnv):
+    """Inspect persisted registration handoff after a genuinely pending operation.
 
-    Both tools stash the registration on the workflow step they create, and
-    ``ContextManager._send_push_notifications`` reads that stash back when the
-    step's status changes. Production's own ``update_workflow_step`` calls are
-    mocked out by the media-buy envs (so a create does not fire a webhook
-    mid-test), which is why the status change is driven here, explicitly,
-    through the REAL context manager — the same entry point the admin approval
-    flow and the adapter completion path both use.
+    Shared task mode keeps the context manager, adapter factory, formats and DB
+    real. These legacy storage graders then drive the persisted completion seam;
+    four-transport BDD owns buyer-visible lifecycle and real Admin decisions.
     """
+
+    def require_pending_registration(self) -> None:
+        """Record real review policy before a request whose later stash is graded."""
+        from tests.factories.core import set_adapter_test_behavior
+
+        tenant, _ = self.setup_default_data()
+        tenant.human_review_required = True
+        self._commit_factory_data()
+        set_adapter_test_behavior(self, self.tenant_id, manual_approval_required=True)
+        assert self.mock == {}
 
     def register_delivery_target(self, count: int = 1) -> Any:
         """Store *count* active ``PushNotificationConfig`` rows pointing at the origin.

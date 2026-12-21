@@ -37,7 +37,7 @@ from src.core.exceptions import (
     AdCPProductNotFoundError,
     AdCPValidationError,
 )
-from src.core.resolved_identity import ResolvedIdentity
+from src.core.resolved_identity import AccountIdentity
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
     AdapterPackageDelivery,
@@ -67,7 +67,6 @@ from tests.factories.media_buy import (
     package_pricing_fields,
     request_package,
 )
-from tests.factories.principal import PrincipalFactory
 from tests.factories.product import PricingOptionFactory
 from tests.harness._mock_uow import delivery_mock_uow
 from tests.helpers.media_buy_row_stubs import stub_package_row
@@ -197,8 +196,8 @@ def _make_success(**overrides) -> CreateMediaBuySuccess:
 def _make_identity(
     principal_id: str = "test_principal",
     tenant_id: str = "test_tenant",
-) -> ResolvedIdentity:
-    """Build a ResolvedIdentity with default test values.
+) -> AccountIdentity:
+    """Build the account-required caller for the existing mocked-DB controller fixtures.
 
     ``testing_context`` and ``dry_run`` are gone with the channel they configured
     (commit a1b79d22d): ``src/core/testing_hooks`` is deleted, a request carries no
@@ -207,7 +206,9 @@ def _make_identity(
     dropped too: it said exactly what the factory builds for ``tenant_id`` anyway, and
     the identity refuses a dict tenant at construction.
     """
-    return PrincipalFactory.make_identity(principal_id=principal_id, tenant_id=tenant_id)
+    return fabricated_account_identity(
+        principal_id=principal_id, tenant_id=tenant_id, account_id="acct_test", human_review_required=False
+    )
 
 
 def _mock_product(product_id: str = "prod_1", currency: str = "USD") -> MagicMock:
@@ -2258,48 +2259,8 @@ class TestUpdateMediaBuyIdentification:
                 packages=[{"package_id": "pkg_1"}],
             )
 
-    def test_media_buy_id_not_found(self):
-        """UC-003-ID03: nonexistent media_buy_id returns media_buy_not_found.
-
-        Spec: CONFIRMED -- error.json provides error structure for not_found responses
-        https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/schemas/core/error.json
-        Priority: P1
-        Type: unit
-        Source: UC-003 ext-b
-        Covers: UC-003-EXT-B-01
-        """
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_nonexistent",
-            packages=[{"package_id": "pkg_1"}],
-        )
-        identity = _make_identity()
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow.session = MagicMock()
-            mock_uow.media_buys = MagicMock()
-            _stub_media_buy_reads(mock_uow.media_buys, None, media_buy_id="mb_nonexistent")
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            with pytest.raises(AdCPMediaBuyNotFoundError):
-                _update_media_buy_impl(req=req, identity=identity)
+    # Actual absent-buy error emission is graded on all four transports in
+    # local-uc002-task-review-status.feature, not through a mocked repository.
 
     def test_update_request_requires_media_buy_id(self):
         """UC-003-ID04: media_buy_id is the sole identifier for update requests.
@@ -2318,137 +2279,15 @@ class TestUpdateMediaBuyIdentification:
             )
 
 
-class TestUpdateMediaBuyOwnership:
-    """UC-003 ext-c: ownership verification."""
-
-    def test_ownership_mismatch_rejected(self):
-        """UC-003-OW01: a non-owner gets the absent-buy answer, MEDIA_BUY_NOT_FOUND.
-
-        Spec: L1/security.mdx (3.2.7) "Agent and Account Isolation": the body MUST NOT
-        distinguish "unauthorized" from "not found". The refusal carries exactly what the
-        repository's not-found refusal carries, so nothing in it says the buy exists.
-        Priority: P0
-        Type: unit
-        Source: UC-003 ext-c
-        Covers: UC-003-EXT-C-01
-        """
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            packages=[{"package_id": "pkg_1"}],
-        )
-        identity = _make_identity(principal_id="different_principal")
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-
-            mock_audit.return_value = MagicMock()
-
-            mock_buy = MagicMock()
-            mock_buy.media_buy_id = "mb_1"
-            mock_buy.principal_id = "original_owner"
-            mock_buy.tenant_id = "test_tenant"
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow.session = MagicMock()
-            mock_uow.media_buys = MagicMock()
-            _stub_media_buy_reads(mock_uow.media_buys, mock_buy)
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            with pytest.raises(AdCPMediaBuyNotFoundError) as exc_info:
-                _update_media_buy_impl(req=req, identity=identity)
-
-            assert exc_info.value.details == EntityRefDetails(media_buy_id="mb_1")
+# Cross-principal update ownership is graded with real grants, an own-buy
+# positive, and an unchanged foreign buy in local-uc002-task-review-status.feature.
 
 
 class TestUpdateMediaBuyManualApproval:
     """UC-003 alt-manual: manual approval for updates."""
 
-    def test_manual_approval_pending_state(self):
-        """UC-003-MA01: manual approval returns status 'submitted'.
-
-        Spec: UNSPECIFIED (implementation-defined HITL workflow)
-        Priority: P1
-        Type: unit
-        Source: UC-003 alt-manual, BR-RULE-017
-        Covers: UC-003-ALT-MANUAL-APPROVAL-REQUIRED-01
-        """
-        from src.core.schemas import AdCPPackageUpdate
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        req = UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            idempotency_key="test-idem-key-0001",
-            media_buy_id="mb_1",
-            packages=[AdCPPackageUpdate(package_id="pkg_1", budget=3000.0)],
-        )
-        identity = _make_identity()
-
-        with (
-            patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
-            patch("src.core.tools.media_buy_update.MediaBuyUoW") as mock_uow_cls,
-            patch("src.core.tools.media_buy_update.get_audit_logger") as mock_audit,
-            patch("src.core.tools.media_buy_update._verify_principal"),
-            patch("src.core.tools.media_buy_update.build_adapter") as mock_adapter,
-        ):
-            ctx_mgr = MagicMock()
-            ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_1")
-            ctx_mgr.create_workflow_step.return_value = MagicMock(step_id="step_1")
-            mock_ctx_mgr.return_value = ctx_mgr
-            mock_audit.return_value = MagicMock()
-
-            # Adapter requires manual approval for update_media_buy
-            adapter = MagicMock()
-            adapter.manual_approval_required = True
-            adapter.manual_approval_operations = ["update_media_buy"]
-            mock_adapter.return_value = adapter
-
-            mock_uow = MagicMock()
-            mock_uow.idempotency_attempts.find_by_key.return_value = None  # keyed create probe -> miss
-            mock_uow.idempotency_attempts.count_inserts_since.return_value = (0, None)
-            mock_uow.idempotency_attempts.count_active.return_value = (0, None)
-            mock_uow.session = MagicMock()
-            mock_uow.media_buys = MagicMock()
-            # State-machine precondition guard needs a non-terminal status
-            _stub_mb = MagicMock()
-            _stub_mb.name = None
-            _stub_mb.status = "active"
-            _stub_media_buy_reads(mock_uow.media_buys, _stub_mb)
-            mock_uow.__enter__ = MagicMock(return_value=mock_uow)
-            mock_uow.__exit__ = MagicMock(return_value=False)
-            mock_uow_cls.return_value = mock_uow
-
-            result = _update_media_buy_impl(req=req, identity=identity)
-
-        # Spec 3.1.1: a pending-approval update is the SUBMITTED variant (status="submitted"
-        # + task_id), not a completed success (which would falsely claim the update was
-        # applied), carried in the UpdateMediaBuyResult protocol envelope (#1417). The
-        # workflow step is marked requires_approval.
-        assert isinstance(result, UpdateMediaBuySubmitted)
-        assert result.status == "submitted"
-        assert result.status == "submitted"
-        assert result.task_id == "step_1"
-        ctx_mgr.audit_workflow_step_result.assert_called_once_with(
-            ANY, ANY, status="requires_approval", request_obj=ANY, add_comment=ANY
-        )
-        # 6.6 reconciliation of main's "affected_packages empty (not yet applied)" check:
-        # the submitted envelope has no affected_packages field — the update is not applied.
-        assert result.model_dump().get("affected_packages") is None
+    # Submitted status and persisted request terms are graded by the real
+    # T-UC-002-local-task-update-review-status BDD on every transport.
 
     def test_implementation_date_null_when_pending(self):
         """UC-003-MA02: implementation_date is null until approved.
