@@ -14,6 +14,7 @@ import pytest
 import yaml
 
 from scripts.audit import prune_closed_issues as prune
+from scripts.audit import storyboard_roadmap
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -100,6 +101,21 @@ def test_storyboard_with_only_closed_issues_keeps_its_row_as_untracked(tmp_path:
     rows = yaml.safe_load(path.read_text(encoding="utf-8"))["storyboards"]
     assert rows["universal/b.yaml"] == {"issues": [], "coverage": "partial"}
     assert rows["universal/c.yaml"] == {"coverage": "none"}
+
+
+@pytest.mark.parametrize("coverage", ["full", "partial", "none"])
+def test_roadmap_shows_a_row_the_cleanup_emptied_as_to_file_whatever_its_coverage(
+    tmp_path: Path, coverage: str
+) -> None:
+    """The cleanup PR's review steps rely on this: `coverage: full` cannot clear an emptied row."""
+    path = _write(
+        tmp_path, MAP.replace("issues: [102]\n    coverage: partial", f"issues: [102]\n    coverage: {coverage}")
+    )
+    prune.prune_file(path, _states(FakeGitHub({101: "open", 102: "closed"})))
+
+    row = yaml.safe_load(path.read_text(encoding="utf-8"))["storyboards"]["universal/b.yaml"]
+    assert row == {"issues": [], "coverage": coverage}
+    assert storyboard_roadmap._render_issue_cell(row) == "**TO FILE**"
 
 
 def test_missing_issue_is_dropped_as_not_open(tmp_path: Path) -> None:

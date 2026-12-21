@@ -3,8 +3,12 @@ name: Storyboard Issue Map Cleanup
 # Keeps docs/test-obligations/storyboard-issue-map.yaml listing only open issues (#2874).
 # Weekly, it looks up every issue the map names and, when some have closed, opens or
 # updates ONE pull request (from a fixed branch) that removes them. The PR body lists each
-# removed issue with what closed it, so a reviewer can set `coverage: full` or map a
-# follow-up issue in the same PR. When nothing has closed, it deletes an open cleanup PR's branch
+# removed issue with what closed it, so a reviewer can re-check each gap in the same PR:
+# add the follow-up issue if work remains; if the gap is covered, confirm that a live BDD
+# scenario tagged for the storyboard proves it, or add one; set `coverage: none` on a row
+# with no issue left; and update a `note:` that names a removed issue. The roadmap shows
+# any row without an issue as **TO FILE**, whatever its `coverage` says.
+# When nothing has closed, it deletes an open cleanup PR's branch
 # (closing the PR, whose removals would now drop open issues) and otherwise does nothing.
 #
 # A PR rather than a failing check: issues close outside this repository's PR flow, and a
@@ -141,8 +145,13 @@ jobs:
             echo
             cat "$RUNNER_TEMP/closed.md"
             echo
-            echo "**To review:** for each storyboard above, check whether the closing work covers its gap."
-            echo "If it does, set \`coverage: full\`; if a follow-up issue tracks what is left, add its number."
+            echo "**To review:** for each storyboard above, re-check its gap against the closing work."
+            echo
+            echo "- If work remains, add the follow-up issue that tracks it."
+            echo "- If the gap is covered, confirm that a live BDD scenario tagged for the storyboard proves it, or add one."
+            echo "- Set \`coverage: none\` on a row with no issue left. The roadmap shows any row without an issue as **TO FILE**, whatever its \`coverage\` says."
+            echo "- Update a \`note:\` that names a removed issue."
+            echo
             echo "Push those edits to this branch; the workflow then leaves the PR alone."
             echo
             echo "CI does not start on its own for a PR this workflow opens: close and reopen the PR to run it."

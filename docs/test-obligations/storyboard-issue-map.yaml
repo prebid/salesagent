@@ -29,7 +29,11 @@
 #   * List only open issues. The published roadmap already leaves closed ones
 #     out, and .github/workflows/storyboard-issue-map-cleanup.yml opens a weekly
 #     PR that removes them here and names what closed each one. Review it as a
-#     re-check of the gap: set `coverage: full`, or map a follow-up issue.
+#     re-check of each gap: add the follow-up issue if work remains; if the gap
+#     is covered, confirm that a live BDD scenario tagged for the storyboard
+#     proves it, or add one; set `coverage: none` on a row with no issue left
+#     (the roadmap shows any row without an issue as **TO FILE**, whatever its
+#     `coverage` says); and update a `note:` that names a removed issue.
 #   * Do not add an issue number unless you have read the issue and it really
 #     covers this storyboard's checks. A wrong mapping is worse than `none`:
 #     it makes a gap look tracked.
