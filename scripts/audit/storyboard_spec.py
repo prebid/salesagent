@@ -1165,15 +1165,16 @@ class StoryboardCitation:
     step: str | None
 
 
-_POINTER_STEP_RE = re.compile(r"^/?phases/(?P<phase>[^/\s]+)(?:/steps/(?P<step>[^/\s]+))?/?$")
+#: A JSON pointer into a phase or step, or anything below one (``/steps``, ``/validations``, ...).
+_POINTER_STEP_RE = re.compile(r"^/?phases/(?P<phase>[^/\s]+)(?:/steps/(?P<step>[^/\s]+))?(?:/\S*)?$")
 
 
 def storyboard_citations(block: str) -> list[StoryboardCitation]:
     """Every ``@source`` line in *block* that names a storyboard phase or step, in order.
 
     A line names one through ``phase=``/``step=`` keys or a ``pointer=phases/<phase>[/steps/<step>]``
-    JSON pointer. Its ``key=value`` tokens are read up to the first token that is not one, so a
-    trailing parenthetical note does not hide the citation. Lines citing a schema, or naming no
+    JSON pointer, or a pointer to anything below one. Its ``key=value`` tokens are read up to
+    the first token that is not one, so a trailing parenthetical note does not hide the citation. Lines citing a schema, or naming no
     phase or step, are not storyboard citations and are skipped. Grammar enforcement is
     :func:`parse_source_footer`'s job; this reader is for counting what scenarios cite.
     """

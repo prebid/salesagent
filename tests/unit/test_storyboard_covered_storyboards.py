@@ -63,6 +63,8 @@ def test_the_citation_reader_takes_phase_and_step_from_keys_or_pointer() -> None
         f"{SRC}universal/a.yaml phase=p step=s\n"
         f"{SRC}universal/b.yaml pointer=/phases/q/steps/t (note)\n"
         f"{SRC}universal/c.yaml pointer=phases/r\n"
+        f"{SRC}universal/f.yaml pointer=/phases/0/steps/0/validations\n"
+        f"{SRC}universal/g.yaml pointer=/phases/0/steps\n"
         f"{SRC}universal/d.yaml\n"
         f"{SRC}static/schemas/source/e.json phase=p\n"
     )
@@ -70,4 +72,6 @@ def test_the_citation_reader_takes_phase_and_step_from_keys_or_pointer() -> None
         storyboard_spec.StoryboardCitation(path="universal/a.yaml", phase="p", step="s"),
         storyboard_spec.StoryboardCitation(path="universal/b.yaml", phase="q", step="t"),
         storyboard_spec.StoryboardCitation(path="universal/c.yaml", phase="r", step=None),
+        storyboard_spec.StoryboardCitation(path="universal/f.yaml", phase="0", step="0"),
+        storyboard_spec.StoryboardCitation(path="universal/g.yaml", phase="0", step=None),
     ]
