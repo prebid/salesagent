@@ -5,6 +5,13 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+    # On a draft pull request the heavy suites (Integration, E2E, BDD
+    # In-Network, Storyboard Conformance, Admin UI and the BDD shards, each
+    # `if: github.event.pull_request.draft != true`) are skipped and the quick
+    # jobs still run. ready_for_review joins the default three types so that
+    # marking the pull request ready starts a run with everything. On a push
+    # `github.event.pull_request` is empty, so the condition holds.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions: {}
@@ -232,6 +239,7 @@ jobs:
     # as a pass.
     needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read # pull adcp-creative-agent from ghcr.io (publish runs on main via publish-creative-agent.yml)
@@ -374,6 +382,7 @@ jobs:
     name: E2E Tests
     needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read # pull adcp-creative-agent from ghcr.io (publish runs on main via publish-creative-agent.yml)
@@ -455,6 +464,7 @@ jobs:
     name: BDD In-Network (e2e_rest)
     needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read # pull adcp-creative-agent from ghcr.io (publish runs on main via publish-creative-agent.yml)
@@ -542,6 +552,7 @@ jobs:
     name: Storyboard Conformance
     needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read
@@ -717,6 +728,7 @@ jobs:
     name: Admin UI Tests
     needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
     timeout-minutes: 25
@@ -760,6 +772,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
     timeout-minutes: 40
@@ -844,7 +857,7 @@ jobs:
     # only job that collects `tests/bdd/` whole, and three of the four
     # collection observers ask for that full-tree target by name.
     needs: [bdd-tests-shard, bdd-in-network]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     permissions:
       contents: read
     # Was 5 while this job only read a result string. It now runs a real pytest
@@ -1000,7 +1013,8 @@ jobs:
   summary:
     name: Summary
     runs-on: ubuntu-latest
-    if: always()
+    # Skipped on a draft: the suites it gates did not run there.
+    if: always() && github.event.pull_request.draft != true
     permissions:
       contents: read
     timeout-minutes: 5
