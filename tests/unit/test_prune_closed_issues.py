@@ -13,9 +13,8 @@ from typing import Any
 import pytest
 import yaml
 
-from scripts.audit import ledger
+from scripts.audit import ledger, storyboard_roadmap
 from scripts.audit import prune_closed_issues as prune
-from scripts.audit import storyboard_roadmap
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -41,7 +40,9 @@ class FakeGitHub:
     """Answers ``gh api`` calls from tables; counts each path's calls.
 
     ``repos/<repo>/issues/<n>`` comes from ``states``; a GraphQL query for issue
-    ``n`` returns ``closings[n]``, a ``(close event, linked PRs)`` pair.
+    ``n`` returns ``closings[n]``, a ``(close event, linked PRs)`` pair. A number in
+    ``pulls`` is answered as the REST endpoint answers for a pull request, with a
+    ``pull_request`` key, and has no GraphQL issue.
     """
 
     def __init__(
@@ -49,10 +50,12 @@ class FakeGitHub:
         states: dict[int, str],
         transient_failures: int = 0,
         closings: dict[int, tuple[dict[str, Any] | None, list[dict[str, Any]]]] | None = None,
+        pulls: frozenset[int] = frozenset(),
     ) -> None:
         self.states = states
         self.transient_failures = transient_failures
         self.closings = closings or {}
+        self.pulls = pulls
         self.calls: list[str] = []
 
     def __call__(self, args: list[str]) -> Any:
@@ -67,8 +70,11 @@ class FakeGitHub:
                 "closedByPullRequestsReferences": {"nodes": linked},
             }
             return {"data": {"repository": {"issue": issue}}}
-        state = self.states.get(int(args[0].rsplit("/", 1)[1]))
-        return None if state is None else {"state": state}
+        number = int(args[0].rsplit("/", 1)[1])
+        state = self.states.get(number)
+        if state is None:
+            return None
+        return {"state": state, "pull_request": {"merged_at": None}} if number in self.pulls else {"state": state}
 
 
 def _states(github: FakeGitHub, attempts: int = 3) -> prune.IssueStates:
@@ -246,3 +252,28 @@ def test_report_lists_each_dropped_issue_once_with_every_row_it_left() -> None:
         "- #404: no issue #404 exists in prebid/salesagent; check the number for a typo. "
         "Removed from `universal/c.yaml`.\n"
     )
+
+
+def test_pull_request_number_is_dropped_and_reported_beside_a_closed_issue(tmp_path: Path) -> None:
+    github = FakeGitHub(
+        {101: "closed", 102: "open"},
+        closings={101: (_closed({"__typename": "PullRequest", "number": 1900}), [])},
+        pulls=frozenset({102}),
+    )
+    states = _states(github)
+    path = _write(tmp_path)
+
+    dropped = prune.prune_file(path, states)
+    text = prune.report(dropped, states)
+
+    assert dropped == [
+        prune.Dropped("universal/a.yaml", 101, "closed"),
+        prune.Dropped("universal/a.yaml", 102, prune.PULL_REQUEST),
+        prune.Dropped("universal/b.yaml", 102, prune.PULL_REQUEST),
+    ]
+    assert text == (
+        "- #101: closed by #1900 (completed, 2026-11-20). Removed from `universal/a.yaml`.\n"
+        "- #102: a pull request, not an issue; map the issue that tracks the gap instead. "
+        "Removed from `universal/a.yaml`, `universal/b.yaml`.\n"
+    )
+    assert github.calls.count("graphql") == 1

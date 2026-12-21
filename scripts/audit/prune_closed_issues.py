@@ -55,6 +55,9 @@ OPEN = "open"
 CLOSED = "closed"
 #: No such issue (HTTP 404 or 410). Not open, so it is dropped like a closed one.
 MISSING = "missing"
+#: A pull request, which the issues endpoint also answers for. Whatever its own state,
+#: it is not an open issue, so it is dropped like a closed one.
+PULL_REQUEST = "pull request"
 
 
 class LookupFailed(Exception):
@@ -145,16 +148,23 @@ class IssueStates:
         self._cache: dict[int, str] = {}
 
     def state(self, number: int) -> str:
-        """``open``, ``closed`` or ``missing``. Raises LookupFailed when retries run out."""
+        """``open``, ``closed``, ``missing`` or ``pull request``. Raises LookupFailed when retries run out."""
         if number not in self._cache:
             issue = self._get([f"repos/{self._repo}/issues/{number}"])
-            self._cache[number] = MISSING if issue is None else str(issue["state"])
+            if issue is None:
+                self._cache[number] = MISSING
+            elif "pull_request" in issue:
+                self._cache[number] = PULL_REQUEST
+            else:
+                self._cache[number] = str(issue["state"])
         return self._cache[number]
 
     def closing(self, number: int) -> str:
         """One Markdown line saying what closed ``number``, for the cleanup PR's reviewer."""
         if self.state(number) == MISSING:
             return f"no issue #{number} exists in {self._repo}; check the number for a typo"
+        if self.state(number) == PULL_REQUEST:
+            return "a pull request, not an issue; map the issue that tracks the gap instead"
         owner, name = self._repo.split("/")
         found = self._get(
             ["graphql", "-f", f"query={_CLOSING_QUERY}", "-f", f"owner={owner}", "-f", f"name={name}"]
