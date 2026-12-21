@@ -195,7 +195,6 @@ class Adapter(AdServerAdapter[Settings]):
         super().__init__(settings, identity)
         self.audit_logger = get_audit_logger(ID, self.tenant_id)
         self._order_name_template = identity.tenant.order_name_template
-        self._tenant_ai_config = identity.tenant.ai_config
         self.creatives_manager: _SimulatedCreativesManager | None = None
         if settings.traffics_creatives:
             self.capabilities = replace(type(self).capabilities, supports_creative_trafficking=True)

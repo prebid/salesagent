@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from pydantic_ai.exceptions import ModelHTTPError
 
+from src.adapters.base import AdServerAdapter
 from src.core.exceptions import (
     AdCPAuthorizationError,
     AdCPSalesAgentError,
@@ -837,7 +838,7 @@ class TestProductConversionNegativeCardinality:
         mock_model.pricing_options = []
 
         with pytest.raises(ValueError, match="no pricing_options"):
-            convert_product_model_to_schema(mock_model, publisher_properties=[])
+            convert_product_model_to_schema(mock_model, adapter_class=AdServerAdapter, publisher_properties=[])
 
 
 # ---------------------------------------------------------------------------

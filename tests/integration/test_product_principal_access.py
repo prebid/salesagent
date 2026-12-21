@@ -7,6 +7,7 @@ in the get_products flow.
 import pytest
 from sqlalchemy import select
 
+from src.adapters.base import AdServerAdapter
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
     Principal,
@@ -132,7 +133,9 @@ def test_convert_product_includes_allowed_principal_ids(integration_db):
 
         # Convert to schema
         product_schema = convert_product_model_to_schema(
-            product_model, publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            product_model,
+            adapter_class=AdServerAdapter,
+            publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
 
         # Verify allowed_principal_ids is included
@@ -179,7 +182,9 @@ def test_allowed_principal_ids_excluded_from_serialization(integration_db):
 
         # Convert to schema and serialize
         product_schema = convert_product_model_to_schema(
-            product_model, publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            product_model,
+            adapter_class=AdServerAdapter,
+            publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         serialized = product_schema.model_dump()
 

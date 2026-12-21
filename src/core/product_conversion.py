@@ -361,7 +361,7 @@ def default_reporting_capabilities() -> LibraryReportingCapabilities:
 def convert_product_model_to_schema(
     product_model,
     *,
-    adapter_class: type[AdServerAdapter] = AdServerAdapter,
+    adapter_class: type[AdServerAdapter],
     publisher_properties: list[dict],
 ) -> Product:
     """Convert an offered database Product model to the Product schema.
@@ -370,8 +370,7 @@ def convert_product_model_to_schema(
         product_model: Product database model
         adapter_class: The adapter class of the account that serves the product
             (``adapter_factory.seller_ad_server``). Its ``default_delivery_measurement``
-            answers for a product that configures none. The base class, the default, is a
-            tenant with no ad server: the generic "publisher".
+            answers for a product that configures none.
         publisher_properties: The selectors the product names, resolved once by the read that
             decided it is offered (``OfferedProduct.publisher_properties``, from
             ``offered_products``); a product resolving to none is never converted.

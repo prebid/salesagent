@@ -435,6 +435,8 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         self.principal: Principal | None = identity.principal
         self.principal_id = identity.principal_id
         self.tenant_id = identity.tenant_id
+        # What AI the seller configured, for the order name's ``{auto_name}``.
+        self._tenant_ai_config = identity.tenant.ai_config
         self.console = Console()
 
         # Manual approval mode - requires human approval for the operations it covers

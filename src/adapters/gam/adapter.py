@@ -137,8 +137,6 @@ class Adapter(AdServerAdapter[Settings]):
         self.trafficker_id: str | None = settings.trafficker_id
         self._order_name_template: str | None = settings.order_name_template
         self._line_item_name_template: str | None = settings.line_item_name_template
-        # What AI the seller configured, for the order name's ``{auto_name}``.
-        self._tenant_ai_config = identity.tenant.ai_config
         self._placement_targeting_map: dict[str, str] = {}
 
         # Initialize modular components

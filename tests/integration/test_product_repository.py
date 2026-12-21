@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from src.adapters.base import AdServerAdapter
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Product as ProductModel
 from src.core.database.models import ProductPublisherSelection
@@ -175,7 +176,9 @@ class TestProductRepositoryGetAllForTenant:
 
         # Should convert to Pydantic schema without errors
         schema = convert_product_model_to_schema(
-            products[0], publisher_properties=products[0].resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            products[0],
+            adapter_class=AdServerAdapter,
+            publisher_properties=products[0].resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert isinstance(schema, ProductSchema)
         assert schema.product_id == f"prod-{uid}"
