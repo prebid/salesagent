@@ -944,8 +944,13 @@ jobs:
   # read-only whatever this file asks for, so cancelling would fail. For those
   # the matrices' fail-fast above still stops the sibling shards.
   #
-  # The cancelling step, with its own pull-request-only guard, is shared in
-  # .github/actions/_cancel-run; each job here only names its suite.
+  # The first job defines the condition, permissions and steps; the other two
+  # alias them, so each job states only its suite in `needs` and its name.
+  # `failure()` is true when any ancestor failed, including the quick gates the
+  # suites need. `contains(needs.*.result, 'failure')` narrows it to the suite
+  # this job needs: a suite skipped after a failed gate does not start it.
+  # `failure()` stays, because without a status function the job never runs
+  # once something has failed.
   #
   # Each job is skipped unless its suite failed, so it takes no runner on a
   # passing run. `needs` waits for every row of a matrix, which is why the
@@ -954,62 +959,44 @@ jobs:
   cancel-run-on-bdd-failure:
     name: Cancel run (BDD shard failed)
     needs: bdd-tests-shard
-    if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: &cancel-run-if >-
+      failure()
+      && contains(needs.*.result, 'failure')
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
-    permissions:
+    permissions: &cancel-run-permissions
       actions: write # cancel this run; nothing else in the workflow gets it
-      contents: read # check out .github/actions for the shared step
     timeout-minutes: 5
-    steps:
+    steps: &cancel-run-steps
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/actions
-      - uses: ./.github/actions/_cancel-run
+      - name: Cancel the rest of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: gh run cancel "$RUN_ID" --repo "$REPO"
 
   cancel-run-on-integration-failure:
     name: Cancel run (Integration failed)
     needs: integration-tests
-    if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: *cancel-run-if
     runs-on: ubuntu-latest
-    permissions:
-      actions: write # cancel this run; nothing else in the workflow gets it
-      contents: read # check out .github/actions for the shared step
+    permissions: *cancel-run-permissions
     timeout-minutes: 5
-    steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-          disable-sudo-and-containers: true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/actions
-      - uses: ./.github/actions/_cancel-run
+    steps: *cancel-run-steps
 
   cancel-run-on-admin-ui-failure:
     name: Cancel run (Admin UI Tests failed)
     needs: admin-ui-tests
-    if: failure() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: *cancel-run-if
     runs-on: ubuntu-latest
-    permissions:
-      actions: write # cancel this run; nothing else in the workflow gets it
-      contents: read # check out .github/actions for the shared step
+    permissions: *cancel-run-permissions
     timeout-minutes: 5
-    steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
-        with:
-          egress-policy: audit
-          disable-sudo-and-containers: true
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          sparse-checkout: .github/actions
-      - uses: ./.github/actions/_cancel-run
+    steps: *cancel-run-steps
 
   migration-roundtrip:
     name: Migration Roundtrip
