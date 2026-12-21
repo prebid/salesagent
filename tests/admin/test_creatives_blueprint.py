@@ -326,6 +326,7 @@ class TestCreativeApprovalRetroactivePush:
 
         assert response.status_code == 200
         mock_push.assert_called_once_with(
+            identity=None,  # the seller's approval: the push resolves the buy's owner
             creative_id=creative_id,
             media_buy_id=media_buy_id,
             tenant_id=test_tenant,
@@ -411,6 +412,7 @@ class TestCreativeApprovalRetroactivePush:
 
         assert response.status_code == 200
         mock_push.assert_called_once_with(
+            identity=None,  # the seller's approval: the push resolves the buy's owner
             creative_id=creative_id,
             media_buy_id=media_buy_id,
             tenant_id=test_tenant,
@@ -435,6 +437,7 @@ class TestCreativeApprovalRetroactivePush:
 
         assert response.status_code == 200
         mock_push.assert_called_once_with(
+            identity=None,  # the seller's approval: the push resolves the buy's owner
             creative_id=creative_id,
             media_buy_id=media_buy_id,
             tenant_id=test_tenant,
