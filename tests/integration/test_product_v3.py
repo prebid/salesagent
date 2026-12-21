@@ -707,8 +707,8 @@ class TestExtensionB:
         `Authorization` header was present but verification failed"
         (3.1/enums/error-code.json). Nothing is presented here, and the refusal is minted
         by the resolver, which asks ``ToolSpec.requires_credential(tenant)`` once the
-        seller row is loaded. Graded on every transport by @T-UC-001-ext-b /
-        @T-UC-001-inv-001-v.
+        seller row is loaded. Graded on every transport by @T-UC-001-inv-001-v, which
+        folds in Extension *b.
         """
         with raises_adcp(AdCPAuthRequiredError):
             await _call_get_products(
@@ -771,8 +771,7 @@ class TestExtensionC:
         is optional on get-products-request.json) and it is the SELLER'S policy that
         refuses it, which is PERMISSION_DENIED's own definition -- "not authorized for the
         requested action under the seller's own policies" (3.1/enums/error-code.json).
-        NOTE: @T-UC-001-ext-c and @T-UC-001-inv-001-2v grade VALIDATION_ERROR for this
-        same case; that divergence is real and is reported, not papered over here.
+        Graded on every transport by @T-UC-001-inv-001-2v, which folds in Extension *c.
         """
         with raises_adcp(AdCPAuthorizationError):
             await _call_get_products(

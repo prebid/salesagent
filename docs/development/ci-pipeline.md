@@ -51,6 +51,22 @@ plus the aggregate `CI / BDD Tests` status proxy (replacing PR3's single BDD job
 | `CI / Coverage` | `--fail-under` from `.coverage-baseline` using unit + BDD artifacts |
 | `CI / Summary` | aggregation gate |
 
+## Job order: quick gates first
+
+Quality Gate, Type Check and Unit Tests start at once. The heavy suites wait for
+all three to pass: the Integration shards, E2E Tests, BDD In-Network, Storyboard
+Conformance, Admin UI Tests and the BDD shards each list them under `needs`. A
+lint, type or unit failure therefore stops the run before it takes a runner for
+any of them. Schema Contract, Security Audit, Quickstart, Smoke Tests and
+Migration Roundtrip are short and still start at once.
+
+When a gate fails, the heavy suites show as skipped and the run fails. Branch
+protection still blocks the merge: the BDD Tests aggregate fails because its
+shards did not succeed, and a matrix job skipped this way reports no
+`Integration (...)` or `BDD Tests (Shard n/4)` check at all, so those required
+checks stay pending. The cost is latency: on a green run the heavy suites start
+about ten minutes later, once Unit Tests has finished.
+
 ## BDD Test Shards
 
 BDD tests (`tests/bdd/test_*.py`, 13 files) run in **2 parallel shards** via
@@ -146,9 +162,9 @@ pinned tarball and pushes `ghcr.io/<repo>/adcp-creative-agent:${IMAGE_TAG}`.
 `IMAGE_TAG` is `${ADCP_PIN}-p<checksum>`, where the checksum covers the script's three
 patches to the agent source (the Fly size check, the MCP rate limit, and the dependency
 updates), so changing a patch publishes a new tag instead of reusing an image built without it.
-The dependency-update patch moves the agent's vulnerable npm packages, the base image's
-bundled npm and its Debian packages to fixed versions without bumping `ADCP_PIN`; the
-Trivy scan after publish shows what is left. It regenerates the lockfile as of a fixed
+The dependency-update patch moves the agent's vulnerable npm packages and the base image's
+Debian packages to fixed versions without bumping `ADCP_PIN`, and deletes the bundled npm
+after the build's last npm command; the Trivy scan after publish shows what is left. It regenerates the lockfile as of a fixed
 date in the patch, so one tag always names one dependency tree.
 If the tag already exists, publish is a no-op. Publish failures fail the
 workflow loudly (unlike the test shard, which degrades gracefully).
@@ -223,6 +239,18 @@ The `Security Audit` job runs `scripts/security-audit.sh`, which invokes
 fails the build unless explicitly ignored with documented rationale in the
 script. Fix by bumping the affected package in `pyproject.toml` and running
 `uv lock`.
+
+## Draft pull requests
+
+On a draft pull request CI runs only the quick jobs: Quality Gate, Type Check,
+Schema Contract, Security Audit, Quickstart, Smoke Tests, Unit Tests and
+Migration Roundtrip. The Integration shards, E2E Tests, BDD In-Network,
+Storyboard Conformance, Admin UI Tests, the BDD shards, the BDD Tests aggregate,
+Coverage and Summary are skipped. Marking the pull request ready for review
+triggers a run (`ready_for_review` is one of the `pull_request` types) that
+cancels any run still going for that branch and runs every job. A draft
+cannot be merged, so skipping the required checks on it does not weaken
+branch protection.
 
 ## Postgres Health Check
 

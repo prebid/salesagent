@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import yaml
 
@@ -23,6 +24,17 @@ def load_ci_workflow() -> dict:
         msg = "CI workflow is missing a top-level 'jobs' mapping."
         raise ValueError(msg)
     return workflow
+
+
+def workflow_step(workflow: dict, job: str, *, name: str | None = None, step_id: str | None = None) -> dict[str, Any]:
+    """Return the one step of *job* whose ``name`` (or ``id``) matches; fail unless exactly one does."""
+    if (name is None) == (step_id is None):
+        raise ValueError("pass exactly one of name= or step_id=")
+    key, value = ("name", name) if name is not None else ("id", step_id)
+    steps = [step for step in workflow["jobs"][job].get("steps", []) if step.get(key) == value]
+    if len(steps) != 1:
+        raise ValueError(f"job {job!r} must have exactly one step with {key} {value!r}, found {len(steps)}")
+    return steps[0]
 
 
 def _matrix_job_total(matrix: dict) -> int:
