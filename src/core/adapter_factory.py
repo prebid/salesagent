@@ -34,7 +34,6 @@ from src.core.exceptions import (
     AdCPConfigurationError,
     AdCPInternalError,
     AdCPPersistedStateError,
-    AdCPSalesAgentError,
 )
 
 if TYPE_CHECKING:
@@ -247,7 +246,7 @@ def configured_ad_server(tenant_id: str) -> AdServerAccount:
 
 @dataclass(frozen=True)
 class BuyGroup:
-    """Stored buys on one ad-server account, for one owner: the work on them shares one adapter.
+    """Stored buys on one ad-server account, for one caller: the work on them shares one adapter.
 
     ``key`` names the account (:func:`_key`), ``identity`` the caller the adapter acts for, and
     ``media_buy_ids`` the buys, in the order they were asked for.
@@ -265,22 +264,14 @@ class UnreachedCause(StrEnum):
     #: The seller no longer holds any product the buy's packages book (until #2483 archives
     #: products instead of deleting them).
     NO_PRODUCT_HELD = "no_product_held"
-    #: The buy's owner does not resolve from its row (``identity_of``): its principal is gone, or
-    #: its account refuses, for one. Work that acts as the owner cannot act on this buy.
-    OWNER_UNRESOLVED = "owner_unresolved"
 
 
 @dataclass(frozen=True)
 class UnreachedBuy:
-    """A stored buy no adapter reaches, and why: a defect in the seller's store the buyer cannot repair.
-
-    ``error`` is the refusal that left it unreached, when one was raised: an owner that does not
-    resolve carries ``identity_of``'s, which a single-buy flow raises as it is (:meth:`StoredBuys.one`).
-    """
+    """A stored buy no adapter reaches, and why: a defect in the seller's store the buyer cannot repair."""
 
     media_buy_id: str
     cause: UnreachedCause
-    error: AdCPSalesAgentError | None = None
 
 
 @dataclass(frozen=True)
@@ -290,7 +281,7 @@ class StoredBuys:
     The factory builds no response. A caller decides what an unreached buy means for it: a
     single-buy flow refuses it (:meth:`one`), a delivery read reports it with zero metrics and a
     snapshot read answers ``SNAPSHOT_UNSUPPORTED`` for it, each with the advisory for seller-owned
-    stored state, and the creative hold logs and skips it.
+    stored state.
     """
 
     groups: tuple[BuyGroup, ...]
@@ -307,8 +298,6 @@ class StoredBuys:
         always has its products, so its group is always there.
 
         Raises:
-            AdCPSalesAgentError: The refusal the buy's owner raised when it did not resolve, as
-                it is.
             AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server.
             AdCPInternalError: The buy reached more than one ad-server account (the ceiling below).
 
@@ -322,9 +311,6 @@ class StoredBuys:
         a buyer's: it is raised as INTERNAL_ERROR, and the first group is never taken silently.
         """
         media_buy_id = self.requested[0] if self.requested else None
-        for unreached in self.unreached:
-            if unreached.error is not None:
-                raise unreached.error
         groups = self.groups
         if len(groups) > 1:
             raise AdCPInternalError(
@@ -345,79 +331,21 @@ class BuyAdapters:
     for each product a buy books and groups the buys by the product's connection key, building
     one adapter per group:
 
-    * a buyer's request (update, delivery, ``get_media_buys``, create) acts with the REQUEST
-      identity: :meth:`of` for the stored buy rows the caller read and :meth:`for_products` for a
-      buy being created, on the caller's open unit of work, whose session loads the packages,
-      the products and the record each is read through (#1644, #2647);
-    * work with no request (approval, push, hold, the operations page) acts as each buy's owner,
-      on the buy's own account: :meth:`of_owners` resolves the owners with no unit open, then
-      calls :meth:`of` for each owner's buys in a unit of its own.
+    :meth:`of` takes the stored buy rows the caller read and :meth:`for_products` the products of a
+    buy being created, on the caller's open unit of work, whose session loads the packages, the
+    products and the record each is read through (#1644, #2647). The adapters outlive the unit: an
+    adapter holds no session.
 
-    A sandbox account is decided by the identity, so buys of one owner on a sandbox account and
-    on a live one are two owners, and fall in two groups under one key.
+    The identity is the caller's, and this class resolves none. A buyer's request has its own. Work
+    on a stored buy with no request (the approval, the push after a creative's approval, the
+    operations page) resolves the buy's owner once where it starts (``identity_of``), with nothing
+    open, and passes it here. A sandbox account is decided by that identity.
     """
 
     def __init__(self, identity: ResolvedIdentity, uow: MediaBuyUoW | AdminCreativeUoW):
         assert uow.media_buys is not None and uow.products is not None, "BuyAdapters needs an open unit of work"
         self._identity = identity
         self._uow = uow
-
-    @classmethod
-    def of_owners(cls, tenant_id: str, media_buy_ids: Sequence[str]) -> StoredBuys:
-        """The stored buys *media_buy_ids*, grouped, each acting as the buy's owner on its account.
-
-        The owners first, never nested (#1644): each buy's owner (principal and account) is read
-        in a unit that closes, and each distinct owner is resolved with ``identity_of`` with
-        nothing open (it opens sessions of its own). Then the typical path, in one unit: the buys
-        are read, and each owner's buys go through :meth:`of`, acting for that owner; the answers
-        are merged. The adapters outlive the unit: an adapter holds no session. A buy with no row
-        is left out.
-
-        Each owner resolves on its own: a buy whose owner does not (its principal is gone, its
-        account refuses) is answered as unreached, carrying the refusal, so work over many buys
-        goes on for the others and a single-buy flow raises it (:meth:`StoredBuys.one`).
-
-        Raises:
-            AdCPConfigurationError: An account's adapter cannot be built.
-        """
-        # Call-time import: tests patch src.core.database.repositories.MediaBuyUoW.
-        from src.core.database.repositories import MediaBuyUoW
-        from src.core.resolved_identity import identity_of
-
-        with MediaBuyUoW(tenant_id) as uow:
-            assert uow.media_buys is not None
-            owner_of = uow.media_buys.owners_of(media_buy_ids)
-        identities: dict[tuple[str, str | None], ResolvedIdentity] = {}
-        refusals: dict[tuple[str, str | None], AdCPSalesAgentError] = {}
-        for principal_id, account_id in dict.fromkeys(owner_of.values()):
-            try:
-                identities[principal_id, account_id] = identity_of(tenant_id, principal_id, account_id)
-            except AdCPSalesAgentError as refusal:
-                refusals[principal_id, account_id] = refusal
-        stored_ids = [media_buy_id for media_buy_id in media_buy_ids if media_buy_id in owner_of]
-        groups: list[BuyGroup] = []
-        unreached: list[UnreachedBuy] = [
-            UnreachedBuy(media_buy_id, UnreachedCause.OWNER_UNRESOLVED, refusals[owner_of[media_buy_id]])
-            for media_buy_id in stored_ids
-            if owner_of[media_buy_id] in refusals
-        ]
-        with MediaBuyUoW(tenant_id) as uow:
-            assert uow.media_buys is not None
-            row_of = {
-                buy.media_buy_id: buy
-                for buy in uow.media_buys.get_by_ids([i for i in stored_ids if owner_of[i] in identities])
-            }
-            for owner, identity in identities.items():
-                answer = cls(identity, uow).of(
-                    [
-                        row_of[media_buy_id]
-                        for media_buy_id in stored_ids
-                        if owner_of[media_buy_id] == owner and media_buy_id in row_of
-                    ]
-                )
-                groups.extend(answer.groups)
-                unreached.extend(answer.unreached)
-        return StoredBuys(groups=tuple(groups), unreached=tuple(unreached), requested=tuple(media_buy_ids))
 
     def of(self, buys: Sequence[MediaBuy]) -> StoredBuys:
         """The stored *buys*, grouped by the products their packages book, acting for this caller.

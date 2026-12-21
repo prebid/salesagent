@@ -286,7 +286,7 @@ class TestFindPackageWithMediaBuyPrincipalScope:
             MediaPackageFactory(media_buy=buy, package_id="pkg_owned")
             session = env.get_session()
             repo = MediaBuyRepository(session, "pkg_scope_own")
-            result = repo.find_package_with_media_buy("pkg_owned", "prin_owner")
+            result = repo.find_package_with_media_buy("pkg_owned", "prin_owner", account_id=None)
 
         assert result is not None
         package, media_buy = result
@@ -306,8 +306,8 @@ class TestFindPackageWithMediaBuyPrincipalScope:
             MediaPackageFactory(media_buy=buy_a, package_id="pkg_example_a")
             session = env.get_session()
             repo = MediaBuyRepository(session, "pkg_scope_cross")
-            as_b = repo.find_package_with_media_buy("pkg_example_a", "prin_b")
-            as_a = repo.find_package_with_media_buy("pkg_example_a", "prin_a")
+            as_b = repo.find_package_with_media_buy("pkg_example_a", "prin_b", account_id=None)
+            as_a = repo.find_package_with_media_buy("pkg_example_a", "prin_a", account_id=None)
 
         assert as_b is None, "principal B must not resolve principal A's package"
         assert as_a is not None, "principal A still resolves their own package"
@@ -321,7 +321,7 @@ class TestFindPackageWithMediaBuyPrincipalScope:
             PrincipalFactory(tenant=tenant, principal_id="prin_missing")
             session = env.get_session()
             repo = MediaBuyRepository(session, "pkg_scope_missing")
-            result = repo.find_package_with_media_buy("pkg_absent", "prin_missing")
+            result = repo.find_package_with_media_buy("pkg_absent", "prin_missing", account_id=None)
 
         assert result is None
 

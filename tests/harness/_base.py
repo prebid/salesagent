@@ -3587,6 +3587,36 @@ class IntegrationEnv(BaseTestEnv):
         self._commit_factory_data()
         return account
 
+    def put_buy_on_account(self, media_buy_id: str, *, status: str = "active", sandbox: bool | None = None) -> None:
+        """The buy *media_buy_id* is on a new account of its principal's, in *status*, sandbox if *sandbox*.
+
+        The account is granted to the principal as any of its accounts is; the buy row and its
+        stored request name it. The same rows on e2e: the live server reads the shared database.
+        """
+        from src.core.database.models import MediaBuy
+        from tests.helpers.account_seeding import put_buy_on_new_account
+
+        tenant, _principal = self.setup_default_data()
+        media_buy = self.get_one(MediaBuy, media_buy_id=media_buy_id)
+        put_buy_on_new_account(tenant, media_buy.principal, media_buy, status=status, sandbox=sandbox)
+        self._commit_factory_data()
+
+    def clear_buy_account(self, media_buy_id: str) -> None:
+        """The buy *media_buy_id* has no stored account: a row from before the column, or whose account was deleted.
+
+        ``media_buys.account_id`` is nullable, and its foreign key is ``ON DELETE SET NULL``.
+        """
+        from src.core.database.models import MediaBuy
+
+        self.get_one(MediaBuy, media_buy_id=media_buy_id).account_id = None
+        self._commit_factory_data()
+
+    def buy_account_reference(self, media_buy_id: str) -> dict[str, str]:
+        """The account the buy *media_buy_id* is on, as a request's ``account`` names it."""
+        from src.core.database.models import MediaBuy
+
+        return {"account_id": self.get_one(MediaBuy, media_buy_id=media_buy_id).account_id}
+
     def default_account_reference(self) -> Any:
         """The seeded account as the AccountReference a request field wants.
 

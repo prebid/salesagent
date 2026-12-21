@@ -149,7 +149,7 @@ def _get_media_buys_impl(
     #
     # The resolver puts an account on the identity iff the REQUEST named one, so a None here
     # is exactly "omitted": a listing that spans all accessible accounts, as the spec says.
-    account_filter = identity.account.account_id if identity.account is not None else None
+    account_filter = identity.account_id
 
     # Both guards RAISE rather than degrading to an empty list plus a payload
     # advisory, and both now use the shared helpers every other media-buy tool

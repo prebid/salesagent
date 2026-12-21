@@ -83,6 +83,7 @@ from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
+from src.core.database.repositories.media_buy import on_account, stored_account_of
 from src.core.resolved_identity import ResolvedIdentity, identity_of
 from src.core.schemas import (
     AggregatedTotals,
@@ -158,7 +159,7 @@ def delivery_for_media_buy(
             end_date=end_date,
         ),
         # Resolution from stored ids: the job acts as the buy's owner, on the buy's account.
-        identity=identity_of(media_buy.tenant_id, media_buy.principal_id, media_buy.account_id),
+        identity=identity_of(media_buy.tenant_id, media_buy.principal_id, stored_account_of(media_buy)),
         webhook_context=True,
     )
 
@@ -210,7 +211,7 @@ def get_media_buy_delivery(
         assert uow.media_buys is not None
         repo = uow.media_buys
 
-        target_media_buys = _get_target_media_buys(req, principal_id, repo, reference_date)
+        target_media_buys = _get_target_media_buys(req, identity, repo, reference_date)
         # Diff requested IDs vs found IDs to report missing ones
         not_found_errors: list[Error] = []
         # Per-buy adapter failures degrade (UC-004): record an advisory error and continue
@@ -716,10 +717,16 @@ def _resolve_delivery_status_filter(
 
 def _get_target_media_buys(
     req: GetMediaBuyDeliveryRequest,
-    principal_id: str,
+    identity: ResolvedIdentity,
     repo: MediaBuyRepository,
     reference_date: date,
 ) -> list[tuple[str, MediaBuy]]:
+    """The caller's buys the request asks for, on the account it names (``on_account``), each with its id.
+
+    Raises:
+        AdCPPersistedStateError: One of them has no stored account.
+    """
+    principal_id = identity.principal_id
     # The internal delivery filter vocabulary is exactly the canonical status
     # set (pending_creatives, pending_start, active, paused, completed,
     # rejected, canceled, plus delivery-only "failed").
@@ -745,7 +752,7 @@ def _get_target_media_buys(
     def _matches(buy: MediaBuy) -> bool:
         return resolve_canonical_status(buy, reference_date) in filter_statuses
 
-    kept = [buy for buy in fetched_buys if _matches(buy)]
+    kept = [buy for buy in fetched_buys if _matches(buy) and on_account(buy, identity.account_id)]
     repo.load_packages(kept)
     return [(buy.media_buy_id, buy) for buy in kept]
 

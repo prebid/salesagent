@@ -599,10 +599,22 @@ def _listed_back(ctx: dict, creative_id: str, **params: Any) -> dict:
     )
 )
 def then_list_creatives_reports_assignment(ctx: dict, creative_id: str, package_id: str) -> None:
-    """The stored assignment, read back on the wire: list-creatives-response.json ``assignments.assigned_packages``."""
-    listed = _listed_back(ctx, creative_id, include_assignments=True)
-    assigned = [entry.get("package_id") for entry in (listed.get("assignments") or {}).get("assigned_packages") or []]
+    """The stored assignment, read back on the wire."""
+    assigned = _assigned_packages_listed(ctx, creative_id)
     assert assigned == [package_id], f"list_creatives lists creative {creative_id!r} on packages {assigned}"
+
+
+@then(parsers.parse('list_creatives reports creative "{creative_id}" assigned to no package'))
+def then_list_creatives_reports_no_assignment(ctx: dict, creative_id: str) -> None:
+    """The buyer's library holds the creative, read back on the wire, on no package."""
+    assigned = _assigned_packages_listed(ctx, creative_id)
+    assert assigned == [], f"list_creatives lists creative {creative_id!r} on packages {assigned}"
+
+
+def _assigned_packages_listed(ctx: dict, creative_id: str) -> list[str | None]:
+    """The creative's packages on the wire: list-creatives-response.json ``assignments.assigned_packages``."""
+    listed = _listed_back(ctx, creative_id, include_assignments=True)
+    return [entry.get("package_id") for entry in (listed.get("assignments") or {}).get("assigned_packages") or []]
 
 
 @then(parsers.parse('list_creatives lists no creative "{creative_id}"'))

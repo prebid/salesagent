@@ -27,7 +27,7 @@ from tests.factories import MediaPackageFactory, PricingOptionFactory
 from tests.factories.core import stand_in_gam_settings
 from tests.factories.principal import plaintext_token_for
 from tests.factories.webhook import ReportingWebhookRequestFactory
-from tests.utils.database_helpers import bind_factories_to_session, vhost_for
+from tests.utils.database_helpers import bind_factories_to_session, seed_buyer_account, vhost_for
 from tests.utils.tenant_setup import seed_ad_server_record
 
 
@@ -120,6 +120,7 @@ def _create_basic_media_buy_with_webhook(
             media_buy_id=media_buy_id,
             tenant_id=tenant_id,
             principal_id=principal_id,
+            account_id=seed_buyer_account(session, tenant_id, principal_id),
             order_name="Test Order",
             advertiser_name="Test Advertiser",
             start_date=start_date,

@@ -4398,6 +4398,10 @@ def _seed_valid_account_if_named(ctx: dict, value: str) -> None:
     ACCOUNT_NOT_FOUND / INVALID_REQUEST. Historically these rows only passed
     because the a2a account param was wire-dropped ; now that
     resolution runs, a valid row REQUIRES its account to exist.
+
+    The scenario's buys are put on that account: a request that names an account reaches only
+    the buys on it (get-media-buy-delivery-request.json ``account``: "Filter delivery data to a
+    specific account").
     """
     env = ctx.get("env")
     if env is None or not hasattr(env, "_session"):
@@ -4420,7 +4424,7 @@ def _seed_valid_account_if_named(ctx: dict, value: str) -> None:
     # Explicit account_id ONLY (the invalid oneOf row also carries account_id but
     # pairs it with brand/operator — exclude it so it still errors).
     if set(parsed) == {"account_id"} and parsed["account_id"] == _VALID_ACCOUNT_ID:
-        seed_account_with_access(
+        account = seed_account_with_access(
             tenant,
             principal,
             account_id=_VALID_ACCOUNT_ID,
@@ -4428,6 +4432,7 @@ def _seed_valid_account_if_named(ctx: dict, value: str) -> None:
             brand_domain=_VALID_BRAND_DOMAIN,
             operator=_VALID_OPERATOR,
         )
+        _put_scenario_buys_on(ctx, account)
         return
 
     # Natural key (brand + operator), optionally sandbox:true. Non-sandbox and
@@ -4440,7 +4445,7 @@ def _seed_valid_account_if_named(ctx: dict, value: str) -> None:
         and parsed.get("operator") == _VALID_OPERATOR
     ):
         sandbox = bool(parsed.get("sandbox", False))
-        seed_account_with_access(
+        account = seed_account_with_access(
             tenant,
             principal,
             account_id=f"acc-acme-corp{'-sandbox' if sandbox else ''}",
@@ -4449,6 +4454,16 @@ def _seed_valid_account_if_named(ctx: dict, value: str) -> None:
             operator=_VALID_OPERATOR,
             sandbox=sandbox,
         )
+        _put_scenario_buys_on(ctx, account)
+
+
+def _put_scenario_buys_on(ctx: dict, account: Any) -> None:
+    """Every buy the scenario's Givens stored is on *account*, committed."""
+    from src.core.database.models import MediaBuy
+
+    for buy in ctx["media_buys"].values():
+        ctx["env"].get_one(MediaBuy, media_buy_id=buy["media_buy_id"]).account_id = account.account_id
+    ctx["env"]._commit_factory_data()
 
 
 def _dispatch_partition(ctx: dict, field: str, value: str) -> None:

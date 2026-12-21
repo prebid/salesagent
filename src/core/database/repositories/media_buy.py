@@ -27,7 +27,8 @@ from src.core.database.models import (
     PersistedMediaBuyStatus,
 )
 from src.core.database.repositories.effects import SessionEffectsMixin
-from src.core.errors.details import EntityRefDetails
+from src.core.errors.details import ConfigurationDetails, EntityRefDetails
+from src.core.exceptions import AdCPPersistedStateError
 from src.core.idempotency_canonical import canonical_request_hash
 from src.core.stored_package import StoredPackage
 
@@ -100,6 +101,36 @@ def stored_package_of(package: MediaPackage) -> StoredPackage:
     )
 
 
+def stored_account_of(buy: MediaBuy) -> str:
+    """The account *buy* is on: the one reader of the column for work that depends on it.
+
+    Every request that creates a buy names its account (create-media-buy-request.json, v3.2.7,
+    ``/required``), so a row without one is this seller's store defect: it predates the column, or
+    its account was deleted (the foreign key sets NULL). No account can be assumed for it.
+
+    Raises:
+        AdCPPersistedStateError: CONFIGURATION_ERROR, terminal, naming the buy: it has none.
+    """
+    if buy.account_id is None:
+        raise AdCPPersistedStateError(details=ConfigurationDetails(media_buy_id=buy.media_buy_id))
+    return buy.account_id
+
+
+def on_account(buy: MediaBuy, account_id: str | None) -> bool:
+    """Whether a request naming *account_id* reaches *buy*: THE account rule, for every tool.
+
+    docs/building/by-layer/L1/security.mdx (v3.2.7): state "is scoped to the account that owns
+    it", and "Isolation requires both checks", the principal's and the account's. The caller
+    answers a buy this does not reach as one that does not exist. ``None`` is a request that names
+    no account, which reaches the principal's buys on every account.
+
+    Raises:
+        AdCPPersistedStateError: The buy has no stored account (:func:`stored_account_of`).
+    """
+    stored = stored_account_of(buy)
+    return account_id is None or stored == account_id
+
+
 class MediaBuyRepository(SessionEffectsMixin):
     """Tenant-scoped data access for MediaBuy and MediaPackage.
 
@@ -160,21 +191,6 @@ class MediaBuyRepository(SessionEffectsMixin):
                 .options(selectinload(MediaBuy.packages))
             ).all()
         )
-
-    def owners_of(self, media_buy_ids: Collection[str]) -> dict[str, tuple[str, str | None]]:
-        """``{media_buy_id: (principal_id, account_id)}`` of the tenant's buys among *media_buy_ids*.
-
-        The owner columns alone, with no package loaded; an id with no row is left out.
-        """
-        if not media_buy_ids:
-            return {}
-        rows = self._session.execute(
-            select(MediaBuy.media_buy_id, MediaBuy.principal_id, MediaBuy.account_id).where(
-                MediaBuy.tenant_id == self._tenant_id,
-                MediaBuy.media_buy_id.in_(list(media_buy_ids)),
-            )
-        ).all()
-        return {media_buy_id: (principal_id, account_id) for media_buy_id, principal_id, account_id in rows}
 
     def load_packages(self, buys: Sequence[MediaBuy]) -> None:
         """Load the packages (``MediaBuy.packages``) of *buys*, rows this session holds, in one read."""
@@ -362,8 +378,10 @@ class MediaBuyRepository(SessionEffectsMixin):
             )
         return package
 
-    def find_package_with_media_buy(self, package_id: str, principal_id: str) -> tuple[MediaPackage, MediaBuy] | None:
-        """Find a package and its parent media buy by package_id, on the caller's buys.
+    def find_package_with_media_buy(
+        self, package_id: str, principal_id: str, *, account_id: str | None
+    ) -> tuple[MediaPackage, MediaBuy] | None:
+        """Find a package and its parent media buy by package_id, on the caller's buys on *account_id*.
 
         Useful when you only have a package_id and need to resolve the parent
         media buy (e.g. during creative-to-package assignment).
@@ -378,10 +396,13 @@ class MediaBuyRepository(SessionEffectsMixin):
         column is NOT NULL, so a None here would compile to ``IS NULL`` and silently
         match nothing instead of failing loudly.
 
+        Scoped to the account the request names as well (:func:`on_account`), so a package of the
+        caller's buy on another account is not found either.
+
         Returns (MediaPackage, MediaBuy) tuple or None if not found. Reads the buy holding the
         package, with its packages, and takes the package off ``buy.packages``.
         """
-        buy = self._session.scalars(
+        buys = self._session.scalars(
             select(MediaBuy)
             .where(
                 MediaBuy.tenant_id == self._tenant_id,
@@ -389,7 +410,8 @@ class MediaBuyRepository(SessionEffectsMixin):
                 MediaBuy.packages.any(package_id=package_id),
             )
             .options(selectinload(MediaBuy.packages))
-        ).first()
+        ).all()
+        buy = next((buy for buy in buys if on_account(buy, account_id)), None)
         if buy is None:
             return None
         return next(package for package in buy.packages if package.package_id == package_id), buy

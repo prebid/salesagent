@@ -172,8 +172,13 @@ class ResolvedIdentity(PublicIdentity):
         # natural-key spelling (models.py), so NULL and False are one answer.
         return self.account is not None and bool(self.account.sandbox)
 
+    @property
+    def account_id(self) -> str | None:
+        """The account the request named, or None when it named none."""
+        return self.account.account_id if self.account is not None else None
+
     def replay_scope(self) -> tuple[str, str, str | None]:
-        return self.tenant_id, self.principal_id, self.account.account_id if self.account is not None else None
+        return self.tenant_id, self.principal_id, self.account_id
 
 
 class AccountIdentity(ResolvedIdentity):
@@ -594,29 +599,23 @@ def _resolve_identity(
     )
 
 
-@overload
-def identity_of(tenant_id: str, principal_id: str, account_id: None = None) -> ResolvedIdentity: ...
-
-
-@overload
-def identity_of(tenant_id: str, principal_id: str, account_id: str) -> AccountIdentity: ...
-
-
-def identity_of(tenant_id: str, principal_id: str, account_id: str | None = None) -> ResolvedIdentity:
+def identity_of(tenant_id: str, principal_id: str, account_id: str) -> AccountIdentity:
     """Resolution from STORED ids, for server-initiated work. Not for requests.
 
     A request is resolved by ``_resolve_identity``: the host names the tenant and the
-    token names the principal inside it. Two jobs run with no request at all -- executing
-    a media buy after a human approved it, and the delivery scheduler reporting on stored
-    buys -- and they act on behalf of the row's owner, ON THE ROW'S ACCOUNT. The row
-    carries the same facts the request path derives, as ``tenant_id``, ``principal_id``
-    and ``account_id``, so this is the same resolution with those ids as its input: load
-    the tenant, load the principal inside it, and, when the row names an account, load it
-    through the same access-checked lookup a request goes through
-    (:class:`AccountIdentity`); otherwise a :class:`ResolvedIdentity` with no account. It
+    token names the principal inside it. Some work on a stored buy runs with no request at
+    all -- executing it after a human approved it, pushing a creative the seller approved, the
+    operations page's metrics, the scheduled delivery report -- and acts on behalf of the
+    row's owner, ON THE ROW'S ACCOUNT. The row carries the same facts the request path
+    derives, as ``tenant_id``, ``principal_id`` and ``account_id``, so this is the same
+    resolution with those ids as its input: load the tenant, load the principal inside it,
+    and load the account through the same access-checked lookup a request goes through. It
     lives here because this module is the one place an identity is constructed. A row
     whose tenant or principal is missing is broken seller data, not an authentication
-    outcome. Nothing is fabricated: an account is read off the row or not carried.
+    outcome, and so is one with no account (``repositories.media_buy.stored_account_of``).
+
+    Called ONCE, where such a run starts, with no unit of work open (it opens sessions of its
+    own, #1644), and passed from there. Work a request started has the request's identity.
     """
     from src.core.auth_utils import get_principal_by_id
     from src.core.exceptions import AdCPConfigurationError
@@ -627,8 +626,6 @@ def identity_of(tenant_id: str, principal_id: str, account_id: str | None = None
     principal = get_principal_by_id(tenant_id, principal_id)
     if principal is None:
         raise AdCPConfigurationError()
-    if account_id is None:
-        return ResolvedIdentity(principal=principal, tenant=tenant)
     # The ARM, not a wrapper: the pinned SDK's AccountReference IS the two-arm union.
     account_ref = AccountReferenceById(account_id=account_id)
     return AccountIdentity(principal=principal, tenant=tenant, account=_load_account(account_ref, tenant_id, principal))

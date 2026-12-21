@@ -731,10 +731,32 @@ def given_buyer_holds_booked_buy(
         ctx["other_buyers_media_buy"] = media_buy
 
 
-@given(parsers.parse('the account of the buyer\'s buy with package "{package_id}" is {status}'))
-def given_booked_buy_account_status(ctx: dict, package_id: str, status: str) -> None:
+@given(
+    parsers.re(
+        r"the account of the buyer's buy with package \"(?P<package_id>[^\"]+)\" is (?P<status>\w+)"
+        r"(?P<sandbox>, and a sandbox)?$"
+    )
+)
+def given_booked_buy_account_status(ctx: dict, package_id: str, status: str, sandbox: str | None) -> None:
     """The buyer's buy booking *package_id* is on an account of its own, in *status* (enums/account-status.json)."""
-    ctx["env"].put_booked_buy_on_account(package_id, status=status)
+    env = ctx["env"]
+    env.put_buy_on_account(env.booked_buy_id(package_id), status=status, sandbox=True if sandbox else None)
+
+
+@given(parsers.parse('the buyer\'s buy with package "{package_id}" has no stored account'))
+def given_booked_buy_without_account(ctx: dict, package_id: str) -> None:
+    ctx["env"].clear_buy_account(ctx["env"].booked_buy_id(package_id))
+
+
+@given(parsers.parse('the request names the account of the buyer\'s buy with package "{package_id}"'))
+def given_request_names_booked_buys_account(ctx: dict, package_id: str) -> None:
+    """The request's ``account`` is the one the buy booking *package_id* is on."""
+    ctx["account_ref"] = ctx["env"].buy_account_reference(ctx["env"].booked_buy_id(package_id))
+
+
+@given(parsers.parse('the buyer removed creative "{creative_id}" from package "{package_id}"'))
+def given_buyer_removed_creative_from_package(ctx: dict, creative_id: str, package_id: str) -> None:
+    ctx["env"].unassign_creative(creative_id, package_id)
 
 
 @given(
@@ -755,7 +777,7 @@ def given_buy_booked_on_sandbox_account(
     env.book_at_ad_server(
         line_items={package_id: line_item_id}, order_id=order_id, product=ctx["default_product"], status=status
     )
-    env.put_booked_buy_on_account(package_id, status="active", sandbox=True)
+    env.put_buy_on_account(env.booked_buy_id(package_id), sandbox=True)
 
 
 @given(

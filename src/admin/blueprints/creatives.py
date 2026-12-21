@@ -679,6 +679,7 @@ def approve_creative(tenant_id, creative_id, **kwargs):
     for buy_id in buys_to_push:
         logger.info(f"[CREATIVE APPROVAL] Retroactive push: creative {creative_id} → live buy {buy_id}")
         push_failure = push_creative_to_existing_buy(
+            identity=None,  # The seller's approval, not a buyer's request.
             creative_id=creative_id,
             media_buy_id=buy_id,
             tenant_id=tenant_id,

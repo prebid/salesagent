@@ -177,6 +177,19 @@ def bind_factories_to_session(session):
             f._meta.sqlalchemy_session = prev
 
 
+def seed_buyer_account(session, tenant_id: str, principal_id: str, *, account_id: str | None = None) -> str:
+    """The id of the principal's account, created on *session* if absent: what a hand-built ``MediaBuy`` is on.
+
+    Every buy production creates is on an account (create-media-buy-request.json requires one),
+    and a buy with none is refused. ``MediaBuyFactory`` seeds its own; a test that builds the
+    row itself passes this as ``account_id``. The tenant's default account, unless named.
+    """
+    from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
+
+    with bind_factories_to_session(session):
+        return seed_default_account(tenant_id, principal_id, account_id=account_id or DEFAULT_TEST_ACCOUNT_ID)
+
+
 @contextmanager
 def bound_factory_session() -> Iterator[Session]:
     """A session on the current engine, bound to every factory for the block, then closed.

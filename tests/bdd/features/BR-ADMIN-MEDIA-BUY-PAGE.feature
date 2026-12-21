@@ -52,3 +52,13 @@ Feature: BR-ADMIN-MEDIA-BUY-PAGE The operator's media buy page shows what the se
     And the account of the buy "mb_live" is suspended
     When the operator opens the page of the buy "mb_live"
     Then the page shows no delivery figures, and names the refusal ACCOUNT_SUSPENDED
+
+  # A buy stored before the account column, or whose account was deleted, is on no account the
+  # seller could act on. It is refused as on every tool (local-request-account-scope.feature):
+  # update_media_buy.mdx :231 (v3.2.7) requires the "Account that owns this media buy".
+  @T-ADMIN-MBPAGE-005
+  Scenario: The page renders a buy with no stored account, naming the refusal where the metrics would be
+    Given the buy "mb_live" is active, and its ad server reports 1200 impressions and 34.50 spend
+    And the buy "mb_live" has no stored account
+    When the operator opens the page of the buy "mb_live"
+    Then the page shows no delivery figures, and names the refusal CONFIGURATION_ERROR

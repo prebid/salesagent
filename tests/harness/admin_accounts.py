@@ -702,6 +702,13 @@ class AdminAccountEnv:
             assert buy is not None, f"no buy {media_buy_id!r}"
             put_buy_on_new_account(tenant, buy.principal, buy, status=status)
 
+    def clear_buy_account(self, media_buy_id: str) -> None:
+        """The buy *media_buy_id* has no stored account: a row from before the column, or whose account was deleted."""
+        with self._seeding() as (session, _):
+            buy = session.get(MediaBuy, media_buy_id)
+            assert buy is not None, f"no buy {media_buy_id!r}"
+            buy.account_id = None
+
     def get_media_buy_page(self, media_buy_id: str) -> AdminResponse:
         """GET the operator's page for the buy *media_buy_id*."""
         return self.client.request("get", f"/tenant/{self._tenant_id}/media-buy/{media_buy_id}")

@@ -3124,9 +3124,14 @@ def given_new_assignment_to_another_package(ctx: dict) -> None:
 
 @when("the Buyer Agent syncs the creative with assignments")
 def when_sync_creative_with_assignments(ctx: dict) -> None:
-    """Send sync_creatives request including assignments (media buy status tests)."""
+    """Send sync_creatives request including assignments (media buy status tests).
+
+    On the account a Given named (``ctx["account_ref"]``), or the env's default one.
+    """
     creatives = ctx.get("creatives", [])
     kwargs: dict = {"creatives": creatives}
+    if "account_ref" in ctx:
+        kwargs["account"] = ctx["account_ref"]
     if "assignments" in ctx:
         kwargs["assignments"] = _assignments_for_the_wire(ctx["assignments"], ctx.get("assignment_terms"))
     if "assignment_entries" in ctx:

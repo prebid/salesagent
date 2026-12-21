@@ -666,18 +666,21 @@ class GamSellerMixin:
         self._commit_factory_data()
         return media_buy
 
-    def put_booked_buy_on_account(self, package_id: str, *, status: str, sandbox: bool | None = None) -> None:
-        """The buyer's buy that books *package_id* is on an account of its own, in *status*, sandbox if *sandbox*.
+    def booked_buy_id(self, package_id: str) -> str:
+        """The id of the buyer's buy that books *package_id*."""
+        from src.core.database.models import MediaPackage
 
-        A new account of the env's buyer, granted to it as any of its accounts is; the buy row and
-        its stored request name it. The same rows on e2e: the live server reads the shared database.
+        return str(self.get_one(MediaPackage, package_id=package_id).media_buy_id)
+
+    def unassign_creative(self, creative_id: str, package_id: str) -> None:
+        """*creative_id* is no longer assigned to *package_id*: the row gone, as ``update_media_buy`` removes it.
+
+        Nothing is asked of GAM, which keeps the association it made.
         """
-        from src.core.database.models import MediaBuy, MediaPackage
-        from tests.helpers.account_seeding import put_buy_on_new_account
+        from src.core.database.models import CreativeAssignment
 
-        tenant, buyer = self.setup_default_data()
-        media_buy = self.get_one(MediaBuy, media_buy_id=self.get_one(MediaPackage, package_id=package_id).media_buy_id)
-        put_buy_on_new_account(tenant, buyer, media_buy, status=status, sandbox=sandbox)
+        assignment = self.get_one(CreativeAssignment, creative_id=creative_id, package_id=package_id)
+        self.get_session().delete(assignment)
         self._commit_factory_data()
 
     def pause_booked_package(self, package_id: str) -> None:

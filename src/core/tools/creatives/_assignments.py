@@ -19,8 +19,8 @@ from src.core.exceptions import (
 from src.core.format_resolver import FormatContract, booked_format_contract
 from src.core.format_satisfaction import creative_refusal, creative_satisfies, require_covered
 from src.core.logging_config import log_safe
+from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import SyncCreativeResult
-from src.core.tenant_context import TenantContext
 from src.core.tools._media_buy_transitions import advance_past_pending_creatives
 from src.core.tools.creatives._processing import _failed_sync_result
 
@@ -183,9 +183,8 @@ def _refuse_format_the_product_does_not_take(
 def _process_assignments(
     assignments: dict | list | None,
     results: list[SyncCreativeResult],
-    principal_id: str,
     uow: CreativeUoW,
-    tenant: TenantContext,
+    identity: ResolvedIdentity,
 ) -> list:
     """Process creative-to-package assignments and update results in-place.
 
@@ -204,10 +203,15 @@ def _process_assignments(
     validation error"), whichever disposes of the unit: its commit, a preview's rollback, or a
     joined caller's decision.
 
+    *identity* is the sync's caller: a package is found only on that principal's buys on the
+    account the request names, and the push that follows the commit runs as it.
+
     Returns:
         List of ``CreativeAssignment`` schema objects created or updated.
     """
     from src.core.schemas import CreativeAssignment
+
+    principal_id = identity.principal_id
 
     assignment_list: list[CreativeAssignment] = []
     # Track assignments per creative for response population
@@ -282,8 +286,10 @@ def _process_assignments(
                 )
 
             for package_id, (requested_weight, placement_ids) in terms_by_package.items():
-                # Find which of the caller's media buys this package belongs to
-                pkg_result = uow.media_buys.find_package_with_media_buy(package_id, principal_id)
+                # Find which of the caller's media buys, on the request's account, this package belongs to
+                pkg_result = uow.media_buys.find_package_with_media_buy(
+                    package_id, principal_id, account_id=identity.account_id
+                )
 
                 media_buy_id = None
                 actual_package_id = None
@@ -459,15 +465,16 @@ def _process_assignments(
             # a sandbox buy's simulator included (adapter_factory._build). A seller with no ad
             # server was refused before anything was written: sync_creatives resolves the
             # creatives' formats against the seller's ad server first (adapter_served_creative_formats).
-            ad_server = seller_ad_server(tenant.tenant_id)
+            ad_server = seller_ad_server(identity.tenant_id)
             if not ad_server.adapter_class.capabilities.supports_creative_trafficking:
                 return
             for (creative_id, media_buy_id), package_ids in ad_server_pushes.items():
                 # structural-guard: nested-unit-of-work - after_commit runs this once the unit that committed has closed
                 failure = push_creative_to_existing_buy(
+                    identity=identity,
                     creative_id=creative_id,
                     media_buy_id=media_buy_id,
-                    tenant_id=tenant.tenant_id,
+                    tenant_id=identity.tenant_id,
                     package_ids=package_ids,
                 )
                 if failure is None:

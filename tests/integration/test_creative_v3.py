@@ -40,7 +40,7 @@ from tests.factories.principal import plaintext_token_for
 from tests.harness.creative_sync import RealRegistryCreativeSyncEnv
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import create_tenant_with_timestamps, seed_buyer_account
 from tests.utils.tenant_setup import seed_ad_server_record
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -110,11 +110,10 @@ def _seed_account_for(tenant_id: str, principal_ids: tuple[str, ...]) -> None:
     in a test body, which test_architecture_repository_pattern.py forbids -- and the caller
     already knows them, having just created them.
     """
-    from tests.factories import AccountFactory, AgentAccountAccessFactory
+    from tests.factories.account import seed_default_account
 
-    AccountFactory(tenant_id=tenant_id, account_id=ACCOUNT_ID)
     for pid in principal_ids:
-        AgentAccountAccessFactory(tenant_id=tenant_id, principal_id=pid, account_id=ACCOUNT_ID)
+        seed_default_account(tenant_id, pid, account_id=ACCOUNT_ID)
 
 
 @pytest.fixture(autouse=True)
@@ -569,6 +568,7 @@ class TestFormatCompatibility:
                 tenant_id=self.TENANT_ID,
                 media_buy_id="mb_fmt_test",
                 principal_id=self.PRINCIPAL_ID,
+                account_id=seed_buyer_account(session, self.TENANT_ID, self.PRINCIPAL_ID, account_id=ACCOUNT_ID),
                 order_name="Format Test Order",
                 advertiser_name="Format Compat Advertiser",
                 status="active",
@@ -705,6 +705,7 @@ class TestMediaBuyStatusTransition:
                 tenant_id=self.TENANT_ID,
                 media_buy_id="mb_draft_approved",
                 principal_id=self.PRINCIPAL_ID,
+                account_id=seed_buyer_account(session, self.TENANT_ID, self.PRINCIPAL_ID, account_id=ACCOUNT_ID),
                 order_name="Draft Approved Order",
                 advertiser_name="MB Status Advertiser",
                 status="draft",

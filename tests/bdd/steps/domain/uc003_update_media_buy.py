@@ -3487,12 +3487,16 @@ def _name_account(ctx: dict, *, sandbox: bool) -> None:
 
     ``_seed_account_for_principal`` seeds the row and the caller's access to it; the
     reference is then written in the dict spelling the update bag uses, into the bag when
-    one exists and into ``ctx["account_ref"]`` for a bag built later.
+    one exists and into ``ctx["account_ref"]`` for a bag built later. The Background's buy is on
+    that account: ``account`` is the "Account that owns this media buy" (update_media_buy.mdx
+    v3.2.7 :231), and an update naming another one finds no buy.
     """
     from tests.bdd.steps.generic.given_auth import _seed_account_for_principal
 
     _seed_account_for_principal(ctx, sandbox=sandbox)
     ref = {"account_id": ctx["account_ref"].account_id}
+    ctx["existing_media_buy"].account_id = ref["account_id"]
+    ctx["env"]._commit_factory_data()
     ctx["account_ref"] = ref
     if "update_kwargs" in ctx:
         ctx["update_kwargs"]["account"] = ref

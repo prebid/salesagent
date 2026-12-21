@@ -128,6 +128,7 @@ def test_push_persists_the_adapter_enrichment(integration_db, factory_session):
 
     with ad_server_stand_in(_adapter_reporting(creative_id)):
         failure = push_creative_to_existing_buy(
+            identity=None,
             creative_id=creative_id,
             media_buy_id=media_buy_id,
             tenant_id=tenant_id,
