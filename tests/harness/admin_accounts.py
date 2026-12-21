@@ -154,8 +154,8 @@ class AdminAccountEnv:
         #: The GAM service-account token endpoint (:meth:`gam_token_endpoint`), once started.
         self._token_endpoint: GamTokenEndpoint | None = None
         #: What ``__exit__`` closes besides the client: the in-process origins, the LLM
-        #: variable, every deployment setting a Given patched onto this process's settings,
-        #: and the stand-in GAM network.
+        #: variable, every deployment setting a Given patched onto this process's settings, the
+        #: stand-in GAM network, and this tenant's ad server, put back.
         self._in_process_cleanups = ExitStack()
 
     @property
@@ -637,6 +637,14 @@ class AdminAccountEnv:
             product = ProductFactory(tenant=tenant, product_id=product_id, **columns)
             PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
 
+    def seed_own_product(self) -> str:
+        """:meth:`seed_product` for this env's tenant, under an id of its own; the id."""
+        import uuid
+
+        product_id = f"bdd_own_{uuid.uuid4().hex[:10]}"
+        self.seed_product(product_id, tenant_id=self._tenant_id)
+        return product_id
+
     def seed_media_buy_package(
         self, media_buy_id: str, package_id: str, *, budget: Decimal, created_budget: float
     ) -> None:
@@ -727,6 +735,7 @@ class AdminAccountEnv:
         service_account_email: str | None = None,
         connected: bool = True,
         service_account_json: str | None = None,
+        **network: Any,
     ) -> None:
         """Leave *tenant_id* (this env's tenant by default) with the rows GAM onboarding writes.
 
@@ -734,7 +743,8 @@ class AdminAccountEnv:
         network code and stores no credential, as one whose connection was never authorized or
         was removed. With *service_account_json*, the tenant authenticates with that service
         account instead; with *service_account_email*, with a service account of that email,
-        as one the settings page created.
+        as one the settings page created. *network* overrides GAM's settings, such as
+        ``network_code=None`` for a tenant that never entered one.
         """
         from src.adapters import gam
         from src.adapters.gam.settings import ServiceAccount
@@ -750,6 +760,8 @@ class AdminAccountEnv:
                     settings.auth = ServiceAccount.for_key(service_account_json)
                 elif not connected:
                     settings.auth = None
+                for name, value in network.items():
+                    setattr(settings, name, value)
 
     def seed_gam_line_item(self, line_item_id: str, **columns: Any) -> None:
         """Store the GAM line item *line_item_id* of this env's tenant, as an orders sync does; *columns* are ``GAMLineItem`` columns."""
@@ -816,8 +828,24 @@ class AdminAccountEnv:
         """
         from tests.factories import AdapterConfigFactory
 
+        self._run_the_mock_again_on_exit()
         with self._seeding() as (_, tenant):
             AdapterConfigFactory(tenant=tenant, adapter_type=spelling, settings=settings)
+
+    def _run_the_mock_again_on_exit(self) -> None:
+        """This env's tenant runs the mock again once the env exits, as :meth:`_ensure_tenant` left it.
+
+        Over e2e every scenario shares the tenant, and a page that needs its ad server refuses one
+        with none or an unknown one, so a scenario's record must not reach the next.
+        """
+        from src.adapters import mock
+        from tests.factories import AdapterConfigFactory
+
+        def _run_the_mock() -> None:
+            with self._seeding() as (_, tenant):
+                AdapterConfigFactory(tenant=tenant, adapter_type=mock.ID, settings=mock.Settings())
+
+        self._in_process_cleanups.callback(_run_the_mock)
 
     def build_seller_ad_server(self) -> tuple[type, Any]:
         """Build this env's tenant's ad server as production does; answer its class and the settings it was built with.
@@ -978,6 +1006,8 @@ class AdminAccountEnv:
         """*tenant_id* (this env's tenant by default) has no ``adapter_config`` record: no ad server chosen."""
         from tests.factories.core import delete_adapter_config
 
+        if tenant_id is None:
+            self._run_the_mock_again_on_exit()
         with self._seeding(tenant_id) as (session, tenant):
             delete_adapter_config(session, tenant.tenant_id)
 
@@ -1222,11 +1252,11 @@ class AdminAccountEnv:
         """GET this env's tenant's settings page, as a browser opens it."""
         return self.client.request("get", f"/tenant/{self._tenant_id}/settings")
 
-    def open_tenant_dashboard(self) -> AdminResponse:
-        """GET this env's tenant's dashboard as a browser opens it from no page: its headers, no ``Referer``."""
+    def open_tenant_page(self, path: str) -> AdminResponse:
+        """GET this env's tenant's page at *path* ("" is its dashboard) as a browser opens it from no page: its headers, no ``Referer``."""
         from tests.harness.admin_client import BROWSER_PAGE_HEADERS
 
-        return self.client.request("get", f"/tenant/{self._tenant_id}", headers=dict(BROWSER_PAGE_HEADERS))
+        return self.client.request("get", f"/tenant/{self._tenant_id}{path}", headers=dict(BROWSER_PAGE_HEADERS))
 
     def submit_tenant_form(self, tenant_id: str, path: str, form_data: dict[str, str]) -> AdminResponse:
         """POST *form_data* to *tenant_id*'s ``/tenant/<id>/<path>`` as a browser's form post from no page."""

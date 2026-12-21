@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from scripts.setup.seed_products import seed_verified_website
+from src.core.adapter_factory import seller_ad_server
 from src.core.database.models import (
     AdapterConfig,
     CurrencyLimit,
@@ -24,7 +25,6 @@ from src.core.signing.keys import provision_signing_key
 from src.services.setup_checklist_service import (
     AdCPConfigurationError,
     SetupChecklistService,
-    ad_server_configured,
     get_incomplete_critical_tasks,
     validate_setup_complete,
 )
@@ -512,7 +512,7 @@ class TestSetupChecklistService:
 
         # Call bulk setup status method
         statuses = SetupChecklistService.get_bulk_setup_status(
-            {tenant_id: ad_server_configured(tenant_id) for tenant_id in tenant_ids}
+            {tenant_id: seller_ad_server(tenant_id).settings.is_configured() for tenant_id in tenant_ids}
         )
 
         # Verify all tenants returned

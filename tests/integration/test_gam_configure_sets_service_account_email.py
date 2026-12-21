@@ -81,8 +81,8 @@ def test_gam_sign_in_keeps_the_ad_server_of_an_existing_record(authenticated_adm
     GAM sign-in creates a GAM record only for a tenant with none; it never changes an existing
     record's ad server (owner ruling 2026-12-15, as on main). A record holds one adapter's
     settings, so GAM's are not written to the mock's record: the save is refused (409) until the
-    operator chooses Google Ad Manager. The OAuth callback goes through the same gate
-    (``gam_record``).
+    operator chooses Google Ad Manager. The OAuth callback is refused by the same settings
+    read (``settings_of``).
     """
     from src.core.database.models import Tenant
     from tests.factories import AdapterConfigFactory

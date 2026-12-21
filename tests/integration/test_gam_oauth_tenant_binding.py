@@ -101,9 +101,9 @@ def test_member_connects_gam_and_the_tenants_record_keeps_its_ad_server(
     """GAM sign-in never changes the tenant's ad server, and stores no token on another adapter's record.
 
     A tenant that runs the mock keeps running it until its operator switches the ad server, as
-    on main (owner ruling 2026-12-15); ``gam_record`` creates a GAM record only for a tenant
+    on main (owner ruling 2026-12-15); the callback creates a GAM record only for a tenant
     with none, which the test above grades. A record holds one adapter's settings, so the
-    callback refuses to write GAM's token to the mock's record (``GAMNotChosen``).
+    callback refuses to write GAM's token to the mock's record (``AnotherAdServerChosen``).
     """
     from tests.factories import AdapterConfigFactory
 

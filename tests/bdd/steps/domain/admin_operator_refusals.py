@@ -463,6 +463,16 @@ def when_test_gam_connection_with_service_account(ctx: dict) -> None:
     ctx["admin_page"] = _env(ctx).fetch_tenant_route(_other_tenant_id(ctx), "gam/test-connection", body)
 
 
+@when(
+    parsers.parse(
+        'the settings page tests that tenant\'s GAM connection with the auth method "{auth_method}" and no refresh token'
+    )
+)
+def when_test_gam_connection_with_auth_method(ctx: dict, auth_method: str) -> None:
+    body = {"auth_method": auth_method}
+    ctx["admin_page"] = _env(ctx).fetch_tenant_route(_other_tenant_id(ctx), "gam/test-connection", body)
+
+
 @then(parsers.parse('the JSON details are the logged failure "{context}" with a reference'))
 def then_json_details_are_logged_failure(ctx: dict, context: str) -> None:
     """The one detail is what ``safe_error_message`` returns for *context*, with the reference it logged under."""
@@ -496,9 +506,9 @@ def given_another_tenant_on_gam_without_credentials(ctx: dict) -> None:
     env.onboard_gam(tenant_id=ctx["admin_other_tenant_id"], connected=False)
 
 
-#: For each request that needs the tenant's GAM connection, as a page's script sends it:
+#: For each request that needs the tenant's ad server, as a page's script sends it:
 #: (method, path, JSON body). ``{tenant}`` is the scenario's other tenant.
-_GAM_REQUESTS: dict[str, tuple[str, str, dict[str, str] | None]] = {
+_AD_SERVER_REQUESTS: dict[str, tuple[str, str, dict[str, str] | None]] = {
     "the GAM custom targeting keys": ("get", "/tenant/{tenant}/gam/api/custom-targeting-keys", None),
     "an orders sync": ("post", "/api/tenant/{tenant}/sync/orders", {}),
     "an inventory sync": ("post", "/api/tenant/{tenant}/inventory/sync", {"mode": "incremental"}),
@@ -511,13 +521,23 @@ _GAM_REQUESTS: dict[str, tuple[str, str, dict[str, str] | None]] = {
     ),
     "the GAM country breakdown": ("get", "/api/tenant/{tenant}/gam/reporting/countries?date_range=today", None),
     "the GAM ad unit breakdown": ("get", "/api/tenant/{tenant}/gam/reporting/ad-units?date_range=today", None),
+    "a GAM service account": ("post", "/tenant/{tenant}/gam/create-service-account", {}),
+    "a GAM connection test": ("post", "/tenant/{tenant}/gam/test-connection", {"auth_method": "service_account"}),
+    "the ad server analysis": ("get", "/tenant/{tenant}/analyze-ad-server", None),
 }
 
 
 @when(parsers.parse("a page's script asks for {request} of that tenant"))
 def when_script_asks_for_gam_request(ctx: dict, request: str) -> None:
-    method, path, body = _GAM_REQUESTS[request]
+    method, path, body = _AD_SERVER_REQUESTS[request]
     ctx["admin_page"] = _env(ctx).fetch(method, path.format(tenant=_other_tenant_id(ctx)), body)
+
+
+@when("the settings page starts an orders sync of this tenant")
+def when_script_starts_own_orders_sync(ctx: dict) -> None:
+    method, path, body = _AD_SERVER_REQUESTS["an orders sync"]
+    env = _env(ctx)
+    ctx["admin_page"] = env.fetch(method, path.format(tenant=env.tenant_id), body)
 
 
 @when(parsers.re(r"the sync API is asked for (?P<sync>an inventory sync|an orders sync) of that tenant"))
@@ -527,6 +547,15 @@ def when_sync_api_asked_for_gam_sync(ctx: dict, sync: str) -> None:
         ctx["admin_page"] = env.trigger_sync_by_api(tenant_id, {"sync_type": "inventory"})
     else:
         ctx["admin_page"] = env.sync_orders_by_api(tenant_id)
+
+
+@given("another tenant of this seller, on a GAM service account with no network code")
+def given_another_tenant_on_gam_service_account_without_network(ctx: dict) -> None:
+    env = _env(ctx)
+    ctx["admin_other_tenant_id"] = env.seed_tenant()
+    env.onboard_gam(
+        tenant_id=ctx["admin_other_tenant_id"], service_account_json=service_account_json(), network_code=None
+    )
 
 
 #: The project of the GAM service account a scenario seeds; its ``client_email`` follows from it.

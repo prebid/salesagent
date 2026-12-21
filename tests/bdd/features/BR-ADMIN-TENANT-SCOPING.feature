@@ -220,17 +220,28 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     # to report: an answer only a caller the guard let through can see.
     Given the caller is an active member of the target tenant
     When the caller sends GET to the <route> of the target tenant
-    Then the page returns status 400
-    And the JSON response has "error" as "<error>"
+    Then the page returns status 409
+    And the JSON error is the "AnotherAdServerChosen" refusal
 
     Examples:
-      | route                       | error                                                               |
-      | GAM reporting API           | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM advertiser summary API  | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM principal reporting API | Principal does not have a GAM advertiser ID configured              |
-      | GAM country breakdown API   | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM ad unit breakdown API   | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM principal summary API   | Principal does not have a GAM advertiser ID configured              |
+      | route                       |
+      | GAM reporting API           |
+      | GAM advertiser summary API  |
+      | GAM country breakdown API   |
+      | GAM ad unit breakdown API   |
+
+  @T-ADMIN-SCOPE-021 @auth @main-flow
+  Scenario Outline: An active member reaches the GAM principal reporting handlers
+    # The target's principal has no GAM advertiser ID, which these handlers check first.
+    Given the caller is an active member of the target tenant
+    When the caller sends GET to the <route> of the target tenant
+    Then the page returns status 400
+    And the JSON response has "error" as "Principal does not have a GAM advertiser ID configured"
+
+    Examples:
+      | route                       |
+      | GAM principal reporting API |
+      | GAM principal summary API   |
 
   @T-ADMIN-SCOPE-014 @auth @main-flow
   Scenario Outline: A super admin of another tenant reaches the GAM reporting handlers
@@ -240,17 +251,28 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     # T-ADMIN-SCOPE-003 refuses the same caller without the grant.
     Given the caller is a super admin of a different tenant with no membership in the target tenant
     When the caller sends GET to the <route> of the target tenant
-    Then the page returns status 400
-    And the JSON response has "error" as "<error>"
+    Then the page returns status 409
+    And the JSON error is the "AnotherAdServerChosen" refusal
 
     Examples:
-      | route                       | error                                                               |
-      | GAM reporting API           | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM advertiser summary API  | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM principal reporting API | Principal does not have a GAM advertiser ID configured              |
-      | GAM country breakdown API   | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM ad unit breakdown API   | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM principal summary API   | Principal does not have a GAM advertiser ID configured              |
+      | route                       |
+      | GAM reporting API           |
+      | GAM advertiser summary API  |
+      | GAM country breakdown API   |
+      | GAM ad unit breakdown API   |
+
+  @T-ADMIN-SCOPE-022 @auth @main-flow
+  Scenario Outline: A super admin of another tenant reaches the GAM principal reporting handlers
+    # The target's principal has no GAM advertiser ID, which these handlers check first.
+    Given the caller is a super admin of a different tenant with no membership in the target tenant
+    When the caller sends GET to the <route> of the target tenant
+    Then the page returns status 400
+    And the JSON response has "error" as "Principal does not have a GAM advertiser ID configured"
+
+    Examples:
+      | route                       |
+      | GAM principal reporting API |
+      | GAM principal summary API   |
 
   # The media buys page names the products each buy's packages name. The buyer chose those
   # ids, so the page looks them up in the target tenant's catalogue alone

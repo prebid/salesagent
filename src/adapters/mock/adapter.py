@@ -204,6 +204,17 @@ class Adapter(AdServerAdapter[Settings]):
         # Initialize HITL configuration from principal's platform_mappings
         self._initialize_hitl_config()
 
+    def _record_call(self, operation: str, details: dict[str, Any]) -> None:
+        """The simulated ad server's own record of *operation*, called for the buyer, in the audit log."""
+        self.audit_logger.log_operation(
+            operation=operation,
+            principal_name=self.buyer.name,
+            principal_id=self.buyer.principal_id,
+            adapter_id=self.buyer.get_adapter_id(ID) or "unknown",
+            success=True,
+            details=details,
+        )
+
     def list_advertisers(
         self, *, search_query: str | None = None, limit: int = 500, fetch_all: bool = False
     ) -> list[Advertiser]:
@@ -934,13 +945,9 @@ class Adapter(AdServerAdapter[Settings]):
         priority = 4 if any(p.delivery_type == "guaranteed" for p in packages) else 8
 
         # Log operation start
-        self.audit_logger.log_operation(
-            operation="create_media_buy",
-            principal_name=self.buyer.name,
-            principal_id=self.buyer.principal_id,
-            adapter_id=self.buyer.get_adapter_id(ID) or "unknown",
-            success=True,
-            details={
+        self._record_call(
+            "create_media_buy",
+            {
                 "media_buy_id": media_buy_id,
                 "po_number": request.po_number,
                 "flight_dates": f"{start_time.date()} to {end_time.date()}",
@@ -1163,13 +1170,8 @@ class Adapter(AdServerAdapter[Settings]):
         # many creatives writes a large row. Unbounded deliberately -- a truncated receipt
         # is the failure mode this replaces -- and acceptable because this is the mock ad
         # server. A real adapter wanting the same record should bound it.
-        self.audit_logger.log_operation(
-            operation="add_creative_assets",
-            principal_name=self.buyer.name,
-            principal_id=self.buyer.principal_id,
-            adapter_id=self.buyer.get_adapter_id(ID) or "unknown",
-            success=True,
-            details={"media_buy_id": media_buy_id, "creative_count": len(assets), "assets": assets},
+        self._record_call(
+            "add_creative_assets", {"media_buy_id": media_buy_id, "creative_count": len(assets), "assets": assets}
         )
 
         self.log(
@@ -1518,13 +1520,8 @@ class Adapter(AdServerAdapter[Settings]):
           the mock does not model — no package record changes, so ``[]``.
         """
         # The ad server's own record of the call, written before the work can raise, as create's is.
-        self.audit_logger.log_operation(
-            operation="update_media_buy",
-            principal_name=self.buyer.name,
-            principal_id=self.buyer.principal_id,
-            adapter_id=self.buyer.get_adapter_id(ID) or "unknown",
-            success=True,
-            details={"media_buy_id": media_buy_id, "action": action, "package_id": package_id},
+        self._record_call(
+            "update_media_buy", {"media_buy_id": media_buy_id, "action": action, "package_id": package_id}
         )
         # Check DB-driven test_behavior (injected by BDD Given steps for E2E)
         self._raise_injected_failure("fail_on_update", update_action=action)

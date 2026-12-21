@@ -65,8 +65,8 @@ class GAMOrdersService:
     ) -> dict[str, Any]:
         """Sync *tenant_id*'s orders and line items from GAM, recorded as one orders ``SyncJob``.
 
-        The one orders sync both orders sync routes run. *settings* are GAM's settings, as
-        ``require_gam_settings`` (``src.adapters.gam.connection``) returned them. Returns the
+        The one orders sync both orders sync routes run. *settings* are GAM's settings, off the
+        tenant's configured account (``configured_ad_server``). Returns the
         answer: ``sync_id``, ``status`` ("completed") and the sync's ``summary``. A failure
         marks the job failed and raises ``SyncFailed`` (:func:`recording_failure`).
         """

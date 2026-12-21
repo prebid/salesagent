@@ -11,13 +11,11 @@ from cryptography.fernet import Fernet
 
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth
-from src.core.database.models import AdapterConfig
 
 # Imported at collection, before tests/unit/conftest.py's autouse fixture replaces
 # database_session.get_db_session with its blanket mock: the sync module and the unit of
 # work it opens must bind the real one, which draws from the stand-in below. Imported
-# under that fixture instead, they bind the blanket mock, whose adapter config names no
-# adapter, and the sync stops at "GAM not configured" before it writes anything.
+# under that fixture instead, they bind the blanket mock, and the sync reads nothing below.
 from src.services.background_sync_service import _run_sync_thread
 from tests.factories import AdapterConfigFactory
 
@@ -120,13 +118,9 @@ def _run_sync_with_mode(sync_mode, mocks, monkeypatch):
     def scalars_side_effect(stmt):
         call_count[0] += 1
         result = MagicMock()
-        entity = stmt.column_descriptions[0]["entity"]
         if call_count[0] == 1:
             # First call: Tenant lookup
             result.first.return_value = mock_tenant
-        elif entity is AdapterConfig:
-            # The repository's adapter-config reads, however many there are
-            result.first.return_value = mock_adapter_config
         else:
             # The incremental sync's last-sync lookup, and any other read
             result.first.return_value = mock_last_sync
@@ -142,6 +136,8 @@ def _run_sync_with_mode(sync_mode, mocks, monkeypatch):
                 "src.core.database.database_session.get_scoped_session",
                 return_value=mock_scoped_session,
             ),
+            # The factory's read of the tenant's record, in a session of its own.
+            patch("src.core.adapter_factory.read_adapter_config", return_value=mock_adapter_config),
             patch(
                 "src.adapters.gam.inventory_discovery.GAMInventoryDiscovery",
                 return_value=mocks["discovery"],

@@ -116,14 +116,54 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
   # A page that needs the seller's ad server refuses a seller with none, or with an unknown one,
   # with one refusal per record state (owner ruling 2026-12-20): no record, NoAdapterConfigured; a
   # record naming an ad server this seller doesn't run, AdServerNotAvailable. The error page links
-  # back to the ad-server settings, where the record is repaired.
+  # back to the ad-server settings, where the record is repaired. Every page asks the one gate
+  # (AdServerAccount.of) and the admin error handler answers, so the rows differ by record state
+  # alone. The product forms are chosen by the ad server, and a product saved for an ad server the
+  # seller doesn't run is one every tool refuses.
   @T-ADMIN-ADSETTINGS-006
-  Scenario Outline: The seller's dashboard refuses a seller with <record>, linking to the ad-server settings
-    Given <record_state>
-    When the operator opens the seller's dashboard
+  Scenario Outline: The seller's <page> refuses a seller with <record>, linking to the ad-server settings
+    Given the seller has a product
+    And <record_state>
+    When the operator opens the seller's <page>
     Then the page returns status 409
     And the page shows the "<refusal>" refusal
     And the page links back to the seller's ad-server settings
+
+    Examples:
+      | page               | record               | record_state                                          | refusal              |
+      | dashboard          | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | dashboard          | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
+      | add product form   | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | add product form   | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
+      | product edit form  | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | product edit form  | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
+      | GAM reporting page | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | GAM reporting page | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
+
+  # The reporting page is Google Ad Manager's, so a seller running another ad server is refused as
+  # GAM's other routes refuse it (T-ADMIN-REFUSAL-070). Its record needs no repair, so the page
+  # links back to the seller's dashboard.
+  @T-ADMIN-ADSETTINGS-007
+  Scenario: The GAM reporting page refuses a seller running another ad server, linking to its dashboard
+    Given the seller runs the "mock" ad server
+    When the operator opens the seller's GAM reporting page
+    Then the page returns status 409
+    And the page shows the "AnotherAdServerChosen" refusal
+    And the page links back to the seller's dashboard
+
+  # The form an operator had open when the record changed. Nothing is stored for an ad server the
+  # seller doesn't run.
+  @T-ADMIN-ADSETTINGS-008
+  Scenario Outline: A product saved for a seller with <record> is refused, and nothing is stored
+    Given the seller holds a verified property of publisher "refused-save-psatest.com"
+    And <record_state>
+    When the operator submits the add product form for "refused-save-psatest.com:all_inventory" with:
+      | field      | value              |
+      | product_id | bdd_refused_save   |
+      | name       | Refused Save Probe |
+    Then the page returns status 409
+    And the page shows the "<refusal>" refusal
+    And no product "bdd_refused_save" is stored
 
     Examples:
       | record               | record_state                                          | refusal              |

@@ -55,6 +55,7 @@ from src.core.schemas import (
     UpdateMediaBuySuccess,
 )
 from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
+from tests.factories.core import AdapterConfigFactory
 from tests.factories.creative import stamp_format_identity
 from tests.factories.media_buy import (
     default_request_packages,
@@ -498,10 +499,11 @@ class TestCreateMediaBuyValidation:
         identity = fabricated_account_identity(principal_id="principal_1", human_review_required=False)
 
         # Build a mock UoW: the offered product, and a session whose .first() returns the
-        # currency limit then None
+        # currency limit, then the seller's ad-server record (the mock, which takes any currency)
+        record = AdapterConfigFactory.build(tenant_id=identity.tenant_id, adapter_type="mock")
         session = MagicMock()
         scalars_result = MagicMock()
-        scalars_result.first = MagicMock(side_effect=[cl, None])
+        scalars_result.first = MagicMock(side_effect=[cl, record])
         session.scalars.return_value = scalars_result
 
         mock_uow = MagicMock()

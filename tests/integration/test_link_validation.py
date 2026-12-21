@@ -217,7 +217,7 @@ class TestLinkValidatorUtility:
         A tenant SSO sign-in writes ``authenticated``, so ``base.html`` renders the header,
         which holds the sign-out link. A validator that requested that link would check
         every later link with no session, and a refused link would then read as a redirect
-        to sign-in. The GAM reporting page answers 400 for this tenant, which runs the mock
+        to sign-in. The GAM reporting page answers 409 for this tenant, which runs the mock
         adapter: a validator that is still signed in reports it.
         """
         client = authenticated_admin_session
@@ -231,7 +231,7 @@ class TestLinkValidatorUtility:
         broken_links = validator.validate_page(dashboard_url)
 
         assert not broken_links, format_broken_links_report(broken_links, dashboard_url)
-        assert validator.validate_link(f"/tenant/{tenant_id}/reporting")[:2] == (False, 400)
+        assert validator.validate_link(f"/tenant/{tenant_id}/reporting")[:2] == (False, 409)
 
     def test_accepts_valid_links(self, authenticated_admin_session):
         """Test that valid links are accepted."""

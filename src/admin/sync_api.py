@@ -16,14 +16,10 @@ from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
 from src.adapters import gam
-from src.adapters.gam.connection import require_gam_settings
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
-from src.core.adapter_factory import SellerAdServer, refusal_code, seller_ad_servers_doing
+from src.core.adapter_factory import SellerAdServer, configured_ad_server, refusal_code, seller_ad_servers_doing
 from src.core.database.models import SyncJob, Tenant
-from src.core.database.repositories.adapter_config import (
-    AdapterConfigRepository,
-)
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import FormIssue, InvalidFormInput
@@ -76,7 +72,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
             return jsonify({"error": "Tenant not found"}), 404
 
         # GAM's settings, configured; each other state of the record is refused as a conflict.
-        settings = require_gam_settings(AdapterConfigRepository(db_session(), tenant_id))
+        settings = configured_ad_server(tenant_id).settings_of(gam)
 
         # Get request parameters
         data = json_object_body()
@@ -416,7 +412,7 @@ def sync_tenant_orders(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        settings = require_gam_settings(AdapterConfigRepository(db_session(), tenant_id))
+        settings = configured_ad_server(tenant_id).settings_of(gam)
 
         # A failure marks the job failed and raises SyncFailed, which the admin error
         # handler answers with the text the job stores.

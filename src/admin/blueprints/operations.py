@@ -5,12 +5,14 @@ import logging
 from typing import Any
 
 from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
-from flask import Blueprint, request
+from flask import Blueprint, request, url_for
 from sqlalchemy import select
 
 from src.adapters import gam
 from src.admin.utils import approve_media_buy_through_writer, require_tenant_access
 from src.admin.utils.helpers import RefusalLine
+from src.admin.utils.operator_errors import set_error_page_back_url
+from src.core.adapter_factory import AdServerAccount
 from src.core.database.models import PersistedMediaBuyStatus, PushNotificationConfig
 from src.core.database.repositories.media_buy import MediaBuyRepository, stored_account_of
 from src.core.database.repositories.principal import PrincipalRepository
@@ -78,18 +80,10 @@ def reporting(tenant_id):
             "is_active": tenant_obj.is_active,
         }
 
-        # GAM reporting answers only for a tenant on Google Ad Manager: its adapter_config record
-        # names the GAM adapter.
-        if tenant_obj.adapter_type != gam.ID:
-            return (
-                render_template(
-                    "error.html",
-                    error_title="GAM Reporting Not Available",
-                    error_message=f"This tenant is currently using {tenant_obj.adapter_type or 'no ad server'}. GAM Reporting is only available for tenants using Google Ad Manager.",
-                    back_url=f"{request.script_root}/tenant/{tenant_id}",
-                ),
-                400,
-            )
+        # GAM reporting answers only for a tenant on Google Ad Manager. A tenant on another ad
+        # server is sent back to its dashboard; one whose record needs repair, to its settings.
+        set_error_page_back_url(url_for("tenants.dashboard", tenant_id=tenant_id))
+        AdServerAccount.of(tenant_id, tenant_obj.adapter_config).settings_of(gam)
 
         return render_template("gam_reporting.html", tenant=tenant)
 
@@ -331,7 +325,7 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
     """Approve a media buy by approving its workflow step."""
     from datetime import UTC, datetime
 
-    from flask import flash, redirect, request, url_for
+    from flask import flash, redirect, url_for
 
     from src.core.database.database_session import get_db_session
     from src.core.database.models import Context as DBContext
@@ -560,7 +554,7 @@ def trigger_delivery_webhook(tenant_id, media_buy_id, **kwargs):
 @require_tenant_access()
 def webhooks(tenant_id, **kwargs):
     """Display webhook delivery activity dashboard."""
-    from flask import render_template, request
+    from flask import render_template
 
     from src.core.database.database_session import get_db_session
     from src.core.database.models import AuditLog, MediaBuy, Tenant

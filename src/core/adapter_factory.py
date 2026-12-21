@@ -9,9 +9,12 @@ Core reaches an ad server two ways, and both end in :func:`_build`:
   that has no product: a seller-wide answer reads the account's adapter class.
 
 The ``adapter_config`` record is the one source for which ad server a tenant uses; the legacy
-``ad_server`` column of ``tenants`` is not mapped. Asking for the seller's ad server returns it or
-raises ``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``): for a tenant with no record and for
-a record naming no adapter id alike. There is no fallback to the mock adapter.
+``ad_server`` column of ``tenants`` is not mapped. :meth:`AdServerAccount.of` is the one gate every
+read of the record goes through. It answers the seller's account or raises
+``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``): for a tenant with no record and, as
+:class:`UnknownAdServerError`, for a record naming no registered adapter. Nothing catches the refusal
+to answer in the seller's place: a tool's boundary answers it, an operator page or a job names it
+with :func:`seller_refusal`, and there is no fallback to the mock adapter.
 
 Each adapter sits on one account, named by a :data:`ConnectionKey`. The key is the tenant until
 the connections land (#2890); then it is the product's connection, and only :func:`_key` and the
@@ -29,17 +32,29 @@ from typing import TYPE_CHECKING, Any, NewType, overload
 
 from src.adapters import ADAPTERS, mock
 from src.adapters.base import AdapterCapabilities, AdapterModule, AdapterSettings, AdServerAdapter
+from src.core.database.repositories.adapter_config import (
+    AdapterConfigRepository,
+    TenantNotConfiguredError,
+    read_active_sellers,
+    read_adapter_config,
+)
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.exceptions import (
     AdCPConfigurationError,
     AdCPInternalError,
     AdCPPersistedStateError,
 )
+from src.core.operator_errors import (
+    AdServerNotAvailable,
+    AdServerNotConfigured,
+    AnotherAdServerChosen,
+    NoAdapterConfigured,
+    OperatorRefusal,
+)
 
 if TYPE_CHECKING:
     from src.core.database.models import AdapterConfig, MediaBuy, Product
     from src.core.database.repositories.uow import AdminCreativeUoW, MediaBuyUoW
-    from src.core.operator_errors import OperatorRefusal
     from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
 
 logger = logging.getLogger(__name__)
@@ -49,6 +64,15 @@ ConnectionKey = NewType("ConnectionKey", str)
 
 Adapter = AdServerAdapter[Any]
 """An adapter the factory built; which one is the record's business, never the caller's."""
+
+
+class UnknownAdServerError(TenantNotConfiguredError):
+    """A tenant's record names an ad server the adapter registry doesn't hold.
+
+    A tool answers it through its base, CONFIGURATION_ERROR; an operator page answers it as its own
+    refusal (``AdServerNotAvailable``), since "no adapter configured" is false for a record that
+    names one.
+    """
 
 
 def get_adapter(identity: ResolvedIdentity, product: Product) -> Adapter:
@@ -62,12 +86,12 @@ def get_adapter(identity: ResolvedIdentity, product: Product) -> Adapter:
         TenantNotConfiguredError: The tenant has no ``adapter_config`` record, or the record names
             no adapter id.
     """
-    return _build(identity, product.tenant.adapter_config)
+    return AdServerAccount.of(product.tenant_id, product.tenant.adapter_config).adapter(identity)
 
 
 @dataclass(frozen=True)
 class AdServerAccount:
-    """One ad-server account of the seller, for work that has no product.
+    """One ad-server account of the seller: what a tenant's record is, once the gate accepts it.
 
     ``adapter_class`` answers the class-level facts (capabilities, creative formats, default
     channels and delivery measurement); :meth:`adapter` builds the adapter for a caller.
@@ -79,14 +103,13 @@ class AdServerAccount:
 
     @classmethod
     def of(cls, tenant_id: str, config: AdapterConfig | None) -> AdServerAccount:
-        """*tenant_id*'s account, from the record *config* a caller already read.
+        """*tenant_id*'s account, from the record *config* a caller already read: THE gate.
 
         Raises:
-            TenantNotConfiguredError: *config* is ``None``, or names no registered adapter.
+            TenantNotConfiguredError: *config* is ``None``, or names no registered adapter
+                (:class:`UnknownAdServerError`).
         """
         if config is None:
-            from src.core.database.repositories.adapter_config import TenantNotConfiguredError
-
             raise TenantNotConfiguredError(tenant_id)
         return cls(key=ConnectionKey(tenant_id), adapter_class=_module(config).Adapter, _config=config)
 
@@ -108,12 +131,21 @@ class AdServerAccount:
         """
         return stored_settings(self._config)
 
+    def settings_of[S: AdapterSettings](self, module: AdapterModule[S]) -> S:
+        """The account's settings as *module*'s, for that ad server's own code (:func:`settings_of`).
+
+        Raises:
+            AnotherAdServerChosen: The account is another adapter's.
+            AdCPConfigurationError: The settings do not validate.
+        """
+        return settings_of(module, self._config)
+
 
 def seller_ad_server(tenant_id: str) -> AdServerAccount:
     """The seller's ad-server account, for work that has no product.
 
     Reads the record detached, in a session of its own, so call it before opening a unit of work.
-    A caller with an answer of its own for a seller with no ad server catches the refusal.
+    Nothing catches the refusal to answer in the seller's place.
 
     CEILING(#2890): one account per seller. Until connections land every product of the tenant
     sits on this account (:func:`_key` is the tenant), so its class answers for each of them;
@@ -123,8 +155,6 @@ def seller_ad_server(tenant_id: str) -> AdServerAccount:
         TenantNotConfiguredError: The tenant has no ``adapter_config`` record, or the record names
             no adapter id.
     """
-    from src.core.database.repositories.adapter_config import read_adapter_config
-
     return AdServerAccount.of(tenant_id, read_adapter_config(tenant_id))
 
 
@@ -157,16 +187,19 @@ def for_each_seller[T](
     return answers
 
 
-def seller_refusal(error: AdCPConfigurationError) -> OperatorRefusal | AdCPConfigurationError:
+@overload
+def seller_refusal(error: TenantNotConfiguredError | OperatorRefusal) -> OperatorRefusal: ...
+@overload
+def seller_refusal(error: AdCPConfigurationError) -> OperatorRefusal | AdCPConfigurationError: ...
+def seller_refusal(error: AdCPConfigurationError | OperatorRefusal) -> OperatorRefusal | AdCPConfigurationError:
     """How an operator page or a job names a seller the factory refuses: one refusal per record state.
 
     No record is ``NoAdapterConfigured``; a record naming an ad server the registry doesn't hold is
-    ``AdServerNotAvailable``. Settings that do not validate are a defect, and stay themselves. A
-    tool answers all three as CONFIGURATION_ERROR, through *error* itself.
+    ``AdServerNotAvailable``. A refusal that is an operator's already (``AdServerNotConfigured``,
+    ``AnotherAdServerChosen``) stays itself, so an edge catches ``(TenantNotConfiguredError,
+    OperatorRefusal)`` and maps both here. Settings that do not validate are a defect, and stay
+    themselves. A tool answers the record's states as CONFIGURATION_ERROR, through *error* itself.
     """
-    from src.core.database.repositories.adapter_config import TenantNotConfiguredError, UnknownAdServerError
-    from src.core.operator_errors import AdServerNotAvailable, NoAdapterConfigured
-
     refusal: OperatorRefusal
     if isinstance(error, UnknownAdServerError):
         refusal = AdServerNotAvailable(f"Tenant {error.tenant_id}'s record names an ad server this seller doesn't run")
@@ -203,8 +236,6 @@ def seller_ad_servers_doing(work: Callable[[AdapterCapabilities], bool]) -> list
     Each account is built from the record listed, read in one short session that closes before
     the job writes anything.
     """
-    from src.core.database.repositories.adapter_config import read_active_sellers
-
     rows = read_active_sellers()
     names = {tenant_id: name for tenant_id, name, _config in rows}
 
@@ -227,18 +258,12 @@ def configured_ad_server(tenant_id: str) -> AdServerAccount:
     The adapter's own answer decides it (``settings.is_configured``), whichever adapter it is.
 
     Raises:
-        NoAdapterConfigured: The tenant has no ad-server record (:func:`seller_refusal`).
-        AdServerNotAvailable: Its record names an ad server the registry doesn't hold.
+        TenantNotConfiguredError: The tenant has no ad-server record, or its record names an ad
+            server the registry doesn't hold (:func:`seller_ad_server`).
         AdServerNotConfigured: Its ad server is not configured.
         AdCPConfigurationError: The stored settings do not validate.
     """
-    from src.core.database.repositories.adapter_config import TenantNotConfiguredError
-    from src.core.operator_errors import AdServerNotConfigured
-
-    try:
-        account = seller_ad_server(tenant_id)
-    except TenantNotConfiguredError as e:
-        raise seller_refusal(e) from e
+    account = seller_ad_server(tenant_id)
     if not account.settings.is_configured():
         raise AdServerNotConfigured(f"Tenant {tenant_id}'s ad server is not configured")
     return account
@@ -423,7 +448,7 @@ def _key(product: Product) -> ConnectionKey:
     return ConnectionKey(product.tenant_id)
 
 
-def _build(identity: PublicIdentity, config: AdapterConfig | None) -> Adapter:
+def _build(identity: PublicIdentity, config: AdapterConfig) -> Adapter:
     """The one constructor: the adapter *config* names, acting for *identity*.
 
     THE ACCOUNT DECIDES FIRST. A request naming a SANDBOX account is answered by the simulating
@@ -446,14 +471,8 @@ def _build(identity: PublicIdentity, config: AdapterConfig | None) -> Adapter:
     simulator does too, and the push, the approval's upload and the hold reach the simulator.
 
     Raises:
-        TenantNotConfiguredError: There is no record, or it names no registered adapter (a
-            sandbox account included: an unknown ad server is refused everywhere).
         AdCPConfigurationError: The record's settings do not validate.
     """
-    if config is None:
-        from src.core.database.repositories.adapter_config import TenantNotConfiguredError
-
-        raise TenantNotConfiguredError(identity.tenant_id)
     module = _module(config)
     if identity.in_sandbox:
         logger.info(
@@ -486,8 +505,6 @@ def _module(config: AdapterConfig) -> AdapterModule[Any]:
     Raises:
         UnknownAdServerError: The record names no registered adapter (a TenantNotConfiguredError).
     """
-    from src.core.database.repositories.adapter_config import UnknownAdServerError
-
     module = ADAPTERS.get(config.adapter_type)
     if module is None:
         raise UnknownAdServerError(config.tenant_id)
@@ -514,8 +531,6 @@ def store_settings(config: AdapterConfig, settings: AdapterSettings) -> None:
     Raises:
         AdCPInternalError: *settings* are not the ``Settings`` of the adapter *config* names.
     """
-    from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
     module = _module(config)
     if type(settings) is not module.Settings:
         raise AdCPInternalError(
@@ -540,9 +555,9 @@ def edited_settings(
     :func:`store_settings`. A block that raises stores nothing.
 
     Raises:
-        AdCPConfigurationError: *config* names another adapter than *module*, or its settings do
-            not validate.
-        TenantNotConfiguredError: No module is named and *config* names no registered adapter.
+        TenantNotConfiguredError: *config* names no registered adapter.
+        AnotherAdServerChosen: *config* names another adapter than *module*.
+        AdCPConfigurationError: The settings do not validate.
     """
     return _edited(config, stored_settings(config) if module is None else settings_of(module, config))
 
@@ -562,20 +577,20 @@ def settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], co
     ``gam.Settings``. Nothing reads the settings any other way.
 
     Raises:
-        AdCPConfigurationError: *config* names another adapter, or its settings do not validate
-            with the module's ``Settings``; for that tenant alone.
+        UnknownAdServerError: *config* names no registered adapter.
+        AnotherAdServerChosen: *config* names another adapter.
+        AdCPConfigurationError: The settings do not validate with the module's ``Settings``; for
+            that tenant alone.
     """
     from pydantic import ValidationError
 
-    from src.core.exceptions import AdCPConfigurationError
-
-    details = ConfigurationDetails(tenant_id=config.tenant_id)
-    if config.adapter_type != module.ID:
-        raise AdCPConfigurationError(
-            details=details,
-            internal_detail=ValueError(f"the record names {config.adapter_type!r}, not {module.ID!r}"),
+    if _module(config).ID != module.ID:
+        raise AnotherAdServerChosen(
+            f"Tenant {config.tenant_id}'s ad server is {config.adapter_type!r}, not {module.ID!r}"
         )
     try:
         return module.Settings.model_validate(config.config_json)
     except ValidationError as exc:
-        raise AdCPConfigurationError(details=details, internal_detail=exc) from exc
+        raise AdCPConfigurationError(
+            details=ConfigurationDetails(tenant_id=config.tenant_id), internal_detail=exc
+        ) from exc

@@ -96,7 +96,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/creative_agents.py", "test_creative_agent"),
     ("src/admin/blueprints/gam.py", "configure_gam"),
     ("src/admin/blueprints/gam.py", "get_latest_sync_status"),
-    ("src/admin/blueprints/inventory.py", "analyze_ad_server_inventory"),
     ("src/admin/blueprints/inventory.py", "check_inventory_sync"),
     ("src/admin/blueprints/inventory.py", "get_inventory_list"),
     ("src/admin/blueprints/inventory.py", "get_inventory_sizes"),
@@ -259,7 +258,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/gam_orders_service.py", "get_orders"),
     ("src/services/gcp_service_account_service.py", "create_service_account_for_tenant"),
     ("src/services/gcp_service_account_service.py", "delete_service_account"),
-    ("src/services/gcp_service_account_service.py", "get_service_account_email"),
     ("src/services/media_buy_status_scheduler.py", "_are_creatives_approved"),
     # _run_approval_thread removed — uses AdapterConfigRepository (salesagent-zj9)
     # _send_approval_webhook removed — auth lookup moved to _build_approval_webhook_headers

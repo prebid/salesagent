@@ -18,6 +18,8 @@ from typing import Any
 from flask import g, request, session
 
 from src.admin.utils.helpers import mark_wrapper, recorded_marks
+from src.core.adapter_factory import seller_refusal
+from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.exceptions import AdCPSalesAgentError
 from src.core.operator_errors import OperatorRefusal, best_effort
 from src.core.webhook_validator import UNPARSEABLE_WEBHOOK_URL_FOR_LOG, url_for_record
@@ -259,8 +261,8 @@ def log_admin_action(
             try:
                 result = f(*args, **kwargs)
                 success, error_message = True, None
-            except OperatorRefusal as refusal:
-                error_message = refusal.MESSAGE
+            except (TenantNotConfiguredError, OperatorRefusal) as error:
+                error_message = seller_refusal(error).MESSAGE
                 raise
             finally:
                 # A handler that CAUGHT its own refusal returned normally, so the block

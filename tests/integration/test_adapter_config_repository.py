@@ -160,21 +160,6 @@ class TestAdapterConfigRepositoryRead:
             config = repo.find_by_tenant()
         assert config is None
 
-    def test_require_adapter_type_reads_the_record(self, _tenants):
-        from tests.harness._base import IntegrationEnv
-
-        with IntegrationEnv() as env:
-            assert AdapterConfigRepository(env.get_session(), "repo_test_oauth").require_adapter_type() == (
-                "google_ad_manager"
-            )
-
-    def test_require_adapter_type_refuses_a_tenant_without_a_record(self, _tenants):
-        from src.core.operator_errors import NoAdapterConfigured
-        from tests.harness._base import IntegrationEnv
-
-        with IntegrationEnv() as env, pytest.raises(NoAdapterConfigured):
-            AdapterConfigRepository(env.get_session(), "repo_test_none").require_adapter_type()
-
 
 @pytest.mark.integration
 @pytest.mark.requires_db

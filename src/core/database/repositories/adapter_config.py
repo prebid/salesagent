@@ -26,7 +26,6 @@ from sqlalchemy.orm import Session, attributes
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError
-from src.core.operator_errors import NoAdapterConfigured
 
 
 class TenantNotConfiguredError(AdCPConfigurationError):
@@ -42,15 +41,6 @@ class TenantNotConfiguredError(AdCPConfigurationError):
     def __init__(self, tenant_id: str) -> None:
         self.tenant_id = tenant_id
         super().__init__(details=ConfigurationDetails(tenant_id=tenant_id))
-
-
-class UnknownAdServerError(TenantNotConfiguredError):
-    """A tenant's record names an ad server the adapter registry doesn't hold.
-
-    Raised by the adapter factory's registry lookup alone. A tool answers it through its base,
-    CONFIGURATION_ERROR; an operator page answers it as its own refusal (``AdServerNotAvailable``),
-    since "no adapter configured" is false for a record that names one.
-    """
 
 
 class AdapterConfigRepository:
@@ -99,17 +89,6 @@ class AdapterConfigRepository:
         """
         stmt = select(AdapterConfig).filter_by(tenant_id=self._tenant_id)
         return self._session.scalars(stmt).first()
-
-    def require_adapter_type(self) -> str:
-        """The tenant's adapter type, for an admin page that needs one.
-
-        Raises:
-            NoAdapterConfigured: The tenant has no AdapterConfig row.
-        """
-        config = self.find_by_tenant()
-        if config is None:
-            raise NoAdapterConfigured(f"Tenant {self._tenant_id} has no adapter_config record")
-        return config.adapter_type
 
     # ------------------------------------------------------------------
     # Write methods

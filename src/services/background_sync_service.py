@@ -14,10 +14,12 @@ from typing import Any
 from sqlalchemy import select
 
 from src.adapters import gam
+from src.core.adapter_factory import configured_ad_server, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
+from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.uow import SyncJobUoW
-from src.core.operator_errors import AdServerNotConfigured, GAMNotChosen, NoAdapterConfigured, StateConflict
+from src.core.operator_errors import OperatorRefusal, StateConflict
 from src.core.thread_registry import ThreadRegistry
 from src.services.sync_jobs import SyncFailed, recording_job_failure
 
@@ -57,7 +59,7 @@ def start_inventory_sync_background(
 ) -> str:
     """
     Start Google Ad Manager's inventory sync in the background, for a tenant the caller has
-    gated (``require_gam_settings``).
+    gated (``configured_ad_server``).
 
     Args:
         tenant_id: Tenant ID to sync
@@ -180,21 +182,18 @@ def _run_sync_thread(
         from src.core.database.models import Tenant
         from src.services.gam_inventory_service import GAMInventoryService
 
-        # Get tenant and adapter config (fresh session per thread)
+        # Fresh session per thread, closed before the factory opens its own (#1644)
         with get_db_session() as db:
             tenant = db.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             if not tenant:
                 raise SyncFailed(sync_id, "Tenant not found")
 
-            from src.adapters.gam.connection import require_gam_settings
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
+        try:
+            settings = configured_ad_server(tenant_id).settings_of(gam)
+        except (TenantNotConfiguredError, OperatorRefusal) as e:
+            raise SyncFailed(sync_id, seller_refusal(e).MESSAGE) from e
 
-            try:
-                settings = require_gam_settings(AdapterConfigRepository(db, tenant_id))
-            except (NoAdapterConfigured, GAMNotChosen, AdServerNotConfigured) as e:
-                raise SyncFailed(sync_id, e.MESSAGE) from e
-
-            client = GAMClientManager(settings).get_client()
+        client = GAMClientManager(settings).get_client()
 
         # Get last successful sync time for incremental mode
         last_sync_time = None

@@ -17,7 +17,8 @@ from contextlib import contextmanager
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from src.services.setup_checklist_service import SetupChecklistService, ad_server_configured
+from src.core.adapter_factory import seller_ad_server
+from src.services.setup_checklist_service import SetupChecklistService
 
 
 @contextmanager
@@ -39,7 +40,8 @@ def checklist_on_both_paths(tenant_id: str) -> tuple[dict[str, Any], dict[str, A
     """
     SetupChecklistService.clear_cache()
     single = SetupChecklistService(tenant_id).get_setup_status()
-    bulk = SetupChecklistService.get_bulk_setup_status({tenant_id: ad_server_configured(tenant_id)})[tenant_id]
+    configured = seller_ad_server(tenant_id).settings.is_configured()
+    bulk = SetupChecklistService.get_bulk_setup_status({tenant_id: configured})[tenant_id]
     return single, bulk
 
 

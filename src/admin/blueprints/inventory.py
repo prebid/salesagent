@@ -7,14 +7,12 @@ from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import String, func, or_, select
 
 from src.adapters import gam
-from src.adapters.gam.connection import require_gam_settings
 from src.admin.form_validation import json_object_body
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import settings_of
+from src.core.adapter_factory import configured_ad_server, seller_ad_server, settings_of
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.gam_order import GAMOrderRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
@@ -198,39 +196,40 @@ def get_targeting_values(tenant_id, key_id):
 
         if not key_row:
             return jsonify({"error": "Custom targeting key not found"}), 404
+        key_name = key_row.name
 
-        # Query GAM in real-time for values
-        logger.info(f"Fetching targeting values for tenant={tenant_id}, key_id={key_id}")
-        settings = require_gam_settings(AdapterConfigRepository(db_session, tenant_id))
+    # Query GAM in real-time for values
+    logger.info(f"Fetching targeting values for tenant={tenant_id}, key_id={key_id}")
+    settings = configured_ad_server(tenant_id).settings_of(gam)
 
-        from src.adapters.gam.client import GAMClientManager
-        from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
+    from src.adapters.gam.client import GAMClientManager
+    from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
-        gam_ad_manager_client = GAMClientManager(settings).get_client()
-        gam_client = GAMInventoryDiscovery(client=gam_ad_manager_client, tenant_id=tenant_id)
+    gam_ad_manager_client = GAMClientManager(settings).get_client()
+    gam_client = GAMInventoryDiscovery(client=gam_ad_manager_client, tenant_id=tenant_id)
 
-        # Fetch values from GAM (max 1000 to avoid timeout)
-        gam_values = gam_client.discover_custom_targeting_values_for_key(key_id, max_values=1000)
+    # Fetch values from GAM (max 1000 to avoid timeout)
+    gam_values = gam_client.discover_custom_targeting_values_for_key(key_id, max_values=1000)
 
-        # Transform to frontend format
-        values = []
-        for gam_value in gam_values:
-            values.append(
-                {
-                    "id": gam_value.id,
-                    "name": gam_value.name,
-                    "display_name": gam_value.display_name or gam_value.name,
-                    "match_type": gam_value.match_type or "EXACT",
-                    "status": gam_value.status or "ACTIVE",
-                    "key_id": key_id,
-                    "key_name": key_row.name,
-                }
-            )
+    # Transform to frontend format
+    values = []
+    for gam_value in gam_values:
+        values.append(
+            {
+                "id": gam_value.id,
+                "name": gam_value.name,
+                "display_name": gam_value.display_name or gam_value.name,
+                "match_type": gam_value.match_type or "EXACT",
+                "status": gam_value.status or "ACTIVE",
+                "key_id": key_id,
+                "key_name": key_name,
+            }
+        )
 
-        # Values are read from GAM live; a cached copy would hide values added since.
-        response = jsonify({"values": values, "count": len(values)})
-        response.headers["Cache-Control"] = "no-store"
-        return response
+    # Values are read from GAM live; a cached copy would hide values added since.
+    response = jsonify({"values": values, "count": len(values)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @inventory_bp.route("/tenant/<tenant_id>/inventory")
@@ -313,7 +312,9 @@ def sync_orders(tenant_id):
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
-        settings = require_gam_settings(AdapterConfigRepository(db_session, tenant_id))
+
+    settings = configured_ad_server(tenant_id).settings_of(gam)
+    with get_db_session() as db_session:
         answer = GAMOrdersService(db_session).sync_tenant_orders_as_job(
             tenant_id, settings, triggered_by="admin_ui", triggered_by_id="system"
         )
@@ -448,35 +449,8 @@ def analyze_ad_server_inventory(tenant_id):
     if not config:
         return jsonify({"error": "Tenant not found"}), 404
 
-    # Find enabled adapter from database
-    with get_db_session() as db_session:
-        tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-
-        adapter_type = tenant.adapter_type if tenant else None
-        adapter_config = {}
-
-    if not adapter_type:
-        # Return mock data if no adapter configured
-        return jsonify(
-            {
-                "audiences": [
-                    {
-                        "id": "tech_enthusiasts",
-                        "name": "Tech Enthusiasts",
-                        "size": 1200000,
-                    },
-                    {"id": "sports_fans", "name": "Sports Fans", "size": 800000},
-                ],
-                "formats": [],
-                "placements": [
-                    {
-                        "id": "homepage_hero",
-                        "name": "Homepage Hero",
-                        "sizes": ["970x250", "728x90"],
-                    }
-                ],
-            }
-        )
+    # A seller with no ad server, or an unknown one, has none to analyze.
+    seller_ad_server(tenant_id)
 
     # Get a principal for API calls
     with get_db_session() as db_session:
@@ -543,9 +517,9 @@ def sync_inventory(tenant_id):
 
     Returns:
         202 Accepted with sync_id for tracking
-        400 Bad Request if the tenant's adapter is not GAM
         404 Not Found if tenant doesn't exist
-        409 Conflict if GAM is not configured (AdServerNotConfigured) or a sync is already running
+        409 Conflict if the tenant has no ad server, an unknown one, another than GAM, or one not
+            configured, or if a sync is already running
     """
     # Validate tenant exists
     with get_db_session() as db_session:
@@ -553,8 +527,8 @@ def sync_inventory(tenant_id):
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        # Inventory sync is GAM's; each other state of the record is refused as a conflict.
-        require_gam_settings(AdapterConfigRepository(db_session, tenant_id))
+    # Inventory sync is GAM's; each other state of the record is refused as a conflict.
+    configured_ad_server(tenant_id).settings_of(gam)
 
     # Parse request body
     data = json_object_body()

@@ -7,6 +7,7 @@ production's factory (``AdminAccountEnv.build_seller_ad_server``). The status Th
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from bs4 import BeautifulSoup
@@ -15,6 +16,8 @@ from pytest_bdd import given, parsers, then, when
 from src.adapters import ADAPTERS
 from src.core.utils.encryption import Secret
 from tests.bdd.steps.domain.admin_accounts import _datatable_to_form, _env, _require_admin_page
+from tests.bdd.steps.domain.admin_inventory_profiles import IMAGE_300X250
+from tests.helpers.admin_product_form import minimal_product_create_form
 
 #: The posted fields the settings page's script sends as JSON booleans.
 _FLAGS = {"mock_manual_approval", "gam_manual_approval"}
@@ -118,13 +121,38 @@ def then_settings_page_shows_refusal(ctx: dict, code: str) -> None:
     assert refusals == [code], f"the ad-server section shows refusals {refusals}"
 
 
-@when("the operator opens the seller's dashboard")
-def when_open_dashboard(ctx: dict) -> None:
-    ctx["admin_page"] = _env(ctx).open_tenant_dashboard()
+@given("the seller has a product")
+def given_seller_has_product(ctx: dict) -> None:
+    ctx["admin_own_product_id"] = _env(ctx).seed_own_product()
 
 
-@then("the page links back to the seller's ad-server settings")
-def then_page_links_to_ad_server_settings(ctx: dict) -> None:
+#: The seller's pages that need its ad server, by their path under ``/tenant/<id>``.
+_AD_SERVER_PAGES = {
+    "dashboard": "",
+    "add product form": "/products/add",
+    "product edit form": "/products/{product_id}/edit",
+    "GAM reporting page": "/reporting",
+}
+
+
+@when(parsers.re(rf"the operator opens the seller's (?P<page>{'|'.join(_AD_SERVER_PAGES)})$"))
+def when_open_ad_server_page(ctx: dict, page: str) -> None:
+    path = _AD_SERVER_PAGES[page].format(product_id=ctx.get("admin_own_product_id"))
+    ctx["admin_page"] = _env(ctx).open_tenant_page(path)
+
+
+@when(parsers.parse('the operator submits the add product form for "{selection}" with:'))
+def when_submit_add_product_for_selection(ctx: dict, selection: str, datatable: list) -> None:
+    """The add form at its minimum, selling *selection*, so what the seller does with it is the save itself."""
+    form = minimal_product_create_form(
+        selection, format_options=json.dumps(IMAGE_300X250), **_datatable_to_form(datatable)
+    )
+    ctx["admin_page"] = _env(ctx).submit_create_product(form)
+
+
+@then(parsers.re(r"the page links back to the seller's (?P<page>ad-server settings|dashboard)$"))
+def then_page_links_back(ctx: dict, page: str) -> None:
     soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
     links = [a.get("href") for a in soup.find_all("a") if "Go Back" in a.get_text()]
-    assert links == [f"/tenant/{_env(ctx).tenant_id}/settings/adapter"], f"the page links back to {links}"
+    path = {"ad-server settings": "/settings/adapter", "dashboard": ""}[page]
+    assert links == [f"/tenant/{_env(ctx).tenant_id}{path}"], f"the page links back to {links}"

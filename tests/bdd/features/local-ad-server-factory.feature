@@ -45,7 +45,7 @@
 # The scenarios are the factory's decision table, one row per case: the record (none, unknown,
 # an adapter id) by the account (sandbox or not) by the path (class facts for get_products,
 # get_adcp_capabilities and list_creative_formats, a built adapter for create, update, delivery
-# and get_media_buys with snapshots).
+# and get_media_buys with snapshots; sync_creatives resolves formats and pushes creatives).
 #
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product.json pointer=/properties/delivery_measurement
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/product-filters.json pointer=/properties/channels
@@ -131,6 +131,22 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | no ad-server record       | the tenant has no ad server configuration            |
       | an unknown ad server      | the tenant runs the "__no_such_ad_server__" ad server |
 
+  # sync_creatives resolves the creatives' formats against the seller's ad server before it writes,
+  # so a refused sync stores nothing: the buyer's library, read back, does not hold the creative.
+  @T-ADAPTER-FACTORY-no-ad-server-sync @ad_server_factory_sync
+  Scenario Outline: sync_creatives is refused for a tenant with <record>, and stores nothing
+    Given the buyer syncs a 300x250 image creative "cr-refused" showing "https://example.com/banner.png"
+    And <record_state>
+    When the Buyer Agent syncs the creative with assignments
+    Then the response contains error code CONFIGURATION_ERROR
+    And the error recovery should be "terminal"
+    And list_creatives lists no creative "cr-refused"
+
+    Examples:
+      | record                    | record_state                                         |
+      | no ad-server record       | the tenant has no ad server configuration            |
+      | an unknown ad server      | the tenant runs the "__no_such_ad_server__" ad server |
+
   # The seller's settings page answers whether the seller runs Google Ad Manager from the
   # record: a record naming Google Ad Manager's id is a GAM seller, so the page marks the GAM
   # card current and shows the inventory sync status. The mock record is the control.
@@ -165,7 +181,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the tenant runs the "mock" ad server
     When the seller saves a Google Ad Manager sign-in on the settings page
     Then the page returns status 409
-    And the JSON error is the "GAMNotChosen" refusal
+    And the JSON error is the "AnotherAdServerChosen" refusal
     When the seller opens the settings page
     Then the settings page tells its script the seller does not run Google Ad Manager
 

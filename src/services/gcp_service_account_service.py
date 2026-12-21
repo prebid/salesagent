@@ -59,9 +59,8 @@ from google.oauth2 import service_account
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.adapters.gam.connection import gam_settings
 from src.adapters.gam.settings import ServiceAccount
-from src.core.adapter_factory import edited_settings
+from src.core.adapter_factory import AdServerAccount, edited_settings, seller_ad_server
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
@@ -139,11 +138,11 @@ class GCPServiceAccountService:
         """*adapter_config*, when a service account can be created for it; otherwise the refusal, before any GCP call.
 
         In this order: the tenant's own state, which the operator can see and fix (no record,
-        another ad server: ``gam_settings``; an account already there), then this deployment's
+        an unknown one, or another than GAM; an account already there), then this deployment's
         GCP project.
         """
-        settings = gam_settings(adapter_config, tenant_id)
-        assert adapter_config is not None  # gam_settings refused a missing record
+        settings = AdServerAccount.of(tenant_id, adapter_config).settings_of(gam)
+        assert adapter_config is not None  # the gate refused a missing record
         if email := _service_account_email(settings):
             raise ServiceAccountAlreadyExists(f"Tenant {tenant_id} already has a service account: {email}")
         if not self.gcp_project_id:
@@ -164,8 +163,8 @@ class GCPServiceAccountService:
             Tuple of (service_account_email, service_account_json)
 
         Raises:
-            NoAdapterConfigured: If the tenant has no adapter config
-            GAMNotChosen: If the tenant's ad server is not GAM
+            TenantNotConfiguredError: If the tenant has no ad server, or an unknown one
+            AnotherAdServerChosen: If the tenant's ad server is not GAM
             ServiceAccountAlreadyExists: If the tenant already has a service account
             Exception: If service account creation fails
         """
@@ -413,11 +412,7 @@ class GCPServiceAccountService:
         Returns:
             Service account email or None if not created
         """
-        with get_db_session() as session:
-            stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-            adapter_config = session.scalars(stmt).first()
-
-            return _service_account_email(gam_settings(adapter_config, tenant_id))
+        return _service_account_email(seller_ad_server(tenant_id).settings_of(gam))
 
     def _delete_service_account_from_gcp(self, service_account_email: str) -> None:
         """Delete a service account from GCP (helper method).
@@ -445,15 +440,17 @@ class GCPServiceAccountService:
             True if deleted, False if no service account existed
 
         Raises:
-            NoAdapterConfigured: The tenant has no adapter config.
-            GAMNotChosen: The tenant's ad server is not GAM.
+            TenantNotConfiguredError: The tenant has no ad server, or an unknown one.
+            AnotherAdServerChosen: The tenant's ad server is not GAM.
             Exception: If deletion fails
         """
         with get_db_session() as session:
             stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
             adapter_config = session.scalars(stmt).first()
 
-            service_account_email = _service_account_email(gam_settings(adapter_config, tenant_id))
+            service_account_email = _service_account_email(
+                AdServerAccount.of(tenant_id, adapter_config).settings_of(gam)
+            )
             if adapter_config is None or not service_account_email:
                 return False
 

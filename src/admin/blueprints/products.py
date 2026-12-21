@@ -28,6 +28,7 @@ from src.admin.form_validation import (
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.operator_errors import flash_refusal
+from src.core.adapter_factory import AdServerAccount
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import (
@@ -39,7 +40,6 @@ from src.core.database.models import (
     Tenant,
 )
 from src.core.database.product_pricing import get_product_pricing_options
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.product import offer_refusal
@@ -881,7 +881,9 @@ def add_product(tenant_id):
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
 
-        adapter_type = AdapterConfigRepository(db_session, tenant_id).require_adapter_type()
+        # The forms are the ad server's, so a seller with none, or with an unknown one, is refused.
+        AdServerAccount.of(tenant_id, tenant.adapter_config)
+        adapter_type = tenant.adapter_type
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit
@@ -1327,7 +1329,9 @@ def edit_product(tenant_id, product_id):
             flash("Tenant not found", "error")
             return redirect(url_for("products.list_products", tenant_id=tenant_id))
 
-        adapter_type = AdapterConfigRepository(db_session, tenant_id).require_adapter_type()
+        # The forms are the ad server's, so a seller with none, or with an unknown one, is refused.
+        AdServerAccount.of(tenant_id, tenant.adapter_config)
+        adapter_type = tenant.adapter_type
 
         # Get tenant's supported currencies from currency_limits
         from src.core.database.models import CurrencyLimit

@@ -123,7 +123,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.adapters import gam
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
-from src.core.adapter_factory import Adapter, BuyAdapters, seller_ad_server, stored_settings
+from src.core.adapter_factory import Adapter, AdServerAccount, BuyAdapters, seller_ad_server
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import Creative as DBCreative
@@ -2842,9 +2842,9 @@ async def _create_media_buy_impl(
 
             # The tenant's ad server answers which currencies a buy on it may be in (GAM: the
             # network's primary and secondary currencies); ``None`` accepts any currency. A
-            # tenant with no ad server is refused when its adapter is built.
+            # tenant with no ad server is refused here, as everywhere.
             adapter_config = AdapterConfigRepository(session, tenant.tenant_id).find_by_tenant()
-            supported_currencies = stored_settings(adapter_config).supported_currencies() if adapter_config else None
+            supported_currencies = AdServerAccount.of(tenant.tenant_id, adapter_config).settings.supported_currencies()
             if supported_currencies is not None and request_currency not in supported_currencies:
                 # Same seller-capability gap as above, scoped to the ad server.
                 raise AdCPCapabilityNotSupportedError()

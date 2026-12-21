@@ -43,7 +43,6 @@ from src.core.exceptions import AdCPInvalidRequestError, AdCPSalesAgentError
 from src.core.http_utils import path_from_asgi_scope, requested_host
 from src.core.lifecycle import run_all_shutdown_callbacks
 from src.core.main import mcp
-from src.core.operator_errors import OperatorRefusal
 from src.core.resolved_identity import TransportProtocol, public_identity_for
 from src.core.signing.capture import SignedExchangeCapture
 from src.core.tools._boundary import failure_response
@@ -646,7 +645,6 @@ async def _handle_landing_page(request: Request):
             # visitor sees that refusal itself, one per record state (seller_refusal).
             logger.warning("Landing page for %s refused: %r", result.tenant.get("name", "tenant"), error)
             refusal = seller_refusal(error)
-            assert isinstance(refusal, OperatorRefusal)  # a TenantNotConfiguredError always maps to one
             return HTMLResponse(content=generate_fallback_landing_page(refusal.MESSAGE), status_code=refusal.STATUS)
         except AdCPSalesAgentError as refusal:
             # Any other typed refusal reaches the visitor as itself: its code and code-table line.

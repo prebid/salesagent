@@ -16,24 +16,24 @@ from src.adapters.gam.client import (
     current_network,
     current_network_user,
 )
-from src.adapters.gam.connection import gam_record, gam_settings, require_gam_settings
 from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam.settings import OAuth, ServiceAccount, usable_client_email
 from src.admin.form_validation import json_object_body, parse_json_field
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import edited_settings
+from src.core.adapter_factory import configured_ad_server, edited_settings, seller_ad_server
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, UserRole
-from src.core.database.repositories.adapter_config import AdapterConfigRepository, read_adapter_config
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.gam_order import GAMLineItemRepository, GAMOrderRepository
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.exceptions import AdCPSalesAgentError
 from src.core.operator_errors import (
+    AdServerNotConfigured,
     ConnectionTestFailed,
     FormIssue,
     InvalidFormInput,
@@ -58,7 +58,7 @@ def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str
     """
     if isinstance(presented, str) and presented.strip():
         return presented.strip()
-    auth = gam_settings(read_adapter_config(tenant_id), tenant_id).auth
+    auth = seller_ad_server(tenant_id).settings_of(gam).auth
     return auth.refresh_token.reveal() if isinstance(auth, OAuth) else ""
 
 
@@ -335,8 +335,8 @@ def configure_gam(tenant_id):
             raise TenantNotFound(f"Tenant {tenant_id}")
 
         # The tenant's GAM record, or a new one when it has none; another ad server is refused.
-        adapter_configs = AdapterConfigRepository(db_session, tenant_id)
-        with edited_settings(gam_record(adapter_configs), gam) as settings:
+        record = AdapterConfigRepository(db_session, tenant_id).find_or_add(gam.ID)
+        with edited_settings(record, gam) as settings:
             settings.network_code = network_code
             settings.trafficker_id = trafficker_id
             settings.network_currency = network_currency
@@ -421,13 +421,14 @@ def get_gam_custom_targeting_keys(tenant_id):
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
-        client = GAMClientManager(require_gam_settings(AdapterConfigRepository(db_session, tenant_id))).get_client()
-        discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
 
-        # Get custom targeting keys
-        keys = discovery.discover_custom_targeting()
+    client = GAMClientManager(configured_ad_server(tenant_id).settings_of(gam)).get_client()
+    discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
 
-        return jsonify({"success": True, "keys": keys})
+    # Get custom targeting keys
+    keys = discovery.discover_custom_targeting()
+
+    return jsonify({"success": True, "keys": keys})
 
 
 # Removed: /sync-inventory endpoint - use /api/tenant/<tenant_id>/inventory/sync instead
@@ -619,7 +620,7 @@ def test_gam_connection(tenant_id):
     if auth_method == "oauth":
         # OAuth flow with refresh token
         if not refresh_token:
-            return jsonify({"error": "Refresh token is required for OAuth authentication"}), 400
+            raise InvalidFormInput(FormIssue("refresh_token", "Refresh token is required for OAuth authentication"))
 
         if not gam_auth.gam_oauth_configured:
             raise GAMOAuthNotConfigured(f"GAM connection test for tenant {tenant_id}")
@@ -638,27 +639,25 @@ def test_gam_connection(tenant_id):
 
     elif auth_method == "service_account":
         # Service account flow: the key stored in GAM's settings
-        stored = gam_settings(read_adapter_config(tenant_id), tenant_id)
+        stored = seller_ad_server(tenant_id).settings_of(gam)
         if not isinstance(stored.auth, ServiceAccount):
-            return (
-                jsonify(
-                    {
-                        "error": "No service account configured for this tenant. Please configure service account credentials first."
-                    }
+            raise AdServerNotConfigured(
+                f"GAM connection test for tenant {tenant_id}: no service account",
+                details=(
+                    "No service account configured for this tenant. "
+                    "Please configure service account credentials first.",
                 ),
-                400,
             )
 
         # Check if network code is configured (required for service account)
         network_code = stored.network_code
         if not network_code:
-            return (
-                jsonify(
-                    {
-                        "error": "Network code is required for service account authentication. Please configure the GAM network code first."
-                    }
+            raise AdServerNotConfigured(
+                f"GAM connection test for tenant {tenant_id}: no network code",
+                details=(
+                    "Network code is required for service account authentication. "
+                    "Please configure the GAM network code first.",
                 ),
-                400,
             )
 
         service_account_info = parse_json_field("service_account_json", stored.auth.key_json.reveal())
@@ -675,7 +674,7 @@ def test_gam_connection(tenant_id):
         tested_auth = stored.auth
 
     else:
-        return jsonify({"error": f"Invalid auth_method: {auth_method}"}), 400
+        raise InvalidFormInput(FormIssue("auth_method", "auth_method must be one of oauth, service_account"))
 
     # Initialize GAM client to get network info
     # Note: For service account auth, network_code is required and retrieved from adapter_config

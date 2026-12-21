@@ -100,9 +100,7 @@ def _no_ad_server_refusal(e: TenantNotConfiguredError) -> OperatorRefusal:
 
     tenant_id = (request.view_args or {}).get("tenant_id") or e.tenant_id
     g.error_page_back_url = url_for("tenants.tenant_settings", tenant_id=tenant_id, section="adapter")
-    refusal = seller_refusal(e)
-    assert isinstance(refusal, OperatorRefusal)  # a TenantNotConfiguredError always maps to one
-    return refusal
+    return seller_refusal(e)
 
 
 def handle_unexpected_error(e: Exception) -> ResponseReturnValue:

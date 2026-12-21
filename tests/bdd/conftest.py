@@ -6264,6 +6264,16 @@ def _seed_update_account_ref(ctx: dict, env: object) -> None:
     ctx["account_ref"] = {"account_id": env.setup_default_account().account_id}
 
 
+def _seed_sync_naming_its_account(ctx: dict, env: object) -> None:
+    """Tenant and principal, with the account a sync names seeded before any Given runs.
+
+    A sync naming none has the env seed one while it builds the request, through
+    ``setup_default_data``, which gives the tenant back the ad-server record a Given removed.
+    """
+    _seed_tenant_and_principal(ctx, env)
+    ctx["account_ref"] = env.default_account_reference()
+
+
 def _seed_update_with_existing_buy(ctx: dict, env: object) -> None:
     """The chain plus an existing media buy + package for UC-003 update scenarios."""
     _seed_media_buy_chain(ctx, env)
@@ -6860,6 +6870,12 @@ ENV_ROUTES: list[EnvRoute] = [
         tag="ad-server-factory-formats",
         when=lambda m: "ad_server_factory_formats" in m,
         env_builder=_build_creative_formats_env,
+    ),
+    EnvRoute(
+        tag="ad-server-factory-sync",
+        when=lambda m: "ad_server_factory_sync" in m,
+        env_builder=_env("tests.harness.creative_sync.CreativeSyncEnv"),
+        seed=_seed_sync_naming_its_account,
     ),
     # The one factory scenario that reads a scheduled delivery report: the buy env with a webhook
     # endpoint (a local origin in process, the capture service on e2e), so no other buy scenario

@@ -119,8 +119,8 @@ class AdServerNotConfigured(StateConflict):
     """A request needs the tenant's ad server configured, and it is not.
 
     Raised by ``configured_ad_server`` (``src.core.adapter_factory``) when the tenant's adapter
-    settings lack a value its operations need (``is_configured``), and by ``require_gam_settings``
-    (``src.adapters.gam.connection``) for GAM's inventory and orders sync.
+    settings lack a value its operations need (``is_configured``), and by GAM's connection test
+    for the value it tests with, which *details* name.
     """
 
     MESSAGE = "Configure your ad server first. Go to Ad Server settings to complete its configuration."
@@ -136,23 +136,32 @@ class AdServerOperationUnsupported(StateConflict):
     MESSAGE = "Your ad server does not support this operation."
 
 
-class GAMNotChosen(StateConflict):
-    """A request writes Google Ad Manager's settings, and the tenant's ad server is another adapter.
+class AnotherAdServerChosen(StateConflict):
+    """A request is one ad server's own work, and the tenant's ad server is another.
 
-    A record holds one adapter's settings, so GAM's are written only to a record that names GAM.
+    A record holds one adapter's settings, so an ad server's are read from, and written to, only a
+    record that names it. Raised by the adapter factory's settings read (``settings_of``) alone.
     """
 
-    MESSAGE = "Your ad server is not Google Ad Manager. Choose Google Ad Manager in Ad Server settings first."
+    MESSAGE = (
+        "This is for a different ad server than the one you chose. Choose that ad server in Ad Server settings first."
+    )
 
 
 class NoAdapterConfigured(StateConflict):
-    """A request needs the tenant's ad server, and the tenant has no ``adapter_config`` record."""
+    """A request needs the tenant's ad server, and the tenant has no ``adapter_config`` record.
+
+    The operator's name for the factory's refusal (``adapter_factory.seller_refusal``).
+    """
 
     MESSAGE = "No adapter configured. Choose an ad server adapter first."
 
 
 class AdServerNotAvailable(StateConflict):
-    """A request needs the tenant's ad server, and its record names one this seller doesn't run."""
+    """A request needs the tenant's ad server, and its record names one this seller doesn't run.
+
+    The operator's name for the factory's refusal (``adapter_factory.seller_refusal``).
+    """
 
     MESSAGE = "The ad server this tenant names is not available. Choose an ad server in Ad Server settings."
 

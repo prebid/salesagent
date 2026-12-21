@@ -26,7 +26,7 @@ from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import caller_reads_json
 from src.admin.utils.secret_fields import KEEP, submitted_secret
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import edited_settings
+from src.core.adapter_factory import AdServerAccount, edited_settings
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -391,8 +391,11 @@ def update_adapter(tenant_id):
             raise TenantNotFound(f"Tenant {tenant_id}")
 
         # If no adapter specified, use current adapter (for updating config only)
+        if not new_adapter:
+            AdServerAccount.of(tenant_id, tenant.adapter_config)
+            new_adapter = tenant.adapter_type
+            assert new_adapter is not None  # the gate refused a missing record
         adapter_configs = AdapterConfigRepository(db_session, tenant_id)
-        new_adapter = new_adapter or adapter_configs.require_adapter_type()
 
         axe_keys = _posted_axe_keys()
         # The adapter's typed settings, read and written whole; a choice naming no ad server

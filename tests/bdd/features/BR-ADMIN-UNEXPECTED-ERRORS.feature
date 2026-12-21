@@ -213,6 +213,20 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
     And the operator reads the tenant's recent activity
     Then the activity feed shows the "detect_gam_network" action as failed with the "GAMOAuthNotConfigured" refusal's message
 
+  # The factory's refusal of a tenant's ad-server record is an error a tool also answers, so an
+  # audited page's row names it as the page does (seller_refusal), one text per record state.
+  @T-ADMIN-FAULT-018 @json @audit
+  Scenario Outline: An action refused for <record> is shown in the activity feed with that refusal's message
+    Given <record_state>
+    When the settings page starts an orders sync of this tenant
+    And the operator reads the tenant's recent activity
+    Then the activity feed shows the "sync_orders" action as failed with the "<refusal>" refusal's message
+
+    Examples:
+      | record               | record_state                                          | refusal              |
+      | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
+
   # An operator resets a sync that hangs: the running job is recorded as failed with the
   # reset's fixed text (src/admin/blueprints/gam.py reset_stuck_sync), so a new sync can start.
   @T-ADMIN-FAULT-012 @json @inventory-sync
