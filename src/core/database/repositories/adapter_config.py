@@ -9,9 +9,9 @@ relationship will become 1:N when multi-adapter support is added.
 
 Core invariant: every query includes tenant_id in the WHERE clause.
 
-Design rules (PR #1171 review):
-  1. Fail loudly: get_by_tenant() raises on missing data; find_by_tenant() for
-     cases where absence is normal.
+Design rules:
+  1. A missing record is ``None``. What it means is the adapter factory's to say
+     (``adapter_factory.AdServerAccount.of``); this module refuses nothing.
   2. No bare except: callers handle specific exceptions.
 
 Introduced in PR #1163, redesigned in PR #1171.
@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 from sqlalchemy import select
-from sqlalchemy.orm import Session, attributes
+from sqlalchemy.orm import Session
 
 from src.core.database.models import AdapterConfig, Tenant
 from src.core.errors.details import ConfigurationDetails
@@ -49,9 +49,8 @@ class AdapterConfigRepository:
     All queries filter by tenant_id automatically. Callers cannot bypass
     tenant isolation.
 
-    Query methods: get_by_tenant (raises), find_by_tenant (Optional).
-    Write methods: ``find_or_add`` and ``choose_adapter`` add the record when the tenant has
-    none; ``store_settings`` writes a record's settings document.
+    Query methods: ``find_by_tenant``, and ``find_for_update`` for a change.
+    Write method: ``save``, for the adapter factory's ``store_settings`` alone.
 
     Args:
         session: SQLAlchemy session (caller manages lifecycle).
@@ -70,17 +69,6 @@ class AdapterConfigRepository:
     # Query methods (touch the DB)
     # ------------------------------------------------------------------
 
-    def get_by_tenant(self) -> AdapterConfig:
-        """Get the adapter configuration for the tenant.
-
-        Raises:
-            TenantNotConfiguredError: If no AdapterConfig row exists for the tenant.
-        """
-        config = self.find_by_tenant()
-        if config is None:
-            raise TenantNotConfiguredError(self._tenant_id)
-        return config
-
     def find_by_tenant(self) -> AdapterConfig | None:
         """Get the adapter configuration for the tenant, or None if not configured.
 
@@ -90,46 +78,37 @@ class AdapterConfigRepository:
         stmt = select(AdapterConfig).filter_by(tenant_id=self._tenant_id)
         return self._session.scalars(stmt).first()
 
+    def find_for_update(self) -> AdapterConfig | None:
+        """The tenant's record as the database holds it now, locked until the caller's transaction ends.
+
+        ``populate_existing`` replaces what the session read earlier: a change is made to the
+        record another transaction may have written since, never to an old copy of it. What this
+        session changed is flushed first, so the read can't replace it.
+
+        CEILING: a tenant with no record has nothing to lock. Two transactions that both add its
+        first record are told apart by the primary key, which refuses the second.
+        """
+        self._session.flush()
+        stmt = select(AdapterConfig).filter_by(tenant_id=self._tenant_id).with_for_update()
+        return self._session.scalars(stmt.execution_options(populate_existing=True)).first()
+
     # ------------------------------------------------------------------
     # Write methods
     # ------------------------------------------------------------------
 
-    def find_or_add(self, adapter_type: str) -> AdapterConfig:
-        """The tenant's record, or a new one naming *adapter_type* when the tenant has none.
+    def save(self, adapter_type: str, settings: BaseModel) -> None:
+        """Write the tenant's record, *adapter_type* and its *settings* together; the caller commits.
 
-        An existing record is returned as it is: its ``adapter_type`` is not changed here. The
-        caller writes what it changes and commits.
+        The record is added when the tenant has none. The repository knows nothing of either
+        value; only the adapter factory calls this (``store_settings``), which derives the one
+        from the other.
         """
-        config = self.find_by_tenant()
+        config = self.find_for_update()
         if config is None:
-            # The adapter's defaults: an empty settings document, as the column's default.
-            config = AdapterConfig(tenant_id=self._tenant_id, adapter_type=adapter_type, config_json={})
-            self._session.add(config)
-        return config
-
-    def choose_adapter(self, adapter_type: str) -> AdapterConfig:
-        """The tenant's record, now naming *adapter_type*: the operator chose the tenant's ad server.
-
-        The record is created when the tenant has none. An existing record switched to another
-        *adapter_type* starts that adapter's settings afresh: the stored document belongs to the
-        adapter the record named. The caller writes the rest of the configuration and commits.
-        """
-        config = self.find_or_add(adapter_type)
-        if config.adapter_type != adapter_type:
+            self._session.add(AdapterConfig(tenant_id=self._tenant_id, adapter_type=adapter_type, config_json=settings))
+        else:
             config.adapter_type = adapter_type
-            config.config_json = {}
-        return config
-
-    @staticmethod
-    def store_settings_document(config: AdapterConfig, settings: BaseModel) -> None:
-        """Store *settings* as *config*'s settings document. The caller commits.
-
-        The repository stores the document and knows nothing of it. Only the adapter factory
-        calls this (``store_settings``), after checking that the settings are those of the adapter
-        the record names; it reads them back with the module's ``Settings`` (``settings_of``).
-        """
-        config.config_json = settings
-        attributes.flag_modified(config, "config_json")
+            config.config_json = settings
 
 
 def read_active_sellers() -> list[tuple[str, str, AdapterConfig | None]]:

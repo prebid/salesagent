@@ -630,8 +630,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_adapter_config_repository.py", "_tenants"),
     ("tests/integration/test_adapter_config_repository.py", "test_find_by_tenant_returns_config"),
     ("tests/integration/test_adapter_config_repository.py", "test_find_by_tenant_returns_none_for_unconfigured"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_by_tenant_raises_for_unconfigured"),
-    ("tests/integration/test_adapter_config_repository.py", "test_get_by_tenant_returns_config"),
     ("tests/integration/test_admin_ui_data_validation.py", "_bind_factories_for_sizes"),
     ("tests/integration/test_admin_ui_data_validation.py", "test_dashboard_media_buy_count_accurate"),
     ("tests/integration/test_admin_ui_data_validation.py", "test_inventory_browser_no_duplicate_ad_units"),

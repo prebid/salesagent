@@ -109,9 +109,9 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     Then the page returns status 400
     And the JSON error is the "InvalidFormInput" refusal
     And the JSON issues are:
-      | field           | text                             |
-      | axe_include_key | axe_include_key: GAM's setting   |
-      | axe_macro_key   | axe_macro_key: GAM's setting     |
+      | field           | text                                              |
+      | axe_include_key | axe_include_key: This field is not accepted here. |
+      | axe_macro_key   | axe_macro_key: This field is not accepted here.   |
 
   # A page that needs the seller's ad server refuses a seller with none, or with an unknown one,
   # with one refusal per record state (owner ruling 2026-12-20): no record, NoAdapterConfigured; a
@@ -169,3 +169,96 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | record               | record_state                                          | refusal              |
       | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
       | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
+
+  # A tenant gets its ad server the way an existing tenant changes it: every route that creates one
+  # stores the posted settings through the adapter's own Settings, which say what a value may be.
+  # Google Ad Manager's ids are numbers, and an API caller may send one as a number.
+  @T-ADMIN-ADSETTINGS-009 @create-tenant
+  Scenario Outline: A tenant <route> creates runs the ad server it was created with - <posted>
+    When <route> is asked to create a tenant with <posted>
+    Then that tenant is stored
+    And that tenant's ad server is built as "<ad_server>" with:
+      | field     | value   |
+      | <setting> | <value> |
+
+    Examples:
+      | route                     | posted                                                                           | ad_server         | setting            | value     |
+      | the tenant management API | {"ad_server": "google_ad_manager", "gam_network_code": 12345678}                 | google_ad_manager | network_code       | 12345678  |
+      | the tenant management API | {"ad_server": "google_ad_manager", "gam_trafficker_id": 7654321}                 | google_ad_manager | trafficker_id      | 7654321   |
+      | the tenant management API | {"ad_server": "google_ad_manager", "gam_refresh_token": "bdd-token"}             | google_ad_manager | auth.refresh_token | bdd-token |
+      | the tenant management API | {"ad_server": "mock"}                                                            | mock              | currencies         | None      |
+      | the create tenant form    | {"ad_server": "google_ad_manager", "gam_network_code": "12345678"}               | google_ad_manager | network_code       | 12345678  |
+      | the create tenant form    | {"ad_server": "google_ad_manager", "gam_refresh_token": "bdd-token"}             | google_ad_manager | auth.refresh_token | bdd-token |
+      | signup                    | {"adapter": "google_ad_manager"}                                                 | google_ad_manager | network_code       | None      |
+
+  # The API's update stores its values through the same settings, and keeps those it does not name.
+  @T-ADMIN-ADSETTINGS-010 @json
+  Scenario: A number the tenant management API updates a setting with is stored as the setting's text
+    Given another tenant of this seller, signed in to Google Ad Manager with an OAuth token
+    When the tenant management API updates that tenant's ad server with {"gam_network_code": 12345678}
+    Then the page returns status 200
+    And that tenant's ad server is built as "google_ad_manager" with:
+      | field         | value          |
+      | network_code  | 12345678       |
+      | trafficker_id | bdd_trafficker |
+
+  # An empty refresh token removes the OAuth token. A tenant signed in with a service account has
+  # none to remove, and its key can't be read back from the seller, so the key is kept.
+  @T-ADMIN-ADSETTINGS-011 @json
+  Scenario Outline: An empty refresh token sent to the tenant management API removes an OAuth token and nothing else - <credential>
+    Given another tenant of this seller, signed in to Google Ad Manager with <credential>
+    When the tenant management API updates that tenant's ad server with {"gam_refresh_token": ""}
+    Then the page returns status 200
+    And that tenant's ad server is built as "google_ad_manager" with:
+      | field     | value   |
+      | <setting> | <value> |
+
+    Examples:
+      | credential        | setting     | value           |
+      | a service account | auth.method | service_account |
+      | an OAuth token    | auth        | None            |
+
+  # Google takes seconds to create the account and its key. What another operator saves in that
+  # time is stored when the key arrives, so storing the key changes the credential alone. Google's
+  # IAM service has no stand-in the live server could be pointed at, so this runs in process.
+  @T-ADMIN-ADSETTINGS-012 @json @gam-service-account
+  Scenario: A setting saved while Google creates the seller's service account is kept
+    Given the seller runs the "google_ad_manager" ad server with:
+      | field        | value    |
+      | network_code | 12345678 |
+    And Google creates service accounts, and before it answers the settings page saves the seller's ad server as "google_ad_manager" with:
+      | field             | value   |
+      | gam_trafficker_id | 7654321 |
+    When the settings page creates a GAM service account
+    Then the page returns status 200
+    And the seller's ad server is built as "google_ad_manager" with:
+      | field         | value           |
+      | network_code  | 12345678        |
+      | trafficker_id | 7654321         |
+      | auth.method   | service_account |
+
+  # What a value may be is the settings' own rule, so it holds on every route that stores one.
+  @T-ADMIN-ADSETTINGS-013 @json @adapter-config
+  Scenario: A network currency is stored as its code, whichever route saves it
+    When the adapter settings save a "google_ad_manager" config with "network_currency" set to " eur "
+    Then the page returns status 200
+    And the seller's ad server is built as "google_ad_manager" with:
+      | field            | value |
+      | network_currency | EUR   |
+
+  # The same page without its script posts a form, where a ticked box is "on" and an unticked one
+  # is absent.
+  @T-ADMIN-ADSETTINGS-014
+  Scenario Outline: The settings page posted as a form saves a <box> manual approval box
+    Given the seller runs the "mock" ad server with:
+      | field                    | value    |
+      | manual_approval_required | <before> |
+    When the settings page's form saves the seller's ad server with <posted>
+    Then the seller's ad server is built as "mock" with:
+      | field                    | value   |
+      | manual_approval_required | <after> |
+
+    Examples:
+      | box      | before | posted                                            | after |
+      | ticked   | false  | {"adapter": "mock", "mock_manual_approval": "on"} | true  |
+      | unticked | true   | {"adapter": "mock"}                               | false |

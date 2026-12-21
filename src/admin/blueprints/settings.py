@@ -8,7 +8,7 @@
 """
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -17,22 +17,24 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import select
 
-from src.adapters import gam, mock
-from src.adapters.gam.settings import OAuth
-from src.admin.blueprints.adapters import chosen_settings
-from src.admin.form_validation import form_number, json_object_body, required_values, validated_form_document
+from src.admin.form_validation import (
+    form_number,
+    json_object_body,
+    required_values,
+    save_posted_settings,
+    validated_form_document,
+)
 from src.admin.utils import require_auth, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import caller_reads_json
 from src.admin.utils.secret_fields import KEEP, submitted_secret
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import AdServerAccount, edited_settings
+from src.core.adapter_factory import adapter_id_of, edited_settings
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories import TenantLookupRepository
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.operator_errors import (
     FormIssue,
@@ -320,114 +322,71 @@ def update_general(tenant_id):
     return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="general"))
 
 
-def _posted_axe_keys() -> dict[str, str | None]:
-    """The three AXE keys the request posts (JSON or form), stripped; ``None`` for a key it leaves out."""
-    source = request.json if request.is_json else request.form
-    return {
-        field: (str(source.get(field) or "").strip() or None)
-        for field in ("axe_include_key", "axe_exclude_key", "axe_macro_key")
-    }
+#: The ad-server settings this page posts, by the names it posts them under.
+_POSTED_BY_THE_PAGE = (
+    "gam_network_code",
+    "gam_trafficker_id",
+    "gam_refresh_token",
+    "gam_manual_approval",
+    "mock_manual_approval",
+    "order_name_template",
+    "line_item_name_template",
+    "network_currency",
+    "secondary_currencies",
+    "network_timezone",
+    "axe_include_key",
+    "axe_exclude_key",
+    "axe_macro_key",
+)
 
 
-def _posted_text(field: str, *, limit: int | None = None) -> str:
-    """A text field the request posts (JSON or form), stripped and cut to *limit*; ``""`` when absent."""
-    source = request.json if request.is_json else request.form
-    value = str(source.get(field) or "").strip()
-    return value[:limit] if limit else value
+def _posted_adapter_settings(source: Mapping[str, object]) -> dict[str, object]:
+    """The ad-server settings *source*, the request's JSON object or form, posts.
 
-
-def _apply_posted_gam_settings(settings: gam.Settings, axe_keys: dict[str, str | None]) -> None:
-    """Write what the request posts onto GAM's *settings*: a field it leaves blank keeps its value.
-
-    The network currencies and timezone come only from the JSON the network detection posts. A
-    JSON ``action`` of ``edit_config`` clears the network code and trafficker id so the page shows
-    the configuration wizard again, and keeps the credential.
+    A field it leaves blank keeps its value, so it is left out. The approval box is the
+    exception: an unticked one is absent, and turns approval off. An ``action`` of
+    ``edit_config`` clears the network code and trafficker id so the page shows the
+    configuration wizard again, and keeps the credential.
     """
-    for field, key in axe_keys.items():
-        if key is not None:
-            setattr(settings, field, key)
-    if request.is_json and request.json.get("action") == "edit_config":
-        settings.network_code = None
-        settings.trafficker_id = None
-    for field, posted in (
-        ("network_code", "gam_network_code"),
-        ("trafficker_id", "gam_trafficker_id"),
-        ("order_name_template", "order_name_template"),
-        ("line_item_name_template", "line_item_name_template"),
-    ):
-        if value := _posted_text(posted):
-            setattr(settings, field, value)
-    if refresh_token := _posted_text("gam_refresh_token"):
-        settings.auth = OAuth.for_token(refresh_token)
-    if request.is_json:
-        settings.manual_approval_required = bool(request.json.get("gam_manual_approval", False))
-        if network_currency := _posted_text("network_currency", limit=3).upper():
-            settings.network_currency = network_currency
-        secondary = request.json.get("secondary_currencies", [])
-        if isinstance(secondary, list) and (codes := [str(c).strip()[:3].upper() for c in secondary if c]):
-            settings.secondary_currencies = codes
-        if network_timezone := _posted_text("network_timezone", limit=100):
-            settings.network_timezone = network_timezone
-    else:
-        settings.manual_approval_required = request.form.get("gam_manual_approval") == "on"
+    posted: dict[str, object] = {"manual_approval_required": False}
+    if source.get("action") == "edit_config":
+        posted |= {"gam_network_code": None, "gam_trafficker_id": None}
+    for name in _POSTED_BY_THE_PAGE:
+        value = source.get(name)
+        if isinstance(value, str):
+            value = value.strip()
+        if value not in (None, "", []):
+            posted[name] = value
+    return posted
 
 
 @settings_bp.route("/adapter", methods=["POST"])
 @require_tenant_access(role=UserRole.ADMIN)
-@log_admin_action(
-    "update_adapter",
-    extract_details=lambda r, **kw: {
-        "adapter": request.json.get("adapter") if request.is_json and request.json else request.form.get("adapter")
-    },
-)
+@log_admin_action("update_adapter", audit_fields=("adapter",))
 def update_adapter(tenant_id):
     """Update the active adapter for a tenant."""
     # Support both JSON (from our frontend) and form data (from tests)
-    new_adapter = json_object_body().get("adapter") if request.is_json else request.form.get("adapter")
+    source = json_object_body() if request.is_json else request.form
 
     with get_db_session() as db_session:
         tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
         if not tenant:
             raise TenantNotFound(f"Tenant {tenant_id}")
 
-        # If no adapter specified, use current adapter (for updating config only)
-        if not new_adapter:
-            AdServerAccount.of(tenant_id, tenant.adapter_config)
-            new_adapter = tenant.adapter_type
-            assert new_adapter is not None  # the gate refused a missing record
-        adapter_configs = AdapterConfigRepository(db_session, tenant_id)
-
-        axe_keys = _posted_axe_keys()
-        # The adapter's typed settings, read and written whole; a choice naming no ad server
-        # is refused.
-        with chosen_settings(adapter_configs.choose_adapter(new_adapter)) as settings:
-            # Handle adapter-specific configuration
-            if isinstance(settings, gam.Settings):
-                _apply_posted_gam_settings(settings, axe_keys)
-            else:
-                if any(key is not None for key in axe_keys.values()):
-                    # The AXE keys are GAM's custom-targeting keys; no other ad server has them.
-                    raise InvalidFormInput(
-                        *(
-                            FormIssue(field, f"{field}: GAM's setting")
-                            for field, key in axe_keys.items()
-                            if key is not None
-                        )
-                    )
-                if isinstance(settings, mock.Settings):
-                    if request.is_json:
-                        settings.manual_approval_required = bool(request.json.get("mock_manual_approval", False))
-                    else:
-                        settings.manual_approval_required = request.form.get("mock_manual_approval") == "on"
+        # A request that names no adapter changes the settings of the one the tenant runs.
+        settings = save_posted_settings(
+            db_session, tenant_id, _posted_adapter_settings(source), field=None, chosen=source.get("adapter") or None
+        )
+        adapter_id = adapter_id_of(settings)
 
         tenant.updated_at = datetime.now(UTC)
         db_session.commit()
 
         # Return appropriate response based on request type
         if caller_reads_json():
-            return jsonify({"success": True, "message": f"Adapter changed to {new_adapter}"}), 200
+            return jsonify({"success": True, "message": f"Adapter changed to {adapter_id}"}), 200
 
-        flash(f"Adapter changed to {new_adapter}", "success")
+        flash(f"Adapter changed to {adapter_id}", "success")
         return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="adapter"))
 
 
@@ -1082,7 +1041,7 @@ def update_business_rules(tenant_id):
                     tenant.human_review_required = manual_approval_value
                     # The tenant's ad server takes the same setting, whichever adapter it is.
                     if tenant.adapter_config:
-                        with edited_settings(tenant.adapter_config) as adapter_settings:
+                        with edited_settings(db_session, tenant_id) as adapter_settings:
                             adapter_settings.manual_approval_required = manual_approval_value
 
                 db_session.commit()

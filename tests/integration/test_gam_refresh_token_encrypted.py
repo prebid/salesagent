@@ -56,7 +56,7 @@ def _stored_token(env) -> str | None:
 
 def _store_token(env, token: str | None) -> None:
     """Write *token* as GAM's credential, as every production writer does: read, change, store."""
-    with edited_settings(_reloaded(env), gam) as settings:
+    with edited_settings(env.get_session(), TENANT_ID, gam) as settings:
         settings.auth = OAuth.for_token(token) if token else None
     env.get_session().commit()
 

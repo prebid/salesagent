@@ -22,7 +22,7 @@ import json
 import logging
 import re
 import secrets
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import ClassVar, NamedTuple
@@ -268,8 +268,14 @@ class FormIssue(NamedTuple):
         return cls(field, f"{field} is not valid JSON at line {error.lineno}, column {error.colno}")
 
     @classmethod
-    def from_validation_error(cls, field: str, error: ValidationError, document: object) -> tuple["FormIssue", ...]:
+    def from_validation_error(
+        cls, field: str | None, error: ValidationError, document: object, *, posted_as: Mapping[str, str] | None = None
+    ) -> tuple["FormIssue", ...]:
         """One issue per error pydantic found in *document*, the value submitted as *field*.
+
+        With no *field* the document's own fields were submitted, and each issue is on its field.
+        *posted_as* gives the name the caller submitted a field of *document* under, when it is
+        another; the issue uses that name.
 
         The location is the error's path through *document*; the sentence is the fixed one
         ``issues[]`` derives from the JSON Schema keyword (:mod:`src.core.errors.issues`),
@@ -279,9 +285,12 @@ class FormIssue(NamedTuple):
         issues = []
         for entry in error.errors():
             path = pointer_for_pydantic_error(entry, document).field
-            location = field + (path if path.startswith("[") or not path else f".{path}")
+            name = re.split(r"[.\[]", path, maxsplit=1)[0]
+            posted = (posted_as or {}).get(name, name)
+            submitted = posted + path.removeprefix(name)
+            location = submitted if field is None else field + (f".{submitted}" if name else submitted)
             named = issue_from_pydantic_error(entry, document)
-            issues.append(cls(field, f"{location}: {named.message if named else UNNAMED_ERROR_SENTENCE}"))
+            issues.append(cls(field or posted, f"{location}: {named.message if named else UNNAMED_ERROR_SENTENCE}"))
         return tuple(issues)
 
 

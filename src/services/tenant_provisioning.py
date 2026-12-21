@@ -20,11 +20,11 @@ from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 
-from src.adapters import ADAPTERS, mock
+from src.adapters import mock
 from src.adapters.base import AdapterSettings
+from src.core.adapter_factory import adapter_id_of, store_settings
 from src.core.credentials import mint_token
 from src.core.database.models import (
-    AdapterConfig,
     CurrencyLimit,
     PricingOption,
     Product,
@@ -78,10 +78,6 @@ class TenantSetup:
     virtual_host: str
     tenant_id: str | None = None
     subdomain: str | None = None
-    adapter: str | None = mock.ID
-    #: The adapter's settings (its module's ``Settings``), stored as the record's document; the
-    #: adapter's defaults when absent.
-    adapter_settings: AdapterSettings | None = None
     authorized_domains: Sequence[str] | None = None
     authorized_emails: Sequence[str] | None = None
     admin_email: str | None = None
@@ -137,9 +133,11 @@ class TenantAlreadyExistsError(Exception):
     """A unique key the new tenant needs (id, subdomain or virtual host) is already held."""
 
 
-def create_tenant(setup: TenantSetup) -> CreatedTenant:
+def create_tenant(setup: TenantSetup, settings: AdapterSettings) -> CreatedTenant:
     """Create the tenant *setup* describes, with its first principal, in one transaction.
 
+    Its ad server is the one whose ``Settings`` *settings* are, stored as every change to them is
+    (``adapter_factory.store_settings``).
     Creates the ``Tenant``, its ``AdapterConfig``, the configured ``CurrencyLimit`` rows,
     one ``Principal`` with the supplied or freshly minted token and, when ``admin_email``
     is given, one admin ``User``. Nothing else.
@@ -148,10 +146,10 @@ def create_tenant(setup: TenantSetup) -> CreatedTenant:
     or virtual host is taken by any tenant, active or not.
     """
     with TenantProvisioningUoW(setup.resolved_tenant_id) as uow:
-        return _add_tenant(uow, setup)
+        return _add_tenant(uow, setup, settings)
 
 
-def provision_demo(setup: TenantSetup, catalogue: DemoCatalogue) -> CreatedTenant | None:
+def provision_demo(setup: TenantSetup, settings: AdapterSettings, catalogue: DemoCatalogue) -> CreatedTenant | None:
     """Create the demo tenant *setup* describes and its *catalogue*, or nothing when any tenant exists.
 
     First-run only: returns ``None``, having written nothing, when the database already holds
@@ -162,7 +160,7 @@ def provision_demo(setup: TenantSetup, catalogue: DemoCatalogue) -> CreatedTenan
         assert uow.tenants is not None and uow.publishers is not None and uow.products is not None
         if uow.tenants.any_exists():
             return None
-        created = _add_tenant(uow, setup)
+        created = _add_tenant(uow, setup, settings)
         tenant = uow.tenants.find_by_id(created.tenant_id)
         assert tenant is not None
         agent_url = tenant.agent_url
@@ -226,7 +224,9 @@ def seeded_product(tenant_id: str, spec: ProductSpec, publisher_selectors: list[
     )
 
 
-def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant:
+def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup, settings: AdapterSettings) -> CreatedTenant:
+    session = uow.session
+    assert session is not None
     assert uow.tenants is not None and uow.provisioning is not None and uow.principals is not None
     tenant_id = setup.resolved_tenant_id
     subdomain = setup.resolved_subdomain
@@ -242,6 +242,7 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
         build_currency_limits(tenant_id, setup.currency_limits),
         admin_user=build_admin_user(setup, now=now) if admin_email else None,
     )
+    store_settings(session, tenant_id, settings)
 
     token = setup.principal_token if setup.principal_token is not None else mint_token()
     principal_id = setup.principal_id or f"{tenant_id}_default"
@@ -249,7 +250,7 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
         token,
         principal_id=principal_id,
         name=setup.principal_name or f"{setup.name} Default Principal",
-        platform_mappings=default_platform_mappings(setup),
+        platform_mappings=default_platform_mappings(tenant_id, adapter_id_of(settings)),
     )
     return CreatedTenant(tenant_id=tenant_id, subdomain=subdomain, principal_id=principal_id, token=token)
 
@@ -257,14 +258,15 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
 def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
     """Build the tenant row for every provisioning entry point; the caller owns persistence.
 
-    A tenant set up with an ad server gets its ``adapter_config`` record here, saved with the
-    tenant through the relationship: the record is the one source every adapter is built from.
+    The tenant has no ad server yet: the caller stores one's settings once the tenant is added, as
+    any change to them is stored (``adapter_factory.store_settings``, or the posted-settings entry
+    ``save_posted_settings``).
     """
     now = now or datetime.now(UTC)
     emails = setup.authorized_emails
     if emails is None and setup.admin_email:
         emails = (setup.admin_email.lower(),)
-    tenant = Tenant(
+    return Tenant(
         tenant_id=setup.resolved_tenant_id,
         name=setup.name,
         subdomain=setup.resolved_subdomain,
@@ -291,9 +293,6 @@ def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
         created_at=now,
         updated_at=now,
     )
-    if setup.adapter:
-        tenant.adapter_config = build_adapter_config(setup, now=now)
-    return tenant
 
 
 def build_admin_user(setup: TenantSetup, *, now: datetime | None = None) -> User:
@@ -327,30 +326,13 @@ def build_currency_limits(tenant_id: str, limits: Iterable[CurrencyLimitSetup]) 
     ]
 
 
-def default_platform_mappings(setup: TenantSetup) -> dict[str, dict[str, str]]:
+def default_platform_mappings(tenant_id: str, adapter_id: str | None) -> dict[str, dict[str, str]]:
     """The platform mapping a tenant's default principal starts with: the one writer of it.
 
-    The mock adapter gets an advertiser of its own. Any other adapter gets an empty advertiser
-    under its id, the key it reads, chosen per principal in the Admin UI; a type that names no
-    adapter gets no mapping.
+    *adapter_id* is the ad server stored for the tenant, or None when it has none, and then there
+    is no mapping. The mock adapter gets an advertiser of its own. Any other adapter gets an empty
+    advertiser under its id, the key it reads, chosen per principal in the Admin UI.
     """
-    if setup.adapter == mock.ID:
-        return {mock.ID: {"advertiser_id": f"mock_{setup.resolved_tenant_id}"}}
-    return {setup.adapter: {"advertiser_id": ""}} if setup.adapter in ADAPTERS else {}
-
-
-def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> AdapterConfig:
-    """Build an adapter's row using the same field set for CLI, signup and the management API.
-
-    The record stores the adapter's id and its settings document; this names no adapter.
-    """
-    if setup.adapter is None:
-        raise ValueError("An adapter is required to build its configuration")
-    now = now or datetime.now(UTC)
-    return AdapterConfig(
-        tenant_id=setup.resolved_tenant_id,
-        adapter_type=setup.adapter,
-        config_json=setup.adapter_settings if setup.adapter_settings is not None else {},
-        created_at=now,
-        updated_at=now,
-    )
+    if adapter_id is None:
+        return {}
+    return {adapter_id: {"advertiser_id": f"mock_{tenant_id}" if adapter_id == mock.ID else ""}}

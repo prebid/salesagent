@@ -431,6 +431,22 @@ class AdminAccountEnv:
         """POST *body* to *tenant_id*'s adapter choice, as the settings page does with fetch()."""
         return self.client.request("post", f"/tenant/{tenant_id}/settings/adapter", json=body)
 
+    def post_adapter_update_as_another_operator(self, body: dict[str, Any]) -> None:
+        """POST *body* to this tenant's adapter choice from a browser of its own, while this env's request is open."""
+        other = AdminClient(self._base_url if self._mode == "e2e" else None)
+        try:
+            other.authenticate(self._tenant_id)
+            saved = other.request("post", f"/tenant/{self._tenant_id}/settings/adapter", json=body)
+            assert saved.status_code == 200, f"the other operator's save answered {saved.status_code}"
+        finally:
+            other.close()
+
+    def submit_adapter_update(self, form_data: dict[str, str]) -> AdminResponse:
+        """POST this tenant's adapter choice as the settings page's form does without its script."""
+        return self.client.submit(
+            f"/tenant/{self._tenant_id}/settings/adapter", form_data, from_page=f"/tenant/{self._tenant_id}/settings"
+        )
+
     def post_adapter_config(self, body: dict[str, Any]) -> AdminResponse:
         """POST this tenant's adapter connection config, as the adapter settings page does with fetch()."""
         return self.client.request("post", f"/api/tenant/{self._tenant_id}/adapter-config", json=body)
@@ -439,7 +455,7 @@ class AdminAccountEnv:
         """POST this tenant's OIDC configuration, as the users page does with fetch()."""
         return self.client.request("post", f"/auth/oidc/tenant/{self._tenant_id}/config", json=body)
 
-    def post_management_api_tenant(self, body: dict[str, str]) -> AdminResponse:
+    def post_management_api_tenant(self, body: dict[str, Any]) -> AdminResponse:
         """POST *body* to the tenant management API's create route, with a key it accepts."""
         return self.client.request(
             "post",
@@ -447,6 +463,98 @@ class AdminAccountEnv:
             json=body,
             headers={"X-Tenant-Management-API-Key": self._stored_api_key("tenant_management_api_key")},
         )
+
+    def put_management_api_tenant(self, tenant_id: str, body: dict[str, Any]) -> AdminResponse:
+        """PUT *body* to the tenant management API's update route for *tenant_id*, with a key it accepts."""
+        return self.client.request(
+            "put",
+            f"/api/v1/tenant-management/tenants/{tenant_id}",
+            json=body,
+            headers={"X-Tenant-Management-API-Key": self._stored_api_key("tenant_management_api_key")},
+        )
+
+    # ── The routes that create a tenant ──
+    #
+    # Each asks for a tenant named *name* and reads JSON, so a refusal answers alike on all three.
+
+    def create_tenant_by_management_api(self, name: str, posted: dict[str, Any]) -> AdminResponse:
+        """Ask the tenant management API for a tenant *name*, with *posted* added to its required fields."""
+        host = name.lower().replace("_", "-")
+        return self.post_management_api_tenant(
+            {
+                "name": name,
+                "subdomain": host,
+                "virtual_host": f"{host}.example.com",
+                "creator_email": f"operator@{host}.example.com",
+                **posted,
+            }
+        )
+
+    def create_tenant_by_form(self, name: str, posted: dict[str, Any]) -> AdminResponse:
+        """Ask the super admin's create-tenant form for a tenant *name*, with *posted* added to its fields."""
+        host = name.lower().replace("_", "-")
+        return self.client.request(
+            "post",
+            self.CREATE_TENANT_PAGE,
+            data={"name": name, "subdomain": name.lower(), "virtual_host": f"{host}.example.com", **posted},
+            headers={"Accept": "application/json"},
+        )
+
+    def create_tenant_by_signup(self, name: str, posted: dict[str, Any]) -> AdminResponse:
+        """Sign up the publisher *name* as a visitor who signed in for it, with *posted* added to the form.
+
+        Signup needs a deployment that serves a wildcard domain, which the live stack is.
+        """
+        self.serve_many_tenants()
+        self._patch_in_process_setting("sales_agent_domain", "sales-agent.example.com")
+        host = name.lower().replace("_", "-")
+        visitor = member_session_payload(f"publisher@{host}.example.com", auth_method=None)
+        self.client.state_session({**visitor, "signup_flow": True})
+        return self.client.request(
+            "post",
+            "/signup/provision",
+            data={"publisher_name": name, **posted},
+            headers={"Accept": "application/json"},
+        )
+
+    def tenant_id_named(self, name: str) -> str | None:
+        """The id of the stored tenant named *name*, or None."""
+        from sqlalchemy import select
+
+        with get_db_session() as session:
+            return session.scalars(select(Tenant.tenant_id).filter_by(name=name)).one_or_none()
+
+    @realize_e2e(e2e_unsupported("Google's IAM API has no stand-in the live server could be pointed at"))
+    def serve_google_iam(self, *, before_answering: Callable[[], None]) -> None:
+        """Google's IAM service creates each service account and key it is asked for, until ``__exit__``.
+
+        *before_answering* runs while the request for the key is open, on a thread of its own, as
+        another operator's request would: the admin app's session belongs to the thread.
+        """
+        from threading import Thread
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        from google.api_core.exceptions import NotFound
+
+        from src.core.config import get_settings
+        from src.services.gcp_service_account_service import GCPServiceAccountService
+        from tests.helpers.gam_credentials import service_account_json
+
+        def _create_key(request: Any) -> SimpleNamespace:
+            meanwhile = Thread(target=before_answering)
+            meanwhile.start()
+            meanwhile.join()
+            return SimpleNamespace(private_key_data=service_account_json().encode())
+
+        iam = MagicMock(name="google-iam")
+        iam.get_service_account.side_effect = NotFound("no such service account")
+        iam.create_service_account.side_effect = lambda request: SimpleNamespace(
+            email=f"{request.account_id}@bdd-gcp-project.iam.gserviceaccount.com"
+        )
+        iam.create_service_account_key.side_effect = _create_key
+        self._in_process_cleanups.enter_context(patch.object(GCPServiceAccountService, "iam_client", iam))
+        self._in_process_cleanups.enter_context(patch.object(get_settings().auth, "gcp_project_id", "bdd-gcp-project"))
 
     def _stored_api_key(self, config_key: str) -> str:
         """Store the digest of a fixed key under *config_key*, the way production stores one, and return the key.
@@ -751,11 +859,11 @@ class AdminAccountEnv:
         from tests.helpers.gam_credentials import service_account_json as key_document
         from tests.utils.tenant_setup import onboard_gam
 
-        with self._seeding(tenant_id) as (_, tenant):
-            config = onboard_gam(tenant, trafficker_id="bdd_trafficker")
+        with self._seeding(tenant_id) as (session, tenant):
+            onboard_gam(tenant, trafficker_id="bdd_trafficker")
             if service_account_email is not None:
                 service_account_json = key_document(client_email=service_account_email)
-            with edited_settings(config, gam) as settings:
+            with edited_settings(session, tenant.tenant_id, gam) as settings:
                 if service_account_json is not None:
                     settings.auth = ServiceAccount.for_key(service_account_json)
                 elif not connected:
@@ -847,8 +955,8 @@ class AdminAccountEnv:
 
         self._in_process_cleanups.callback(_run_the_mock)
 
-    def build_seller_ad_server(self) -> tuple[type, Any]:
-        """Build this env's tenant's ad server as production does; answer its class and the settings it was built with.
+    def build_seller_ad_server(self, tenant_id: str | None = None) -> tuple[type, Any]:
+        """Build *tenant_id*'s ad server (this env's tenant by default) as production does; answer its class and the settings it was built with.
 
         Production's factory reads the record and its settings (``seller_ad_server``) and builds
         the adapter for the seller (``seller_identity``). The ad server itself is stood in for at
@@ -860,8 +968,8 @@ class AdminAccountEnv:
         from tests.harness._mixins import ad_server_stand_in
 
         with ad_server_stand_in() as builder:
-            account = seller_ad_server(self._tenant_id)
-            account.adapter(seller_identity(self._tenant_id))
+            account = seller_ad_server(tenant_id or self._tenant_id)
+            account.adapter(seller_identity(tenant_id or self._tenant_id))
         settings, _identity = builder.call_args.args
         return account.adapter_class, settings
 

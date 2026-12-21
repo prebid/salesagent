@@ -69,7 +69,7 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/app.py", "inject_context"),
     # ── Admin blueprints ──
     ("src/admin/blueprints/activity_stream.py", "get_recent_activities"),
-    # save_adapter_config removed — uses AdapterConfigRepository.choose_adapter
+    # save_adapter_config removed — uses the settings store (adapter_factory.store_settings)
     ("src/admin/blueprints/api.py", "get_tenant_products"),
     ("src/admin/blueprints/auth.py", "gam_authorize"),
     ("src/admin/blueprints/auth.py", "gam_callback"),
@@ -256,8 +256,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/gam_orders_service.py", "get_line_items"),
     ("src/services/gam_orders_service.py", "get_order_details"),
     ("src/services/gam_orders_service.py", "get_orders"),
-    ("src/services/gcp_service_account_service.py", "create_service_account_for_tenant"),
-    ("src/services/gcp_service_account_service.py", "delete_service_account"),
     ("src/services/media_buy_status_scheduler.py", "_are_creatives_approved"),
     # _run_approval_thread removed — uses AdapterConfigRepository (salesagent-zj9)
     # _send_approval_webhook removed — auth lookup moved to _build_approval_webhook_headers

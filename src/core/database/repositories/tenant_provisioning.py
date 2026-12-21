@@ -35,7 +35,7 @@ class TenantProvisioningRepository:
     ) -> None:
         """Add *tenant* with its currency limits and optional first admin, then flush.
 
-        The tenant's ad-server record travels on ``tenant.adapter_config`` and is saved with it.
+        Its ad server's settings are stored after it (``adapter_factory.store_settings``).
         Flushes so the rows that reference the tenant (principals, publishers, products) can
         be added in the same transaction. Raises ``ValueError`` for a row of another tenant.
         """

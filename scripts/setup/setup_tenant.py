@@ -18,7 +18,11 @@ import argparse
 import sys
 
 from src.adapters import gam, mock
-from src.adapters.gam.settings import OAuth
+from src.adapters.base import AdapterSettings
+from src.admin.form_validation import validated_form_document
+from src.core.adapter_factory import UnknownAdServerError, settings_for_edit
+from src.core.database.database_session import get_db_session
+from src.core.operator_errors import InvalidFormInput
 from src.services.tenant_provisioning import (
     DEFAULT_CURRENCIES,
     CreatedTenant,
@@ -30,10 +34,10 @@ from src.services.tenant_provisioning import (
 __all__ = ["DEFAULT_CURRENCIES", "CreatedTenant", "TenantAlreadyExistsError", "TenantSetup", "create_tenant", "main"]
 
 
-def print_created(setup: TenantSetup, created: CreatedTenant) -> None:
+def print_created(setup: TenantSetup, created: CreatedTenant, *, adapter_id: str) -> None:
     """Tell the operator what was created, and show the principal token, once."""
     gam_note = ""
-    if setup.adapter == gam.ID:
+    if adapter_id == gam.ID:
         gam_note = (
             "\n   For GAM, set the advertiser mapping in the Admin UI before this principal\n   can create media buys."
         )
@@ -51,7 +55,7 @@ Tenant created.
 Name:          {setup.name}
 Tenant ID:     {created.tenant_id}
 Virtual host:  {setup.virtual_host}
-Adapter:       {setup.adapter}
+Adapter:       {adapter_id}
 Currencies:    {", ".join(DEFAULT_CURRENCIES)}
 
 Principal token for MCP/A2A/REST (principal {created.principal_id}). It is shown once; store it:
@@ -103,40 +107,59 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _adapter_settings(args: argparse.Namespace) -> gam.Settings | mock.Settings:
-    """The chosen adapter's settings from the command line: GAM's network and token, and manual approval."""
-    if args.adapter == gam.ID:
-        return gam.Settings(
-            network_code=args.gam_network_code,
-            auth=OAuth.for_token(args.gam_refresh_token) if args.gam_refresh_token else None,
-            manual_approval_required=args.manual_approval,
-        )
-    return mock.Settings(manual_approval_required=args.manual_approval)
+#: The flag that gives each setting.
+_FLAGS = {
+    "network_code": "--gam-network-code",
+    "auth": "--gam-refresh-token",
+    "manual_approval_required": "--manual-approval",
+}
+
+
+def _adapter_settings(args: argparse.Namespace, tenant_id: str) -> AdapterSettings:
+    """The chosen ad server's settings from the command line, read as that ad server's ``Settings``.
+
+    Raises:
+        UnknownAdServerError: ``--adapter`` names no ad server this seller runs.
+        InvalidFormInput: The ad server has no setting a flag gives, or refuses its value; each
+            issue names the flag.
+    """
+    with get_db_session() as session:
+        defaults = settings_for_edit(session, tenant_id, chosen=args.adapter)
+    given = {"network_code": args.gam_network_code, "auth": args.gam_refresh_token}
+    document = {
+        "manual_approval_required": args.manual_approval,
+        **{name: value for name, value in given.items() if value is not None},
+    }
+    return validated_form_document(type(defaults), None, document, posted_as=_FLAGS)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.adapter == gam.ID and not args.gam_refresh_token:
-        print("Warning: no refresh token given for Google Ad Manager; configure it in the Admin UI.")
-
     setup = TenantSetup(
         name=args.name,
         virtual_host=args.virtual_host,
         tenant_id=args.tenant_id,
         subdomain=args.subdomain,
-        adapter=args.adapter,
-        adapter_settings=_adapter_settings(args),
         authorized_domains=tuple(args.authorized_domain) if args.authorized_domain else None,
         admin_email=args.admin_email,
         human_review_required=not args.auto_approve_all,
     )
     try:
-        created = create_tenant(setup)
+        settings = _adapter_settings(args, setup.resolved_tenant_id)
+    except UnknownAdServerError:
+        parser.error(f"--adapter {args.adapter}: names no ad server this seller runs")
+    except InvalidFormInput as refusal:
+        parser.error(f"--adapter {args.adapter}: " + "; ".join(issue.text for issue in refusal.issues))
+    if not settings.is_configured():
+        print(f"Warning: {args.adapter} is not configured; configure it in the Admin UI.")
+
+    try:
+        created = create_tenant(setup, settings)
     except TenantAlreadyExistsError as exc:
         print(f"Error: {exc}. Nothing was created.", file=sys.stderr)
         return 1
-    print_created(setup, created)
+    print_created(setup, created, adapter_id=args.adapter)
     return 0
 
 

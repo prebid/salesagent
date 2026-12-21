@@ -4,11 +4,11 @@ Verifies tenant-scoped access to adapter configuration for both OAuth
 and service account GAM authentication methods.
 
 Part of the AdapterConfigRepository introduction ( epic).
-Redesigned in : fail-loud get_by_tenant, pure logic methods.
 """
 
 import json
 import os
+import threading
 from unittest.mock import patch
 
 import pytest
@@ -17,16 +17,12 @@ from sqlalchemy import delete
 
 from src.adapters import gam, mock
 from src.adapters.gam.settings import OAuth, ServiceAccount
-from src.core.adapter_factory import settings_of, store_settings
-from src.core.database.database_session import get_db_session
+from src.core.adapter_factory import edited_settings, settings_for_edit, settings_of, store_settings
+from src.core.database.database_session import get_db_session, get_separate_session
 from src.core.database.models import AdapterConfig
 from src.core.database.models import Tenant as ModelTenant
-from src.core.database.repositories.adapter_config import (
-    AdapterConfigRepository,
-    TenantNotConfiguredError,
-    read_adapter_config,
-)
-from src.core.exceptions import AdCPInternalError
+from src.core.database.repositories.adapter_config import AdapterConfigRepository, read_adapter_config
+from tests.harness._base import IntegrationEnv
 
 # Test encryption key
 _TEST_ENCRYPTION_KEY = Fernet.generate_key().decode()
@@ -127,31 +123,13 @@ def _tenants(integration_db, _encryption_key):
 class TestAdapterConfigRepositoryRead:
     """Test query methods of AdapterConfigRepository."""
 
-    def test_get_by_tenant_returns_config(self, _tenants, _encryption_key):
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_oauth")
-            config = repo.get_by_tenant()
-        assert config is not None
-        assert config.adapter_type == "google_ad_manager"
-        assert settings_of(gam, config).network_code == "111222333"
-
-    def test_get_by_tenant_raises_for_unconfigured(self, _tenants):
-        """get_by_tenant raises TenantNotConfiguredError when row missing."""
-        with get_db_session() as session:
-            repo = AdapterConfigRepository(session, "repo_test_none")
-            # The tenant id moved OUT of the message and INTO details.tenant_id
-        # (salesagent-rys3u.5): AdCPSalesAgentError has no message parameter, so the sentence
-        # comes from CODE_TABLE and the identifier is machine-readable instead of
-        # findable only by regex over prose.
-        with pytest.raises(TenantNotConfiguredError) as exc_info:
-            repo.get_by_tenant()
-
     def test_find_by_tenant_returns_config(self, _tenants, _encryption_key):
         with get_db_session() as session:
             repo = AdapterConfigRepository(session, "repo_test_oauth")
             config = repo.find_by_tenant()
         assert config is not None
         assert config.adapter_type == "google_ad_manager"
+        assert settings_of(gam, config).network_code == "111222333"
 
     def test_find_by_tenant_returns_none_for_unconfigured(self, _tenants):
         """find_by_tenant returns None when row missing (normal-absence case)."""
@@ -163,36 +141,61 @@ class TestAdapterConfigRepositoryRead:
 
 @pytest.mark.integration
 @pytest.mark.requires_db
-class TestAdapterConfigRepositoryWrite:
-    """Test the write methods."""
+class TestSettingsStore:
+    """The adapter factory's store: the one write of a tenant's settings, and the read for a change."""
 
-    def test_store_settings_writes_the_document_settings_of_reads_back(self, _tenants, _encryption_key):
-        """The factory stores a settings model as the record's document, and reads it back."""
-        from tests.harness._base import IntegrationEnv
+    def test_the_stored_settings_name_their_adapter_and_read_back(self, _tenants, _encryption_key):
+        """The record's id is derived from the settings, for a new record and for one that named another adapter."""
+        stored = mock.Settings(manual_approval_required=True, currencies=["EUR"])
+        for tenant_id in ("repo_test_none", "repo_test_oauth"):
+            with IntegrationEnv() as env:
+                store_settings(env.get_session(), tenant_id, stored)
+                env.get_session().commit()
+            assert settings_of(mock, read_adapter_config(tenant_id)) == stored
 
+    def test_choosing_another_adapter_starts_from_its_defaults(self, _tenants, _encryption_key):
         with IntegrationEnv() as env:
-            repo = AdapterConfigRepository(env.get_session(), "repo_test_mock")
-            store_settings(repo.get_by_tenant(), mock.Settings(manual_approval_required=True, currencies=["EUR"]))
-            env.get_session().commit()
-        stored = settings_of(mock, read_adapter_config("repo_test_mock"))
-        assert stored.manual_approval_required is True
-        assert stored.supported_currencies() == frozenset({"EUR"})
+            session = env.get_session()
+            assert settings_for_edit(session, "repo_test_oauth", chosen=mock.ID) == mock.Settings()
+            kept = settings_for_edit(session, "repo_test_oauth", chosen=gam.ID)
+            assert kept == settings_for_edit(session, "repo_test_oauth", gam)
+            assert settings_for_edit(session, "repo_test_none", gam) == gam.Settings()
 
-    def test_store_settings_refuses_another_adapters_settings(self, _tenants, _encryption_key):
-        """A record holds the settings of the adapter it names: GAM's settings on the mock's record are refused."""
-        from src.adapters import gam
-        from tests.harness._base import IntegrationEnv
+    def test_a_change_waits_for_the_one_in_progress_and_keeps_it(self, _tenants, _encryption_key):
+        """Two operators change different settings of one tenant at once: both changes are stored.
 
-        with IntegrationEnv() as env:
-            record = AdapterConfigRepository(env.get_session(), "repo_test_mock").get_by_tenant()
-            with pytest.raises(AdCPInternalError):
-                store_settings(record, gam.Settings(network_code="123"))
+        The second edit starts while the first holds the record, on a connection of its own. It
+        has read the record already, as a page that loads the tenant first does, so a store that
+        edited that copy, or one that did not wait, would write the first change away.
+        """
+        waiting = threading.Event()
+        failures: list[BaseException] = []
 
-    def test_choosing_another_adapter_starts_its_settings_afresh(self, _tenants, _encryption_key):
-        """A record switched to another adapter holds that adapter's defaults, not the old document."""
-        from tests.harness._base import IntegrationEnv
+        def _second_edit() -> None:
+            try:
+                with get_separate_session() as session:
+                    # Held, so the session keeps this copy for the edit to find.
+                    read_before = AdapterConfigRepository(session, "repo_test_oauth").find_by_tenant()
+                    assert read_before is not None
+                    waiting.set()
+                    with edited_settings(session, "repo_test_oauth", gam) as settings:
+                        settings.trafficker_id = "999"
+                    session.commit()
+            except BaseException as e:
+                failures.append(e)
+                waiting.set()
 
-        with IntegrationEnv() as env:
-            AdapterConfigRepository(env.get_session(), "repo_test_oauth").choose_adapter("mock")
-            env.get_session().commit()
-        assert settings_of(mock, read_adapter_config("repo_test_oauth")) == mock.Settings()
+        with get_separate_session() as session:
+            with edited_settings(session, "repo_test_oauth", gam) as settings:
+                second = threading.Thread(target=_second_edit)
+                second.start()
+                assert waiting.wait(timeout=10)
+                second.join(timeout=1)
+                assert second.is_alive(), "the second edit did not wait for the first"
+                settings.network_code = "888"
+            session.commit()
+        second.join(timeout=10)
+
+        assert not failures, failures
+        stored = settings_of(gam, read_adapter_config("repo_test_oauth"))
+        assert (stored.network_code, stored.trafficker_id) == ("888", "999")

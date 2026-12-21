@@ -981,3 +981,86 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON response has "success" as false
     And the JSON error is the "MediaBuyBookingFailed" refusal
     And the JSON details are only the "SERVICE_UNAVAILABLE" error's line
+
+  # An ad server is chosen by its id, and the seller runs the ones its registry holds. Every route
+  # that stores a choice asks the same lookup, so a tenant can't be created with an ad server that
+  # every tool and page would then refuse. The refusal names the field the caller posted.
+  @T-ADMIN-REFUSAL-077 @json @create-tenant @adapter
+  Scenario Outline: A tenant <route> is asked to create with an ad server this seller doesn't run is refused - <posted>
+    When <route> is asked to create a tenant with <posted>
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text                                          |
+      | <field> | <field>: names no ad server this seller runs  |
+    And that tenant is not stored
+
+    Examples:
+      | route                     | posted                                  | field     |
+      | the tenant management API | {"ad_server": "__no_such_ad_server__"}  | ad_server |
+      | the tenant management API | {"ad_server": {"id": "mock"}}           | ad_server |
+      | the create tenant form    | {"ad_server": "__no_such_ad_server__"}  | ad_server |
+      | signup                    | {"adapter": "__no_such_ad_server__"}    | adapter   |
+
+  @T-ADMIN-REFUSAL-078 @json @adapter
+  Scenario Outline: A choice of an ad server this seller doesn't run is refused by <page>, and the seller keeps its own
+    When <page> saves the seller's ad server as "__no_such_ad_server__"
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text                                          |
+      | <field> | <field>: names no ad server this seller runs  |
+    And the seller's ad server is built as "mock" with:
+      | field      | value |
+      | currencies | None  |
+
+    Examples:
+      | page                        | field        |
+      | the adapter settings script | adapter_type |
+      | the settings page script    | adapter      |
+
+  # A value the ad server's settings refuse is answered with the field the caller posted, under the
+  # name it was posted by, never as a server error. A setting of another ad server is one of them:
+  # storing nothing for it silently would tell the caller it was saved.
+  @T-ADMIN-REFUSAL-079 @json @create-tenant @adapter
+  Scenario Outline: A tenant created with an ad-server setting that can't be stored is refused for that field - <posted>
+    When the tenant management API is asked to create a tenant with <posted>
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text              |
+      | <field> | <field>: <reason> |
+    And that tenant is not stored
+
+    Examples:
+      | posted                                                                         | field                        | reason                           |
+      | {"ad_server": "google_ad_manager", "gam_network_code": {"id": 1}}              | gam_network_code             | This field is the wrong type.    |
+      | {"ad_server": "google_ad_manager", "gam_manual_approval_required": null}       | gam_manual_approval_required | This field is the wrong type.    |
+      | {"ad_server": "google_ad_manager", "gam_refresh_token": 5}                     | gam_refresh_token            | This field is the wrong type.    |
+      | {"ad_server": "mock", "gam_network_code": "12345678"}                          | gam_network_code             | This field is not accepted here. |
+
+  @T-ADMIN-REFUSAL-080 @json @adapter
+  Scenario Outline: An update of <tenant> with an ad-server setting that can't be stored is refused for that field - <posted>
+    Given <tenant>
+    When the tenant management API updates that tenant's ad server with <posted>
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field          | text                             |
+      | adapter_config | adapter_config.<field>: <reason> |
+    And that tenant's ad server is built as "<ad_server>" with:
+      | field                    | value |
+      | manual_approval_required | false |
+
+    Examples:
+      | tenant                                                                          | posted                                 | field                        | reason                           | ad_server         |
+      | another tenant of this seller, signed in to Google Ad Manager with an OAuth token | {"gam_trafficker_id": [1]}             | gam_trafficker_id            | This field is the wrong type.    | google_ad_manager |
+      | another tenant of this seller, signed in to Google Ad Manager with an OAuth token | {"gam_manual_approval_required": null} | gam_manual_approval_required | This field is the wrong type.    | google_ad_manager |
+      | another tenant of this seller                                                   | {"gam_network_code": "12345678"}       | gam_network_code             | This field is not accepted here. | mock              |
+
+  @T-ADMIN-REFUSAL-081 @json @adapter
+  Scenario: An update of the ad-server settings of a tenant with no ad server chosen is refused as a conflict
+    Given another tenant of this seller, with no ad server chosen
+    When the tenant management API updates that tenant's ad server with {"gam_network_code": "12345678"}
+    Then the page returns status 409
+    And the JSON error is the "NoAdapterConfigured" refusal

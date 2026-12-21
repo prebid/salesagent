@@ -18,16 +18,15 @@ from src.adapters.gam.client import (
 )
 from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam.settings import OAuth, ServiceAccount, usable_client_email
-from src.admin.form_validation import json_object_body, parse_json_field
+from src.admin.form_validation import json_object_body, parse_json_field, save_posted_settings
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import configured_ad_server, edited_settings, seller_ad_server
+from src.core.adapter_factory import configured_ad_server, seller_ad_server, settings_for_edit, store_settings
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, UserRole
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.gam_order import GAMLineItemRepository, GAMOrderRepository
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
@@ -284,6 +283,18 @@ def detect_gam_network(tenant_id):
     )
 
 
+#: The settings the GAM configuration form posts besides the credential; a blank one is cleared.
+_CONFIGURED_BY_THE_PAGE = (
+    "network_code",
+    "trafficker_id",
+    "order_name_template",
+    "line_item_name_template",
+    "network_currency",
+    "secondary_currencies",
+    "network_timezone",
+)
+
+
 @gam_bp.route("/configure", methods=["POST"])
 @log_admin_action("configure_gam")
 @require_tenant_access(role=UserRole.ADMIN)
@@ -297,34 +308,23 @@ def configure_gam(tenant_id):
 
     validate_gam_config(data)
 
-    # Sanitize input data
     auth_method = data.get("auth_method", "oauth")
-    network_code = str(data.get("network_code", "")).strip() if data.get("network_code") else None
-    refresh_token = data.get("refresh_token", "").strip() if auth_method == "oauth" else None
+    posted = {name: data.get(name) for name in _CONFIGURED_BY_THE_PAGE}
+    posted["secondary_currencies"] = data.get("secondary_currencies") or []
     service_account_json = data.get("service_account_json", "").strip() if auth_method == "service_account" else None
-    trafficker_id = str(data.get("trafficker_id", "")).strip() if data.get("trafficker_id") else None
-    order_name_template = data.get("order_name_template", "").strip() or None
-    line_item_name_template = data.get("line_item_name_template", "").strip() or None
-    network_currency = (
-        str(data.get("network_currency", "")).strip()[:3].upper() if data.get("network_currency") else None
-    )
-    secondary_currencies = data.get("secondary_currencies", [])
-    # Validate and sanitize secondary currencies (should be list of 3-char codes)
-    if isinstance(secondary_currencies, list):
-        secondary_currencies = [str(c).strip()[:3].upper() for c in secondary_currencies if c]
-    else:
-        secondary_currencies = []
-    network_timezone = str(data.get("network_timezone", "")).strip()[:100] if data.get("network_timezone") else None
+    if auth_method == "oauth":
+        posted["auth"] = data["refresh_token"]
+    elif service_account_json:
+        posted["auth"] = ServiceAccount.for_key(service_account_json)
 
     # Log what we received (without exposing sensitive credentials)
     logger.info(
-        f"GAM config save - auth_method: {auth_method}, network_code: {network_code}, "
-        f"trafficker_id: {trafficker_id}, network_currency: {network_currency}, "
-        f"secondary_currencies: {secondary_currencies}, network_timezone: {network_timezone}"
+        f"GAM config save - auth_method: {auth_method}, "
+        + ", ".join(f"{name}: {posted[name]}" for name in _CONFIGURED_BY_THE_PAGE)
     )
 
     # If network code or trafficker_id not provided, try to auto-detect them
-    if not trafficker_id:
+    if not posted["trafficker_id"]:
         logger.warning(f"No trafficker_id provided for tenant {tenant_id}")
 
     with get_db_session() as db_session:
@@ -334,25 +334,11 @@ def configure_gam(tenant_id):
         if not tenant:
             raise TenantNotFound(f"Tenant {tenant_id}")
 
-        # The tenant's GAM record, or a new one when it has none; another ad server is refused.
-        record = AdapterConfigRepository(db_session, tenant_id).find_or_add(gam.ID)
-        with edited_settings(record, gam) as settings:
-            settings.network_code = network_code
-            settings.trafficker_id = trafficker_id
-            settings.network_currency = network_currency
-            settings.secondary_currencies = secondary_currencies
-            settings.network_timezone = network_timezone
-            settings.order_name_template = order_name_template
-            settings.line_item_name_template = line_item_name_template
-
-            # The credential the auth method names
-            if auth_method == "oauth":
-                settings.auth = OAuth.for_token(refresh_token)
-            elif service_account_json:
-                settings.auth = ServiceAccount.for_key(service_account_json)
-            elif not isinstance(settings.auth, ServiceAccount):
-                # A service-account save without a key keeps the stored key, and has none to keep.
-                settings.auth = None
+        # A tenant with no ad server now runs GAM; one on another ad server is refused.
+        if auth_method == "service_account" and not service_account_json:
+            # A service-account save without a key keeps the stored key, and has none to keep.
+            store_settings(db_session, tenant_id, settings_for_edit(db_session, tenant_id, gam).without_oauth())
+        network_currency = save_posted_settings(db_session, tenant_id, posted, field=None, module=gam).network_currency
 
         # Auto-create CurrencyLimit for GAM primary currency if it doesn't exist
         if network_currency:

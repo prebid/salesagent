@@ -8,9 +8,9 @@ and a service-account key at once, or an auth method that disagrees with its cre
 from __future__ import annotations
 
 import json
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
 from src.adapters.base import AdapterSettings
 from src.core.utils.encryption import Secret
@@ -69,7 +69,34 @@ class ServiceAccount(BaseModel):
         return cls(key_json=Secret.encrypt(key_json), client_email=usable_client_email(key_data))
 
 
+def _auth_value(value: object) -> object:
+    """A string is an OAuth refresh token, which is how a form and an API post one; a blank one is none."""
+    if not isinstance(value, str):
+        return value
+    return OAuth.for_token(value.strip()) if value.strip() else None
+
+
+def _text_value(value: object) -> object:
+    """A string without the space around it; a blank one is no value."""
+    return (value.strip() or None) if isinstance(value, str) else value
+
+
+def _currency_value(value: object) -> object:
+    """A currency's three-letter code, in capitals."""
+    return (value.strip()[:3].upper() or None) if isinstance(value, str) else value
+
+
+def _without_blanks(value: object) -> object:
+    return [item for item in value if _text_value(item) is not None] if isinstance(value, list) else value
+
+
+# What each setting may be, for whoever sets it: a form, an API or a script.
+
 Auth = Annotated[OAuth | ServiceAccount, Field(discriminator="method")]
+
+#: Text the seller enters. GAM's ids are numbers, so a number is taken as its digits.
+Text = Annotated[Annotated[str, Field(coerce_numbers_to_str=True)] | None, BeforeValidator(_text_value)]
+Currency = Annotated[str, BeforeValidator(_currency_value)]
 
 
 class Settings(AdapterSettings):
@@ -80,22 +107,31 @@ class Settings(AdapterSettings):
     without a GAM call.
     """
 
-    network_code: str | None = None
-    trafficker_id: str | None = None
-    auth: Auth | None = None
-    network_currency: str | None = Field(default=None, description="ISO 4217; read from the network")
-    secondary_currencies: list[str] = Field(default_factory=list, description="ISO 4217; read from the network")
-    network_timezone: str | None = None
-    order_name_template: str | None = None
-    line_item_name_template: str | None = None
-    axe_include_key: str | None = None
-    axe_exclude_key: str | None = None
-    axe_macro_key: str | None = None
+    network_code: Text = None
+    trafficker_id: Text = None
+    auth: Annotated[Auth | None, BeforeValidator(_auth_value)] = None
+    network_currency: Annotated[str | None, BeforeValidator(_currency_value)] = Field(
+        default=None, description="ISO 4217; read from the network"
+    )
+    secondary_currencies: Annotated[list[Currency], BeforeValidator(_without_blanks)] = Field(
+        default_factory=list, description="ISO 4217; read from the network"
+    )
+    network_timezone: Text = None
+    order_name_template: Text = None
+    line_item_name_template: Text = None
+    axe_include_key: Text = None
+    axe_exclude_key: Text = None
+    axe_macro_key: Text = None
     custom_targeting_key_ids: dict[str, str] = Field(default_factory=dict)
 
     def is_configured(self) -> bool:
         """A network code and a credential."""
         return bool(self.network_code) and self.auth is not None
+
+    def without_oauth(self) -> Self:
+        """These settings with no OAuth token. A service account's key is kept: it is another
+        credential, and the seller can't read it back to enter it again."""
+        return self.model_copy(update={"auth": None}) if isinstance(self.auth, OAuth) else self
 
     def supported_currencies(self) -> frozenset[str] | None:
         """The network's currency and its secondary currencies; any currency before the

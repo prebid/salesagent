@@ -8,8 +8,8 @@ from flask import Blueprint, flash, redirect, render_template, request, session,
 from sqlalchemy import select
 
 from src.adapters import gam, mock
-from src.adapters.gam.settings import OAuth
 from src.admin.blueprints.core import get_tenant_from_hostname
+from src.admin.form_validation import save_posted_settings
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
 from src.core.config import get_settings
@@ -206,16 +206,6 @@ def provision_tenant():
     with get_db_session() as db_session:
         now = datetime.now(UTC)
 
-        # GAM's settings from the OAuth sign-in the signup completed; any other adapter starts
-        # with its defaults and is configured in the tenant's settings.
-        adapter_settings = None
-        if adapter_type == gam.ID and session.get("gam_oauth_completed"):
-            adapter_settings = gam.Settings(
-                network_code=session.pop("gam_network_code", None),
-                auth=OAuth.for_token(session.pop("gam_refresh_token")),
-            )
-            session.pop("gam_oauth_completed", None)
-
         # Create tenant record
         tenant_setup = TenantSetup(
             tenant_id=tenant_id,
@@ -229,8 +219,6 @@ def provision_tenant():
             auto_approve_format_ids=["display_300x250_image", "display_728x90_image"],
             authorized_emails=[user_email.lower()],
             authorized_domains=[email_domain] if email_domain else None,
-            adapter=adapter_type,
-            adapter_settings=adapter_settings,
             admin_email=user_email,
             admin_name=user_name,
             admin_last_login=now,
@@ -242,6 +230,15 @@ def provision_tenant():
         # same name — the SELECT above is a paranoia fast path, not a claim check.
         # The user-facing subdomain race is answered in tenant_management_api.
         db_session.add(new_tenant)  # structural-guard: uniqueness-index-verdict - generated ids, no user race
+
+        # GAM's settings from the OAuth sign-in the signup completed; any other adapter starts
+        # with its defaults and is configured in the tenant's settings. A refused ad server rolls
+        # the tenant back.
+        signed_in_to_gam = adapter_type == gam.ID and session.get("gam_oauth_completed")
+        posted = (
+            {name: session.get(name) for name in ("gam_network_code", "gam_refresh_token")} if signed_in_to_gam else {}
+        )
+        save_posted_settings(db_session, tenant_id, posted, field=None, chosen=adapter_type)
 
         # Create default currency limit (USD with $10,000 daily budget)
         currency_limit = build_currency_limits(tenant_id, tenant_setup.currency_limits)[0]
@@ -292,6 +289,9 @@ def provision_tenant():
         db_session.commit()
 
         # Clear signup flow session flags
+        if signed_in_to_gam:
+            for name in ("gam_oauth_completed", "gam_network_code", "gam_refresh_token"):
+                session.pop(name, None)
         session.pop("signup_flow", None)
         session.pop("signup_step", None)
 

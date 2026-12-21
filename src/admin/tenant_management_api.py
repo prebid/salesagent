@@ -10,9 +10,14 @@ from sqlalchemy import delete, select
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth
 from src.admin.auth_helpers import require_api_key_auth
-from src.admin.form_validation import json_object_body, validated_form_document
+from src.admin.form_validation import (
+    POSTED_SETTINGS,
+    json_object_body,
+    save_posted_settings,
+    validated_form_document,
+)
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import edited_settings, settings_of
+from src.core.adapter_factory import adapter_id_of, settings_for_edit, settings_of, store_settings
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -92,27 +97,14 @@ def _requested_advertising_policy(data: dict) -> AdvertisingPolicy | None:
     return validated_form_document(AdvertisingPolicy, "advertising_policy", document)
 
 
-#: This API's GAM field names and the ``gam.Settings`` field each one sets. The refresh token is
-#: GAM's OAuth credential (``_apply_gam_api_fields``).
-_GAM_API_FIELDS = {
-    "gam_network_code": "network_code",
-    "gam_trafficker_id": "trafficker_id",
-    "gam_manual_approval_required": "manual_approval_required",
-}
+#: The ad-server settings this API takes and answers, by its names for them (``POSTED_SETTINGS``).
+#: It also takes ``gam_refresh_token``, the OAuth credential, which it never answers.
+_SETTINGS_FIELDS = ("gam_network_code", "gam_trafficker_id", "gam_manual_approval_required")
 
 
-def _apply_gam_api_fields(settings: gam.Settings, data: dict) -> gam.Settings:
-    """*settings* with each GAM field *data* names set; a field it leaves out keeps its value.
-
-    A ``gam_refresh_token`` makes the OAuth token GAM's credential, and an empty one clears it.
-    """
-    for api_field, field in _GAM_API_FIELDS.items():
-        if api_field in data:
-            setattr(settings, field, data[api_field])
-    if "gam_refresh_token" in data:
-        token = data["gam_refresh_token"]
-        settings.auth = OAuth.for_token(token) if token else None
-    return settings
+def _posted_settings(data: dict) -> dict[str, object]:
+    """The ad-server settings *data* sends; one it leaves out keeps its value."""
+    return {name: data[name] for name in (*_SETTINGS_FIELDS, "gam_refresh_token") if name in data}
 
 
 @tenant_management_api.route("/health", methods=["GET"])
@@ -235,9 +227,7 @@ def create_tenant():
             auto_approve_format_ids=data.get("auto_approve_format_ids", ["display_300x250_image"]),
             human_review_required=data.get("human_review_required", True),
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
-            adapter=data["ad_server"],
             advertising_policy=advertising_policy,
-            adapter_settings=_apply_gam_api_fields(gam.Settings(), data) if data["ad_server"] == gam.ID else None,
         )
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
@@ -258,9 +248,8 @@ def create_tenant():
                 return jsonify({"error": "Subdomain already exists"}), 409
             return None
 
-        # Only the tenant INSERT is contested; its adapter config is written with it.
-        # The default principal is added after, so a conflict returns 409 before it
-        # is ever staged.
+        # Only the tenant INSERT is contested. Its ad server's settings and the default
+        # principal are added after, so a conflict returns 409 before either is staged.
         conflict = resolve_or_write(
             db_session,
             conflict=host_or_subdomain_taken,
@@ -269,6 +258,19 @@ def create_tenant():
         )
         if conflict is not None:
             return conflict
+
+        # ``null`` is a tenant with no ad server yet. A refused one rolls the tenant back.
+        adapter_id = None
+        if data["ad_server"] is not None:
+            settings = save_posted_settings(
+                db_session,
+                tenant_id,
+                _posted_settings(data),
+                field=None,
+                chosen=data["ad_server"],
+                chosen_field="ad_server",
+            )
+            adapter_id = adapter_id_of(settings)
 
         # Create default principal if requested
         principal_token = None
@@ -279,7 +281,7 @@ def create_tenant():
             new_principal, principal_token = PrincipalRepository(db_session, tenant_id).issue(
                 principal_id=principal_id,
                 name=f"{data['name']} Default Principal",
-                platform_mappings=default_platform_mappings(tenant_setup),
+                platform_mappings=default_platform_mappings(tenant_id, adapter_id),
                 created_at=datetime.now(UTC),
             )
 
@@ -353,14 +355,8 @@ def get_tenant(tenant_id):
 
             if adapter.adapter_type == gam.ID:
                 settings = settings_of(gam, adapter)
-                adapter_data.update(
-                    {
-                        "gam_network_code": settings.network_code,
-                        "has_refresh_token": isinstance(settings.auth, OAuth),
-                        "gam_trafficker_id": settings.trafficker_id,
-                        "gam_manual_approval_required": settings.manual_approval_required,
-                    }
-                )
+                adapter_data |= {name: getattr(settings, POSTED_SETTINGS[name]) for name in _SETTINGS_FIELDS}
+                adapter_data["has_refresh_token"] = isinstance(settings.auth, OAuth)
                 # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
             result["adapter_config"] = adapter_data
 
@@ -424,20 +420,12 @@ def update_tenant(tenant_id):
 
         # Update adapter config if provided
         if "adapter_config" in data:
-            adapter_data = data["adapter_config"]
-
-            # Get current adapter
-            stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-            adapter = db_session.scalars(stmt).first()
-
-            if adapter:
-                # GAM's settings under this API's field names; the mock has no connection fields
-                # this API can set.
-                if adapter.adapter_type == gam.ID:
-                    with edited_settings(adapter, gam) as settings:
-                        _apply_gam_api_fields(settings, adapter_data)
-
-                adapter.updated_at = datetime.now(UTC)
+            posted = _posted_settings(data["adapter_config"])
+            if posted.get("gam_refresh_token") in (None, "") and "gam_refresh_token" in posted:
+                # An empty token removes the stored one, and no other credential.
+                del posted["gam_refresh_token"]
+                store_settings(db_session, tenant_id, settings_for_edit(db_session, tenant_id, gam).without_oauth())
+            save_posted_settings(db_session, tenant_id, posted, field="adapter_config")
 
         db_session.commit()
 

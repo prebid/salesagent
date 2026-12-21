@@ -245,6 +245,8 @@ def seed_storyboard_tenant() -> str:
 
     from scripts.setup.seed_advertising_policy import unchecked_advertising_policy
     from scripts.setup.seed_products import canonical_declaration, seed_product, seed_verified_website
+    from src.adapters import mock
+    from src.core.adapter_factory import store_settings
     from src.core.credentials import hash_token
     from src.core.database.database_session import get_db_session
     from src.core.database.models import (
@@ -324,7 +326,6 @@ def seed_storyboard_tenant() -> str:
                         auto_approve_format_ids=["display_300x250_image", "display_728x90_image", "video_standard_30s"],
                         human_review_required=False,
                         auth_setup_mode=False,
-                        adapter="mock",
                         principal_token=STORYBOARD_TOKEN,
                         currency_limits=currency_limits,
                     ),
@@ -332,6 +333,7 @@ def seed_storyboard_tenant() -> str:
                 )
             )
             try:
+                store_settings(session, tenant_id, mock.Settings())
                 session.commit()
                 print(f"  ✓ Created tenant (ID: {tenant_id})")
             except Exception as e:

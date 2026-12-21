@@ -8,6 +8,7 @@ production's factory (``AdminAccountEnv.build_seller_ad_server``). The status Th
 from __future__ import annotations
 
 import json
+import uuid
 from typing import Any
 
 from bs4 import BeautifulSoup
@@ -73,9 +74,91 @@ def when_settings_page_saves_ad_server(ctx: dict, adapter_type: str, datatable: 
     ctx["admin_page"] = env.post_adapter_update(env.tenant_id, {"adapter": adapter_type, **posted})
 
 
-@then(parsers.parse('the seller\'s ad server is built as "{adapter_type}" with:'))
-def then_ad_server_built_with(ctx: dict, adapter_type: str, datatable: list) -> None:
-    adapter_class, settings = _env(ctx).build_seller_ad_server()
+@when(parsers.parse("the settings page's form saves the seller's ad server with {posted}"))
+def when_settings_form_saves_ad_server(ctx: dict, posted: str) -> None:
+    ctx["admin_page"] = _env(ctx).submit_adapter_update(json.loads(posted))
+
+
+@when(
+    parsers.re(
+        r'(?P<page>the adapter settings script|the settings page script) saves the seller\'s ad server as "(?P<adapter_type>[^"]+)"$'
+    )
+)
+def when_script_saves_ad_server_choice(ctx: dict, page: str, adapter_type: str) -> None:
+    env = _env(ctx)
+    ctx["admin_page"] = (
+        env.post_adapter_config({"adapter_type": adapter_type, "config": {}})
+        if page == "the adapter settings script"
+        else env.post_adapter_update(env.tenant_id, {"adapter": adapter_type})
+    )
+
+
+@given(
+    parsers.parse(
+        "Google creates service accounts, and before it answers the settings page saves the seller's "
+        'ad server as "{adapter_type}" with:'
+    )
+)
+def given_google_iam_answers_after_a_save(ctx: dict, adapter_type: str, datatable: list) -> None:
+    env = _env(ctx)
+    body = {"adapter": adapter_type, **_datatable_to_form(datatable)}
+    env.serve_google_iam(before_answering=lambda: env.post_adapter_update_as_another_operator(body))
+
+
+#: How a scenario names each route that creates a tenant, and the env call that asks it for one.
+_CREATE_TENANT = {
+    "the tenant management API": "create_tenant_by_management_api",
+    "the create tenant form": "create_tenant_by_form",
+    "signup": "create_tenant_by_signup",
+}
+
+
+@when(parsers.re(rf"(?P<route>{'|'.join(_CREATE_TENANT)}) is asked to create a tenant with (?P<posted>\{{.*\}})$"))
+def when_route_asked_to_create_tenant(ctx: dict, route: str, posted: str) -> None:
+    """Under a name of its own, which is how the Thens find the tenant, if one was stored."""
+    ctx["admin_new_tenant_name"] = f"BDD_{uuid.uuid4().hex[:10]}"
+    create = getattr(_env(ctx), _CREATE_TENANT[route])
+    ctx["admin_page"] = create(ctx["admin_new_tenant_name"], json.loads(posted))
+
+
+@then("that tenant is stored")
+def then_new_tenant_stored(ctx: dict) -> None:
+    ctx["admin_other_tenant_id"] = _env(ctx).tenant_id_named(ctx["admin_new_tenant_name"])
+    assert ctx["admin_other_tenant_id"] is not None, (
+        f"no tenant was stored; the route answered {_require_admin_page(ctx).status_code}"
+    )
+
+
+@then("that tenant is not stored")
+def then_new_tenant_not_stored(ctx: dict) -> None:
+    assert _env(ctx).tenant_id_named(ctx["admin_new_tenant_name"]) is None
+
+
+@given(
+    parsers.re(
+        r"another tenant of this seller, signed in to Google Ad Manager with (?P<credential>a service account|an OAuth token)$"
+    )
+)
+def given_another_tenant_signed_in_to_gam(ctx: dict, credential: str) -> None:
+    env = _env(ctx)
+    ctx["admin_other_tenant_id"] = env.seed_tenant()
+    env.onboard_gam(
+        tenant_id=ctx["admin_other_tenant_id"],
+        service_account_email="bdd-seller@bdd.iam.gserviceaccount.com" if credential == "a service account" else None,
+    )
+
+
+@when(parsers.parse("the tenant management API updates that tenant's ad server with {posted}"))
+def when_management_api_updates_ad_server(ctx: dict, posted: str) -> None:
+    ctx["admin_page"] = _env(ctx).put_management_api_tenant(
+        ctx["admin_other_tenant_id"], {"adapter_config": json.loads(posted)}
+    )
+
+
+@then(parsers.re(r'(?P<whose>the seller|that tenant)\'s ad server is built as "(?P<adapter_type>[^"]+)" with:$'))
+def then_ad_server_built_with(ctx: dict, whose: str, adapter_type: str, datatable: list) -> None:
+    tenant_id = ctx["admin_other_tenant_id"] if whose == "that tenant" else None
+    adapter_class, settings = _env(ctx).build_seller_ad_server(tenant_id)
     assert adapter_class is ADAPTERS[adapter_type].Adapter, (
         f"built {adapter_class.__name__}, not {adapter_type}'s adapter"
     )

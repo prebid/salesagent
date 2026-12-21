@@ -95,8 +95,7 @@ def test_the_settings_page_never_contains_the_stored_token(gam_tenant, authentic
 
 def test_a_service_account_tenant_never_falls_back_to_a_stored_token(gam_tenant, google, authenticated_admin_client):
     session = gam_tenant.get_session()
-    config = session.scalars(select(AdapterConfig).filter_by(tenant_id=TENANT_ID)).one()
-    with edited_settings(config, gam) as settings:
+    with edited_settings(session, TENANT_ID, gam) as settings:
         settings.auth = ServiceAccount.for_key(service_account_json())
     session.commit()
 

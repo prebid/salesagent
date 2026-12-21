@@ -47,30 +47,29 @@ def token_endpoint():
         yield origin
 
 
-def _onboard_service_account_tenant(tenant_id: str, token_endpoint):
+def _onboard_service_account_tenant(session, tenant_id: str, token_endpoint) -> None:
     """An active GAM tenant whose only stored credential is a service account naming *token_endpoint*."""
     from tests.factories import TenantFactory
     from tests.utils.tenant_setup import onboard_gam
 
-    config = onboard_gam(TenantFactory(tenant_id=tenant_id, is_active=True), trafficker_id="metrics_trafficker")
-    with edited_settings(config, gam) as settings:
+    onboard_gam(TenantFactory(tenant_id=tenant_id, is_active=True), trafficker_id="metrics_trafficker")
+    with edited_settings(session, tenant_id, gam) as settings:
         settings.auth = ServiceAccount.for_key(
             service_account_json(project_id=PROJECT_ID, token_uri=f"{token_endpoint.base_url}/token")
         )
-    return config
 
 
 @pytest.fixture
 def service_account_tenant(factory_session, token_endpoint):
-    _onboard_service_account_tenant("metrics_sa_tenant", token_endpoint)
+    _onboard_service_account_tenant(factory_session, "metrics_sa_tenant", token_endpoint)
     factory_session.commit()
 
 
 @pytest.fixture
 def tenant_with_an_unreadable_key(factory_session, token_endpoint):
     """A service-account tenant whose stored key this deployment cannot decrypt, as after a key rotation."""
-    config = _onboard_service_account_tenant("metrics_unreadable_tenant", token_endpoint)
-    with edited_settings(config, gam) as settings:
+    _onboard_service_account_tenant(factory_session, "metrics_unreadable_tenant", token_endpoint)
+    with edited_settings(factory_session, "metrics_unreadable_tenant", gam) as settings:
         settings.auth = ServiceAccount(key_json=Secret(encrypted_with_another_key("{}")))
     factory_session.commit()
 

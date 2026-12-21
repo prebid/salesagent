@@ -422,17 +422,13 @@ class AdapterConfigFactory(UpdatedInPlaceMixin, factory.alchemy.SQLAlchemyModelF
     @classmethod
     def _create(cls, model_class: type, *args: Any, **kwargs: Any) -> Any:
         # With no settings given, the record names its adapter as the operator's choice does
-        # (``AdapterConfigRepository.choose_adapter``): switched to another adapter, its settings
-        # start afresh; a new record holds the adapter's defaults.
+        # (``adapter_factory.settings_for_edit``): one that already names it keeps its settings,
+        # and any other holds the adapter's defaults. Written here rather than through the store,
+        # which refuses the unknown adapter a scenario may name.
         if "config_json" not in kwargs:
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-            session = cls._meta.sqlalchemy_session
-            if session.get(model_class, kwargs["tenant_id"]) is None:
-                kwargs["config_json"] = {}
-            else:
-                chosen = AdapterConfigRepository(session, kwargs["tenant_id"]).choose_adapter(kwargs["adapter_type"])
-                kwargs["config_json"] = chosen.config_json
+            stored = cls._meta.sqlalchemy_session.get(model_class, kwargs["tenant_id"])
+            keeps = stored is not None and stored.adapter_type == kwargs["adapter_type"]
+            kwargs["config_json"] = stored.config_json if keeps else {}
         return super()._create(model_class, *args, **kwargs)
 
     @classmethod

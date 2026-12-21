@@ -53,6 +53,8 @@ from src.core.operator_errors import (
 )
 
 if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
+
     from src.core.database.models import AdapterConfig, MediaBuy, Product
     from src.core.database.repositories.uow import AdminCreativeUoW, MediaBuyUoW
     from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
@@ -498,16 +500,22 @@ def _instantiate(adapter_class: type[Adapter], settings: AdapterSettings, identi
 
 
 def _module(config: AdapterConfig) -> AdapterModule[Any]:
-    """The adapter module *config* names: the one place a stored ``adapter_type`` becomes an adapter.
+    """The adapter module *config* names (:func:`_module_named`)."""
+    return _module_named(config.tenant_id, config.adapter_type)
 
-    The record stores a plain string, which nothing else checks against the registered adapters.
+
+def _module_named(tenant_id: str, adapter_id: str) -> AdapterModule[Any]:
+    """The adapter module *adapter_id* names: the one place an id becomes an adapter.
+
+    A stored id and one an operator chooses for *tenant_id* are both plain strings, which nothing
+    else checks against the registered adapters.
 
     Raises:
-        UnknownAdServerError: The record names no registered adapter (a TenantNotConfiguredError).
+        UnknownAdServerError: *adapter_id* names no registered adapter (a TenantNotConfiguredError).
     """
-    module = ADAPTERS.get(config.adapter_type)
+    module = ADAPTERS.get(adapter_id)
     if module is None:
-        raise UnknownAdServerError(config.tenant_id)
+        raise UnknownAdServerError(tenant_id)
     return module
 
 
@@ -525,47 +533,84 @@ def stored_settings(config: AdapterConfig) -> AdapterSettings:
     return settings_of(_module(config), config)
 
 
-def store_settings(config: AdapterConfig, settings: AdapterSettings) -> None:
-    """Store *settings* as *config*'s settings: the one write of an adapter's settings. The caller commits.
+def adapter_id_of(settings: AdapterSettings) -> str:
+    """The id of the adapter whose ``Settings`` *settings* are."""
+    return {module.Settings: module.ID for module in ADAPTERS.values()}[type(settings)]
+
+
+def store_settings(session: Session, tenant_id: str, settings: AdapterSettings) -> None:
+    """Store *settings* as *tenant_id*'s: the one write of an adapter's settings. The caller commits.
+
+    The record names the adapter whose ``Settings`` these are, so its id and its document cannot
+    disagree. A tenant with no record gets one, and one that named another adapter now names this.
+    """
+    AdapterConfigRepository(session, tenant_id).save(adapter_id_of(settings), settings)
+
+
+@overload
+def settings_for_edit(session: Session, tenant_id: str) -> AdapterSettings: ...
+@overload
+def settings_for_edit[SettingsT: AdapterSettings](
+    session: Session, tenant_id: str, module: AdapterModule[SettingsT]
+) -> SettingsT: ...
+@overload
+def settings_for_edit(session: Session, tenant_id: str, *, chosen: str) -> AdapterSettings: ...
+def settings_for_edit(
+    session: Session, tenant_id: str, module: AdapterModule[Any] | None = None, *, chosen: str | None = None
+) -> AdapterSettings:
+    """*tenant_id*'s settings, to change and give back to :func:`store_settings`.
+
+    Read when called, with the record locked until *session*'s transaction ends, so a change
+    another operator commits meanwhile is waited for and kept. Hold it for the change alone: no
+    call to another system belongs between this and the commit.
+
+    * With neither *module* nor *chosen*: the settings of the ad server the tenant runs.
+    * With *module*, for that ad server's own code: the tenant's settings for it, or its defaults
+      when the tenant has no record.
+    * With *chosen*, the id of the ad server an operator chose: the tenant's settings when it
+      already runs that one, and its defaults otherwise. Settings belong to the adapter that
+      declares them, so a tenant that changes its ad server starts afresh.
 
     Raises:
-        AdCPInternalError: *settings* are not the ``Settings`` of the adapter *config* names.
+        TenantNotConfiguredError: The tenant has no record, and neither *module* nor *chosen* is given.
+        UnknownAdServerError: *chosen*, or the tenant's record, names no registered adapter.
+        AnotherAdServerChosen: The tenant's record names another adapter than *module*.
+        AdCPConfigurationError: The stored settings do not validate.
     """
-    module = _module(config)
-    if type(settings) is not module.Settings:
-        raise AdCPInternalError(
-            internal_detail=TypeError(f"{type(settings).__qualname__} stored on a record naming {module.ID!r}")
-        )
-    AdapterConfigRepository.store_settings_document(config, settings)
+    if chosen is not None:
+        module = _module_named(tenant_id, chosen)
+    record = AdapterConfigRepository(session, tenant_id).find_for_update()
+    if module is None:
+        return AdServerAccount.of(tenant_id, record).settings
+    if record is None or (chosen is not None and record.adapter_type != module.ID):
+        return module.Settings()
+    return settings_of(module, record)
 
 
 @overload
 def edited_settings[SettingsT: AdapterSettings](
-    config: AdapterConfig, module: AdapterModule[SettingsT]
+    session: Session, tenant_id: str, module: AdapterModule[SettingsT]
 ) -> AbstractContextManager[SettingsT]: ...
 @overload
-def edited_settings(config: AdapterConfig) -> AbstractContextManager[AdapterSettings]: ...
+def edited_settings(session: Session, tenant_id: str) -> AbstractContextManager[AdapterSettings]: ...
 def edited_settings(
-    config: AdapterConfig, module: AdapterModule[Any] | None = None
+    session: Session, tenant_id: str, module: AdapterModule[Any] | None = None
 ) -> AbstractContextManager[AdapterSettings]:
-    """*config*'s settings, to change in a ``with`` block: stored when the block exits cleanly. The caller commits.
+    """*tenant_id*'s settings, to change by assignment in a ``with`` block. The caller commits.
 
-    The one edit path: read with *module*'s ``Settings`` (``settings_of``), or with the record's
-    own adapter's when no module is named (``stored_settings``), and written back by
-    :func:`store_settings`. A block that raises stores nothing.
-
-    Raises:
-        TenantNotConfiguredError: *config* names no registered adapter.
-        AnotherAdServerChosen: *config* names another adapter than *module*.
-        AdCPConfigurationError: The settings do not validate.
+    :func:`settings_for_edit`, whose refusals it raises, then :func:`store_settings` when the
+    block exits cleanly. A block that raises stores nothing.
     """
-    return _edited(config, stored_settings(config) if module is None else settings_of(module, config))
+    settings = (
+        settings_for_edit(session, tenant_id) if module is None else settings_for_edit(session, tenant_id, module)
+    )
+    return _edited(session, tenant_id, settings)
 
 
 @contextmanager
-def _edited[SettingsT: AdapterSettings](config: AdapterConfig, settings: SettingsT) -> Iterator[SettingsT]:
+def _edited[SettingsT: AdapterSettings](session: Session, tenant_id: str, settings: SettingsT) -> Iterator[SettingsT]:
     yield settings
-    store_settings(config, settings)
+    store_settings(session, tenant_id, settings)
 
 
 def settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], config: AdapterConfig) -> SettingsT:

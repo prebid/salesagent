@@ -19,7 +19,7 @@ from flask import (
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.adapters.gam.settings import OAuth
+from src.admin.form_validation import save_posted_settings
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import RefusalLine, session_caller_email
@@ -465,18 +465,12 @@ def create_tenant():
             virtual_host=virtual_host,
             is_active=True,
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
-            adapter=ad_server,
-            # GAM's network and token go into its settings, the record the adapter factory
-            # reads (#2523). An empty field is no value: None, never "".
-            adapter_settings=_posted_gam_settings() if ad_server == gam.ID else None,
             authorized_emails=email_list or None,
             authorized_domains=domains,
             auto_approve_format_ids=None,
             enable_axe_signals="enable_axe_signals" in request.form,
             human_review_required="human_review_required" in request.form,
         )
-        # A tenant that chose no ad server has no adapter_config record and configures one in
-        # its settings.
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
         # Set feature flags
@@ -490,6 +484,16 @@ def create_tenant():
         )
         if conflict is not None:
             return conflict
+
+        # A tenant that chose no ad server configures one in its settings. A refused one rolls the
+        # tenant back.
+        if ad_server:
+            posted = {
+                name: value
+                for name in ("gam_network_code", "gam_refresh_token")
+                if (value := request.form.get(name, "").strip())
+            }
+            save_posted_settings(db_session, tenant_id, posted, field=None, chosen=ad_server, chosen_field="ad_server")
         db_session.commit()
 
         # Note: No default principal created - principals must be added manually
@@ -525,12 +529,3 @@ def reactivate_tenant(tenant_id):
 
         flash(f"Sales agent '{tenant.name}' has been reactivated successfully", "success")
         return redirect(url_for("core.index"))
-
-
-def _posted_gam_settings() -> gam.Settings:
-    """GAM's settings from the create-tenant form: its network code and OAuth refresh token."""
-    refresh_token = request.form.get("gam_refresh_token", "").strip()
-    return gam.Settings(
-        network_code=request.form.get("gam_network_code") or None,
-        auth=OAuth.for_token(refresh_token) if refresh_token else None,
-    )

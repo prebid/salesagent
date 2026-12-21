@@ -12,6 +12,8 @@ sys.path.insert(0, str(project_root))
 from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 
+from src.adapters import mock
+from src.core.adapter_factory import store_settings
 from src.services.tenant_provisioning import (
     CurrencyLimitSetup,
     ProductSpec,
@@ -276,7 +278,6 @@ def init_db_ci():
                         auto_approve_format_ids=["display_300x250_image", "display_728x90_image"],
                         human_review_required=False,
                         auth_setup_mode=False,
-                        adapter="mock",
                         principal_token=CI_TEST_TOKEN,
                         currency_limits=CI_CURRENCY_LIMITS,
                     ),
@@ -285,6 +286,7 @@ def init_db_ci():
                 session.add(tenant)
 
                 try:
+                    store_settings(session, tenant_id, mock.Settings())
                     session.commit()  # Commit tenant FIRST
                     print(f"Created tenant (ID: {tenant_id})")
 
@@ -599,7 +601,6 @@ def init_db_ci():
                         auto_approve_format_ids=["display_300x250_image"],
                         human_review_required=False,
                         auth_setup_mode=False,
-                        adapter="mock",
                         principal_token="iso-test-token",
                         currency_limits=ISO_CURRENCY_LIMITS,
                     ),
@@ -607,6 +608,7 @@ def init_db_ci():
                 )
                 iso_session.add(iso_tenant)
                 try:
+                    store_settings(iso_session, iso_tenant_id, mock.Settings())
                     iso_session.commit()
                     print(f"  ✓ Created isolation tenant (ID: {iso_tenant_id})")
                 except Exception as e:
