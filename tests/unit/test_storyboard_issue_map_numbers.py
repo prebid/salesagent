@@ -13,7 +13,7 @@ from typing import Any
 
 import yaml
 
-from scripts.audit import prune_closed_issues
+from scripts.audit import ledger
 from tests.unit._architecture_helpers import REPO_ROOT
 
 #: Well above prebid/salesagent's issue numbers, well below a number with an extra
@@ -41,12 +41,12 @@ def number_problems(rows: dict[str, Any]) -> list[str]:
 
 
 def test_every_mapped_issue_number_is_well_formed() -> None:
-    text = (REPO_ROOT / prune_closed_issues.ISSUE_MAP).read_text(encoding="utf-8")
-    rows = (yaml.safe_load(text) or {}).get("storyboards") or {}
+    rows = ledger.load_issue_map(REPO_ROOT)
+    assert rows, f"{ledger.ISSUE_MAP} has no storyboard rows to check"
 
     problems = number_problems(rows)
 
-    assert problems == [], f"{prune_closed_issues.ISSUE_MAP} has malformed issue numbers:\n" + "\n".join(
+    assert problems == [], f"{ledger.ISSUE_MAP} has malformed issue numbers:\n" + "\n".join(
         f"  {p}" for p in problems
     )
 
