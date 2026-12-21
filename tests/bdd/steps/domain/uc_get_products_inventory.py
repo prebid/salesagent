@@ -69,7 +69,7 @@ def given_tenant(ctx: dict) -> None:
     Live environments use unique identities. Products must belong to the same
     tenant that the HTTP request authenticates against.
     """
-    tenant, _principal = ctx["env"].setup_default_data(ad_server="mock")
+    tenant, ctx["principal"] = ctx["env"].setup_default_data(ad_server="mock")
     ctx["tenant"] = tenant
 
 
