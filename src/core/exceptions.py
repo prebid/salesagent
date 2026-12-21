@@ -466,6 +466,11 @@ class AdCPSalesAgentError[DetailsT: ErrorDetails](Exception):
                 yield sub
 
 
+def error_code_message(error: AdCPSalesAgentError[Any]) -> str:
+    """The safe code-table line of *error*: its code and message, without fields, problems, or the private cause."""
+    return f"{error.error_code}: {error.message}"
+
+
 class AdCPValidationError(AdCPSalesAgentError[ValidationDetails]):
     """Invalid parameters or request data (400)."""
 

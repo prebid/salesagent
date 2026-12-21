@@ -43,6 +43,7 @@ from src.core.exceptions import (
     AdCPConfigurationError,
     AdCPInternalError,
     AdCPPersistedStateError,
+    error_code_message,
 )
 from src.core.operator_errors import (
     AdServerNotAvailable,
@@ -169,26 +170,6 @@ def registered_adapter_ids() -> frozenset[str]:
     return frozenset(ADAPTERS)
 
 
-def for_each_seller[T](
-    records: Iterable[tuple[str, AdapterConfig | None]], read: Callable[[AdServerAccount], T]
-) -> dict[str, T | AdCPConfigurationError]:
-    """*read* of each seller's ad-server account, or that seller's refusal: the one per-seller answer.
-
-    For a page or job over many sellers. *records* are each tenant id with the record the caller
-    already read (``None`` when the tenant has none). A seller with no record, a record naming an
-    ad server the registry doesn't hold, or settings that do not validate is refused for itself
-    alone, and the others are still read: the refusal is reported where the seller appears, and
-    nothing answers in its place.
-    """
-    answers: dict[str, T | AdCPConfigurationError] = {}
-    for tenant_id, config in records:
-        try:
-            answers[tenant_id] = read(AdServerAccount.of(tenant_id, config))
-        except AdCPConfigurationError as refusal:
-            answers[tenant_id] = refusal
-    return answers
-
-
 @overload
 def seller_refusal(error: TenantNotConfiguredError | OperatorRefusal) -> OperatorRefusal: ...
 @overload
@@ -213,45 +194,91 @@ def seller_refusal(error: AdCPConfigurationError | OperatorRefusal) -> OperatorR
     return refusal
 
 
-def refusal_code(error: AdCPConfigurationError) -> str:
-    """The code a job records for a seller the factory refuses (:func:`seller_refusal`)."""
-    refusal = seller_refusal(error)
-    return refusal.error_code if isinstance(refusal, AdCPConfigurationError) else type(refusal).__name__
-
-
 @dataclass(frozen=True)
-class SellerAdServer:
-    """An active seller a cross-tenant job runs over: its ad-server account, or its refusal."""
+class ServingSeller:
+    """An active seller whose ad server resolved, with its account and whether it is configured."""
 
     tenant_id: str
     tenant_name: str
-    answer: AdServerAccount | AdCPConfigurationError
+    account: AdServerAccount
+    configured: bool
 
 
-def seller_ad_servers_doing(work: Callable[[AdapterCapabilities], bool]) -> list[SellerAdServer]:
+@dataclass(frozen=True)
+class RefusedSeller:
+    """A seller the factory refuses, as a page or a job reports it, its code and line computed once.
+
+    A record's state is named by its operator refusal (:func:`seller_refusal`): ``code`` is the
+    refusal's class name, and ``message`` its text. Settings that do not validate are named by the
+    error's own code and code-table line. A page shows ``message`` where the seller's answer would
+    be; a job records ``code``.
+    """
+
+    tenant_id: str
+    tenant_name: str
+    code: str
+    message: str
+
+    @classmethod
+    def of(cls, tenant_id: str, tenant_name: str, error: AdCPConfigurationError) -> RefusedSeller:
+        refusal = seller_refusal(error)
+        if isinstance(refusal, AdCPConfigurationError):
+            return cls(tenant_id, tenant_name, refusal.error_code, error_code_message(refusal))
+        return cls(tenant_id, tenant_name, type(refusal).__name__, refusal.MESSAGE)
+
+
+@dataclass(frozen=True)
+class Sellers:
+    """Many sellers' ad servers: those a job or page works with, and those it reports as refused.
+
+    A refused seller has no account, so nothing can build an adapter for it, and no caller tests
+    what kind of answer it holds.
+    """
+
+    serving: tuple[ServingSeller, ...]
+    refused: tuple[RefusedSeller, ...]
+
+
+def seller_ad_servers(records: Iterable[tuple[str, str, AdapterConfig | None]]) -> Sellers:
+    """Each seller's ad-server account, or its refusal: the one read of many sellers' records.
+
+    *records* are each tenant's id and name with the record the caller already read (``None`` when
+    the tenant has none). A seller with no record, a record naming an ad server the registry doesn't
+    hold, or settings that do not validate is refused for itself alone, and the others are still
+    read: the refusal is reported where the seller appears, and nothing answers in its place.
+    """
+    serving: list[ServingSeller] = []
+    refused: list[RefusedSeller] = []
+    for tenant_id, tenant_name, config in records:
+        try:
+            account = AdServerAccount.of(tenant_id, config)
+            configured = account.settings.is_configured()
+        except AdCPConfigurationError as error:
+            refused.append(RefusedSeller.of(tenant_id, tenant_name, error))
+        else:
+            serving.append(ServingSeller(tenant_id, tenant_name, account, configured))
+    return Sellers(serving=tuple(serving), refused=tuple(refused))
+
+
+def seller_ad_servers_doing(work: Callable[[AdapterCapabilities], bool]) -> Sellers:
     """Every active seller whose ad server does *work* and is configured, and every one refused.
 
     The one tenant selection of the jobs across sellers (the scheduled inventory sync, the
-    format metrics, the sync API's tenant lists): an active seller whose adapter's capabilities
-    answer *work*, and whose settings are configured (``is_configured``). A seller whose ad
-    server cannot be resolved is listed with its refusal, so the job records it and goes on.
+    format metrics, the simulator restart, the sync API's tenant lists): an active seller whose
+    adapter's capabilities answer *work*, and whose settings are configured (``is_configured``). A
+    seller whose ad server cannot be resolved is in ``refused``, so the job reports it and goes on.
     Each account is built from the record listed, read in one short session that closes before
     the job writes anything.
     """
-    rows = read_active_sellers()
-    names = {tenant_id: name for tenant_id, name, _config in rows}
-
-    def doing(account: AdServerAccount) -> AdServerAccount | None:
-        if work(account.adapter_class.capabilities) and account.settings.is_configured():
-            return account
-        return None
-
-    answers = for_each_seller(((tenant_id, config) for tenant_id, _name, config in rows), doing)
-    return [
-        SellerAdServer(tenant_id, names[tenant_id], answer)
-        for tenant_id, answer in answers.items()
-        if answer is not None
-    ]
+    sellers = seller_ad_servers(read_active_sellers())
+    return Sellers(
+        serving=tuple(
+            seller
+            for seller in sellers.serving
+            if seller.configured and work(seller.account.adapter_class.capabilities)
+        ),
+        refused=sellers.refused,
+    )
 
 
 def configured_ad_server(tenant_id: str) -> AdServerAccount:

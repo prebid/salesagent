@@ -61,7 +61,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/adapters/gam/managers/sync.py", "get_sync_history"),
     ("src/adapters/gam/managers/sync.py", "get_sync_stats"),
     ("src/adapters/gam/managers/sync.py", "get_sync_status"),
-    ("src/adapters/gam/managers/sync.py", "needs_sync"),
     ("src/adapters/gam/adapter.py", "create_media_buy"),
     ("src/adapters/gam/adapter.py", "get_packages_snapshot"),
     # ── Admin app ──
@@ -185,7 +184,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     # auth_helpers.get_api_key_from_config and sync_api.initialize_tenant_management_api_key
     # fixed — both went through TenantManagementConfigRepository when the operator API key
     # stopped being stored in plaintext (salesagent-3cs7o.18)
-    ("src/admin/sync_api.py", "list_tenants"),
     ("src/admin/sync_api.py", "sync_tenant_orders"),
     ("src/admin/sync_api.py", "trigger_sync"),
     ("src/admin/tenant_management_api.py", "delete_tenant"),

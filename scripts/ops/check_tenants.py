@@ -9,7 +9,7 @@ import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from src.adapters import gam
-from src.core.adapter_factory import settings_of
+from src.core.adapter_factory import seller_ad_servers
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig, SyncJob, Tenant
 
@@ -28,13 +28,25 @@ def check_all_tenants():
         print("📋 All Tenants in Database:")
         print("=" * 80)
 
+        # Each tenant's ad server or its refusal, read once: a tenant the factory refuses is printed
+        # with its code, and the others are still checked.
+        sellers = seller_ad_servers(
+            (tenant.tenant_id, tenant.name, adapter_config) for tenant, adapter_config in tenants_with_adapters
+        )
+        serving = {seller.tenant_id: seller for seller in sellers.serving}
+        refused = {seller.tenant_id: seller for seller in sellers.refused}
+
         for tenant, adapter_config in tenants_with_adapters:
             print(f"\nTenant: {tenant.name}")
             print(f"  ID: {tenant.tenant_id}")
             print(f"  Subdomain: {tenant.subdomain or 'None'}")
             print(f"  Ad Server: {adapter_config.adapter_type if adapter_config else 'None configured'}")
-            if adapter_config and adapter_config.adapter_type == gam.ID:
-                print(f"  GAM Network Code: {settings_of(gam, adapter_config).network_code}")
+            if tenant.tenant_id in refused:
+                print(f"  Refused: {refused[tenant.tenant_id].code}")
+                continue
+            settings = serving[tenant.tenant_id].account.settings
+            if isinstance(settings, gam.Settings):
+                print(f"  GAM Network Code: {settings.network_code}")
 
         print("\n" + "=" * 80)
         print(f"Total tenants: {len(tenants_with_adapters)}")

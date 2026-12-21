@@ -18,6 +18,7 @@ from src.core.adapter_factory import configured_ad_server, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.adapter_config import TenantNotConfiguredError
+from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.uow import SyncJobUoW
 from src.core.operator_errors import OperatorRefusal, StateConflict
 from src.core.thread_registry import ThreadRegistry
@@ -199,17 +200,7 @@ def _run_sync_thread(
         last_sync_time = None
         if sync_mode == "incremental":
             with get_db_session() as db:
-                from sqlalchemy import desc
-
-                last_successful_sync = db.scalars(
-                    select(SyncJob)
-                    .where(
-                        SyncJob.tenant_id == tenant_id,
-                        SyncJob.sync_type == "inventory",
-                        SyncJob.status == "completed",
-                    )
-                    .order_by(desc(SyncJob.completed_at))
-                ).first()
+                last_successful_sync = SyncJobRepository(db, tenant_id).last_completed("inventory")
 
                 if last_successful_sync and last_successful_sync.started_at:
                     # Use started_at (not completed_at) to avoid missing items modified during the sync

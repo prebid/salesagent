@@ -64,6 +64,16 @@ class SyncJobRepository(Repository):
             select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_type=sync_type, status="running")
         ).first()
 
+    def last_completed(self, sync_type: str | None = None) -> SyncJob | None:
+        """This tenant's most recently completed job of *sync_type* (``None``: of any type), or ``None``.
+
+        By completion time, a job recorded with none last, so it never hides one that has one.
+        """
+        stmt = select(SyncJob).where(SyncJob.tenant_id == self._tenant_id, SyncJob.status == "completed")
+        if sync_type is not None:
+            stmt = stmt.where(SyncJob.sync_type == sync_type)
+        return self._session.scalars(stmt.order_by(SyncJob.completed_at.desc().nulls_last()).limit(1)).first()
+
     def find_recent(self, sync_type: str, since: datetime) -> SyncJob | None:
         """A job of *sync_type* started at or after *since* that is running or completed, or ``None``."""
         return self._session.scalars(

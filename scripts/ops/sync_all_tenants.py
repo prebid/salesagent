@@ -13,9 +13,8 @@ import requests
 # Add parent directory to path to import modules
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.core.adapter_factory import refusal_code, seller_ad_servers_doing
+from src.core.adapter_factory import seller_ad_servers_doing
 from src.core.config import get_settings
-from src.core.exceptions import AdCPConfigurationError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -35,20 +34,19 @@ def sync_all_gam_tenants():
     # Every active seller whose configured ad server syncs inventory, and every one refused
     sellers = seller_ad_servers_doing(lambda capabilities: capabilities.supports_inventory_sync)
 
-    if not sellers:
+    # A refused tenant is recorded with its code, and the others still sync
+    for refused in sellers.refused:
+        logger.error(f"Refused to sync {refused.tenant_name} ({refused.tenant_id}): {refused.code}")
+
+    if not sellers.serving:
         logger.info("No tenants found to sync")
         return
 
-    logger.info(f"Found {len(sellers)} tenants to sync")
+    logger.info(f"Found {len(sellers.serving)} tenants to sync")
 
-    # Sync each tenant; a refused one is recorded with its code, and the others still sync
-    for seller in sellers:
+    for seller in sellers.serving:
         tenant_id = seller.tenant_id
         tenant_name = seller.tenant_name
-        if isinstance(seller.answer, AdCPConfigurationError):
-            logger.error(f"Refused to sync {tenant_name} ({tenant_id}): {refusal_code(seller.answer)}")
-            continue
-
         logger.info(f"Syncing tenant: {tenant_name} ({tenant_id})")
 
         try:

@@ -232,7 +232,7 @@ class SetupChecklistService:
 
         Args:
             configured: Each tenant to check, with whether its ad server is configured, as the
-                caller read it (``settings.is_configured()``, through the factory's ``for_each_seller``
+                caller read it (``ServingSeller.configured``, from the factory's ``seller_ad_servers``
                 over the records it holds). A tenant whose ad server cannot be resolved is the
                 caller's to report: it has no checklist.
 

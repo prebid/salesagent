@@ -17,11 +17,10 @@ from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
 from src.adapters.base import AdServerAdapter, FormatDelivery
-from src.core.adapter_factory import refusal_code, seller_ad_servers_doing
+from src.core.adapter_factory import seller_ad_servers_doing
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import FormatPerformanceMetrics
-from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import safe_error_message
 from src.core.resolved_identity import seller_identity
 
@@ -224,24 +223,29 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
 
     sellers = seller_ad_servers_doing(lambda capabilities: capabilities.reports_format_delivery)
     summary: dict[str, Any] = {
-        "total_tenants": len(sellers),
+        "total_tenants": len(sellers.serving) + len(sellers.refused),
         "successful": 0,
-        "failed": 0,
+        "failed": len(sellers.refused),
         "details": [],
     }
 
-    for seller in sellers:
+    for refused in sellers.refused:
+        logger.warning("Format metrics for tenant %s refused: %s", refused.tenant_id, refused.code)
+        summary["details"].append(
+            {
+                "tenant_id": refused.tenant_id,
+                "tenant_name": refused.tenant_name,
+                "status": "refused",
+                "error_code": refused.code,
+            }
+        )
+
+    for seller in sellers.serving:
         tenant_id = seller.tenant_id
         detail: dict[str, Any] = {"tenant_id": tenant_id, "tenant_name": seller.tenant_name}
-        if isinstance(seller.answer, AdCPConfigurationError):
-            code = refusal_code(seller.answer)
-            logger.warning("Format metrics for tenant %s refused: %s", tenant_id, code)
-            summary["failed"] += 1
-            summary["details"].append(detail | {"status": "refused", "error_code": code})
-            continue
         logger.info(f"Processing tenant: {seller.tenant_name} ({tenant_id})")
         try:
-            adapter = seller.answer.adapter(seller_identity(tenant_id))
+            adapter = seller.account.adapter(seller_identity(tenant_id))
             with get_db_session() as db_session:
                 tenant_summary = FormatMetricsAggregationService(db_session).aggregate_metrics_for_tenant(
                     tenant_id, adapter, period_days

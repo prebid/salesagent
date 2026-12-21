@@ -21,15 +21,13 @@ from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
 from src.admin.utils import get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.admin.utils.helpers import RefusalLine
-from src.core.adapter_factory import AdServerAccount
+from src.core.adapter_factory import seller_ad_servers
 from src.core.config import get_settings
 from src.core.config_loader import is_single_tenant_mode
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.uow import TenantConfigUoW
-from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import ConnectionTestFailed, StateConflict
 from src.services.ai.factory import tenant_ai_enabled
 from src.services.setup_checklist_service import SetupChecklistService
@@ -169,12 +167,9 @@ def tenant_settings(tenant_id, section=None):
         # The adapter's typed settings, which the adapter's own template renders. A seller with no
         # ad server, an unknown one, or settings that do not validate has none: the page shows its
         # refusal above the ad-server chooser instead, so the record can be repaired here.
-        settings = None
-        ad_server_refusal = None
-        try:
-            settings = AdServerAccount.of(tenant_id, adapter_config_obj).settings
-        except AdCPConfigurationError as refusal:
-            ad_server_refusal = RefusalLine.of_seller(refusal)
+        sellers = seller_ad_servers([(tenant_id, tenant.name, adapter_config_obj)])
+        settings = sellers.serving[0].account.settings if sellers.serving else None
+        ad_server_refusal = sellers.refused[0] if sellers.refused else None
         ad_server_currencies = settings.supported_currencies() if settings is not None else None
 
         # Get OAuth status for GAM

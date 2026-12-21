@@ -24,6 +24,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories.tenant_management_config import TenantManagementConfigRepository
 from src.core.database.repositories.uow import TenantConfigUoW
+from src.core.exceptions import error_code_message
 from src.core.logging_config import log_safe
 from src.core.operator_errors import OperatorRefusal, StateConflict, UpstreamFailure
 
@@ -34,7 +35,7 @@ if TYPE_CHECKING:
 
     from flask import Response
 
-    from src.core.exceptions import AdCPConfigurationError, AdCPSalesAgentError
+    from src.core.exceptions import AdCPSalesAgentError
     from src.core.tools.media_buy_create import ApprovalResult
 
 logger = logging.getLogger(__name__)
@@ -777,11 +778,6 @@ def approve_media_buy_through_writer(media_buy_id: str, tenant_id: str, *, appro
     return approval
 
 
-def error_code_message(error: AdCPSalesAgentError[Any]) -> str:
-    """The safe code-table line, without fields, problems, or the private cause."""
-    return f"{error.error_code}: {error.message}"
-
-
 class RefusalLine(NamedTuple):
     """A refusal as a page shows it where its answer would be: its code, and its code-table
     line (:func:`error_code_message`), never text of the page's own."""
@@ -792,17 +788,6 @@ class RefusalLine(NamedTuple):
     @classmethod
     def of(cls, error: AdCPSalesAgentError[Any]) -> RefusalLine:
         return cls(error.error_code, error_code_message(error))
-
-    @classmethod
-    def of_seller(cls, error: AdCPConfigurationError) -> RefusalLine:
-        """A seller the factory refuses, as its operator refusal (``seller_refusal``) names it."""
-        from src.core.adapter_factory import seller_refusal
-        from src.core.exceptions import AdCPSalesAgentError
-
-        refusal = seller_refusal(error)
-        if isinstance(refusal, AdCPSalesAgentError):
-            return cls.of(refusal)
-        return cls(type(refusal).__name__, refusal.MESSAGE)
 
 
 def approval_error_lines(error: AdCPSalesAgentError[Any]) -> list[str]:

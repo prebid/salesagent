@@ -18,6 +18,7 @@ from src.adapters import ADAPTERS
 from src.core.utils.encryption import Secret
 from tests.bdd.steps.domain.admin_accounts import _datatable_to_form, _env, _require_admin_page
 from tests.bdd.steps.domain.admin_inventory_profiles import IMAGE_300X250
+from tests.factories.core import tenant_subdomain
 from tests.helpers.admin_product_form import minimal_product_create_form
 
 #: The posted fields the settings page's script sends as JSON booleans.
@@ -244,3 +245,65 @@ def then_page_links_back(ctx: dict, page: str) -> None:
 @when(parsers.parse("the adapter settings save the body {posted}"))
 def when_adapter_settings_save_body(ctx: dict, posted: str) -> None:
     ctx["admin_page"] = _env(ctx).post_adapter_config(json.loads(posted))
+
+
+def _named_rows(datatable: list) -> dict[str, str]:
+    """A two-column table under a header row, as its first column's text to its second's."""
+    return {str(name).strip(): str(value).strip() for name, value in datatable[1:]}
+
+
+#: The network code the configured GAM sellers of a scenario are onboarded with.
+_SELLERS_NETWORK_CODE = "11112222"
+
+
+@given("the seller has other tenants:")
+def given_other_tenants(ctx: dict, datatable: list) -> None:
+    """Store each named tenant, on the ad server its row names: the id, then ``configured`` and ``inactive``."""
+    env = _env(ctx)
+    tenants = ctx.setdefault("admin_tenant_ids_by_name", {})
+    for name, ad_server in _named_rows(datatable).items():
+        adapter_type, *states = (part.strip() for part in ad_server.split(","))
+        assert set(states) <= {"configured", "inactive"}, f"unknown tenant state in {ad_server!r}"
+        tenant_id = env.seed_tenant(adapter_type=adapter_type, name=name, is_active="inactive" not in states)
+        if "configured" in states:
+            assert adapter_type == "google_ad_manager", f"only GAM is configured here, not {adapter_type!r}"
+            env.onboard_gam(tenant_id=tenant_id, network_code=_SELLERS_NETWORK_CODE)
+        tenants[name] = tenant_id
+
+
+@when("the sync API lists the tenants it syncs")
+def when_sync_api_lists_tenants(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).sync_tenants_by_api()
+
+
+@when("the sync API reports its statistics")
+def when_sync_api_reports_stats(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).sync_stats_by_api()
+
+
+def _rows_of_those_tenants(ctx: dict, key: str, datatable: list) -> None:
+    """The rows of the list *key* that are the scenario's tenants equal the table's, exactly.
+
+    Each row is stated without ``tenant_id``, which is the named tenant's; ``{subdomain}`` is the
+    named tenant's subdomain. A tenant the table doesn't name must not be in the list.
+    """
+    tenants: dict[str, str] = ctx["admin_tenant_ids_by_name"]
+    named = {tenant_id: name for name, tenant_id in tenants.items()}
+    listed = [row for row in _require_admin_page(ctx).get_json()[key] if row["tenant_id"] in named]
+    actual = {named[row["tenant_id"]]: row for row in listed}
+    assert len(actual) == len(listed), f"a tenant is listed twice in {key}: {listed}"
+    expected = {
+        name: {"tenant_id": tenants[name]} | json.loads(row.replace("{subdomain}", tenant_subdomain(tenants[name])))
+        for name, row in _named_rows(datatable).items()
+    }
+    assert actual == expected
+
+
+@then("the listed rows of those tenants are:")
+def then_listed_rows(ctx: dict, datatable: list) -> None:
+    _rows_of_those_tenants(ctx, "tenants", datatable)
+
+
+@then("the stale rows of those tenants are:")
+def then_stale_rows(ctx: dict, datatable: list) -> None:
+    _rows_of_those_tenants(ctx, "stale_tenants", datatable)

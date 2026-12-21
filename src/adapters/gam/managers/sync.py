@@ -26,6 +26,7 @@ from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam.managers.inventory import GAMInventoryManager
 from src.adapters.gam.managers.orders import GAMOrdersManager
 from src.core.database.models import SyncJob
+from src.core.database.repositories.sync_job import SyncJobRepository
 from src.services.sync_jobs import recording_job_failure
 
 logger = logging.getLogger(__name__)
@@ -356,15 +357,8 @@ class GAMSyncManager:
         """
         cutoff_time = datetime.now(UTC) - timedelta(hours=max_age_hours)
 
-        stmt = select(SyncJob).where(
-            SyncJob.tenant_id == self.tenant_id,
-            SyncJob.sync_type == sync_type,
-            SyncJob.status == "completed",
-            SyncJob.completed_at >= cutoff_time,
-        )
-        recent_sync = db_session.scalars(stmt).first()
-
-        return recent_sync is None
+        last = SyncJobRepository(db_session, self.tenant_id).last_completed(sync_type)
+        return last is None or last.completed_at is None or last.completed_at < cutoff_time
 
     def _get_recent_sync(self, sync_type: str) -> dict[str, Any] | None:
         """Get recent sync if it exists (today).

@@ -310,3 +310,31 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | "mock"                                    | body   |
       | {"adapter_type": "mock", "config": [1]}   | config |
       | {"adapter_type": "mock", "config": null}  | config |
+
+  # The sync API's two lists run over every active seller whose configured ad server syncs
+  # inventory: the tenants it syncs, and those whose last completed sync is more than a day old.
+  # A seller whose ad server can't be resolved is listed in both with the refusal's code, under
+  # the same names as the other rows of its list. A seller whose ad server doesn't sync inventory,
+  # isn't configured, or is inactive is not this API's, and is in neither list. The lists hold
+  # every seller in the database, so each Then reads the rows of this scenario's sellers.
+  @T-ADMIN-ADSETTINGS-017 @json @sync-api
+  Scenario: The sync API lists the sellers it syncs, and each one it refuses, under one shape per list
+    Given the seller has other tenants:
+      | name             | ad server                               |
+      | Configured GAM   | google_ad_manager, configured           |
+      | Unconfigured GAM | google_ad_manager                       |
+      | Mock Seller      | mock                                    |
+      | Inactive GAM     | google_ad_manager, configured, inactive |
+      | Unknown Seller   | __no_such_ad_server__                   |
+    When the sync API lists the tenants it syncs
+    Then the page returns status 200
+    And the listed rows of those tenants are:
+      | tenant         | row                                                                                                                                         |
+      | Configured GAM | {"name": "Configured GAM", "subdomain": "{subdomain}", "has_adapter_config": true, "last_sync": null, "gam_network_code": "11112222"} |
+      | Unknown Seller | {"name": "Unknown Seller", "error_code": "AdServerNotAvailable"}                                                                    |
+    When the sync API reports its statistics
+    Then the page returns status 200
+    And the stale rows of those tenants are:
+      | tenant         | row                                                                                         |
+      | Configured GAM | {"tenant_name": "Configured GAM", "last_sync": null}                                        |
+      | Unknown Seller | {"tenant_name": "Unknown Seller", "last_sync": null, "error_code": "AdServerNotAvailable"}  |
