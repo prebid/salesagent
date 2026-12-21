@@ -41,7 +41,9 @@ from typing import Any
 
 import yaml
 
-ISSUE_MAP = Path("docs") / "test-obligations" / "storyboard-issue-map.yaml"
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.audit import ledger  # noqa: E402
 
 #: The issues the map names live upstream, whichever repository runs this.
 UPSTREAM = "prebid/salesagent"
@@ -201,8 +203,7 @@ def describe_closing(event: dict[str, Any] | None, linked: list[dict[str, Any]])
 
 def mapped_issues(text: str) -> dict[str, list[int]]:
     """storyboard -> the issue numbers its row lists, in file order."""
-    loaded = yaml.safe_load(text) or {}
-    rows = loaded.get("storyboards") or {}
+    rows = ledger.issue_map_rows(yaml.safe_load(text))
     return {storyboard: list((row or {}).get("issues") or []) for storyboard, row in rows.items()}
 
 
@@ -228,7 +229,7 @@ def prune(text: str, is_open: Callable[[int], bool]) -> tuple[str, list[int]]:
     pruned = "".join(rewrite(line.rstrip("\r\n")) + line[len(line.rstrip("\r\n")) :] for line in lines)
 
     expected = copy.deepcopy(yaml.safe_load(text) or {})
-    for row in (expected.get("storyboards") or {}).values():
+    for row in ledger.issue_map_rows(expected).values():
         if row and row.get("issues"):
             row["issues"] = [n for n in row["issues"] if is_open(n)]
     if (yaml.safe_load(pruned) or {}) != expected:
@@ -280,13 +281,6 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", type=Path, default=Path("."), help="repository root (default: .)")
     parser.add_argument(
-        "--map",
-        type=Path,
-        action="append",
-        dest="maps",
-        help=f"issue map to prune, relative to --repo; repeatable (default: {ISSUE_MAP})",
-    )
-    parser.add_argument(
         "--github-repo", default=UPSTREAM, help=f"repository the issue numbers belong to (default: {UPSTREAM})"
     )
     parser.add_argument(
@@ -296,20 +290,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    path = args.repo / ledger.ISSUE_MAP
     states = IssueStates(args.github_repo)
-    every_dropped: list[Dropped] = []
-    for relative in args.maps or [ISSUE_MAP]:
-        path = args.repo / relative
-        try:
-            dropped = prune_file(path, states)
-        except (LookupFailed, MapFormatError) as exc:
-            print(f"{path}: not rewritten: {exc}", file=sys.stderr)
-            return 1
-        print("\n".join(describe(relative, dropped)))
-        every_dropped += dropped
+    try:
+        dropped = prune_file(path, states)
+    except (LookupFailed, MapFormatError) as exc:
+        print(f"{path}: not rewritten: {exc}", file=sys.stderr)
+        return 1
+    print("\n".join(describe(ledger.ISSUE_MAP, dropped)))
     if args.report:
         try:
-            text = report(every_dropped, states)
+            text = report(dropped, states)
         except LookupFailed as exc:
             print(f"report not written: {exc}", file=sys.stderr)
             return 1
