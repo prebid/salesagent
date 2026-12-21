@@ -18,7 +18,7 @@ from src.core.adapter_factory import configured_ad_server
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.operator_errors import OperatorRefusal, safe_error_message
-from src.core.resolved_identity import seller_identity
+from src.core.resolved_identity import ResolvedIdentity
 from src.core.security.webhook_egress import deliver_webhook
 from src.core.signing.outbound import delivery_signer_for_tenant
 from src.core.thread_registry import ThreadRegistry
@@ -85,8 +85,7 @@ def cancel_order_approval(approval_id: str) -> bool:
 def start_order_approval_background(
     order_id: str,
     media_buy_id: str,
-    tenant_id: str,
-    principal_id: str,
+    identity: ResolvedIdentity,
     webhook_url: str | None = None,
     max_attempts: int = 12,
     poll_interval_seconds: int = 10,
@@ -96,8 +95,8 @@ def start_order_approval_background(
     Args:
         order_id: GAM order ID to approve
         media_buy_id: Associated media buy ID
-        tenant_id: Tenant identifier
-        principal_id: Principal identifier
+        identity: The buyer the order was booked for, as its request resolved it: the approval
+            runs as it, and its principal's webhook registration authenticates the notification
         webhook_url: Optional webhook URL to notify on completion
         max_attempts: Maximum polling attempts (default: 12 = 2 minutes)
         poll_interval_seconds: Seconds between polling attempts (default: 10)
@@ -125,7 +124,7 @@ def start_order_approval_background(
         from src.core.database.repositories.sync_job import SyncJobRepository
 
         approval_id = f"approval_{order_id}_{int(datetime.now(UTC).timestamp())}"
-        SyncJobRepository(db, tenant_id).create(
+        SyncJobRepository(db, identity.tenant_id).create(
             approval_id,
             "order_approval",
             adapter_type=gam.ID,
@@ -135,7 +134,7 @@ def start_order_approval_background(
             progress={
                 "order_id": order_id,
                 "media_buy_id": media_buy_id,
-                "principal_id": principal_id,
+                "principal_id": identity.principal_id,
                 "webhook_url": webhook_url,
                 "attempts": 0,
                 "max_attempts": max_attempts,
@@ -159,8 +158,7 @@ def start_order_approval_background(
             approval_id,
             order_id,
             media_buy_id,
-            tenant_id,
-            principal_id,
+            identity,
             webhook_url,
             max_attempts,
             poll_interval_seconds,
@@ -181,8 +179,7 @@ def _run_approval_thread(
     approval_id: str,
     order_id: str,
     media_buy_id: str,
-    tenant_id: str,
-    principal_id: str,
+    identity: ResolvedIdentity,
     webhook_url: str | None,
     max_attempts: int,
     poll_interval_seconds: int,
@@ -193,13 +190,12 @@ def _run_approval_thread(
     for up to 2 minutes (12 attempts) to approve the order. Updates the SyncJob
     record as it progresses.
     """
+    tenant_id, principal_id = identity.tenant_id, identity.principal_id
     try:
         logger.info(f"[{approval_id}] Starting order approval polling for order {order_id}")
 
-        # The tenant's ad server, acting for the seller: approving a booked order needs no
-        # buyer's registration.
         try:
-            adapter = configured_ad_server(tenant_id).adapter(seller_identity(tenant_id))
+            adapter = configured_ad_server(tenant_id).adapter(identity)
         except OperatorRefusal as refusal:
             _mark_approval_failed(approval_id, refusal.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id)
             return

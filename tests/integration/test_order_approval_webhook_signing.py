@@ -184,13 +184,13 @@ def _deliver_order_approval_notification(
 ) -> CapturedWebhook:
     """Run the background approval to completion; return its outbound request."""
     from src.services.order_approval_service import start_order_approval_background
+    from tests.factories import PrincipalFactory
 
     with capture_outbound_webhooks() as captured, _gam_order_approval(approve_raises=approve_raises):
         start_order_approval_background(
             order_id=order_id,
             media_buy_id=_MEDIA_BUY_ID,
-            tenant_id=_TENANT_ID,
-            principal_id=_PRINCIPAL_ID,
+            identity=PrincipalFactory.make_identity(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID),
             webhook_url=_WEBHOOK_URL,
             max_attempts=1,
             poll_interval_seconds=0,

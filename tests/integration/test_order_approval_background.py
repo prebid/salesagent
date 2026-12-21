@@ -29,6 +29,7 @@ from src.services.order_approval_service import (
     get_approval_status,
     start_order_approval_background,
 )
+from tests.factories.principal import PrincipalFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -132,8 +133,7 @@ def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_con
     approval_id = start_order_approval_background(
         order_id="12345",
         media_buy_id="mb_123",
-        tenant_id=approval_env.tenant_id,
-        principal_id="principal_1",
+        identity=PrincipalFactory.make_identity(tenant_id=approval_env.tenant_id, principal_id="principal_1"),
         # No webhook_url: this test drives the failure path, and _mark_approval_failed
         # POSTs to ANY truthy URL (order_approval_service.py:320 ->
         # _post_approval_webhook_with_retries:359-408, up to 3 httpx posts). Only the
@@ -212,8 +212,7 @@ def test_start_approval_persists_running_row_with_webhook_url_before_worker_runs
         approval_id = start_order_approval_background(
             order_id="12345",
             media_buy_id="mb_123",
-            tenant_id=approval_env.tenant_id,
-            principal_id="principal_1",
+            identity=PrincipalFactory.make_identity(tenant_id=approval_env.tenant_id, principal_id="principal_1"),
             webhook_url=_GATED_WEBHOOK_URL,
         )
         try:

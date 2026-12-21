@@ -971,6 +971,27 @@ class GamSellerMixin:
         ]
         return held
 
+    @realize_e2e(
+        e2e_unsupported("a real network forecasts its own line items: a scenario cannot state when it is ready")
+    )
+    def refuse_first_gam_order_approval(self, reason: str) -> None:
+        """The stand-in GAM network refuses its next order approval with *reason*, once.
+
+        The seller then approves the order in a background thread, which this env joins before it
+        releases its patches, whatever the scenario does.
+        """
+        self.mock["gam_client"].return_value.order_approval_faults.append(reason)
+        self._guard("gam order approvals", self.end_order_approvals)
+
+    def end_order_approvals(self) -> None:
+        """Every background approval of a GAM order the seller started has ended."""
+        import threading
+
+        for thread in threading.enumerate():
+            if thread.name.startswith("approval-approval_"):
+                thread.join(timeout=30)
+                assert not thread.is_alive(), f"background approval {thread.name} did not end"
+
     @realize_e2e(_sync_a_line_item_on_the_configured_network)
     def record_line_item_sync(self, line_item_id: str, *, impressions: int) -> None:
         """The seller's last sync of GAM line item *line_item_id*, just now, recorded *impressions*."""

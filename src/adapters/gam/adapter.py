@@ -747,18 +747,16 @@ class Adapter(AdServerAdapter[Settings]):
                     if push_config:
                         webhook_url = str(push_config.url)
 
-                    # Get principal_id from adapter's principal object
-                    principal_id = self.principal_id or "unknown"
-
-                    # Start background approval polling task
+                    # Start background approval polling task, as the buyer this order was booked for
+                    from src.core.resolved_identity import ResolvedIdentity
                     from src.services.order_approval_service import start_order_approval_background
 
+                    assert isinstance(self.identity, ResolvedIdentity), "an order is booked for a buyer"
                     try:
                         approval_id = start_order_approval_background(
                             order_id=order_id,
                             media_buy_id=order_id,  # In automatic mode, media_buy_id = order_id
-                            tenant_id=self.tenant_id,
-                            principal_id=principal_id,
+                            identity=self.identity,
                             webhook_url=webhook_url,
                             max_attempts=12,  # 2 minutes with 10 second intervals
                             poll_interval_seconds=10,

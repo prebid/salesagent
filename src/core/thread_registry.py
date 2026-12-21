@@ -79,17 +79,6 @@ class ThreadRegistry:
         with self._lock:
             return self._reg.get(key)
 
-    def contains_substring(self, needle: str) -> bool:
-        """Reap dead entries, then report whether any key contains ``needle``.
-
-        Mirrors ``background_approval_service.is_approval_task_running``'s
-        ``any(order_id in task_id ...)`` semantics.
-        """
-        reaped = self._reap_locked()
-        self._fire_callbacks(reaped)
-        with self._lock:
-            return any(needle in key for key in self._reg)
-
     def reap_dead(self) -> None:
         """Public reap trigger — drop dead entries and fire callbacks.
 

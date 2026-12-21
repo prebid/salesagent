@@ -230,7 +230,8 @@ def stub_gam_client(
     * ``OrderService.performOrderAction`` answers ``numChanges: 1``, so the adapter's
       in-request approval takes its success branch (``approve_order``). An approval action
       (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
-      created whose ``id`` the statement binds (``orderId``).
+      created whose ``id`` the statement binds (``orderId``). Each reason in
+      ``client.order_approval_faults`` refuses one approval first, with ``gam_fault``.
     * The ``create*`` methods in ``GAM_CREATE_METHODS`` answer each sent object with a copy
       carrying a fresh NUMERIC id, and keep that answer in ``client.created_objects``, keyed
       by ``(service, method)``: what the network holds after the scenario. The ids are
@@ -261,11 +262,11 @@ def stub_gam_client(
 
     * ``getLineItemsByStatement`` and ``getLineItemCreativeAssociationsByStatement`` answer
       every line item and every association the network holds; they do not evaluate PQL.
-    * A test must not drive the adapter's background approval path
-      (``gam/adapter.py`` starts it when the in-request approval fails): its daemon
-      thread polls for minutes and can construct a client after the test has released the
-      patch. The ``numChanges: 1`` answer keeps the in-request approval on its success
-      branch, so the thread is not started.
+    * A refused in-request approval starts the adapter's background approval thread
+      (``gam/adapter.py``), which polls for minutes and can construct a client after the test
+      has released the patch. The ``numChanges: 1`` answer keeps the approval on its success
+      branch. A test that states a refusal joins the thread before it ends
+      (``GamSellerMixin.refuse_first_gam_order_approval``).
     """
     ids = itertools.count(9000001)
     created: dict[tuple[str, str], list[SoapObject]] = {}
@@ -276,6 +277,7 @@ def stub_gam_client(
     client.line_items = list(line_items)
     client.refused_line_items = {}
     client.creative_update_fault = None
+    client.order_approval_faults = []
 
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
         def _answer(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
@@ -293,6 +295,8 @@ def stub_gam_client(
 
     def _order_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
         if action["xsi_type"] in ("ApproveOrders", "ApproveAndOverbookOrders"):
+            if client.order_approval_faults:
+                raise gam_fault(client.order_approval_faults.pop(0))
             bound = _bound(statement)
             for order in created.get(("OrderService", "createOrders"), []):
                 if str(order["id"]) == bound.get("orderId"):

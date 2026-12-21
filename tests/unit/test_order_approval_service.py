@@ -15,6 +15,7 @@ from src.services.order_approval_service import (
     is_approval_running,
     start_order_approval_background,
 )
+from tests.factories.principal import PrincipalFactory
 
 
 @pytest.fixture(autouse=True)
@@ -99,8 +100,7 @@ def test_start_approval_rejects_duplicate(mock_db_session):
         start_order_approval_background(
             order_id="12345",
             media_buy_id="mb_123",
-            tenant_id="tenant_1",
-            principal_id="principal_1",
+            identity=PrincipalFactory.make_identity(tenant_id="tenant_1", principal_id="principal_1"),
         )
 
 
@@ -122,8 +122,7 @@ def test_approval_thread_tracks_in_registry(mock_db_session):
         approval_id = start_order_approval_background(
             order_id="12345",
             media_buy_id="mb_123",
-            tenant_id="tenant_1",
-            principal_id="principal_1",
+            identity=PrincipalFactory.make_identity(tenant_id="tenant_1", principal_id="principal_1"),
         )
         try:
             active_approvals = get_active_approvals()
@@ -417,8 +416,7 @@ def test_a_started_approval_thread_can_be_cancelled(mock_db_session):
         approval_id_holder["id"] = start_order_approval_background(
             order_id="12345",
             media_buy_id="mb_123",
-            tenant_id="tenant_1",
-            principal_id="principal_1",
+            identity=PrincipalFactory.make_identity(tenant_id="tenant_1", principal_id="principal_1"),
         )
         approval_id = approval_id_holder["id"]
         assert started.wait(timeout=5.0), "worker never started"

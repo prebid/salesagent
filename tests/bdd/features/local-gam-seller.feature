@@ -113,6 +113,24 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Then the response should succeed
     And Google Ad Manager holds the order it created as approved
 
+  # GAM approves an order only once it has forecast its line items, and refuses with
+  # ForecastingError.NO_FORECAST_YET until then (Ad Manager API v202608). The buyer already has its
+  # answer, so the seller asks again in the background, for the buyer that created the buy, until
+  # GAM approves the order. create_media_buy.mdx (v3.2.7) requires the synchronous success to be a
+  # booked buy; it does not grade the ad server's own approval. On e2e the configured network
+  # answers for itself, so its forecast cannot be stated.
+  @T-UC-002-local-gam-order-approved-after-forecast @extension
+  Scenario: An order Google Ad Manager cannot approve yet is approved once its forecast is ready
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And Google Ad Manager refuses the first approval of an order with "ForecastingError.NO_FORECAST_YET"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    When the seller's background approval of the order ends
+    Then Google Ad Manager holds the order it created as approved
+    And Google Ad Manager was asked twice to approve the order it created
+
   # The buy is booked when it is created and held for the creative under review. The approved
   # creative is created in GAM and placed on the line item at create, once (#2378). Approving
   # the held creative uploads it to the same order and approves that order (#1690); the

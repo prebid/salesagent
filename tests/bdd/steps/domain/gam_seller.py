@@ -1599,6 +1599,18 @@ def then_gam_associated_each_creative_with_created_line_item(ctx: dict) -> None:
     assert _associations(ctx) == expected, f"expected GAM to hold {expected}; it holds {_associations(ctx)}"
 
 
+@given(parsers.parse('Google Ad Manager refuses the first approval of an order with "{reason}"'))
+def given_gam_refuses_first_order_approval(ctx: dict, reason: str) -> None:
+    """GAM refuses one order approval with a SOAP fault, and takes the next."""
+    ctx["env"].refuse_first_gam_order_approval(reason)
+
+
+@when("the seller's background approval of the order ends")
+def when_background_approval_ends(ctx: dict) -> None:
+    ctx["env"].end_order_approvals()
+
+
+@then("Google Ad Manager was asked twice to approve the order it created")
 @then("Google Ad Manager was asked to approve the order it created, on booking and on the creative's approval")
 def then_gam_approved_created_order_twice(ctx: dict) -> None:
     """Both approvals the seller sent GAM name the one order GAM created."""
