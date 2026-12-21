@@ -127,13 +127,13 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/operations.py", "approve_media_buy"),
     ("src/admin/blueprints/operations.py", "media_buy_detail"),
     ("src/admin/blueprints/operations.py", "reporting"),
-    ("src/admin/blueprints/principals.py", "create_principal"),
+    # create_principal / edit_principal removed — each form page reads the tenant through
+    # TenantConfigRepository.get_tenant(), and the submit views use PrincipalRepository
     # delete_principal removed — the lookup goes through PrincipalRepository.get()
     # delete_webhook / register_webhook / toggle_webhook removed — rewired onto
     # PushNotificationConfigRepository via PushNotificationConfigUoW (salesagent-tayg;
     # both sides removed these independently). manage_webhooks below deliberately KEEPS
     # its raw select — it must list INACTIVE rows, which list_active_by_principal cannot.
-    ("src/admin/blueprints/principals.py", "edit_principal"),
     ("src/admin/blueprints/principals.py", "get_gam_advertisers"),
     ("src/admin/blueprints/principals.py", "list_principals"),
     ("src/admin/blueprints/principals.py", "manage_webhooks"),
