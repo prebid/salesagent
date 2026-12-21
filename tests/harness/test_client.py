@@ -1494,6 +1494,31 @@ class TestClientE2eA2aDelivery:
             assert {"signature", "signature-input"}.isdisjoint(name.lower() for name in request.headers)
             assert request.json()["params"]["message"]["parts"][0]["data"]["parameters"] == payload
 
+    @pytest.mark.parametrize("entrypoint", ["client", "dispatcher"])
+    def test_unknown_tenant_reaches_the_live_resolver(self, entrypoint):
+        """Live delivery creates no tenant, so the server's TENANT_UNDEFINED reaches the result."""
+        from tests.harness.dispatchers import DISPATCHERS
+        from tests.helpers.local_http_origin import run_local_origin
+
+        entry = {"code": "TENANT_UNDEFINED", "message": "no such tenant", "recovery": "terminal"}
+        refusal = {"code": -32600, "message": "tenant undefined", "data": {"adcp_error": entry, "errors": [entry]}}
+        credential = credential_headers(token="tok123", tenant="ghost-tenant")
+        with run_local_origin() as origin:
+            origin.respond_with(421, body=json.dumps({"jsonrpc": "2.0", "id": "r", "error": refusal}).encode())
+            env = _origin_env(origin)
+            env.use_real_db = True
+            seeded: list[str] = []
+            env._ensure_tenant_for_audit = seeded.append
+            if entrypoint == "client":
+                result = AdCPTestClient(env).call("get_products", {}, Transport.E2E_A2A, credential=credential)
+            else:
+                result = DISPATCHERS[Transport.E2E_A2A].dispatch(env, tool_name="get_products", credential=credential)
+            (request,) = origin.requests
+
+        assert seeded == []
+        assert {name.lower(): value for name, value in request.headers.items()}["x-adcp-tenant"] == "ghost-tenant"
+        result.assert_wire_error("TENANT_UNDEFINED", recovery="terminal")
+
     def test_missing_e2e_config_raises(self):
         class _UnitEnv(BaseTestEnv):
             pass

@@ -273,12 +273,23 @@ def _deliver_e2e_mcp(
 def _deliver_e2e_a2a(
     env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any
 ) -> TransportResult:
-    """Send the live A2A frame through the env's HTTP route and shared reader."""
+    """Send the live A2A frame through the env's HTTP route and shared reader.
+
+    Seeds no tenant: the live server resolves the addressed tenant from its own
+    database, so a request naming a tenant no row matches reaches the resolver's
+    TENANT_UNDEFINED branch. The audit-tenant preamble belongs to in-process legs.
+    """
+    from tests.harness._base import _a2a_message_send_body
+
     if not env.e2e_config:
         raise RuntimeError("E2E dispatch requires env.e2e_config (pass e2e_config= to env)")
+    kwargs = _with_credential(wrapped, credential)
+    presented = env._pop_credential(kwargs)
+    env._commit_factory_data()
+    body = _a2a_message_send_body(address.name, env._a2a_skill_parameters(kwargs))
     # Generic live A2A calls have no signing option and may reuse an environment
     # whose previous call set a signing realization for another dispatcher.
-    return env._run_a2a_over_http(address.name, False, **_with_credential(wrapped, credential))
+    return env.send_a2a(body, presented, signed=False)
 
 
 DELIVER: dict[Transport, Callable[[BaseTestEnv, ToolAddress, Any, Any], Any]] = {
