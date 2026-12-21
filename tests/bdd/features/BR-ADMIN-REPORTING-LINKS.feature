@@ -40,7 +40,7 @@ Feature: BR-ADMIN-REPORTING-LINKS A link to a reporting page is shown only when 
     When the caller sends GET to the <page> of the target tenant
     Then the page returns status 200
     And the page has no link to the GAM reporting page of the target tenant
-    And the GAM reporting page of the target tenant answers the caller with status 400
+    And the GAM reporting page of the target tenant answers the caller with status 409
 
     Examples:
       | page             |
