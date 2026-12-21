@@ -74,6 +74,16 @@ def _orm_model_names() -> frozenset[str]:
 
 _ORM_MODELS = _orm_model_names()
 
+#: Functions a creation path calls that write a row without constructing it there: the ad
+#: server's settings are stored through the settings store, which writes the tenant's
+#: ``AdapterConfig`` record. Each entry is checked against the code that writes the row
+#: (``test_each_writer_counted_for_a_row_writes_it``), so it cannot name a row the call
+#: doesn't write.
+_ROW_WRITERS = {
+    "store_settings": "AdapterConfig",
+    "save_posted_settings": "AdapterConfig",
+}
+
 
 def _models_constructed_in(relative_path: str) -> set[str]:
     """Every ORM MODEL constructed in *relative_path*, from its AST.
@@ -112,7 +122,31 @@ def _models_constructed_in(relative_path: str) -> set[str]:
         nested_calls = called_function_names(builders[name])
         called.update(nested_calls)
         pending.update(nested_calls - visited)
-    return {name.removesuffix("Factory") for name in called if name.removesuffix("Factory") in _ORM_MODELS}
+    constructed = {name.removesuffix("Factory") for name in called if name.removesuffix("Factory") in _ORM_MODELS}
+    return constructed | {_ROW_WRITERS[name] for name in called if name in _ROW_WRITERS}
+
+
+def _function(relative_path: str, name: str) -> ast.AST:
+    """The function or method *name* defined in *relative_path*: its last definition, the one any
+    ``@overload`` stubs precede."""
+    tree = ast.parse((_REPO_ROOT / relative_path).read_text(encoding="utf-8"), filename=relative_path)
+    return [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == name][-1]
+
+
+def test_each_writer_counted_for_a_row_writes_it() -> None:
+    """``_ROW_WRITERS`` is true of the code: each writer reaches the construction of its row.
+
+    The admin entry stores through the store, the store saves through the repository, and the
+    repository's save constructs the record.
+    """
+    chain = (
+        ("src/admin/form_validation.py", "save_posted_settings", "store_settings"),
+        ("src/core/adapter_factory.py", "store_settings", "save"),
+        ("src/core/database/repositories/adapter_config.py", "save", "AdapterConfig"),
+    )
+    for path, function, calls in chain:
+        assert calls in called_function_names(_function(path, function)), f"{path}: {function} no longer calls {calls}"
+    assert set(_ROW_WRITERS.values()) == {"AdapterConfig"}
 
 
 def test_the_fixture_tenant_is_not_missing_a_row_every_production_path_creates() -> None:
