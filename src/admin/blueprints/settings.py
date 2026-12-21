@@ -340,15 +340,16 @@ _POSTED_BY_THE_PAGE = (
 )
 
 
-def _posted_adapter_settings(source: Mapping[str, object]) -> dict[str, object]:
-    """The ad-server settings *source*, the request's JSON object or form, posts.
+def _posted_adapter_settings(source: Mapping[str, object], *, form: bool) -> dict[str, object]:
+    """The ad-server settings *source*, the request's JSON object or, when *form*, its form, posts.
 
-    A field it leaves blank keeps its value, so it is left out. The approval box is the
-    exception: an unticked one is absent, and turns approval off. An ``action`` of
-    ``edit_config`` clears the network code and trafficker id so the page shows the
-    configuration wizard again, and keeps the credential.
+    A field it leaves blank keeps its value, so it is left out. The approval box of a form is the
+    exception: an unticked one is absent, and turns approval off. The page's script sends JSON
+    naming only what the operator changed, so there an absent approval setting keeps its value.
+    An ``action`` of ``edit_config`` clears the network code and trafficker id so the page shows
+    the configuration wizard again, and keeps the credential.
     """
-    posted: dict[str, object] = {"manual_approval_required": False}
+    posted: dict[str, object] = {"manual_approval_required": False} if form else {}
     if source.get("action") == "edit_config":
         posted |= {"gam_network_code": None, "gam_trafficker_id": None}
     for name in _POSTED_BY_THE_PAGE:
@@ -375,7 +376,11 @@ def update_adapter(tenant_id):
 
         # A request that names no adapter changes the settings of the one the tenant runs.
         settings = save_posted_settings(
-            db_session, tenant_id, _posted_adapter_settings(source), field=None, chosen=source.get("adapter") or None
+            db_session,
+            tenant_id,
+            _posted_adapter_settings(source, form=not request.is_json),
+            field=None,
+            chosen=source.get("adapter") or None,
         )
         adapter_id = adapter_id_of(settings)
 

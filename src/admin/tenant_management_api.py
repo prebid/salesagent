@@ -12,6 +12,7 @@ from src.adapters.gam.settings import OAuth
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import (
     POSTED_SETTINGS,
+    json_object,
     json_object_body,
     posted_settings,
     save_posted_settings,
@@ -426,7 +427,7 @@ def update_tenant(tenant_id):
 
         # Update adapter config if provided
         if "adapter_config" in data:
-            posted = _posted_settings(data["adapter_config"])
+            posted = _posted_settings(json_object("adapter_config", data["adapter_config"]))
             if posted.get("gam_refresh_token") in (None, "") and "gam_refresh_token" in posted:
                 # An empty token removes the stored one, and no other credential.
                 del posted["gam_refresh_token"]

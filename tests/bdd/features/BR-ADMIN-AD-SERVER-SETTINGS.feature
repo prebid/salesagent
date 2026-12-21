@@ -262,3 +262,26 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | box      | before | posted                                            | after |
       | ticked   | false  | {"adapter": "mock", "mock_manual_approval": "on"} | true  |
       | unticked | true   | {"adapter": "mock"}                               | false |
+
+  # The page's script sends JSON, and only the settings the operator changed: the GAM setup form
+  # its connection fields, the targeting browser one AXE key. Neither has an approval box, so a
+  # setting the save does not name keeps its value, as every other setting does.
+  @T-ADMIN-ADSETTINGS-015 @json
+  Scenario Outline: A save from the settings page's script that sends no approval setting keeps it - <save>
+    Given the seller runs the "google_ad_manager" ad server with:
+      | field                    | value    |
+      | network_code             | 12345678 |
+      | manual_approval_required | true     |
+    When the settings page saves the seller's ad server as "google_ad_manager" with:
+      | field   | value   |
+      | <field> | <value> |
+    Then the page returns status 200
+    And the seller's ad server is built as "google_ad_manager" with:
+      | field                    | value   |
+      | <setting>                | <value> |
+      | manual_approval_required | true    |
+
+    Examples:
+      | save                            | field             | value    | setting         |
+      | the GAM setup form              | gam_trafficker_id | 7654321  | trafficker_id   |
+      | the targeting browser's AXE key | axe_include_key   | audience | axe_include_key |

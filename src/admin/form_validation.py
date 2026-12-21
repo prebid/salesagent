@@ -57,10 +57,14 @@ def json_object_body(field: str = "body") -> dict[str, Any]:
     that is not an object (``[1]``, ``"x"``) is refused for *field*, rather than reaching a
     route's ``.get`` as an ``AttributeError``.
     """
-    body = parse_json_field(field, request.get_data(as_text=True), blank={})
-    if not isinstance(body, dict):
+    return json_object(field, parse_json_field(field, request.get_data(as_text=True), blank={}))
+
+
+def json_object(field: str, value: object) -> dict[str, Any]:
+    """*value*, the JSON a request sent as *field*, when it is an object; otherwise refused for *field*."""
+    if not isinstance(value, dict):
         raise InvalidFormInput(FormIssue(field, f"{field} must be a JSON object"))
-    return body
+    return value
 
 
 def validated_form_document[M: BaseModel](

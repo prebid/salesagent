@@ -1058,6 +1058,27 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | another tenant of this seller, signed in to Google Ad Manager with an OAuth token | {"gam_manual_approval_required": null} | gam_manual_approval_required | This field is the wrong type.    | google_ad_manager |
       | another tenant of this seller                                                   | {"gam_network_code": "12345678"}       | gam_network_code             | This field is not accepted here. | mock              |
 
+  # The update's adapter_config is the settings by name: a JSON object. Anything else is refused
+  # for that field, as a body that is not an object is, and the stored settings are kept.
+  @T-ADMIN-REFUSAL-082 @json @adapter
+  Scenario Outline: An update whose adapter_config is not an object is refused for that field - <posted>
+    Given another tenant of this seller, signed in to Google Ad Manager with an OAuth token
+    When the tenant management API updates that tenant's ad server with <posted>
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field          | text                                 |
+      | adapter_config | adapter_config must be a JSON object |
+    And that tenant's ad server is built as "google_ad_manager" with:
+      | field         | value          |
+      | trafficker_id | bdd_trafficker |
+
+    Examples:
+      | posted     |
+      | "12345678" |
+      | [1]        |
+      | null       |
+
   @T-ADMIN-REFUSAL-081 @json @adapter
   Scenario: An update of the ad-server settings of a tenant with no ad server chosen is refused as a conflict
     Given another tenant of this seller, with no ad server chosen
