@@ -23,6 +23,7 @@ ARG UV_IMAGE_DIGEST=sha256:9f130421e930bfbdc563c00740466603f8723158e90297d07957c
 FROM ghcr.io/astral-sh/uv:${UV_VERSION}@${UV_IMAGE_DIGEST} AS uv
 FROM node:20-bookworm-slim@sha256:2cf067cfed83d5ea958367df9f966191a942351a2df77d6f0193e162b5febfc0 AS node
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+ARG UV_VERSION
 
 RUN echo 'path-exclude /usr/share/doc/*' > /etc/dpkg/dpkg.cfg.d/01_nodoc \
     && apt-get update \
@@ -64,10 +65,12 @@ WORKDIR /app
 # dev group so pytest/xdist/pytest-bdd etc. are present (unlike the production
 # image), plus tox + tox-uv (a dev TOOL, not in the dependency group) so the
 # in-network runner uses the SAME tox envs as the host path — no arg drift.
+# tox-uv runs the PyPI uv it installs into /opt/venv, so that uv is pinned to
+# UV_VERSION as well.
 COPY pyproject.toml uv.lock ./
 RUN --mount=type=cache,target=/cache/uv,sharing=locked \
     uv sync --frozen --group dev --extra ui-tests \
-    && uv pip install --python /opt/venv tox tox-uv
+    && uv pip install --python /opt/venv tox tox-uv "uv==${UV_VERSION}"
 
 # Bake the Playwright chromium browser + its system libs into the image, using
 # the SAME locked playwright (==1.60.0, from the ui-tests extra synced above) so
