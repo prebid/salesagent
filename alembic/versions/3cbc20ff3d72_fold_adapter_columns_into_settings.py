@@ -16,8 +16,10 @@ UPGRADE, per record, by ``adapter_type``:
   record's auth method picks the variant when its credential is stored, as the adapter read it;
   otherwise the stored credential is the variant. A record holding both keeps the one its
   method names: the adapter never read the other. Ciphertext is copied as it is.
-* ``mock``: ``mock.Settings``. The document already holds the mock's ``test_behavior``;
-  ``mock_manual_approval_required`` joins it. The GAM network currencies, which the currency
+* ``mock``: ``mock.Settings``. The document keeps the mock's ``test_behavior``, the one key of
+  it the mock reads; ``mock_manual_approval_required`` joins it. Any other key is dropped,
+  because ``mock.Settings`` refuses a document that holds one: an older settings form stored
+  ``dry_run``, which the mock stopped reading. The GAM network currencies, which the currency
   gate read off any record, become the mock's ``currencies``.
 * any other value (the removed adapters, which return as their own pull requests): every
   non-null per-adapter column, under its column name, so nothing is lost when that adapter
@@ -30,7 +32,7 @@ record, other than the currencies) was read by nothing for that record and is no
 DOWNGRADE recreates the columns with their previous types and defaults and writes each value
 back from the document, decrypting the removed adapters' API keys, and leaves in the document
 only what it held before: the mock's ``test_behavior`` and any key the previous model did not
-read from a column.
+read from a column. A key the upgrade dropped was read by nothing and does not return.
 """
 
 from __future__ import annotations
@@ -140,7 +142,9 @@ def _gam_document(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def _mock_document(row: dict[str, Any]) -> dict[str, Any]:
-    document = {**(row["config_json"] or {}), "manual_approval_required": bool(row["mock_manual_approval_required"])}
+    document: dict[str, Any] = {"manual_approval_required": bool(row["mock_manual_approval_required"])}
+    if test_behavior := (row["config_json"] or {}).get("test_behavior"):
+        document["test_behavior"] = test_behavior
     if row["gam_network_currency"]:
         document["currencies"] = [row["gam_network_currency"], *(row["gam_secondary_currencies"] or [])]
     return document

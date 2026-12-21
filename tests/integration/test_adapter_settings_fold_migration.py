@@ -71,7 +71,8 @@ def at_previous(migration_db, monkeypatch):
             text(
                 "INSERT INTO adapter_config (tenant_id, adapter_type, mock_manual_approval_required, "
                 "gam_network_currency, gam_secondary_currencies, config_json) VALUES ('t_mock', 'mock', true, "
-                "'GBP', '[\"USD\"]'::jsonb, '{\"test_behavior\": {\"fail_on_create\": true}}'::jsonb)"
+                "'GBP', '[\"USD\"]'::jsonb, "
+                '\'{"test_behavior": {"fail_on_create": true}, "dry_run": false}\'::jsonb)'
             )
         )
         conn.execute(
@@ -111,6 +112,7 @@ def test_the_upgrade_writes_each_records_settings_and_drops_the_columns(at_previ
     assert service_account.auth.key_json.ciphertext == key
     assert service_account.auth.client_email == "sa@example.iam.gserviceaccount.com"
 
+    # The record held a ``dry_run`` the mock once read, which its settings refuse.
     mock_settings = mock.Settings.model_validate(documents["t_mock"])
     assert mock_settings.manual_approval_required is True
     assert mock_settings.test_behavior is not None and mock_settings.test_behavior.fail_on_create is True
