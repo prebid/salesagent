@@ -31,6 +31,7 @@ Two properties bind them together:
 - [Prove behavior with live BDD scenarios](#prove-behavior-with-live-bdd-scenarios)
 - [Keep every allowlist shrinking](#keep-every-allowlist-shrinking)
 - [Write current Python](#write-current-python)
+- [Keep the guides current](#keep-the-guides-current)
 - [Verify the change](#verify-the-change) — the checklist to run before you call a change complete
 
 ## Solve the problem the issue posed
@@ -60,8 +61,10 @@ needs, not the files the change happens to open:
 
 - **In scope** — the change's scope: the code the change writes (every
   line it adds or edits), plus the callers and callees of every function
-  it writes. A defect in that set — a broken sibling caller, or a shared
-  callee behind the edited caller — is part of the fix, not a follow-up.
+  it writes, plus any guide under `docs/` that describes behavior the
+  change alters. A defect in that set — a broken sibling caller, a shared
+  callee behind the edited caller, or a guide that no longer matches the
+  code — is part of the fix, not a follow-up.
 - **Out of scope:** everything outside that set — pre-existing defects
   elsewhere, unrelated cleanup, guards the outcome does not need. List
   them under "Out of scope" in the pull request description and open an
@@ -380,6 +383,21 @@ standards:
 - **Logging**: lazy arguments — `logger.info("msg %s", val)`, not an
   f-string.
 
+## Keep the guides current
+
+The guides under `docs/` — deployment, user guide, adapter, security and
+development pages — are what operators and contributors act on. A guide
+that describes behavior the code no longer has sends a reader down a
+path that fails, so a change that alters behavior a guide describes
+updates that guide in the same pull request.
+
+- **Describe the current code, not pull requests.** Never tell readers
+  to build from a branch "until #N merges" or to check a pull request's
+  status; once it merges, that instruction is wrong and nothing flags it.
+- **Retire closed issues from the guides.** When the change closes an
+  issue, run `grep -rn "#<issue>" docs/` and rewrite every passage that
+  still calls it a known issue or open work.
+
 ## Verify the change
 
 Run through this list to check that the work is correct:
@@ -415,3 +433,7 @@ Run through this list to check that the work is correct:
    description states the goal in the closed issue's terms.
 10. For refactors, `tox -e integration` passes; for protocol or schema
     changes, `./run_all_tests.sh` passes.
+11. Every guide under `docs/` that describes the changed behavior is
+    updated, and `grep -rn "#<issue>" docs/` finds no guide that still
+    calls the closed issue open
+    ([§ Keep the guides current](#keep-the-guides-current)).

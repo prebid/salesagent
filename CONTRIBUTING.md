@@ -28,13 +28,7 @@ Without a recognized prefix, the change ships but won't appear in release notes.
 
 ## Keep the guides current
 
-If your change alters behavior that a guide under `docs/` describes (deployment, user guide,
-adapters, security, development), update that guide in the same pull request. Guides describe
-the code as it is, not pull requests:
-
-- Don't tell readers to build from a branch until a pull request merges, or to check one's status.
-- When your pull request closes an issue, search `docs/` for its number and rewrite any passage
-  that still describes it as a known issue or open work.
+See [engineering standards § Keep the guides current](docs/development/engineering-standards.md#keep-the-guides-current).
 
 ## Reporting security issues
 
