@@ -19,6 +19,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import AuditLog, MediaBuy, PushNotificationConfig, Tenant, UserRole
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.principal import PrincipalRepository
+from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.database.repositories.uow import PushNotificationConfigUoW
 from src.core.exceptions import AdCPValidationError
 from src.core.platform_mappings import MOCK_ADVERTISER_PREFIX, mock_platform_mapping
@@ -116,6 +117,7 @@ def list_principals(tenant_id):
             # Metrics object
             metrics=metrics,
             show_advertisers_tab=True,
+            reporting_available=dashboard_service.uses_gam(),
         )
 
 
@@ -172,35 +174,37 @@ def _platform_mappings_from_form(
     return mappings, None if mappings else "Select at least one platform mapping"
 
 
-@principals_bp.route("/principals/create", methods=["GET", "POST"])
+@principals_bp.route("/principals/create", methods=["GET"])
+@require_tenant_access()
+def create_principal_form(tenant_id):
+    """Show the create advertiser form."""
+    with get_db_session() as db_session:
+        tenant = TenantConfigRepository(db_session, tenant_id).get_tenant()
+        if not tenant:
+            flash("Tenant not found", "error")
+            return redirect(url_for("core.index"))
+
+        # Check if GAM is configured (uses centralized tenant.is_gam_tenant property)
+        has_gam = tenant.is_gam_tenant
+
+        return render_template(
+            "create_principal.html",
+            tenant_id=tenant_id,
+            tenant_name=tenant.name,
+            has_gam=has_gam,
+            advertiser_id_pattern=ADVERTISER_ID_PATTERN,
+            advertiser_id_max_length=ADVERTISER_ID_MAX_LENGTH,
+        )
+
+
+@principals_bp.route("/principals/create", methods=["POST"])
 @require_tenant_access()
 @log_admin_action(
     "create_principal",
-    extract_details=lambda r, **kw: {"name": request.form.get("name")} if request.method == "POST" else {},
+    extract_details=lambda r, **kw: {"name": request.form.get("name")},
 )
 def create_principal(tenant_id):
     """Create a new principal (advertiser) for a tenant."""
-    if request.method == "GET":
-        # Get tenant info for GAM configuration
-        with get_db_session() as db_session:
-            tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-            if not tenant:
-                flash("Tenant not found", "error")
-                return redirect(url_for("core.index"))
-
-            # Check if GAM is configured (uses centralized tenant.is_gam_tenant property)
-            has_gam = tenant.is_gam_tenant
-
-            return render_template(
-                "create_principal.html",
-                tenant_id=tenant_id,
-                tenant_name=tenant.name,
-                has_gam=has_gam,
-                advertiser_id_pattern=ADVERTISER_ID_PATTERN,
-                advertiser_id_max_length=ADVERTISER_ID_MAX_LENGTH,
-            )
-
-    # POST - Create the principal
     back_to = url_for("principals.create_principal", tenant_id=tenant_id)
     principal_name = request.form.get("name", "").strip()
     if not principal_name:
@@ -243,47 +247,50 @@ def create_principal(tenant_id):
         return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="advertisers"))
 
 
-@principals_bp.route("/principals/<principal_id>/edit", methods=["GET", "POST"])
+@principals_bp.route("/principals/<principal_id>/edit", methods=["GET"])
+@require_tenant_access()
+def edit_principal_form(tenant_id, principal_id):
+    """Show the edit advertiser form, which reuses create_principal.html."""
+    with get_db_session() as db_session:
+        tenant = TenantConfigRepository(db_session, tenant_id).get_tenant()
+        if not tenant:
+            flash("Tenant not found", "error")
+            return redirect(url_for("core.index"))
+
+        principal = PrincipalRepository(db_session, tenant_id).get(principal_id)
+        if not principal:
+            flash("Advertiser not found", "error")
+            return redirect(url_for("tenants.dashboard", tenant_id=tenant_id))
+
+        # Check if GAM is configured (uses centralized tenant.is_gam_tenant property)
+        has_gam = tenant.is_gam_tenant
+
+        # Extract existing GAM advertiser ID if present
+        existing_gam_id = None
+        if principal.platform_mappings:
+            mappings = principal.platform_mappings if isinstance(principal.platform_mappings, dict) else {}
+            gam_mapping = mappings.get("google_ad_manager", {})
+            existing_gam_id = gam_mapping.get("advertiser_id")
+
+        return render_template(
+            "create_principal.html",
+            tenant_id=tenant_id,
+            tenant_name=tenant.name,
+            has_gam=has_gam,
+            edit_mode=True,
+            principal=principal,
+            existing_gam_id=existing_gam_id,
+        )
+
+
+@principals_bp.route("/principals/<principal_id>/edit", methods=["POST"])
 @require_tenant_access()
 @log_admin_action(
     "edit_principal",
-    extract_details=lambda r, **kw: {"principal_id": kw.get("principal_id")} if request.method == "POST" else {},
+    extract_details=lambda r, **kw: {"principal_id": kw.get("principal_id")},
 )
 def edit_principal(tenant_id, principal_id):
     """Edit an existing principal - reuses create_principal.html template."""
-    if request.method == "GET":
-        with get_db_session() as db_session:
-            tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-            if not tenant:
-                flash("Tenant not found", "error")
-                return redirect(url_for("core.index"))
-
-            principal = PrincipalRepository(db_session, tenant_id).get(principal_id)
-            if not principal:
-                flash("Advertiser not found", "error")
-                return redirect(url_for("tenants.dashboard", tenant_id=tenant_id))
-
-            # Check if GAM is configured (uses centralized tenant.is_gam_tenant property)
-            has_gam = tenant.is_gam_tenant
-
-            # Extract existing GAM advertiser ID if present
-            existing_gam_id = None
-            if principal.platform_mappings:
-                mappings = principal.platform_mappings if isinstance(principal.platform_mappings, dict) else {}
-                gam_mapping = mappings.get("google_ad_manager", {})
-                existing_gam_id = gam_mapping.get("advertiser_id")
-
-            return render_template(
-                "create_principal.html",
-                tenant_id=tenant_id,
-                tenant_name=tenant.name,
-                has_gam=has_gam,
-                edit_mode=True,
-                principal=principal,
-                existing_gam_id=existing_gam_id,
-            )
-
-    # POST - Update the principal
     back_to = url_for("principals.edit_principal", tenant_id=tenant_id, principal_id=principal_id)
     with get_db_session() as db_session:
         principal = PrincipalRepository(db_session, tenant_id).get(principal_id)

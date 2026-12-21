@@ -27,7 +27,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, MediaBuy, Product, Tenant
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse
-from tests.helpers.admin_session import admin_session_payload
+from tests.helpers.admin_session import admin_session_payload, member_session_payload
 from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
 
 
@@ -215,25 +215,29 @@ class AdminAccountEnv:
 
     # ── Auth ──────────────────────────────────────────────────────────────
 
-    def authenticate(self, tenant_id: str | None = None, *, auth_method: str | None = None) -> None:
-        """Set up authenticated admin session; *auth_method* ``oidc`` states an SSO sign-in."""
-        self.client.authenticate(tenant_id or self._tenant_id, auth_method=auth_method)
+    def authenticate(self, tenant_id: str | None = None) -> None:
+        """State a super-admin session for *tenant_id* (this env's tenant by default)."""
+        self.client.authenticate(tenant_id or self._tenant_id)
 
-    def authenticate_as_tenant_user(self, email: str) -> None:
-        """Make *email* an active admin user of this tenant, unless it is one, and state its session.
+    def authenticate_as_tenant_user(
+        self, email: str, *, tenant_id: str | None = None, auth_method: str | None = None
+    ) -> None:
+        """Make *email* an active admin user of *tenant_id*, unless it is one, and state its session.
 
-        Not a super admin, so ``require_tenant_access`` reaches the route through the
-        tenant's ``users`` row, the path every tenant's own operators take.
+        *tenant_id* is this env's tenant by default. *auth_method* ``oidc`` states a sign-in
+        through that tenant's SSO. Not a super admin, so ``require_tenant_access`` reaches the
+        route through the tenant's ``users`` row, the path every tenant's own operators take.
         """
         from sqlalchemy import select
 
         from src.core.database.models import User
         from tests.factories import UserFactory
 
-        with self._seeding() as (session, tenant):
-            if session.scalars(select(User).filter_by(tenant_id=self._tenant_id, email=email)).first() is None:
+        tenant_id = tenant_id or self._tenant_id
+        with self._seeding(tenant_id) as (session, tenant):
+            if session.scalars(select(User).filter_by(tenant_id=tenant_id, email=email)).first() is None:
                 UserFactory(tenant=tenant, email=email, role="admin")
-        self.client.authenticate(self._tenant_id, tenant_user=email)
+        self.client.state_session(member_session_payload(email, tenant_id, auth_method=auth_method))
 
     def authenticate_as_super_admin_checked_at(self, email: str, checked_at: float | None) -> None:
         """State the session a sign-in as *email* left, whose super-admin answer was cached at *checked_at*.
@@ -1192,11 +1196,24 @@ class AdminAccountEnv:
         """
         from unittest.mock import patch
 
-        from tests.harness.gam import GAM_CLIENT_PATCH
+        from tests.harness.gam import GAM_CLIENT_PATCH, stand_in_quota_wait
         from tests.helpers.gam_client import stub_gam_client
 
         client = stub_gam_client(**network_answers)
+        self._gam_stand_in = client
         self._in_process_cleanups.enter_context(patch(GAM_CLIENT_PATCH["gam_client"], return_value=client))
+        self._in_process_cleanups.callback(stand_in_quota_wait().undo)
+
+    @realize_e2e(
+        e2e_unsupported(
+            "a real network keeps no record of the calls it was asked to answer, only of the state they left"
+        )
+    )
+    def gam_actions_performed(self, service: str, method: str) -> list[Any]:
+        """Every call the admin app made to the stand-in GAM network's ``service.method``, in order, as ``call.args``."""
+        from tests.helpers.gam_client import calls_to
+
+        return calls_to(self._gam_stand_in, service, method)
 
     # FIXME(#2800): realize the Broadstreet failure on e2e through a stand-in Broadstreet origin.
     @realize_e2e(_NO_BROADSTREET_STAND_IN_ON_E2E)
