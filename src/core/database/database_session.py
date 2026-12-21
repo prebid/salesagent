@@ -188,6 +188,17 @@ def reset_health_state():
     _last_health_check = 0
 
 
+def _failing_fast() -> bool:
+    """Whether the database is marked unhealthy and the fail-fast window is still open.
+
+    Reads the health state without changing it, so a caller that only asks cannot extend
+    the window.
+    """
+    import time
+
+    return not _is_healthy and time.time() - _last_health_check < FAIL_FAST_WINDOW_S
+
+
 def get_scoped_session():
     """Get the scoped session factory (lazy initialization)."""
     # Calling get_engine() ensures all globals are initialized
@@ -330,10 +341,8 @@ def _guarded_session(
     global _is_healthy, _last_health_check
 
     # Check if we should fail fast due to repeated database failures
-    if not _is_healthy:
-        time_since_check = time.time() - _last_health_check
-        if time_since_check < FAIL_FAST_WINDOW_S:
-            raise RuntimeError("Database is unhealthy - failing fast to prevent cascading failures")
+    if _failing_fast():
+        raise RuntimeError("Database is unhealthy - failing fast to prevent cascading failures")
 
     session = acquire()
     try:
@@ -505,6 +514,12 @@ def check_database_health(force: bool = False) -> tuple[bool, str]:
     if not force and time.time() - _last_health_check < _health_check_interval:
         return _is_healthy, "cached"
 
+    # Inside the fail-fast window get_db_session refuses without trying the database. Answer
+    # that without touching the timestamp: a probe that reset it on every refusal would keep
+    # the window open for as long as something polls faster than FAIL_FAST_WINDOW_S.
+    if _failing_fast():
+        return False, "Database unhealthy: failing fast"
+
     try:
         # Use a very short timeout for health check
         with get_db_session() as session:
@@ -517,8 +532,9 @@ def check_database_health(force: bool = False) -> tuple[bool, str]:
         return True, "healthy"
 
     except Exception as e:
-        _is_healthy = False
-        _last_health_check = time.time()
+        # No state write here: get_db_session has already marked a connect the server never
+        # answered. Anything else (a pool-checkout or statement timeout) is not an outage and
+        # must not make every session in the process refuse.
         error_msg = f"Database unhealthy: {type(e).__name__}: {str(e)[:100]}"
         logger.error(error_msg)
         return False, error_msg

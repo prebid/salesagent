@@ -61,3 +61,23 @@ def validate_startup_requirements() -> None:
     except Exception as e:
         logger.error(f"Startup requirements validation failed: {str(e)}")
         raise
+
+
+def configuration_health(service: str) -> tuple[dict[str, str], int]:
+    """The ``/health/config`` answer for *service*: its body and its status code.
+
+    Settings that do not validate (pydantic's ``ValidationError``, a ``ValueError``) are the
+    unhealthy answer. :func:`validate_startup_requirements` has already logged them without a
+    traceback, and the body carries none of their text. Anything else is a defect and goes
+    to the app's error handler.
+    """
+    answer = {"service": service, "component": "configuration"}
+    try:
+        validate_startup_requirements()
+    except ValueError:
+        return {
+            "status": "unhealthy",
+            **answer,
+            "error": "Configuration validation failed; the server log has the details",
+        }, 500
+    return {"status": "healthy", **answer, "message": "All configuration validation passed"}, 200

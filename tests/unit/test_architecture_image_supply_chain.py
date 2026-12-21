@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import yaml
 
+from scripts.ci.workflow_helpers import workflow_step
 from tests.helpers.bash_stubs import run_bash_with_stubs
 from tests.unit._architecture_helpers import assert_single_sha_pin, iter_action_pins, repo_root
 
@@ -177,8 +178,21 @@ def test_image_publishing_workflows_harden_runner_per_job() -> None:
         assert isinstance(jobs, dict) and jobs, f"{wf_name} has no jobs"
         for job_name, job in jobs.items():
             assert isinstance(job, dict), f"{wf_name} job {job_name} malformed"
-            _assert_harden_runner_job(wf_name, job_name, job)
-            hardened_jobs += len(_harden_runner_steps(job))
+            called = str(job.get("uses", ""))
+            if not called:
+                _assert_harden_runner_job(wf_name, job_name, job)
+                hardened_jobs += len(_harden_runner_steps(job))
+                continue
+            # A job that calls a reusable workflow has no steps of its own; the jobs it runs are
+            # the called workflow's, so each of those must be hardened.
+            assert called.startswith("./.github/workflows/"), (
+                f"{wf_name} job {job_name} calls {called}; only this repo's workflows can be checked"
+            )
+            called_jobs = _load_workflow(repo / called.removeprefix("./")).get("jobs", {})
+            assert isinstance(called_jobs, dict) and called_jobs, f"{called} has no jobs"
+            for called_name, called_job in called_jobs.items():
+                assert isinstance(called_job, dict), f"{called} job {called_name} malformed"
+                _assert_harden_runner_job(called, called_name, called_job)
     assert hardened_jobs >= 3, f"expected hardened steps across publishing workflows, found {hardened_jobs}"
 
 
@@ -221,9 +235,7 @@ def _release_sign_job() -> dict[str, Any]:
 
 
 def _release_step(step_id: str) -> dict[str, Any]:
-    steps = [step for step in _job_steps(_release_sign_job()) if step.get("id") == step_id]
-    assert len(steps) == 1, f"release sign-and-attest must have exactly one step with id {step_id!r}"
-    return steps[0]
+    return workflow_step(_release_workflow(), _SIGN_ATTEST_JOB, step_id=step_id)
 
 
 def _run_release_step(

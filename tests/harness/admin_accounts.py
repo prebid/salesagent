@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, NamedTuple
@@ -26,7 +27,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, MediaBuy, Product, Tenant
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse
-from tests.helpers.admin_session import admin_session_payload
+from tests.helpers.admin_session import admin_session_payload, member_session_payload
 from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
 
 
@@ -50,6 +51,22 @@ class AdminTransport(StrEnum):
 
     INTEGRATION = "admin_integration"  # Flask test_client, in-process
     E2E = "e2e_admin"  # requests.Session against the live stack
+
+
+@dataclass(frozen=True)
+class GamTokenEndpoint:
+    """The token endpoint a seeded GAM service account names as its ``token_uri``.
+
+    It records every token request and refuses it, so a GAM call made with the account
+    fails right after asking for its token, without reaching Google's token service.
+    """
+
+    url: str
+    _request_bodies: Callable[[], list[bytes]]
+
+    def request_bodies(self) -> list[bytes]:
+        """The body of each token request the endpoint received, oldest first."""
+        return self._request_bodies()
 
 
 #: Why the deployment's GAM OAuth client has no live-server realization. A configured GAM
@@ -132,9 +149,11 @@ class AdminAccountEnv:
         self._database_faults: list[tuple[str, str]] = []
         #: The in-process scripted model origin (:meth:`script_ai_connection_test`), once started.
         self._llm_origin: str | None = None
-        #: What ``__exit__`` closes besides the client: the in-process origin and its variable,
-        #: every deployment setting a Given patched onto this process's settings, and the
-        #: stand-in GAM network.
+        #: The GAM service-account token endpoint (:meth:`gam_token_endpoint`), once started.
+        self._token_endpoint: GamTokenEndpoint | None = None
+        #: What ``__exit__`` closes besides the client: the in-process origins, the LLM
+        #: variable, every deployment setting a Given patched onto this process's settings,
+        #: and the stand-in GAM network.
         self._in_process_cleanups = ExitStack()
 
     @property
@@ -180,6 +199,7 @@ class AdminAccountEnv:
         """Release what ``_setup`` and the scenario's steps left behind."""
         self._in_process_cleanups.close()
         self._llm_origin = None
+        self._token_endpoint = None
         self._drop_database_faults()
         self._cleanup_accounts()
 
@@ -195,25 +215,29 @@ class AdminAccountEnv:
 
     # ── Auth ──────────────────────────────────────────────────────────────
 
-    def authenticate(self, tenant_id: str | None = None, *, auth_method: str | None = None) -> None:
-        """Set up authenticated admin session; *auth_method* ``oidc`` states an SSO sign-in."""
-        self.client.authenticate(tenant_id or self._tenant_id, auth_method=auth_method)
+    def authenticate(self, tenant_id: str | None = None) -> None:
+        """State a super-admin session for *tenant_id* (this env's tenant by default)."""
+        self.client.authenticate(tenant_id or self._tenant_id)
 
-    def authenticate_as_tenant_user(self, email: str) -> None:
-        """Make *email* an active admin user of this tenant, unless it is one, and state its session.
+    def authenticate_as_tenant_user(
+        self, email: str, *, tenant_id: str | None = None, auth_method: str | None = None
+    ) -> None:
+        """Make *email* an active admin user of *tenant_id*, unless it is one, and state its session.
 
-        Not a super admin, so ``require_tenant_access`` reaches the route through the
-        tenant's ``users`` row, the path every tenant's own operators take.
+        *tenant_id* is this env's tenant by default. *auth_method* ``oidc`` states a sign-in
+        through that tenant's SSO. Not a super admin, so ``require_tenant_access`` reaches the
+        route through the tenant's ``users`` row, the path every tenant's own operators take.
         """
         from sqlalchemy import select
 
         from src.core.database.models import User
         from tests.factories import UserFactory
 
-        with self._seeding() as (session, tenant):
-            if session.scalars(select(User).filter_by(tenant_id=self._tenant_id, email=email)).first() is None:
+        tenant_id = tenant_id or self._tenant_id
+        with self._seeding(tenant_id) as (session, tenant):
+            if session.scalars(select(User).filter_by(tenant_id=tenant_id, email=email)).first() is None:
                 UserFactory(tenant=tenant, email=email, role="admin")
-        self.client.authenticate(self._tenant_id, tenant_user=email)
+        self.client.state_session(member_session_payload(email, tenant_id, auth_method=auth_method))
 
     def authenticate_as_super_admin_checked_at(self, email: str, checked_at: float | None) -> None:
         """State the session a sign-in as *email* left, whose super-admin answer was cached at *checked_at*.
@@ -255,6 +279,11 @@ class AdminAccountEnv:
     def _url(self, path: str = "") -> str:
         return f"/tenant/{self._tenant_id}/accounts/{path}"
 
+    @property
+    def create_page_path(self) -> str:
+        """The create-account form's path, which is also where the form posts."""
+        return self._url("create")
+
     def get_list_page(self, status_filter: str | None = None) -> AdminResponse:
         """GET the accounts list page."""
         url = self._url()
@@ -264,11 +293,11 @@ class AdminAccountEnv:
 
     def get_create_page(self) -> AdminResponse:
         """GET the create account form."""
-        return self.client.request("get", self._url("create"))
+        return self.client.request("get", self.create_page_path)
 
     def post_create(self, form_data: dict[str, str]) -> AdminResponse:
         """POST the create account form, recording any row it created for cleanup."""
-        return self._recording_new_accounts(lambda: self.client.request("post", self._url("create"), data=form_data))
+        return self._recording_new_accounts(lambda: self.client.request("post", self.create_page_path, data=form_data))
 
     def _recording_new_accounts(self, send: Callable[[], AdminResponse]) -> AdminResponse:
         """*send* a request, and record every account it created in this tenant for cleanup."""
@@ -315,7 +344,7 @@ class AdminAccountEnv:
 
     def submit_create_account(self, form_data: dict[str, str], *, from_create_page: bool) -> AdminResponse:
         """POST the create-account form as a browser does, recording any row it created for cleanup."""
-        path = self._url("create")
+        path = self.create_page_path
         return self._recording_new_accounts(
             lambda: self.client.submit(path, form_data, from_page=path if from_create_page else None)
         )
@@ -649,15 +678,18 @@ class AdminAccountEnv:
         *,
         tenant_id: str | None = None,
         service_account_email: str | None = None,
+        connected: bool = True,
         service_account_json: str | None = None,
         gam_auth_method: str = "oauth",
     ) -> None:
         """Leave *tenant_id* (this env's tenant by default) with the rows GAM onboarding writes.
 
-        The service account email is stored if given; GAM onboarding stores none.
+        The service account email is stored if given; GAM onboarding stores none. A tenant
+        not *connected* keeps its network code and stores no credentials, as one whose
+        connection was never authorized or was removed. With *service_account_json*, the
+        tenant authenticates with that service account instead of an OAuth refresh token.
         *gam_auth_method* is how the tenant authenticates to GAM; ``"service_account"`` with
         no email names a service account whose key was never stored.
-        Given a service account key, the tenant authenticates to GAM with it instead.
         """
         from tests.utils.tenant_setup import onboard_gam
 
@@ -665,9 +697,49 @@ class AdminAccountEnv:
             config = onboard_gam(tenant, trafficker_id="bdd_trafficker")
             config.gam_service_account_email = service_account_email
             config.gam_auth_method = gam_auth_method
+            if not connected or service_account_json is not None:
+                config.gam_refresh_token = None
             if service_account_json is not None:
                 config.gam_auth_method = "service_account"
                 config.gam_service_account_json = service_account_json
+
+    def seed_gam_line_item(self, line_item_id: str, **columns: Any) -> None:
+        """Store the GAM line item *line_item_id* of this env's tenant, as an orders sync does; *columns* are ``GAMLineItem`` columns."""
+        from tests.factories import GAMLineItemFactory
+
+        with self._seeding() as (_, tenant):
+            GAMLineItemFactory(tenant=tenant, line_item_id=line_item_id, **columns)
+
+    def gam_token_endpoint(self) -> GamTokenEndpoint:
+        """The token endpoint for a GAM service account this env seeds, started on first use.
+
+        It refuses every token request with 400, as Google refuses an assertion it does not
+        accept. In process: a loopback origin of this env's own. Over e2e: the compose
+        ``webhook-capture`` service under a fresh key, at the plain-HTTP address the server
+        reaches it by. The service records any body, and answers a form post, which is not
+        JSON, with 400.
+        """
+        if self._token_endpoint is None:
+            self._token_endpoint = (
+                self._e2e_token_endpoint() if self._mode == "e2e" else self._in_process_token_endpoint()
+            )
+        return self._token_endpoint
+
+    def _e2e_token_endpoint(self) -> GamTokenEndpoint:
+        from tests.e2e._webhook_capture import CAPTURE_READBACK_ORIGIN, register_capture_key
+        from tests.e2e.webhook_capture_service import webhook_path
+
+        key, received = register_capture_key()
+        return GamTokenEndpoint(
+            f"{CAPTURE_READBACK_ORIGIN}{webhook_path(key)}", lambda: [request.content for request in received.raw()]
+        )
+
+    def _in_process_token_endpoint(self) -> GamTokenEndpoint:
+        from tests.helpers.local_http_origin import run_local_origin
+
+        origin = self._in_process_cleanups.enter_context(run_local_origin())
+        origin.respond_with(400, body=b'{"error": "invalid_grant"}')
+        return GamTokenEndpoint(f"{origin.base_url}/token", lambda: [request.body for request in origin.requests])
 
     def _onboard_gam_with_configured_key(self, *, tenant_id: str) -> None:
         """The configured network's key, on a tenant that keeps the network code GAM onboarding writes."""
@@ -915,6 +987,19 @@ class AdminAccountEnv:
             "post", f"/api/sync/trigger/{tenant_id}", json=body, headers={"X-API-Key": self._stored_api_key("api_key")}
         )
 
+    def sync_orders_by_api(self, tenant_id: str) -> AdminResponse:
+        """POST the sync API's orders sync for *tenant_id*, as its scripted callers do."""
+        return self.client.request(
+            "post",
+            f"/api/sync/tenant/{tenant_id}/orders/sync",
+            json={},
+            headers={"X-API-Key": self._stored_api_key("api_key")},
+        )
+
+    def open_page(self, path: str) -> AdminResponse:
+        """GET *path* as a browser opens a page from its address bar, so it names no page to go back to."""
+        return self.client.request("get", path)
+
     def sync_status_by_api(self, sync_id: str) -> AdminResponse:
         """GET the sync job *sync_id* from the sync API's status route."""
         return self.client.request(
@@ -1116,11 +1201,24 @@ class AdminAccountEnv:
         """
         from unittest.mock import patch
 
-        from tests.harness.gam import GAM_CLIENT_PATCH
+        from tests.harness.gam import GAM_CLIENT_PATCH, stand_in_quota_wait
         from tests.helpers.gam_client import stub_gam_client
 
         client = stub_gam_client(**network_answers)
+        self._gam_stand_in = client
         self._in_process_cleanups.enter_context(patch(GAM_CLIENT_PATCH["gam_client"], return_value=client))
+        self._in_process_cleanups.callback(stand_in_quota_wait().undo)
+
+    @realize_e2e(
+        e2e_unsupported(
+            "a real network keeps no record of the calls it was asked to answer, only of the state they left"
+        )
+    )
+    def gam_actions_performed(self, service: str, method: str) -> list[Any]:
+        """Every call the admin app made to the stand-in GAM network's ``service.method``, in order, as ``call.args``."""
+        from tests.helpers.gam_client import calls_to
+
+        return calls_to(self._gam_stand_in, service, method)
 
     # FIXME(#2800): realize the Broadstreet failure on e2e through a stand-in Broadstreet origin.
     @realize_e2e(_NO_BROADSTREET_STAND_IN_ON_E2E)

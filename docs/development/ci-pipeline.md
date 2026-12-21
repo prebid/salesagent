@@ -146,9 +146,9 @@ pinned tarball and pushes `ghcr.io/<repo>/adcp-creative-agent:${IMAGE_TAG}`.
 `IMAGE_TAG` is `${ADCP_PIN}-p<checksum>`, where the checksum covers the script's three
 patches to the agent source (the Fly size check, the MCP rate limit, and the dependency
 updates), so changing a patch publishes a new tag instead of reusing an image built without it.
-The dependency-update patch moves the agent's vulnerable npm packages, the base image's
-bundled npm and its Debian packages to fixed versions without bumping `ADCP_PIN`; the
-Trivy scan after publish shows what is left. It regenerates the lockfile as of a fixed
+The dependency-update patch moves the agent's vulnerable npm packages and the base image's
+Debian packages to fixed versions without bumping `ADCP_PIN`, and deletes the bundled npm
+after the build's last npm command; the Trivy scan after publish shows what is left. It regenerates the lockfile as of a fixed
 date in the patch, so one tag always names one dependency tree.
 If the tag already exists, publish is a no-op. Publish failures fail the
 workflow loudly (unlike the test shard, which degrades gracefully).
@@ -265,16 +265,19 @@ coverage lives in ``tests/e2e/`` via ``live_server`` / ``docker_services_e2e``.
 |------|----------|------|
 | `test_sell_readiness_browser.py` admin browser flows | #1233 D11 follow-up | Dedicated admin+e2e-stack CI job |
 
-### Nightly GAM regression (D13, #1477)
+### GAM regression (D13, #1477)
 
 ~20 tests in `tests/e2e/test_gam_*.py` carry `@pytest.mark.requires_gam`. They
 call the live GAM sandbox network and are **excluded from per-PR CI** (quota,
-credential blast radius on fork PRs).
+credential blast radius on fork PRs). Each run books real orders, line items and
+creatives on that network. The harness archives the orders and line items, but a GAM
+network counts archived objects against its object limits and creatives cannot be
+archived, so the suite runs weekly and on releases rather than daily.
 
 | Property | Value |
 |----------|-------|
 | Workflow | [`.github/workflows/gam-nightly.yml`](../../.github/workflows/gam-nightly.yml) |
-| Trigger | Daily cron (`07:00 UTC`) + `workflow_dispatch` |
+| Trigger | Weekly cron (`07:00 UTC` Mondays), `workflow_dispatch`, and `workflow_call` from `release-please.yml` on each release commit: `build-and-push` needs `gam-regression`, so a failing GAM run blocks publishing the image. A release runs the suite on its first attempt only: re-running a failed GAM job skips the suite, calls nothing on the network, and lets the image publish (a maintainer's override, noted as a warning on `build-and-push`) |
 | Branch | `main` only (`if: github.ref == 'refs/heads/main'`) |
 | Environment | `gam-nightly` — create under **Settings → Environments**, restrict deployment branches to `main` |
 | Secret | `GAM_SERVICE_ACCOUNT_JSON` on the `gam-nightly` environment (not repo-level; unavailable to fork PRs) |

@@ -76,6 +76,24 @@ def make_package(media_buy_id: str, package_id: str, **kwargs) -> MediaPackage:
 
 
 @pytest.fixture
+def database_down(monkeypatch):
+    """The settings name a PostgreSQL port nothing listens on, so every connect is refused.
+
+    A real outage with no test database. Request it after anything that reloads the settings
+    (``create_app()`` does), or the reload discards the injected URL.
+    """
+    from src.core.database.database_session import reset_engine, reset_health_state
+    from tests.helpers.settings_injection import inject_database
+
+    inject_database(monkeypatch, database_url="postgresql://probe:probe@127.0.0.1:1/probe", database_connect_timeout=1)
+    reset_engine()
+    yield
+    # Whatever ran marked the database unhealthy, and the engine points at the refused port.
+    reset_engine()
+    reset_health_state()
+
+
+@pytest.fixture
 def local_origin():
     """A programmable HTTP origin on an ephemeral loopback port.
 
@@ -155,9 +173,7 @@ def admin_client(integration_db):
 def gam_oauth_configured(admin_client, monkeypatch, request):
     """GAM OAuth is set up, and no authorization bypass is available.
 
-    ``require_tenant_access`` waves a ``test_user`` session through on the composed
-    test-login path, and ``is_super_admin`` waves through a configured email or
-    domain. Tests using this fixture never set ``test_user``, and the super-admin
+    ``is_super_admin`` waves through a configured email or domain. The super-admin
     lists are emptied here, so a pass proves membership. The values are set on the
     live settings object the views read (the environment is loaded once).
     """
@@ -189,20 +205,11 @@ def authenticated_admin_session(admin_client, integration_db):
         db_session.add(email_config)
         db_session.commit()
 
-    with admin_client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["role"] = "super_admin"
-        sess["email"] = "test@example.com"
-        sess["user"] = {"email": "test@example.com", "role": "super_admin"}  # Required by require_auth decorator
-        sess["is_super_admin"] = True  # Blueprint sets this
-        # Test mode session keys for require_tenant_access() decorator
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test Admin"
+    from tests.helpers.admin_session import admin_auth_session
+
+    admin_auth_session(admin_client)
 
     yield admin_client
-
-    # Clean up test mode
 
 
 @pytest.fixture

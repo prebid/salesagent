@@ -286,7 +286,7 @@ class GAMCreativesManager:
         A line item left with only the creative's own size states none, as the plan does for a
         creative with one candidate size. *creative_size* ``None`` is a size this push does not
         know, so every line item states its sizes: they "override the value set for
-        Creative.size" (Ad Manager API v202602), whatever size GAM created the creative at.
+        Creative.size" (Ad Manager API v202608), whatever size GAM created the creative at.
         """
         by_line_item = {}
         for line_item_id, plan in plans.items():
@@ -428,7 +428,7 @@ class GAMCreativesManager:
             placement_targeting_map: Optional map of placement_id → targeting_name for
                 creative-level targeting. Built from product impl_config.placement_targeting.
             lica_sizes: Optional line item id → the association's ``sizes``, which
-                "Overrides the value set for Creative.size" (Ad Manager API v202602). A line
+                "Overrides the value set for Creative.size" (Ad Manager API v202608). A line
                 item with none states none.
         """
         # A creative GAM held before this call may already be on some of these line items:
