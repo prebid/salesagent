@@ -1461,7 +1461,7 @@ def _assert_a2a_submitted_task_has_no_artifacts(ctx: dict) -> None:
 
 @then(
     parsers.re(
-        r'(?:the response should NOT (?:contain|have an) "(?P<field_name>[a-z_]+)" field'
+        r'(?:the response should NOT (?:contain|have an) "(?P<field_name>[a-z_]+)" (?:field|array)'
         r"|(?P<path>[a-z_]+(?:\.[a-z_]+)+) should be omitted)"
     )
 )
@@ -1469,8 +1469,8 @@ def then_response_field_absent(ctx: dict, field_name: str | None, path: str | No
     """The ONE absence step: the member is not on the wire the buyer received.
 
     Two spellings, one assertion. ``the response should NOT contain "<field>" field`` names
-    a top-level key (``NOT have an "<field>" field`` is the same sentence, as the UC-005
-    catalog scenarios spell it); ``<dotted.path> should be omitted`` names a nested member. On success
+    a top-level key (``NOT have an "<field>" field`` and ``NOT contain "<field>" array`` are the
+    same sentence, as the UC-005 and UC-001 scenarios spell it); ``<dotted.path> should be omitted`` names a nested member. On success
     both go through :func:`wire_absent`, which reads the REAL serialized wire and fails on a
     serialized ``null`` as well as on a value: an omitted member is not sent at all.
 
