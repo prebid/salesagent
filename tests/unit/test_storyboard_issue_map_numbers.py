@@ -46,9 +46,7 @@ def test_every_mapped_issue_number_is_well_formed() -> None:
 
     problems = number_problems(rows)
 
-    assert problems == [], f"{ledger.ISSUE_MAP} has malformed issue numbers:\n" + "\n".join(
-        f"  {p}" for p in problems
-    )
+    assert problems == [], f"{ledger.ISSUE_MAP} has malformed issue numbers:\n" + "\n".join(f"  {p}" for p in problems)
 
 
 def test_the_guard_catches_each_typo_it_is_meant_to_catch() -> None:
