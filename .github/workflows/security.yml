@@ -52,7 +52,7 @@ jobs:
       - uses: ./.github/actions/_install-uv
       - run: uvx zizmor --format sarif --config .github/zizmor.yml .github/workflows/ > zizmor.sarif
         continue-on-error: true  # SARIF still uploads even on findings
-      - uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3  # v4.39.6
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
         with:
           sarif_file: zizmor.sarif
       - run: uvx zizmor --min-severity medium --persona=auditor --config .github/zizmor.yml .github/workflows/
