@@ -539,6 +539,12 @@ class AdminAccountEnv(AdServerRecordMixin):
                 dict(principal.platform_mappings) for principal in PrincipalRepository(session, tenant_id).list_all()
             ]
 
+    def has_ad_server_record(self, tenant_id: str) -> bool:
+        """Whether *tenant_id* has an ``adapter_config`` record: whether it chose an ad server."""
+        from src.core.database.repositories.adapter_config import read_adapter_config
+
+        return read_adapter_config(tenant_id) is not None
+
     def tenant_id_named(self, name: str) -> str | None:
         """The id of the stored tenant named *name*, or None."""
         from sqlalchemy import select

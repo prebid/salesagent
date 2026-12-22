@@ -1,12 +1,10 @@
-"""A read of many buys loads their packages with the buys, in one read whatever the number of buys (#2523).
+"""``MediaBuyRepository.load_packages`` loads many buys' packages in one read, whatever their number (#2523).
 
-The delivery read and ``get_media_buys`` read the principal's buys through
-``MediaBuyRepository.get_by_principal``, keep those their status filter passes, and work through
-each kept buy's ``packages``; the adapter factory reads the products those packages book
-(``BuyAdapters.of``). ``load_packages`` loads the kept buys' ``MediaBuy.packages``
-(``selectinload``), so the packages of every buy cost one read, and a buy the unit already holds
-gets its packages from that read too. Counted at the
-engine, the statements a production unit sends.
+What is graded is the repository's contract, which the delivery read and ``get_media_buys`` rely
+on: buys read through ``get_by_principal`` and handed to ``load_packages`` get their
+``MediaBuy.packages`` from one ``selectinload`` read, a buy the unit already holds included, and the
+adapter factory's grouping (``BuyAdapters.of``) reads no package again. Whether each caller calls
+``load_packages`` is not graded here. Counted at the engine, the statements a production unit sends.
 """
 
 from __future__ import annotations

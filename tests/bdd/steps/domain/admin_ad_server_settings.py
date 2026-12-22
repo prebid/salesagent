@@ -142,6 +142,11 @@ def then_new_tenants_principal_mapped_to(ctx: dict, adapter_type: str) -> None:
     assert list(mappings[0]) == [adapter_type], f"the principal is mapped to {sorted(mappings[0])}"
 
 
+@then("that tenant has chosen no ad server")
+def then_new_tenant_has_no_ad_server(ctx: dict) -> None:
+    assert not _env(ctx).has_ad_server_record(ctx["admin_other_tenant_id"]), "the tenant has an adapter_config record"
+
+
 @then("that tenant is not stored")
 def then_new_tenant_not_stored(ctx: dict) -> None:
     assert _env(ctx).tenant_id_named(ctx["admin_new_tenant_name"]) is None

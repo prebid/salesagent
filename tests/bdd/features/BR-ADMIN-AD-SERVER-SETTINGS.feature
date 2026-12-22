@@ -195,6 +195,14 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | the create tenant form    | {"ad_server": "google_ad_manager", "gam_refresh_token": "bdd-token"}             | google_ad_manager | auth.refresh_token | bdd-token |
       | signup                    | {"adapter": "google_ad_manager"}                                                 | google_ad_manager | network_code       | None      |
 
+  # A tenant created with no ad server has chosen none: no record is written, and its pages and
+  # tools refuse it until its operator chooses one.
+  @T-ADMIN-ADSETTINGS-028 @create-tenant
+  Scenario: A tenant the create tenant form creates with no ad server has chosen none
+    When the create tenant form is asked to create a tenant with {}
+    Then that tenant is stored
+    And that tenant has chosen no ad server
+
   # The API's update stores its values through the same settings, and keeps those it does not name.
   @T-ADMIN-ADSETTINGS-010 @json
   Scenario: A number the tenant management API updates a setting with is stored as the setting's text
