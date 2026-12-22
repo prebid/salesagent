@@ -202,11 +202,9 @@ def get_targeting_values(tenant_id, key_id):
 
     # Query GAM in real-time for values
     logger.info(f"Fetching targeting values for tenant={tenant_id}, key_id={key_id}")
-    from src.adapters.gam.client import GAMClientManager
     from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
-    gam_ad_manager_client = GAMClientManager.for_seller(tenant_id).get_client()
-    gam_client = GAMInventoryDiscovery(client=gam_ad_manager_client, tenant_id=tenant_id)
+    gam_client = GAMInventoryDiscovery.for_seller(tenant_id)
 
     # Fetch values from GAM (max 1000 to avoid timeout)
     gam_values = gam_client.discover_custom_targeting_values_for_key(key_id, max_values=1000)

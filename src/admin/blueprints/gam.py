@@ -12,7 +12,6 @@ from src.adapters import gam
 from src.adapters.gam.auth import sign_in
 from src.adapters.gam.client import (
     GAMCallFailed,
-    GAMClientManager,
     accessible_networks,
     current_network,
     current_network_user,
@@ -409,8 +408,7 @@ def get_gam_custom_targeting_keys(tenant_id):
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
 
-    client = GAMClientManager.for_seller(tenant_id).get_client()
-    discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
+    discovery = GAMInventoryDiscovery.for_seller(tenant_id)
 
     # Get custom targeting keys
     keys = discovery.discover_custom_targeting()

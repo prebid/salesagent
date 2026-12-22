@@ -7,17 +7,11 @@ See GitHub issue #812: Incremental Sync incorrectly marks unchanged Placements a
 import sys
 from unittest.mock import MagicMock, patch
 
-from cryptography.fernet import Fernet
-
-from src.adapters import gam
-from src.adapters.gam.settings import OAuth
-
 # Imported at collection, before tests/unit/conftest.py's autouse fixture replaces
 # database_session.get_db_session with its blanket mock: the sync module and the unit of
 # work it opens must bind the real one, which draws from the stand-in below. Imported
 # under that fixture instead, they bind the blanket mock, and the sync reads nothing below.
 from src.services.background_sync_service import _run_sync_thread
-from tests.factories import AdapterConfigFactory
 
 
 def _setup_mock_dependencies():
@@ -91,22 +85,14 @@ def _cleanup_mocked_modules(added):
         sys.modules.pop(mod_name, None)
 
 
-def _run_sync_with_mode(sync_mode, mocks, monkeypatch):
+def _run_sync_with_mode(sync_mode, mocks):
     """Run _run_sync_thread with the given sync_mode and mocked dependencies.
 
     Args:
         sync_mode: "incremental" or "full"
         mocks: Dict from _setup_mock_dependencies()
     """
-    monkeypatch.setenv("ENCRYPTION_KEY", Fernet.generate_key().decode())
     mock_tenant = MagicMock()
-    # An unsaved record: GAM's settings are read from it as from a stored one, and its
-    # refresh token is encrypted on write, so ENCRYPTION_KEY is set by the caller.
-    mock_adapter_config = AdapterConfigFactory.build(
-        tenant_id="test-tenant",
-        adapter_type="google_ad_manager",
-        settings=gam.Settings(network_code="12345", auth=OAuth.for_token("fake-token")),
-    )
 
     # For incremental mode, we need a previous successful sync
     mock_last_sync = MagicMock()
@@ -136,10 +122,8 @@ def _run_sync_with_mode(sync_mode, mocks, monkeypatch):
                 "src.core.database.database_session.get_scoped_session",
                 return_value=mock_scoped_session,
             ),
-            # The factory's read of the tenant's record, in a session of its own.
-            patch("src.core.adapter_factory.read_adapter_config", return_value=mock_adapter_config),
             patch(
-                "src.adapters.gam.inventory_discovery.GAMInventoryDiscovery",
+                "src.adapters.gam.inventory_discovery.GAMInventoryDiscovery.for_seller",
                 return_value=mocks["discovery"],
             ),
             patch(
@@ -157,7 +141,7 @@ def _run_sync_with_mode(sync_mode, mocks, monkeypatch):
         _cleanup_mocked_modules(added_modules)
 
 
-def test_incremental_sync_should_skip_stale_marking(monkeypatch):
+def test_incremental_sync_should_skip_stale_marking():
     """Verify that incremental sync does NOT call _mark_stale_inventory.
 
     Bug: When incremental sync runs, it only fetches placements modified since
@@ -168,19 +152,19 @@ def test_incremental_sync_should_skip_stale_marking(monkeypatch):
     Expected: _mark_stale_inventory is NOT called during incremental syncs.
     """
     mocks = _setup_mock_dependencies()
-    _run_sync_with_mode("incremental", mocks, monkeypatch)
+    _run_sync_with_mode("incremental", mocks)
     # The sync reached its writes, so the stale marking it skipped was not skipped by a failure.
     written = [c.args[1] for c in mocks["inventory_service"]._write_inventory_batch.call_args_list]
     assert "ad_unit" in written, f"The incremental sync wrote no ad units; it wrote {written}"
     mocks["inventory_service"]._mark_stale_inventory.assert_not_called()
 
 
-def test_full_sync_should_call_mark_stale(monkeypatch):
+def test_full_sync_should_call_mark_stale():
     """Verify that full sync DOES call _mark_stale_inventory.
 
     Full sync fetches ALL items from GAM, so any item not in the response
     should be marked STALE (it was deleted from GAM).
     """
     mocks = _setup_mock_dependencies()
-    _run_sync_with_mode("full", mocks, monkeypatch)
+    _run_sync_with_mode("full", mocks)
     mocks["inventory_service"]._mark_stale_inventory.assert_called_once()

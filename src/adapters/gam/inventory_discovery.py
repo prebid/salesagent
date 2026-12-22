@@ -23,6 +23,7 @@ import pytz
 from googleads import ad_manager
 from zeep.helpers import serialize_object
 
+from src.adapters.gam.client import GAMClientManager
 from src.adapters.gam.utils.error_handler import quota_retrying_client, with_retry
 from src.adapters.gam.utils.logging import logger
 from src.adapters.gam.utils.timeout_handler import timeout
@@ -255,6 +256,18 @@ class GAMInventoryDiscovery:
         self.custom_targeting_values: dict[str, list[CustomTargetingValue]] = {}
         self.audience_segments: dict[str, AudienceSegment] = {}
         self.last_sync: datetime | None = None
+
+    @classmethod
+    def for_seller(cls, tenant_id: str) -> "GAMInventoryDiscovery":
+        """The inventory discovery of the seller *tenant_id*, on its GAM network.
+
+        The one way host code reaches a seller's GAM inventory. It reads the seller's settings and
+        asks GAM nothing until a discover method runs.
+
+        Raises:
+            The refusals of :meth:`GAMClientManager.for_seller`.
+        """
+        return cls(GAMClientManager.for_seller(tenant_id).get_client(), tenant_id)
 
     @timeout(seconds=600)  # 10 minute timeout for ad units (same as placements)
     @with_retry(operation_name="discover_ad_units")
