@@ -427,13 +427,6 @@ def then_sync_summary_loads_values_on_demand(ctx: dict) -> None:
     assert targeting["total_values"] == 0, f"Expected no values fetched, got {targeting}"
 
 
-@given("another tenant of this seller, on Google Ad Manager signed in by OAuth")
-def given_another_tenant_on_gam_by_oauth(ctx: dict) -> None:
-    env = _env(ctx)
-    ctx["admin_other_tenant_id"] = env.seed_tenant()
-    env.onboard_gam(tenant_id=ctx["admin_other_tenant_id"])
-
-
 @when("the GAM configuration page saves that tenant's service account key for a network it reaches")
 def when_gam_configuration_saves_service_account(ctx: dict) -> None:
     env = _env(ctx)
