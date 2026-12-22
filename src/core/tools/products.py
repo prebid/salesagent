@@ -744,6 +744,13 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         products = filtered_products
         logger.info("Applied filters: %s. %d products remain.", req.filters, len(products))
 
+    # get-products-request.json required_policies: "Sellers filter products to only those that
+    # comply with or already enforce the requested policies". This seller resolves no policy
+    # registry, so compliance is what a product declares in enforced_policies.
+    if req.required_policies:
+        required = set(req.required_policies)
+        products = [product for product in products if required <= set(product.enforced_policies or ())]
+
     # Filter products based on policy compliance (if policy checks are enabled)
     eligible_products = []
     if policy_result and policy_check_enabled:
@@ -826,6 +833,12 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
 
                 # Filter out products with very low relevance (score < 0.1)
                 eligible_products = [p for p in eligible_products if ranking_map.get(p.product_id, (0.0, ""))[0] >= 0.1]
+
+                # core/product.json brief_relevance: "Explanation of why this product matches
+                # the brief (only included when brief is provided)". The ranker's reason is
+                # that explanation; every product left here was scored, so each has one.
+                for product in eligible_products:
+                    product.brief_relevance = ranking_map[product.product_id][1]
 
                 # Log the ranking results
                 for r in ranking_result.rankings:

@@ -4,11 +4,12 @@ This module binds scenarios individually. A scenario present only in the feature
 collected; coverage requires both a binding and verified execution of its steps.
 
 The bindings cover BR-RULE-001 brand access policies, anonymous discovery, BR-RULE-002
-advertising-policy checks (including admin Policy page saves), BR-RULE-005 AI ranking on
-the seller's own configuration, the no-saved-policy refusal and channels filter partitions.
-Steps: ``tests/bdd/steps/domain/uc001_discovery.py``. At the pinned AdCP 3.2.7, brand
-access policy, advertising-policy checks and ranking are implementation-only and ungraded
-by upstream storyboards. Anonymous discovery is specified by get_products.mdx's
+advertising-policy checks (including admin Policy page saves), BR-RULE-003
+allowed_principal_ids visibility, BR-RULE-004 pricing suppression for anonymous callers,
+BR-RULE-005 AI ranking on the seller's own configuration, the no-saved-policy refusal and
+channels filter partitions. Steps: ``tests/bdd/steps/domain/uc001_discovery.py``. At the
+pinned AdCP 3.2.7, brand access policy, advertising-policy checks, allowed_principal_ids and
+ranking are implementation-only and ungraded by upstream storyboards. Anonymous discovery is specified by get_products.mdx's
 "Authentication Behavior" section; ``filters.channels`` is graded by the upstream
 ``media_buy_seller/product_filter_behavior`` storyboard.
 """
@@ -53,6 +54,56 @@ def test_brand_policy_public_anonymous() -> None:
 @scenario(FEATURE, "Anonymous discovery - pricing suppressed")
 def test_anonymous_discovery_pricing_suppressed() -> None:
     """An anonymous caller sees public products without pricing or restricted products."""
+
+
+# BR-RULE-003: a product with allowed_principal_ids is silently left out of products[] for a
+# caller outside the list, and for an anonymous caller (get_products.mdx "Authentication
+# Behavior": anonymous discovery shows public inventory only). No schema field at 3.2.7.
+
+
+@scenario(FEATURE, "BR-RULE-003 INV-2 violated - principal NOT in allowed list")
+def test_principal_outside_allow_list_sees_no_restricted_product() -> None:
+    """A product restricted to another principal is left out, with no error."""
+
+
+@scenario(FEATURE, "BR-RULE-003 INV-3 holds - no allowed_principal_ids restriction")
+def test_unrestricted_product_visible() -> None:
+    """A product with no allowed_principal_ids is returned."""
+
+
+@scenario(FEATURE, "BR-RULE-003 INV-4 violated - anonymous request with restricted product")
+def test_anonymous_sees_no_restricted_product() -> None:
+    """An anonymous caller does not see a restricted product."""
+
+
+@scenario(FEATURE, "allowed_principal_ids partition validation - <partition>")
+def test_principal_restriction_partitions() -> None:
+    """Null, empty, in-list, not-in-list and anonymous restrictions, graded on products[]."""
+
+
+@scenario(FEATURE, "allowed_principal_ids boundary validation - <boundary_point>")
+def test_principal_restriction_boundaries() -> None:
+    """The allowed_principal_ids boundaries, graded on products[]."""
+
+
+@scenario(FEATURE, "BR-RULE-004 INV-1 holds - anonymous request, pricing suppressed")
+def test_anonymous_pricing_suppressed() -> None:
+    """An anonymous caller gets each option's metadata without its price."""
+
+
+@scenario(FEATURE, "BR-RULE-004 INV-2 holds - authenticated request, full pricing retained")
+def test_authenticated_pricing_retained() -> None:
+    """An authenticated caller gets the seeded price."""
+
+
+@scenario(FEATURE, "anonymous_pricing partition validation - <partition>")
+def test_anonymous_pricing_partitions() -> None:
+    """Authenticated and anonymous callers, graded on pricing_options."""
+
+
+@scenario(FEATURE, "anonymous_pricing boundary validation - <boundary_point>")
+def test_anonymous_pricing_boundaries() -> None:
+    """Authenticated and anonymous callers at the boundary, graded on pricing_options."""
 
 
 @scenario(FEATURE, "BR-RULE-002 INV-1 violated - policy enabled and brief BLOCKED")
@@ -216,3 +267,45 @@ def test_buying_mode_boundaries() -> None:
 @scenario(FEATURE, "BR-RULE-079 INV-6 holds - pre-v3 client without buying_mode defaults to brief")
 def test_missing_buying_mode_served_as_brief() -> None:
     """A request without buying_mode is served as a brief, not refused."""
+
+
+# ── Core discovery and filters (#2822 PR 1) ─────────────────────────
+# brief_relevance and enforced_policies: core/product.json at the pinned 3.2.7;
+# required_policies, preferred_delivery_types: media-buy/get-products-request.json;
+# filter_diagnostics: media-buy/get-products-response.json ("Sellers MAY populate");
+# filters.delivery_type / countries: core/product-filters.json. No storyboard grades these.
+
+
+@scenario(FEATURE, "Main flow - brief mode discovery")
+def test_main_flow_brief_discovery() -> None:
+    """A ranked brief answer: every product complete, ordered by score, each with its brief_relevance."""
+
+
+@scenario(FEATURE, "Wholesale mode - raw inventory access without curation")
+def test_wholesale_not_curated() -> None:
+    """Wholesale returns the catalog in catalog order, with no brief_relevance and no proposals."""
+
+
+@scenario(FEATURE, "Empty results - no matching products")
+def test_no_matching_products_is_an_empty_success() -> None:
+    """Every product scored below the threshold: a completed response with an empty products[]."""
+
+
+@scenario(FEATURE, "preferred_delivery_types is accepted without hard-excluding other delivery types")
+def test_preferred_delivery_types_excludes_nothing() -> None:
+    """A preferred delivery type keeps products of every other type."""
+
+
+@scenario(FEATURE, "required_policies filters products to those complying with every requested registry policy")
+def test_required_policies_filter() -> None:
+    """Only products enforcing every requested registry policy are returned."""
+
+
+@scenario(FEATURE, "filter_diagnostics distinguishes filter-excluded from no-inventory on an empty result")
+def test_filtered_out_without_diagnostics() -> None:
+    """Filters excluding every candidate give an empty completed result with no filter_diagnostics block."""
+
+
+@scenario(FEATURE, "Filtered discovery - structured AdCP filters applied")
+def test_delivery_type_and_countries_filters() -> None:
+    """filters.delivery_type and filters.countries each exclude the products they do not match."""

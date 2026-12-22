@@ -17,7 +17,7 @@ from tests.integration.migration_helpers import reset_to_revision, run_alembic_d
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 _REVISION = "5b1e7c2d9a40"
-_PREVIOUS = "cd97752b50a2"
+_PREVIOUS = "5c2e8a1f9b47"
 
 
 @pytest.fixture

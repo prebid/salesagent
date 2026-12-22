@@ -282,9 +282,10 @@ def _make_signal(
     }
 
 
-def _make_template(tenant, product_id: str = "template_1"):
+def _make_template(tenant, product_id: str = "template_1", **columns):
     """Create a dynamic product template in the DB via factory."""
     return ProductFactory(
+        **columns,
         tenant=tenant,
         product_id=product_id,
         name="Dynamic Template",
@@ -320,7 +321,7 @@ class TestGenerateVariantsFromSignals:
     def test_creates_new_variant(self, factory_env):
         """Creates a new variant Product from template + signal."""
         tenant = TenantFactory(tenant_id="test-gvfs-new", subdomain="gvfs-new")
-        template = _make_template(tenant)
+        template = _make_template(tenant, enforced_policies=["coppa_safe"])
         signals = [_make_signal(segment_id="seg_1", name="Premium")]
 
         variants = generate_variants_from_signals(
@@ -334,6 +335,7 @@ class TestGenerateVariantsFromSignals:
         assert "Premium" in v.name
         assert v.activation_key is not None
         assert v.signal_metadata["signal_agent_segment_id"] == "seg_1"
+        assert v.enforced_policies == ["coppa_safe"]
         factory_env._session.commit()
 
     def test_updates_existing_variant(self, factory_env):

@@ -21,3 +21,11 @@ def resolve_adapter_id(platform_mappings: dict, adapter_id: str) -> str | None:
             if field in platform_data:
                 return str(platform_data[field]) if platform_data[field] else None
     return None
+
+
+MOCK_ADVERTISER_PREFIX = "mock_"
+
+
+def mock_platform_mapping(owner_id: str) -> dict[str, object]:
+    """The mock adapter mapping for a principal."""
+    return {"advertiser_id": f"{MOCK_ADVERTISER_PREFIX}{owner_id}", "enabled": True}

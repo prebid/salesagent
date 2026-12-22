@@ -35,6 +35,7 @@ from src.core.database.models import (
 from src.core.database.repositories.tenant_provisioning import TenantProvisioningRepository
 from src.core.database.repositories.uow import TenantProvisioningUoW
 from src.core.json_validators import format_options_document
+from src.core.platform_mappings import MOCK_ADVERTISER_PREFIX
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.services.publisher_ingest import seed_publisher_document, website_document, website_property_id
 
@@ -363,4 +364,4 @@ def default_platform_mappings(tenant_id: str, adapter_id: str | None) -> dict[st
     """
     if adapter_id is None:
         return {}
-    return {adapter_id: {"advertiser_id": f"mock_{tenant_id}" if adapter_id == mock.ID else ""}}
+    return {adapter_id: {"advertiser_id": f"{MOCK_ADVERTISER_PREFIX}{tenant_id}" if adapter_id == mock.ID else ""}}

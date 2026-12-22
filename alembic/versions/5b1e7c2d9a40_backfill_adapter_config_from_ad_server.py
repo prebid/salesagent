@@ -1,7 +1,7 @@
 """backfill an adapter_config record for every tenant that names its ad server only in tenants.ad_server
 
 Revision ID: 5b1e7c2d9a40
-Revises: cd97752b50a2
+Revises: 5c2e8a1f9b47
 Create Date: 2026-12-13
 
 The ``adapter_config`` record becomes the one source for which ad server a tenant uses
@@ -27,7 +27,7 @@ from sqlalchemy import text
 
 # revision identifiers, used by Alembic.
 revision: str = "5b1e7c2d9a40"
-down_revision: str | Sequence[str] | None = "cd97752b50a2"
+down_revision: str | Sequence[str] | None = "5c2e8a1f9b47"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
