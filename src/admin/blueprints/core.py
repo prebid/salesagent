@@ -392,16 +392,18 @@ def _missing_required_tenant_field(tenant_name: str, virtual_host: str) -> str |
     return None
 
 
-@core_bp.route("/create_tenant", methods=["GET", "POST"])
+@core_bp.route("/create_tenant", methods=["GET"])
+@require_auth(admin_only=True)
+def create_tenant_form():
+    """Show the create tenant form."""
+    return render_template("create_tenant.html")
+
+
+@core_bp.route("/create_tenant", methods=["POST"])
 @require_auth(admin_only=True)
 @log_admin_action("create_tenant")
 def create_tenant():
     """Create a new tenant."""
-    if request.method == "GET":
-        return render_template("create_tenant.html")
-
-    # Handle POST request
-    # Get form data
     tenant_name = request.form.get("name", "").strip()
     subdomain = request.form.get("subdomain", "").strip()
     virtual_host = request.form.get("virtual_host", "").strip()

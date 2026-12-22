@@ -430,10 +430,7 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/admin/test_inventory_profiles.py", "_create_sample_profile"),
     # tests/admin/test_product_creation_integration.py
     ("tests/admin/test_product_creation_integration.py", "test_tenant"),
-    ("tests/admin/test_product_creation_integration.py", "test_add_product_json_encoding"),
-    ("tests/admin/test_product_creation_integration.py", "test_add_product_empty_json_fields"),
     ("tests/admin/test_product_creation_integration.py", "test_add_product_postgresql_validation"),
-    ("tests/admin/test_product_creation_integration.py", "test_list_products_json_parsing"),
     # tests/admin/test_workflows_blueprint.py
     ("tests/admin/test_workflows_blueprint.py", "test_tenant"),
     ("tests/admin/test_workflows_blueprint.py", "_create_context_and_step"),

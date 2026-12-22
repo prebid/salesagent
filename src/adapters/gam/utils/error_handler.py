@@ -17,16 +17,19 @@ code with the diagnosis discarded.
 """
 
 import logging
+import random
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import wraps
-from typing import Any, TypeVar
+from typing import Any, TypeVar, cast
 
 import zeep.exceptions
 from google.auth.exceptions import GoogleAuthError
-from googleads.errors import GoogleAdsError
+from googleads import ad_manager
+from googleads.errors import GoogleAdsError, GoogleAdsServerFault
 
+from src.core.config import get_settings
 from src.core.exceptions import (
     AdCPAdapterResourceNotFoundError,
     AdCPAuthorizationError,
@@ -69,6 +72,114 @@ class RetryConfig:
         self.max_delay = max_delay
         self.exponential_base = exponential_base
         self.jitter = jitter
+
+
+def backoff_delay(retry_config: RetryConfig, attempt: int) -> float:
+    """The wait after failed attempt *attempt* (0-based): the one GAM retry schedule.
+
+    Exponential from ``initial_delay``, capped at ``max_delay``, jittered when configured.
+    ``with_retry`` and ``retry_on_quota`` both wait by it.
+    """
+    delay = min(retry_config.initial_delay * (retry_config.exponential_base**attempt), retry_config.max_delay)
+    if retry_config.jitter:
+        delay *= 0.5 + random.random()
+    return delay
+
+
+def sleep_before_retry(delay: float, operation_name: str, fault: str) -> None:
+    """Log that *operation_name* failed with *fault*, and wait *delay* seconds before retrying it."""
+    logger.warning("%s failed with %s; retrying in %.1f s", operation_name, fault, delay)
+    time.sleep(delay)
+
+
+#: The ``ApiError`` reason GAM gives a call over the network's requests-per-second quota.
+EXCEEDED_QUOTA = "QuotaError.EXCEEDED_QUOTA"
+
+
+def is_exceeded_quota(fault: Exception) -> bool:
+    """Whether GAM refused the call with ``QuotaError.EXCEEDED_QUOTA``.
+
+    googleads raises a SOAP fault as ``GoogleAdsServerFault`` carrying GAM's fault string,
+    ``[QuotaError.EXCEEDED_QUOTA @ ]``. The other ``QuotaError`` reasons, such as
+    ``REPORT_JOB_LIMIT``, are not a per-second limit, so a wait of seconds does not clear them.
+    """
+    return isinstance(fault, GoogleAdsServerFault) and EXCEEDED_QUOTA in str(fault)
+
+
+def retry_on_quota[R](call: Callable[..., R], operation_name: str) -> Callable[..., R]:
+    """*call*, made again after a wait while GAM refuses it with ``QuotaError.EXCEEDED_QUOTA``.
+
+    The quota is a network's requests per second. Google's advice for the fault
+    (``QuotaError.Reason``, Ad Manager API): "wait about 5 seconds and then retry the
+    request ... If it fails again, try increasing the wait time." The first wait is
+    ``limits.gam_quota_backoff_base_seconds`` and it doubles, with jitter. The waits for
+    one call add up to at most ``limits.gam_quota_retry_budget_seconds``: when the next
+    wait would pass that, the fault is raised. Any other fault is raised at once, as GAM
+    raised it, so the caller handles what it handled before.
+    """
+
+    @wraps(call)
+    def wrapper(*args: Any, **kwargs: Any) -> R:
+        limits = get_settings().limits
+        retry_config = RetryConfig(initial_delay=limits.gam_quota_backoff_base_seconds)
+        waited = 0.0
+        attempt = 0
+        while True:
+            try:
+                return call(*args, **kwargs)
+            except GoogleAdsServerFault as fault:
+                if not is_exceeded_quota(fault):
+                    raise
+                delay = backoff_delay(retry_config, attempt)
+                if waited + delay > limits.gam_quota_retry_budget_seconds:
+                    raise
+                sleep_before_retry(delay, operation_name, EXCEEDED_QUOTA)
+                waited += delay
+                attempt += 1
+
+    return wrapper
+
+
+class _QuotaRetryingService:
+    """A GAM service whose every call waits and is made again while GAM answers it with
+    ``QuotaError.EXCEEDED_QUOTA`` (:func:`retry_on_quota`). Other attributes pass through."""
+
+    def __init__(self, service: object, service_name: str) -> None:
+        self._service = service
+        self._service_name = service_name
+
+    def __getattr__(self, name: str) -> object:
+        attribute = getattr(self._service, name)
+        return retry_on_quota(attribute, f"{self._service_name}.{name}") if callable(attribute) else attribute
+
+
+class _QuotaRetryingClient:
+    """An ``AdManagerClient`` whose services retry quota refusals (:class:`_QuotaRetryingService`).
+
+    Every caller reaches a service through ``GetService``, whether by
+    ``GAMClientManager.get_service`` or on the client itself, so wrapping it here covers
+    both. Every other attribute is the client's own.
+    """
+
+    def __init__(self, client: ad_manager.AdManagerClient) -> None:
+        self._client = client
+
+    def GetService(self, service_name: str, *args: object, **kwargs: object) -> object:
+        return _QuotaRetryingService(self._client.GetService(service_name, *args, **kwargs), service_name)
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(self._client, name)
+
+
+def quota_retrying_client(client: ad_manager.AdManagerClient) -> ad_manager.AdManagerClient:
+    """*client*, handing out services whose calls retry quota refusals (:func:`retry_on_quota`).
+
+    A client that already retries is returned as it is, so a call is never retried by two
+    wrappers. Typed as the client it delegates every attribute to; only ``GetService`` differs.
+    """
+    if isinstance(client, _QuotaRetryingClient):
+        return client
+    return cast(ad_manager.AdManagerClient, _QuotaRetryingClient(client))
 
 
 def map_gam_exception(exception: Exception) -> AdCPSalesAgentError:
@@ -162,13 +273,13 @@ def with_retry(
 
     if retry_on is None:
         # Retryability is THIS list, never the buyer-facing ``recovery`` hint from
-        # CODE_TABLE: RATE_LIMITED carries recovery=None there, yet a quota fault
-        # is exactly what should be retried. They answer different questions.
+        # CODE_TABLE. They answer different questions.
         #
-        # Network and timeout collapse into AdCPServiceUnavailableError, so this
-        # list is one shorter than the three GAM classes it replaces while
-        # covering the same faults.
-        retry_on = [AdCPServiceUnavailableError, AdCPRateLimitError]
+        # Network and timeout collapse into AdCPServiceUnavailableError. A quota
+        # refusal (RATE_LIMITED) is not here: the GAM client retries
+        # QuotaError.EXCEEDED_QUOTA itself (``retry_on_quota``), so retrying it again
+        # here would repeat that whole wait for every attempt of this one.
+        retry_on = [AdCPServiceUnavailableError]
 
     def decorator(func: Callable[..., T]) -> Callable[..., T]:
         @wraps(func)
@@ -203,23 +314,7 @@ def with_retry(
                     )
 
                     if should_retry:
-                        # Calculate delay with exponential backoff
-                        delay = min(
-                            retry_config.initial_delay * (retry_config.exponential_base**attempt),
-                            retry_config.max_delay,
-                        )
-
-                        # Add jitter if configured
-                        if retry_config.jitter:
-                            import random
-
-                            delay = delay * (0.5 + random.random())
-
-                        logger.warning(
-                            f"{op_name} failed with {adcp_error.error_code}. Retrying in {delay:.1f} seconds..."
-                        )
-
-                        time.sleep(delay)
+                        sleep_before_retry(backoff_delay(retry_config, attempt), op_name, str(adcp_error.error_code))
                     else:
                         # The error's own code identifies the fault. A mapped error is
                         # raised ``from`` the upstream fault so the boundary's one record

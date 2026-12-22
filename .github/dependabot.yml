@@ -55,6 +55,21 @@ updates:
       # this ignore entry should be removed so Dependabot resumes tracking adcp.
       # TODO(#1217): remove this ignore after PR #1217 merges.
       - dependency-name: "adcp"
+      # The next four match the upper bounds in pyproject.toml. Each range breaks CI
+      # and needs a migration of its own; without these entries the weekly group
+      # widens the cap and fails. Remove an entry in the PR that lifts its cap.
+      # TODO(#2916): SQLAlchemy 2.1 maps postgresql:// to psycopg 3 and drops the mypy plugin.
+      - dependency-name: "sqlalchemy"
+        versions: [">=2.1"]
+      # TODO(#2917): FastAPI 0.137+ nests included routers in app.routes.
+      - dependency-name: "fastapi"
+        versions: [">=0.137"]
+      # TODO(#2918): pytest 9.2 breaks pytest-bdd 8.1; 9.1 changes the handlers test_log_safe inspects.
+      - dependency-name: "pytest"
+        versions: [">=9.1"]
+      # TODO(#2919): ruff 0.17 formats Python code blocks in Markdown.
+      - dependency-name: "ruff"
+        versions: [">=0.16"]
 
   # ──────────────────────────────────────────────────────────────────
   # GitHub Actions (workflow `uses:` SHAs) — supply chain

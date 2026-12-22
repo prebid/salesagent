@@ -368,6 +368,12 @@ class LimitSettings(BaseSettings):
     media_buy_status_check_interval: int = 60
     adcp_outbound_allow_private: bool = False
     adcp_outbound_backoff_base_seconds: float = Field(default=1.0, gt=0)
+    # The first wait before calling GAM again after QuotaError.EXCEEDED_QUOTA; it doubles
+    # on each further refusal (``retry_on_quota``). 5 s is Google's advice for that fault.
+    gam_quota_backoff_base_seconds: float = Field(default=5.0, gt=0)
+    # The most one GAM call waits in total while GAM refuses it for quota. A buyer's request
+    # can make several GAM calls, so this stays well under a client's request timeout.
+    gam_quota_retry_budget_seconds: float = Field(default=20.0, gt=0)
     adcp_webhook_delivery_timeout_seconds: float = Field(default=10.0, gt=0)
     adcp_webhook_breaker_failure_threshold: int = Field(default=5, gt=0)
     adcp_webhook_breaker_success_threshold: int = Field(default=2, gt=0)

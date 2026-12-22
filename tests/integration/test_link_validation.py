@@ -12,7 +12,10 @@ This would have caught the creative review 404 issue (PR #421) before production
 
 import pytest
 
-from tests.integration.link_validator import LinkValidator, format_broken_links_report
+from src.core.database.models import Tenant
+from tests.factories import UserFactory
+from tests.helpers.admin_session import user_session
+from tests.integration.link_validator import SIGN_OUT_PATH, LinkValidator, format_broken_links_report
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -205,6 +208,30 @@ class TestLinkValidatorUtility:
         is_valid, status_code, error = validator.validate_link("/this-route-does-not-exist-xyz123")
         assert not is_valid
         assert status_code == 404
+
+    def test_a_page_with_the_sign_out_link_leaves_the_client_signed_in(
+        self, authenticated_admin_session, test_tenant_with_data, bound_factory_session
+    ):
+        """Checking a page that holds the sign-out link does not sign the client out.
+
+        A tenant SSO sign-in writes ``authenticated``, so ``base.html`` renders the header,
+        which holds the sign-out link. A validator that requested that link would check
+        every later link with no session, and a refused link would then read as a redirect
+        to sign-in. The GAM reporting page answers 400 for this tenant, which runs the mock
+        adapter: a validator that is still signed in reports it.
+        """
+        client = authenticated_admin_session
+        tenant_id = test_tenant_with_data["tenant_id"]
+        member = UserFactory(tenant=bound_factory_session.get(Tenant, tenant_id), role="admin")
+        user_session(client, member, auth_method="oidc")
+        dashboard_url = f"/tenant/{tenant_id}"
+        assert SIGN_OUT_PATH.encode() in client.get(dashboard_url).data, "the page does not hold the sign-out link"
+
+        validator = LinkValidator(client)
+        broken_links = validator.validate_page(dashboard_url)
+
+        assert not broken_links, format_broken_links_report(broken_links, dashboard_url)
+        assert validator.validate_link(f"/tenant/{tenant_id}/reporting")[:2] == (False, 400)
 
     def test_accepts_valid_links(self, authenticated_admin_session):
         """Test that valid links are accepted."""
