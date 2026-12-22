@@ -23,6 +23,7 @@ from src.core.format_resolver import registry_projects
 from src.core.schemas import FormatId
 from tests.bdd.steps._outcome_helpers import assert_refusal_problems, capture_created_media_buy
 from tests.bdd.steps.generic._creative_seeding import store_creative, store_package_creative
+from tests.bdd.steps.generic._dispatch import read_back
 from tests.bdd.steps.generic._table import comma_list
 from tests.bdd.steps.generic._table import rows as table_rows
 from tests.bdd.steps.generic.given_media_buy import (
@@ -779,12 +780,28 @@ def then_seller_told_creative_withheld(ctx: dict, withheld: str, code: str, push
 def then_seller_approval_reports_nothing(ctx: dict, creative_id: str) -> None:
     """The Admin UI route's answer carries no warning for the creative.
 
-    For a buy on a production account, a push the ad server refused is reported as a warning
-    (``then_seller_told_creative_withheld``). A push refused before anything was created is
-    not, so on its own this answer does not show the push reached its ad server.
+    A push to a live buy that its ad server or the seller refused is reported as a warning
+    (``then_seller_told_creative_withheld``). For a buy held for its creatives the approval books
+    them instead, and a booking the ad server refused is logged, not reported, so on its own this
+    answer does not show the booking reached an ad server
+    (``then_created_buy_read_back_status`` does).
     """
     answer = ctx["seller_creative_approvals"][creative_id]
     assert "warnings" not in answer, f"the approval of {creative_id!r}, which was pushed, answered {answer!r}"
+
+
+@then(parsers.parse('get_media_buys reports the media buy it just created with status "{status}"'))
+def then_created_buy_read_back_status(ctx: dict, status: str) -> None:
+    """The created buy's ``status``, read back on the get_media_buys wire on the scenario's transport.
+
+    A buy held for its creatives moves on from ``pending_creatives`` only when the seller's
+    approval booked its creatives at the ad server; an approval the ad server refused leaves it
+    where it was, or failed, and tells the seller nothing.
+    """
+    media_buy_id = ctx["created_media_buy_id"]
+    wire = read_back(ctx, "get_media_buys", {"media_buy_ids": [media_buy_id]})
+    reported = [buy.get("status") for buy in wire.get("media_buys") or [] if buy.get("media_buy_id") == media_buy_id]
+    assert reported == [status], f"get_media_buys reports media buy {media_buy_id!r} with statuses {reported!r}"
 
 
 @then("the ad server's creative manager is handed no creative")

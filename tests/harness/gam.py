@@ -1048,15 +1048,32 @@ class GamSellerMixin:
         )
         return self._gam_network
 
-    def _recorded_creative_ids(self) -> list[str]:
-        """The GAM ids the seller recorded on the tenant's creatives (``ad_server_creative_id``), read off the server's database."""
+    def _stored_creatives(self) -> list[Any]:
+        """The tenant's creative rows as the seller stored them, read off the server's database."""
         from sqlalchemy import select
 
         from src.core.database.models import Creative
 
         self._session.expire_all()
-        creatives = self._session.scalars(select(Creative).filter_by(tenant_id=self._tenant_id)).all()
-        return [str(c.data["ad_server_creative_id"]) for c in creatives if c.data.get("ad_server_creative_id")]
+        return list(self._session.scalars(select(Creative).filter_by(tenant_id=self._tenant_id)).all())
+
+    def _recorded_creative_ids(self) -> list[str]:
+        """The GAM ids the seller recorded on the tenant's creatives (``ad_server_creative_id``), read off the server's database."""
+        return [
+            str(c.data["ad_server_creative_id"])
+            for c in self._stored_creatives()
+            if c.data.get("ad_server_creative_id")
+        ]
+
+    def stored_creative(self, creative_id: str) -> tuple[str, str | None]:
+        """The status the seller stored for *creative_id*, and the GAM id it recorded for it (None if none).
+
+        Read off the server's database. A push GAM took records GAM's id there
+        (``ad_server_creative_id``); a push refused before GAM was asked records none.
+        """
+        (creative,) = [c for c in self._stored_creatives() if c.creative_id == creative_id]
+        gam_id = creative.data.get("ad_server_creative_id")
+        return creative.status, None if gam_id is None else str(gam_id)
 
     def package_line_item_ids(self) -> list[str | None]:
         """The GAM line item id each package of the tenant's one media buy recorded, in the request's package order.

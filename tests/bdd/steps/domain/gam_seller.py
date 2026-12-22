@@ -413,6 +413,18 @@ def given_gam_reported_nothing(ctx: dict, advertiser_id: str) -> None:
 
 
 @given(
+    parsers.parse('the seller reports delivery from Google Ad Manager for the buyer\'s advertiser "{advertiser_id}"')
+)
+def given_gam_reports_delivery(ctx: dict, advertiser_id: str) -> None:
+    """The tenant sells through GAM, for the buyer's advertiser, and GAM's report holds what its network has.
+
+    In process the stand-in network has served no report; on e2e the configured network
+    answers with what it holds.
+    """
+    ctx["env"].sell_through_gam(advertiser_id=advertiser_id, products=())
+
+
+@given(
     parsers.parse(
         "the seller reports delivery from Google Ad Manager, which fails the report job "
         'for the buyer\'s advertiser "{advertiser_id}"'
@@ -1318,6 +1330,17 @@ def then_gam_created_no_creative(ctx: dict) -> None:
     """Nothing reached GAM's CreativeService."""
     created = _creatives_created(ctx)
     assert created == [], f"expected GAM to create no creative; it created {created}"
+
+
+@then(
+    parsers.parse('creative "{creative_id}" is stored as approved, with no Google Ad Manager creative recorded for it')
+)
+def then_creative_stored_approved_unrecorded(ctx: dict, creative_id: str) -> None:
+    """The seller's approval stands, and no push recorded a GAM id on the creative (``stored_creative``)."""
+    stored = ctx["env"].stored_creative(creative_id)
+    assert stored == ("approved", None), (
+        f"expected creative {creative_id!r} stored as approved with no GAM id recorded; it is stored as {stored!r}"
+    )
 
 
 def _licas_created(ctx: dict) -> list[Any]:
