@@ -14,12 +14,13 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import cached_property
 from typing import Any, Literal
 from urllib.parse import urlparse
 
 import pytz
 
-from src.adapters.gam.client import current_network_time_zone
+from src.adapters.gam.client import GAMClientManager, current_network_time_zone
 from src.core.exceptions import AdCPAdapterError, AdCPSalesAgentError
 from src.core.security.outbound_http import OperatorEndpoint, OutboundError, send
 
@@ -64,26 +65,44 @@ class ReportingData:
 class GAMReportingService:
     """Service for getting comprehensive reporting data from Google Ad Manager"""
 
-    def __init__(self, gam_client, network_timezone: str = None):
-        """
-        Initialize the reporting service
+    def __init__(self, gam_client, network_timezone: str | None = None):
+        """The reporting service on *gam_client*'s network. Nothing asks GAM until a report is run.
 
         Args:
             gam_client: Initialized Google Ad Manager client
-            network_timezone: The timezone of the GAM network (will be auto-detected if not provided)
+            network_timezone: The timezone of the GAM network (asked of the network if not provided)
         """
         self.client = gam_client
-        self.report_service = self.client.GetService("ReportService")
+        self._stored_network_timezone = network_timezone
 
-        # Get network timezone from GAM if not provided
-        if network_timezone:
-            self.network_timezone = network_timezone
-        else:
-            try:
-                self.network_timezone = current_network_time_zone(self.client)
-            except Exception:
-                # Fallback to Eastern Time if we can't get network timezone
-                self.network_timezone = "America/New_York"
+    @classmethod
+    def for_seller(cls, tenant_id: str) -> "GAMReportingService":
+        """The reporting service of the seller *tenant_id*: its GAM network, in the time zone its settings store.
+
+        The one way host code reaches a seller's GAM reports. It reads the seller's settings and asks
+        GAM nothing, so a route calls it first, before any other read, and every route refuses a
+        seller it cannot report for in the same way.
+
+        Raises:
+            The refusals of :meth:`GAMClientManager.for_seller`.
+        """
+        client_manager = GAMClientManager.for_seller(tenant_id)
+        return cls(client_manager.get_client(), client_manager.settings.network_timezone)
+
+    @cached_property
+    def report_service(self):
+        """GAM's ``ReportService``, asked for when the first report runs."""
+        return self.client.GetService("ReportService")
+
+    @cached_property
+    def network_timezone(self) -> str:
+        """The network's time zone: the one given, else the network's own, else Eastern when GAM can't say."""
+        if self._stored_network_timezone:
+            return self._stored_network_timezone
+        try:
+            return current_network_time_zone(self.client)
+        except Exception:
+            return "America/New_York"
 
     def get_reporting_data(
         self,

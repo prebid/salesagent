@@ -12,13 +12,12 @@ from unittest.mock import patch
 import pytest
 
 from src.adapters import gam
+from src.adapters.gam.reporting_service import GAMReportingService
 from src.adapters.gam.settings import OAuth
 from src.core.operator_errors import AdServerNotConfigured
 from tests.factories import AdapterConfigFactory, PrincipalFactory, TenantFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
-
-_MODULE = "src.admin.blueprints.gam_reporting_api"
 
 
 def _configured() -> gam.Settings:
@@ -30,19 +29,17 @@ def _configured() -> gam.Settings:
 
 
 @pytest.fixture
-def reporting_service():
-    """Stand-in for GAM: the signed-in client and the reporting service the routes build from it."""
+def advertiser_summary():
+    """Stand-in for GAM: the signed-in client, and the summary the reporting service reads from it."""
     with (
         patch("src.adapters.gam.client.GAMClientManager.get_client"),
-        patch(f"{_MODULE}.GAMReportingService") as service_class,
+        patch.object(GAMReportingService, "get_advertiser_summary", return_value={"impressions": 7}) as summary,
     ):
-        service = service_class.return_value
-        service.get_advertiser_summary.return_value = {"impressions": 7}
-        yield service
+        yield summary
 
 
 def test_a_tenant_on_gam_through_its_adapter_config_gets_reporting(
-    authenticated_admin_session, bound_factory_session, reporting_service
+    authenticated_admin_session, bound_factory_session, advertiser_summary
 ):
     tenant = TenantFactory(ad_server=_configured())
 
@@ -52,13 +49,13 @@ def test_a_tenant_on_gam_through_its_adapter_config_gets_reporting(
 
     assert response.status_code == 200, response.get_json()
     assert response.get_json() == {"success": True, "data": {"impressions": 7}}
-    reporting_service.get_advertiser_summary.assert_called_once_with(
+    advertiser_summary.assert_called_once_with(
         advertiser_id="123", date_range="today", requested_timezone="America/New_York"
     )
 
 
 def test_a_principal_mapped_in_the_admin_ui_gets_its_reporting(
-    authenticated_admin_session, bound_factory_session, reporting_service
+    authenticated_admin_session, bound_factory_session, advertiser_summary
 ):
     tenant = TenantFactory(ad_server=_configured())
     principal = PrincipalFactory(tenant=tenant, platform_mappings={"google_ad_manager": {"advertiser_id": "4242"}})
@@ -72,7 +69,7 @@ def test_a_principal_mapped_in_the_admin_ui_gets_its_reporting(
         "success": True,
         "data": {"impressions": 7, "principal_id": principal.principal_id},
     }
-    reporting_service.get_advertiser_summary.assert_called_once_with(
+    advertiser_summary.assert_called_once_with(
         advertiser_id="4242", date_range="today", requested_timezone="America/New_York"
     )
 

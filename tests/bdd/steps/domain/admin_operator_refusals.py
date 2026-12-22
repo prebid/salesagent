@@ -521,6 +521,17 @@ _AD_SERVER_REQUESTS: dict[str, tuple[str, str, dict[str, str] | None]] = {
     ),
     "the GAM country breakdown": ("get", "/api/tenant/{tenant}/gam/reporting/countries?date_range=today", None),
     "the GAM ad unit breakdown": ("get", "/api/tenant/{tenant}/gam/reporting/ad-units?date_range=today", None),
+    # A principal the tenant does not have: the ad-server refusal comes before the principal is read.
+    "a principal's GAM reporting": (
+        "get",
+        "/api/tenant/{tenant}/principals/bdd_absent_principal/gam/reporting?date_range=today",
+        None,
+    ),
+    "a principal's GAM summary": (
+        "get",
+        "/api/tenant/{tenant}/principals/bdd_absent_principal/gam/reporting/summary?date_range=today",
+        None,
+    ),
     "a GAM service account": ("post", "/tenant/{tenant}/gam/create-service-account", {}),
     "a GAM connection test": ("post", "/tenant/{tenant}/gam/test-connection", {"auth_method": "service_account"}),
     "the ad server analysis": ("get", "/tenant/{tenant}/analyze-ad-server", None),

@@ -5,6 +5,9 @@ Provides REST API endpoints for accessing GAM reporting data with:
 - Spend and impression numbers by advertiser, order, and line item
 - Three date range options: lifetime, this month, today
 - Timezone handling and data freshness timestamps
+
+Every route builds its reporting service first, before any other read
+(``GAMReportingService.for_seller``), so each refuses a seller GAM cannot report for in the same way.
 """
 
 import logging
@@ -15,7 +18,6 @@ import pytz
 from flask import Blueprint, jsonify, request
 
 from src.adapters import gam
-from src.adapters.gam.client import GAMClientManager
 from src.adapters.gam.reporting_service import GAMReportingService
 from src.admin.utils import require_tenant_access
 from src.core.database.repositories.uow import PrincipalUoW
@@ -83,8 +85,7 @@ def get_gam_reporting(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    # The one gate: a tenant with no ad server, another than GAM, or GAM not configured, is refused.
-    client_manager = GAMClientManager.for_seller(tenant_id)
+    reporting_service = GAMReportingService.for_seller(tenant_id)
 
     # Get query parameters
     date_range = request.args.get("date_range")
@@ -108,16 +109,6 @@ def get_gam_reporting(tenant_id: str):
     timezone = request.args.get("timezone", "America/New_York")
     if not validate_timezone(timezone):
         return jsonify({"error": "Invalid timezone"}), 400
-
-    # Get the GAM client for this tenant
-    logger.info(f"Getting GAM client for tenant {tenant_id}")
-    gam_client = client_manager.get_client()
-    # The network's stored time zone; with none stored, the reporting service asks the network.
-    network_timezone = client_manager.settings.network_timezone
-
-    # Create reporting service
-    logger.info(f"Creating reporting service for tenant {tenant_id}")
-    reporting_service = GAMReportingService(gam_client, network_timezone)
 
     # Get the reporting data
     logger.info(f"Getting reporting data for tenant {tenant_id}, date_range={date_range}")
@@ -163,11 +154,9 @@ def get_advertiser_summary(tenant_id: str, advertiser_id: str):
     # Validate IDs
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
+    reporting_service = GAMReportingService.for_seller(tenant_id)
     if not validate_numeric_id(advertiser_id):
         return jsonify({"error": "Invalid advertiser ID format"}), 400
-
-    # The one gate: a tenant with no ad server, another than GAM, or GAM not configured, is refused.
-    client_manager = GAMClientManager.for_seller(tenant_id)
 
     # Get query parameters
     date_range = request.args.get("date_range")
@@ -177,14 +166,6 @@ def get_advertiser_summary(tenant_id: str, advertiser_id: str):
     timezone = request.args.get("timezone", "America/New_York")
     if not validate_timezone(timezone):
         return jsonify({"error": "Invalid timezone"}), 400
-
-    # Get the GAM client for this tenant
-    gam_client = client_manager.get_client()
-    # The network's stored time zone; with none stored, the reporting service asks the network.
-    network_timezone = client_manager.settings.network_timezone
-
-    # Create reporting service
-    reporting_service = GAMReportingService(gam_client, network_timezone)
 
     # Get the advertiser summary
     # Type narrowing: We validated date_range above
@@ -212,6 +193,7 @@ def get_principal_reporting(tenant_id: str, principal_id: str):
     # Validate IDs
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
+    reporting_service = GAMReportingService.for_seller(tenant_id)
     if not validate_principal_id(principal_id):
         return jsonify({"error": "Invalid principal ID format"}), 400
 
@@ -241,15 +223,6 @@ def get_principal_reporting(tenant_id: str, principal_id: str):
     timezone = request.args.get("timezone", "America/New_York")
     if not validate_timezone(timezone):
         return jsonify({"error": "Invalid timezone"}), 400
-
-    # Get the GAM client for this tenant
-    client_manager = GAMClientManager.for_seller(tenant_id)
-    gam_client = client_manager.get_client()
-    # The network's stored time zone; with none stored, the reporting service asks the network.
-    network_timezone = client_manager.settings.network_timezone
-
-    # Create reporting service
-    reporting_service = GAMReportingService(gam_client, network_timezone)
 
     # Get the reporting data
     # Type narrowing: We validated date_range above
@@ -300,8 +273,7 @@ def get_country_breakdown(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    # The one gate: a tenant with no ad server, another than GAM, or GAM not configured, is refused.
-    client_manager = GAMClientManager.for_seller(tenant_id)
+    reporting_service = GAMReportingService.for_seller(tenant_id)
 
     # Get query parameters
     date_range = request.args.get("date_range")
@@ -325,14 +297,6 @@ def get_country_breakdown(tenant_id: str):
     timezone = request.args.get("timezone", "America/New_York")
     if not validate_timezone(timezone):
         return jsonify({"error": "Invalid timezone"}), 400
-
-    # Get the GAM client for this tenant
-    gam_client = client_manager.get_client()
-    # The network's stored time zone; with none stored, the reporting service asks the network.
-    network_timezone = client_manager.settings.network_timezone
-
-    # Create reporting service
-    reporting_service = GAMReportingService(gam_client, network_timezone)
 
     # Get the country breakdown
     # Type narrowing: We validated date_range above
@@ -366,8 +330,7 @@ def get_ad_unit_breakdown(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    # The one gate: a tenant with no ad server, another than GAM, or GAM not configured, is refused.
-    client_manager = GAMClientManager.for_seller(tenant_id)
+    reporting_service = GAMReportingService.for_seller(tenant_id)
 
     # Get query parameters
     date_range = request.args.get("date_range")
@@ -394,14 +357,6 @@ def get_ad_unit_breakdown(tenant_id: str):
     timezone = request.args.get("timezone", "America/New_York")
     if not validate_timezone(timezone):
         return jsonify({"error": "Invalid timezone"}), 400
-
-    # Get the GAM client for this tenant
-    gam_client = client_manager.get_client()
-    # The network's stored time zone; with none stored, the reporting service asks the network.
-    network_timezone = client_manager.settings.network_timezone
-
-    # Create reporting service
-    reporting_service = GAMReportingService(gam_client, network_timezone)
 
     # Get the ad unit breakdown
     # Type narrowing: We validated date_range above
@@ -431,6 +386,7 @@ def get_principal_summary(tenant_id: str, principal_id: str):
     # Validate IDs
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
+    reporting_service = GAMReportingService.for_seller(tenant_id)
     if not validate_principal_id(principal_id):
         return jsonify({"error": "Invalid principal ID format"}), 400
 
@@ -450,15 +406,6 @@ def get_principal_summary(tenant_id: str, principal_id: str):
     timezone = request.args.get("timezone", "America/New_York")
     if not validate_timezone(timezone):
         return jsonify({"error": "Invalid timezone"}), 400
-
-    # Get the GAM client for this tenant
-    client_manager = GAMClientManager.for_seller(tenant_id)
-    gam_client = client_manager.get_client()
-    # The network's stored time zone; with none stored, the reporting service asks the network.
-    network_timezone = client_manager.settings.network_timezone
-
-    # Create reporting service
-    reporting_service = GAMReportingService(gam_client, network_timezone)
 
     # Get the advertiser summary
     # Type narrowing: We validated date_range above
