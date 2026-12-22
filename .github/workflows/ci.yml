@@ -163,8 +163,9 @@ jobs:
           tb: short
           extra_args: -v
 
-  # Linux only on pull requests. The Windows leg is its own job below, so that a
-  # skipped Windows run still reports the "Unit Tests (Windows)" check by name.
+  # Linux only on pull requests other than release-please's. The Windows leg is
+  # its own job below, so that a skipped Windows run still reports the
+  # "Unit Tests (Windows)" check by name.
   # Coverage is collected and uploaded here only.
   unit-tests:
     name: Unit Tests
@@ -204,16 +205,20 @@ jobs:
   # "\\", or reaches for a POSIX-only module; tests that grade POSIX-only
   # behaviour carry @pytest.mark.posix_only and skip with a reason.
   #
-  # It runs on pushes (main included) and manual dispatches, not on pull
-  # requests. On a pull request it cost a Windows runner per run and almost
-  # always agreed with the Linux leg; a Windows-only break now shows on the
-  # push to main instead. To check a branch first, run this workflow on it with
+  # It runs on pushes (main included), manual dispatches and release-please
+  # pull requests, and is skipped on every other pull request. On an ordinary
+  # pull request it costs a Windows runner per run and almost always agrees
+  # with the Linux leg; a Windows-only break shows on the push to main. A
+  # release pull request runs it before merging, because once it merges
+  # release-please.yml tags and publishes the release before build-and-push
+  # checks this commit's CI, so a Windows break found then leaves a release
+  # with no image. To check another branch first, run this workflow on it with
   # workflow_dispatch. "Unit Tests (Windows)" is a required check: a job skipped
   # by its `if` still reports that check, as skipped, which branch protection
   # accepts. Summary accepts that skip on pull requests only.
   unit-tests-windows:
     name: Unit Tests (Windows)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--')
     runs-on: windows-latest
     permissions:
       contents: read
@@ -1047,7 +1052,8 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          # The Windows leg is skipped on pull requests by design; anywhere
+          # The Windows leg is skipped on pull requests other than
+          # release-please's; on a pull request a skip passes, and anywhere
           # else it must pass.
           windows="${{ needs.unit-tests-windows.result }}"
           if [ "$EVENT_NAME" = "pull_request" ] && [ "$windows" = "skipped" ]; then

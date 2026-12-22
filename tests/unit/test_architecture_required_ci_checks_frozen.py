@@ -19,8 +19,9 @@ REQUIRED_RENDERED_CHECKS = {
     "CI / Smoke Tests",
     "CI / Unit Tests",
     # The windows-latest unit run, its own job so that it reports this name
-    # even when skipped. It is skipped on pull requests and runs on pushes and
-    # manual dispatches; Summary requires it to pass everywhere else.
+    # even when skipped. It runs on pushes, manual dispatches and release-please
+    # pull requests and is skipped on other pull requests; Summary requires it
+    # to pass everywhere but a skipped pull-request run.
     "CI / Unit Tests (Windows)",
     "CI / Integration (creative)",
     "CI / Integration (product)",
