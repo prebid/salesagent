@@ -997,6 +997,19 @@ class AdminAccountEnv:
         with self._seeding() as (_, tenant):
             AdapterConfigFactory(tenant=tenant, adapter_type=spelling, settings=settings)
 
+    def store_unreadable_settings(self) -> None:
+        """This env's tenant runs GAM, with a stored settings document GAM's ``Settings`` refuse.
+
+        It holds a setting GAM doesn't declare, the state a record left by a newer or older build
+        would be in. Written past the settings store, which only stores settings that validate.
+        """
+        from src.adapters import gam
+        from tests.factories import AdapterConfigFactory
+
+        self._run_the_mock_again_on_exit()
+        with self._seeding() as (_, tenant):
+            AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID, settings={"no_such_setting": True})
+
     def _run_the_mock_again_on_exit(self) -> None:
         """This env's tenant runs the mock again once the env exits, as :meth:`_ensure_tenant` left it.
 

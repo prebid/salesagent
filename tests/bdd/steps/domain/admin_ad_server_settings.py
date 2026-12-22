@@ -60,6 +60,11 @@ def given_seller_runs_ad_server(ctx: dict, adapter_type: str) -> None:
     _env(ctx).spell_adapter_type(adapter_type)
 
 
+@given("the seller's stored ad-server settings do not validate")
+def given_seller_settings_do_not_validate(ctx: dict) -> None:
+    _env(ctx).store_unreadable_settings()
+
+
 @given(parsers.parse('the seller runs the "{adapter_type}" ad server with:'))
 def given_seller_runs_ad_server_with(ctx: dict, adapter_type: str, datatable: list) -> None:
     settings = ADAPTERS[adapter_type].Settings.model_validate(_settings_document(datatable))

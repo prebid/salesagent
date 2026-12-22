@@ -18,7 +18,7 @@ from werkzeug.exceptions import HTTPException
 
 from src.admin.csrf import request_origin
 from src.admin.utils.helpers import caller_reads_json, json_failure, local_path
-from src.core.adapter_factory import TenantNotConfiguredError
+from src.core.adapter_factory import StoredSettingsInvalid, TenantNotConfiguredError
 from src.core.operator_errors import OperatorRefusal, RecordedFailure, safe_error_message
 
 __all__ = ["flash_refusal", "register_error_handler"]
@@ -88,12 +88,13 @@ def _answer(
     return redirect(back)
 
 
-def _no_ad_server_refusal(e: TenantNotConfiguredError) -> OperatorRefusal:
-    """A page that needs the seller's ad server, for a seller with none or an unknown one.
+def _seller_account_refusal(e: TenantNotConfiguredError | StoredSettingsInvalid) -> OperatorRefusal:
+    """A page that needs the seller's ad server, for a seller whose record the factory refuses.
 
     The factory's refusal, as the operator's, one per record state (``seller_refusal``): no
     record, ``AdServerNotChosen``; a record naming an ad server this seller doesn't run,
-    ``AdServerNotAvailable``. The error page links back to the tenant's ad-server settings,
+    ``AdServerNotAvailable``; stored settings its ad server's ``Settings`` refuse,
+    ``AdServerSettingsInvalid``. The error page links back to the tenant's ad-server settings,
     where the record can be repaired.
     """
     from src.core.adapter_factory import seller_refusal
@@ -119,8 +120,8 @@ def handle_unexpected_error(e: Exception) -> ResponseReturnValue:
         if e.response is None and e.code is not None and e.code >= 400 and caller_reads_json():
             return json_failure(e.name, e.code)
         return e
-    if isinstance(e, TenantNotConfiguredError):
-        e = _no_ad_server_refusal(e)
+    if isinstance(e, TenantNotConfiguredError | StoredSettingsInvalid):
+        e = _seller_account_refusal(e)
     if isinstance(e, OperatorRefusal):
         logger.info("Operator refusal: %s", e)
         return _answer(e.MESSAGE, type(e).STATUS, e.response_fields(), e.details())

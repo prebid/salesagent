@@ -115,8 +115,10 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
 
   # A page that needs the seller's ad server refuses a seller with none, or with an unknown one,
   # with one refusal per record state (owner ruling 2026-12-20): no record, AdServerNotChosen; a
-  # record naming an ad server this seller doesn't run, AdServerNotAvailable. The error page links
-  # back to the ad-server settings, where the record is repaired. Every page asks the one gate
+  # record naming an ad server this seller doesn't run, AdServerNotAvailable. A page that reads the
+  # settings refuses a stored document its ad server's settings don't accept the same way,
+  # AdServerSettingsInvalid, where it answered CONFIGURATION_ERROR, a buyer's code. The error page
+  # links back to the ad-server settings, where the record is repaired. Every page asks the one gate
   # (AdServerAccount.of) and the admin error handler answers, so the rows differ by record state
   # alone. The product forms are chosen by the ad server, and a product saved for an ad server the
   # seller doesn't run is one every tool refuses.
@@ -130,15 +132,17 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     And the page links back to the seller's ad-server settings
 
     Examples:
-      | page               | record               | record_state                                          | refusal              |
-      | dashboard          | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
-      | dashboard          | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
-      | add product form   | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
-      | add product form   | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
-      | product edit form  | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
-      | product edit form  | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
-      | GAM reporting page | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
-      | GAM reporting page | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
+      | page               | record               | record_state                                           | refusal                 |
+      | dashboard          | no ad-server record  | the tenant has no ad server configuration              | AdServerNotChosen       |
+      | dashboard          | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable    |
+      | add product form   | no ad-server record  | the tenant has no ad server configuration              | AdServerNotChosen       |
+      | add product form   | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable    |
+      | product edit form  | no ad-server record  | the tenant has no ad server configuration              | AdServerNotChosen       |
+      | product edit form  | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable    |
+      | GAM reporting page | no ad-server record  | the tenant has no ad server configuration              | AdServerNotChosen       |
+      | GAM reporting page | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable    |
+      | dashboard          | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerSettingsInvalid |
+      | GAM reporting page | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerSettingsInvalid |
 
   # The reporting page is Google Ad Manager's, so a seller running another ad server is refused as
   # GAM's other routes refuse it (T-ADMIN-REFUSAL-070): its ad server doesn't report this way. Its
