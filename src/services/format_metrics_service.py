@@ -41,7 +41,7 @@ class FormatMetricsAggregationService:
 
         Args:
             tenant_id: Tenant ID
-            adapter: The tenant's ad server, which reports format delivery (``reports_format_delivery``)
+            adapter: The tenant's ad server, which reports format delivery (``supports_format_delivery_reporting``)
             period_days: Number of days to aggregate (default 30)
 
         Returns:
@@ -221,7 +221,7 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
     """
     logger.info("Starting format metrics aggregation for all tenants")
 
-    sellers = seller_ad_servers_doing(lambda capabilities: capabilities.reports_format_delivery)
+    sellers = seller_ad_servers_doing(lambda capabilities: capabilities.supports_format_delivery_reporting)
     summary: dict[str, Any] = {
         "total_tenants": len(sellers.serving) + len(sellers.refused),
         "successful": 0,

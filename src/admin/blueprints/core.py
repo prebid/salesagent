@@ -22,7 +22,7 @@ from src.adapters import gam
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import session_caller_email
-from src.core.adapter_factory import Sellers, seller_ad_servers
+from src.core.adapter_factory import Sellers, registered_adapter_ids, seller_ad_servers
 from src.core.config import get_settings
 from src.core.database.database_session import check_database_health, get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -95,7 +95,6 @@ def render_super_admin_index():
     from sqlalchemy import func
     from sqlalchemy.orm import joinedload
 
-    from src.core.adapter_factory import registered_adapter_ids
     from src.core.database.models import AdapterConfig, MediaBuy
     from src.core.database.repositories.tenant_counts import count_by_tenant
 

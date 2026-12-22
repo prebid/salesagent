@@ -416,7 +416,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         Scoped to the principal as well as the tenant: a package hangs off a media
         buy one principal owns, so a tenant-only lookup resolves another principal's
         package and the caller writes an assignment onto a buy that is not theirs.
-        AdCP 3.1.1 ``enums/error-code.json`` MEDIA_BUY_NOT_FOUND reads "does not
+        AdCP 3.2.7 ``enums/error-code.json`` MEDIA_BUY_NOT_FOUND reads "does not
         exist or is not accessible to the requesting agent", so a buy the caller
         cannot reach is not found, and neither are its packages. ``principal_id`` is
         required for the reason ``CreativeRepository.get_creative_by_id`` gives: the

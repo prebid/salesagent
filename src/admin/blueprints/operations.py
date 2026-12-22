@@ -12,7 +12,7 @@ from src.adapters import gam
 from src.admin.utils import approve_media_buy_through_writer, require_tenant_access
 from src.admin.utils.helpers import RefusalLine
 from src.admin.utils.operator_errors import set_error_page_back_url
-from src.core.adapter_factory import AdServerAccount
+from src.core.adapter_factory import AdServerAccount, BuyAdapters
 from src.core.database.models import PersistedMediaBuyStatus, PushNotificationConfig
 from src.core.database.repositories.media_buy import MediaBuyRepository, owner_of
 from src.core.database.repositories.principal import PrincipalRepository
@@ -234,7 +234,6 @@ def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any]
     """
     from datetime import UTC, datetime, timedelta
 
-    from src.core.adapter_factory import BuyAdapters
     from src.core.database.repositories.uow import MediaBuyUoW
     from src.core.exceptions import AdCPSalesAgentError
     from src.core.resolved_identity import identity_of

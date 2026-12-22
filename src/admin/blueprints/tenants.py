@@ -94,7 +94,7 @@ def dashboard(tenant_id):
         "tenant_dashboard.html",
         tenant=tenant,
         tenant_id=tenant_id,
-        ad_server=tenant.adapter_type,
+        adapter_type=tenant.adapter_type,
         # Legacy template variables (calculated by service)
         active_campaigns=metrics["live_buys"],
         total_spend=metrics["total_revenue"],

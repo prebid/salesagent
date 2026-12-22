@@ -35,7 +35,7 @@ def _simulating_sellers() -> set[str]:
     """
     from src.core.adapter_factory import seller_ad_servers_doing
 
-    sellers = seller_ad_servers_doing(lambda capabilities: capabilities.simulates_delivery)
+    sellers = seller_ad_servers_doing(lambda capabilities: capabilities.supports_delivery_simulation)
     sellers.log_refused("Simulation restart")
     return {seller.tenant_id for seller in sellers.serving}
 

@@ -172,9 +172,9 @@ class AdapterCapabilities:
     # Creatives: its ad server takes an html5 creative's zip bytes, which core fetches before booking
     uploads_html5_bundles: bool = False
     # Reporting: answers delivery by country and creative size (``format_delivery``)
-    reports_format_delivery: bool = False
+    supports_format_delivery_reporting: bool = False
     # Delivery: simulates its buys' delivery in process (the delivery simulator restarts them)
-    simulates_delivery: bool = False
+    supports_delivery_simulation: bool = False
 
 
 class CreativeTrafficker(Protocol):
@@ -479,8 +479,10 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
 
     # ------------------------------------------------------------------
     # Operator work: what the seller asks its ad server for, acting for no buyer. An adapter
-    # that does not do one refuses it (``AdServerOperationUnsupported``); a job across tenants
-    # asks the capability first.
+    # that does not do one refuses it (``AdServerOperationUnsupported``). A job across tenants
+    # selects its sellers by the operation's capability first: ``supports_inventory_sync`` for
+    # ``inventory_sync``, ``supports_format_delivery_reporting`` for ``format_delivery``. A page asks
+    # for ``list_advertisers`` or ``approve_order`` directly, and answers the refusal.
     # ------------------------------------------------------------------
 
     def list_advertisers(
@@ -502,7 +504,7 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} approves no orders")
 
     def format_delivery(self, start: datetime, end: datetime) -> list[FormatDelivery]:
-        """Delivery by country and creative size from *start* to *end* (``reports_format_delivery``).
+        """Delivery by country and creative size from *start* to *end* (``supports_format_delivery_reporting``).
 
         Raises:
             AdServerOperationUnsupported: The adapter does not report it.

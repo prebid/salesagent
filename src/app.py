@@ -30,7 +30,6 @@ from src.a2a_server.adcp_a2a_server import (
 )
 from src.a2a_server.context_builder import AdCPCallContextBuilder
 from src.admin.app import create_app
-from src.admin.utils.helpers import error_code_message
 from src.core.adapter_factory import TenantNotConfiguredError, seller_refusal
 from src.core.agent_identity import AGENT_CARD_PATH
 from src.core.auth_middleware import AuthChallengeResponder
@@ -38,7 +37,7 @@ from src.core.config import Settings, get_settings, load_settings
 from src.core.domain_config import is_admin_domain
 from src.core.domain_routing import route_landing_page
 from src.core.errors.issues import issues_from_validation_error, pointer_for_pydantic_error
-from src.core.exceptions import AdCPInvalidRequestError, AdCPSalesAgentError
+from src.core.exceptions import AdCPInvalidRequestError, AdCPSalesAgentError, error_code_message
 from src.core.http_utils import path_from_asgi_scope, requested_host
 from src.core.lifecycle import run_all_shutdown_callbacks
 from src.core.main import mcp
