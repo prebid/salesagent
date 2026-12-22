@@ -68,6 +68,7 @@ Feature: A request reaches only the media buys of the account it names (local)
     And the request names the account of the media buy it just created
     When the Buyer Agent changes the budget of the media buy it just created
     Then the response should succeed
+    And get_media_buys reports the media buy it just created with its first package at budget 1500
 
   @T-ACCOUNT-SCOPE-delivery-other-account @request_account_scope
   Scenario: A delivery read naming another account reports the buy as not found
@@ -87,6 +88,16 @@ Feature: A request reaches only the media buys of the account it names (local)
     When the Buyer Agent requests delivery for every media buy on the buyer's first account
     Then the response should succeed
     And the delivery report covers no media buy
+
+  # The control for the listing above: the same listing, on the account the buy is on, reports it.
+  @T-ACCOUNT-SCOPE-delivery-listing-own-account @request_account_scope
+  Scenario: A delivery read naming the buy's own account and no buy reports the buy
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the media buy it just created is on another account of the buyer's
+    When the Buyer Agent requests delivery for every media buy on the buy's account
+    Then the response should succeed
+    And the delivery report covers the media buy it just created
 
   @T-ACCOUNT-SCOPE-delivery-reached @request_account_scope
   Scenario Outline: A delivery read naming the buy's own account, or none, reports the buy - <account>

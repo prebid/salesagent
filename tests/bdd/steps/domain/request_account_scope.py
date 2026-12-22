@@ -57,12 +57,21 @@ def when_request_created_buy_delivery_on_account(ctx: dict, account: str) -> Non
     _request_delivery(ctx, media_buy_ids=[ctx["created_media_buy_id"]], **named)
 
 
-@when("the Buyer Agent requests delivery for every media buy on the buyer's first account")
-def when_request_all_delivery_on_first_account(ctx: dict) -> None:
+@when(
+    parsers.re(
+        r"the Buyer Agent requests delivery for every media buy on (?P<account>the buyer's first account|the buy's account)$"
+    )
+)
+def when_request_all_delivery_on_account(ctx: dict, account: str) -> None:
     """No ``media_buy_ids``, and every status, so the buy's own status does not leave it out."""
     from src.core.schemas import MediaBuyStatus
 
-    _request_delivery(ctx, account=ctx["first_account"], status_filter=[status.value for status in MediaBuyStatus])
+    named = (
+        ctx["first_account"]
+        if account == "the buyer's first account"
+        else ctx["env"].buy_account_reference(ctx["created_media_buy_id"])
+    )
+    _request_delivery(ctx, account=named, status_filter=[status.value for status in MediaBuyStatus])
 
 
 def _request_delivery(ctx: dict, **fields: object) -> None:
@@ -82,6 +91,15 @@ def then_errors_are_exactly_for_created_buy(ctx: dict, code: str) -> None:
     """The success response's errors[] holds one entry, with *code*, naming the created buy, off the wire."""
     errors = [(e.get("code"), (e.get("details") or {}).get("media_buy_id")) for e in wire_advisory_errors(ctx)]
     assert errors == [(code, ctx["created_media_buy_id"])], f"the response's errors are {errors!r}"
+
+
+@then(parsers.parse("get_media_buys reports the media buy it just created with its first package at budget {budget:g}"))
+def then_created_buy_first_package_budget(ctx: dict, budget: float) -> None:
+    """The applied update, read back on the wire: the first package's budget."""
+    (held,) = read_back(ctx, "get_media_buys", {"media_buy_ids": [ctx["created_media_buy_id"]]})["media_buys"]
+    first = ctx["created_buy"]["packages"][0]["package_id"]
+    stored = {package["package_id"]: package["budget"] for package in held["packages"]}
+    assert stored[first] == budget, f"package {first!r} holds budget {stored[first]!r}, not {budget!r}"
 
 
 @then("get_media_buys reports the media buy it just created at the budget and revision it was created with")

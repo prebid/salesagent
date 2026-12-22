@@ -98,6 +98,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the seller offers product "unmeasured" with no delivery measurement
     When the buyer requests products
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the tenant
     And the error recovery should be "terminal"
 
     Examples:
@@ -111,6 +112,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And <record_state>
     When the Buyer Agent calls get_adcp_capabilities
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the tenant
     And the error recovery should be "terminal"
 
     Examples:
@@ -124,6 +126,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And <record_state>
     When the Buyer Agent requests all formats with no filters
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the tenant
     And the error recovery should be "terminal"
 
     Examples:
@@ -139,6 +142,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And <record_state>
     When the Buyer Agent syncs the creative with assignments
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the tenant
     And the error recovery should be "terminal"
     And list_creatives lists no creative "cr-refused"
 
@@ -177,6 +181,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the tenant runs the "__no_such_ad_server__" ad server
     When the Buyer Agent sends the create_media_buy request
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the tenant
     And the error recovery should be "terminal"
 
   @T-ADAPTER-FACTORY-sandbox @ad_server_factory_buys
@@ -218,6 +223,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Given the tenant runs the "__no_such_ad_server__" ad server
     When the Buyer Agent changes the budget of the media buy it just created
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the tenant
 
   @T-ADAPTER-FACTORY-refused-update @ad_server_factory_buys
   Scenario Outline: update_media_buy is refused when the seller cannot build its ad server - <adapter_type>
@@ -228,6 +234,8 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Given the tenant runs the "<adapter_type>" ad server
     When the Buyer Agent changes the budget of the media buy it just created
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the tenant
+    And get_media_buys reports the media buy it just created at the budget and revision it was created with
 
     Examples:
       | adapter_type          |
@@ -242,6 +250,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Given the tenant runs the "<adapter_type>" ad server
     When the Buyer Agent requests delivery for the media buy it just created
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the tenant
 
     Examples:
       | adapter_type          |
@@ -271,6 +280,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Given the tenant runs the "<adapter_type>" ad server
     When the Buyer Agent requests the media buy it just created with its package snapshots
     Then the response contains error code CONFIGURATION_ERROR
+    And the refusal names the tenant
 
     Examples:
       | adapter_type          |
