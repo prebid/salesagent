@@ -64,6 +64,7 @@ from enum import Enum  # noqa: E402
 from pydantic import BaseModel  # noqa: E402
 
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID  # noqa: E402  (re-export)
+from tests.factories.principal import _UNSET  # noqa: E402
 from tests.harness.transport import DeliverResult  # noqa: E402
 from tests.harness.transport import WireError as WireError  # noqa: E402
 from tests.harness.transport import WireRefusal as WireRefusal
@@ -637,7 +638,7 @@ class BaseTestEnv:
 
     def __init__(
         self,
-        principal_id: str | None = None,
+        principal_id: str | None = _UNSET,  # type: ignore[assignment]
         tenant_id: str | None = None,
         database_url: str | None = None,
         e2e_config: E2EConfig | None = None,
@@ -647,8 +648,10 @@ class BaseTestEnv:
 
         suffix = uuid4().hex if e2e_config else None
         self._identity_suffix = suffix
+        # Omitted gets a default principal; an explicit ``None`` is an anonymous buyer
+        # (``make_identity`` builds a ``PublicIdentity`` from it).
         self._principal_id = (
-            principal_id if principal_id is not None else f"principal_{suffix}" if suffix else "test_principal"
+            principal_id if principal_id is not _UNSET else f"principal_{suffix}" if suffix else "test_principal"
         )
         self._tenant_id = tenant_id if tenant_id is not None else f"tenant_{suffix}" if suffix else "test_tenant"
         # E2E mode: bind factories to the live server's DB so the HTTP-reached
@@ -2913,10 +2916,15 @@ class IntegrationEnv(BaseTestEnv):
 
         from src.core.database.models import Tenant
         from tests.factories import TenantFactory
+        from tests.factories.core import tenant_virtual_host
 
         tenant_id = self._tenant_id if tenant_id is None else tenant_id
         tenant = self._session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
         if tenant is None:
+            if self._identity_suffix and tenant_id == self._tenant_id:
+                # A generated id is unique in the live stack's database, which keeps the tenants
+                # of earlier runs; the factory's host Sequence restarts per process and is not.
+                tenant_kwargs.setdefault("virtual_host", tenant_virtual_host(tenant_id))
             return TenantFactory(tenant_id=tenant_id, **tenant_kwargs)
         if tenant_kwargs:
             for column, value in tenant_kwargs.items():
