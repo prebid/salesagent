@@ -82,23 +82,25 @@ jobs:
 
           pr=$(gh pr list -R "$REPO" --head "$BRANCH" --base "$BASE" --state open --json number --jq '.[0].number // empty')
           # A reviewer who remapped issues on the branch has work this run would overwrite.
+          # Every commit's author and committer must be this workflow: a reviewer's
+          # `git commit --amend` keeps the bot as author but makes the reviewer committer.
           # The lookup runs on its own line so that, under `set -e`, a failed lookup stops
-          # the job before the branch is touched instead of reading as "no other authors".
-          # The head commit read with the authors is the one the push below may replace.
+          # the job before the branch is touched instead of reading as "no one else".
+          # The last commit listed is the head the push below may replace.
           head_oid=""
           if [ -n "$pr" ]; then
-            view=$(gh pr view "$pr" -R "$REPO" --json commits,headRefOid \
-              --jq '.headRefOid, (.commits[].authors[].email)')
-            head_oid=$(head -n1 <<<"$view")
-            authors=$(tail -n +2 <<<"$view")
-            others=$(grep -cvxF "$bot_email" <<<"$authors" || true)
+            commits=$(gh api "repos/$REPO/pulls/$pr/commits" --paginate \
+              --jq '.[] | [.sha, .commit.author.email, .commit.committer.email] | @tsv')
+            head_oid=$(tail -n1 <<<"$commits" | cut -f1)
+            people=$(cut -f2,3 <<<"$commits" | tr '\t' '\n')
+            others=$(grep -cvxF "$bot_email" <<<"$people" || true)
             if [ "$others" != "0" ]; then
               echo "::warning::#$pr has commits from someone other than this workflow; leaving it as it is."
               exit 0
             fi
           fi
 
-          # With an open PR, a push replaces or deletes only the head whose authors were
+          # With an open PR, a push replaces or deletes only the head whose commits were
           # checked above; a commit pushed since then makes it fail instead of being lost.
           if [ -n "$head_oid" ]; then
             lease="--force-with-lease=refs/heads/${BRANCH}:${head_oid}"
