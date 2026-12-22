@@ -251,6 +251,16 @@ def given_media_buy_on_sandbox_account(ctx: dict, mb_id: str) -> None:
 
 
 @given(
+    parsers.parse(
+        'the seller\'s simulator has delivered {impressions:d} impressions and {spend:g} spend for media buy "{mb_id}"'
+    )
+)
+def given_simulator_delivered(ctx: dict, impressions: int, spend: float, mb_id: str) -> None:
+    """The simulating adapter production builds reports these figures for the buy, and no other adapter does."""
+    ctx["env"].simulate_delivery(mb_id, impressions=impressions, spend=spend)
+
+
+@given(
     parsers.re(
         r'packages? "(?P<pkg_ids>[^"]+)" uses? pricing_model "(?P<pricing_model>[^"]+)" '
         r'with rate (?P<rate>[\d.]+) and currency "(?P<currency>[^"]+)"$'
