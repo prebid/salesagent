@@ -307,6 +307,27 @@ def when_submit_add_product_for_selection(ctx: dict, selection: str, datatable: 
     ctx["admin_page"] = _env(ctx).submit_create_product(form)
 
 
+@then(parsers.parse('product "{product_id}" is stored with no ad-server configuration'))
+def then_product_stored_without_configuration(ctx: dict, product_id: str) -> None:
+    config = _env(ctx).stored_implementation_config(product_id)
+    assert not config, f"product {product_id!r} is stored with the ad-server configuration {config!r}"
+
+
+@then(
+    parsers.parse(
+        'product "{product_id}" is stored with Google Ad Manager\'s line-item defaults and a {width:d}x{height:d} placeholder'
+    )
+)
+def then_product_stored_with_gam_defaults(ctx: dict, product_id: str, width: int, height: int) -> None:
+    """GAM's seeded line item: its type and priority are set, and one placeholder per slot the formats state."""
+    config = _env(ctx).stored_implementation_config(product_id)
+    assert config is not None, f"product {product_id!r} is stored with no ad-server configuration"
+    assert config.get("line_item_type") and isinstance(config.get("priority"), int), f"no line-item defaults: {config}"
+    assert config.get("creative_placeholders") == [
+        {"width": width, "height": height, "expected_creative_count": 1, "is_native": False}
+    ], f"the seeded placeholders are {config.get('creative_placeholders')!r}"
+
+
 @then(parsers.re(r"the page links back to the seller's (?P<page>ad-server settings|dashboard)$"))
 def then_page_links_back(ctx: dict, page: str) -> None:
     soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")

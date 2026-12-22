@@ -174,6 +174,25 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
       | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
 
+  # A new product starts with the configuration its seller's ad server seeds (#2523): Google Ad
+  # Manager seeds its line-item defaults with a creative placeholder per slot the product's formats
+  # state; the mock seeds none, since it reads none of GAM's keys. The add form declares an image
+  # of 300x250.
+  @T-ADMIN-ADSETTINGS-032
+  Scenario Outline: A product saved for a seller running <ad_server> starts with the configuration that ad server seeds
+    Given the seller holds a verified property of publisher "seeded-config-psatest.com"
+    And the seller runs the "<ad_server>" ad server
+    When the operator submits the add product form for "seeded-config-psatest.com:all_inventory" with:
+      | field      | value               |
+      | product_id | bdd_seeded_config   |
+      | name       | Seeded Config Probe |
+    Then product "bdd_seeded_config" is stored with <configuration>
+
+    Examples:
+      | ad_server         | configuration                                                  |
+      | mock              | no ad-server configuration                                     |
+      | google_ad_manager | Google Ad Manager's line-item defaults and a 300x250 placeholder |
+
   # A tenant gets its ad server the way an existing tenant changes it: every route that creates one
   # stores the posted settings through the adapter's own Settings, which say what a value may be.
   # Google Ad Manager's ids are numbers, and an API caller may send one as a number.

@@ -1099,6 +1099,22 @@ class AdminAccountEnv(AdServerRecordMixin):
             assert tenant is not None, f"no tenant {self._tenant_id!r}"
             return tenant.virtual_host_name
 
+    def stored_implementation_config(self, product_id: str) -> dict[str, Any] | None:
+        """The ad-server configuration this tenant's product *product_id* is stored with.
+
+        Raises:
+            AssertionError: The tenant holds no such product.
+        """
+        from sqlalchemy import select
+
+        from src.core.database.models import Product
+
+        with get_db_session() as session:
+            stmt = select(Product).filter_by(tenant_id=self._tenant_id, product_id=product_id)
+            product = session.scalars(stmt).first()
+            assert product is not None, f"no product {product_id!r} is stored"
+            return product.implementation_config
+
     def product_is_stored(self, product_id: str) -> bool:
         """Whether this tenant holds a product *product_id*."""
         from sqlalchemy import select
