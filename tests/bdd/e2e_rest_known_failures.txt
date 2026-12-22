@@ -264,7 +264,7 @@ tests/bdd/test_uc011_manage_accounts.py::test_push_notification_for_async_status
 #     Given seeds ordinary catalog data in BOTH worlds -- one mechanism, no
 #     @realize_e2e branch.
 #   - degradation: an adapter_type outside ADAPTERS is real operator
-#     misconfiguration and get_adapter_class already refuses it. No new code.
+#     misconfiguration and the adapter factory already refuses it. No new code.
 #   - targeting granularity: no per-tenant surface exists and none is being added.
 #     The three rows below record that.
 

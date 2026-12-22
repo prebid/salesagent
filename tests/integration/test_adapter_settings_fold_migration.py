@@ -38,14 +38,14 @@ def _insert_tenant(conn, tenant_id: str) -> None:
 
 @pytest.fixture
 def at_previous(migration_db, monkeypatch):
-    """The database at the revision before this one, with a GAM, a mock and a Kevel record."""
+    """The database at the revision before this one, with a GAM, a mock, a Kevel and a Triton record."""
     engine, db_url = reset_to_revision(
         migration_db, revision=_PREVIOUS, tenant_id="t_gam_oauth", tenant_name="GAM OAuth", subdomain="mig-gam-oauth"
     )
     token = encrypt_api_key("refresh-token")
     key = encrypt_api_key(_SA_KEY)
     with engine.begin() as conn:
-        for tenant_id in ("t_gam_sa", "t_mock", "t_kevel"):
+        for tenant_id in ("t_gam_sa", "t_mock", "t_kevel", "t_triton"):
             _insert_tenant(conn, tenant_id)
         conn.execute(
             text(
@@ -79,6 +79,12 @@ def at_previous(migration_db, monkeypatch):
             text(
                 "INSERT INTO adapter_config (tenant_id, adapter_type, kevel_network_id, kevel_api_key, "
                 "kevel_manual_approval_required) VALUES ('t_kevel', 'kevel', 'net-1', 'plain-api-key', true)"
+            )
+        )
+        conn.execute(
+            text(
+                "INSERT INTO adapter_config (tenant_id, adapter_type, triton_station_id, triton_api_key) "
+                "VALUES ('t_triton', 'triton', 'station-7', 'plain-triton-key')"
             )
         )
     return engine, db_url, token, key
@@ -123,6 +129,10 @@ def test_the_upgrade_writes_each_records_settings_and_drops_the_columns(at_previ
     assert kevel["kevel_manual_approval_required"] is True
     assert decrypt_api_key(kevel["kevel_api_key"]) == "plain-api-key", "the plain-text key is encrypted on the way"
 
+    triton = documents["t_triton"]
+    assert triton["triton_station_id"] == "station-7"
+    assert decrypt_api_key(triton["triton_api_key"]) == "plain-triton-key", "the plain-text key is encrypted on the way"
+
     with engine.connect() as conn:
         columns = {column["name"] for column in inspect(conn).get_columns("adapter_config")}
     assert columns == {"tenant_id", "adapter_type", "config_json", "created_at", "updated_at"}
@@ -143,7 +153,8 @@ def test_the_downgrade_restores_the_columns(at_previous):
                     "gam_service_account_json, gam_service_account_email, gam_network_currency, "
                     "gam_secondary_currencies, gam_manual_approval_required, gam_order_name_template, "
                     "axe_include_key, custom_targeting_keys, mock_manual_approval_required, kevel_network_id, "
-                    "kevel_api_key, kevel_manual_approval_required, config_json FROM adapter_config"
+                    "kevel_api_key, kevel_manual_approval_required, triton_station_id, triton_api_key, config_json "
+                    "FROM adapter_config"
                 )
             ).mappings()
         }
@@ -173,6 +184,10 @@ def test_the_downgrade_restores_the_columns(at_previous):
     assert (kevel["kevel_network_id"], kevel["kevel_api_key"]) == ("net-1", "plain-api-key")
     assert kevel["kevel_manual_approval_required"] is True
     assert kevel["config_json"] == {}
+
+    triton = rows["t_triton"]
+    assert (triton["triton_station_id"], triton["triton_api_key"]) == ("station-7", "plain-triton-key")
+    assert triton["config_json"] == {}
 
 
 #: Principals at the revision before, each mapping as stored, and the mapping the upgrade leaves.

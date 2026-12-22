@@ -128,8 +128,8 @@ class TestAdapterRegistry:
     """Tests for the adapter registry."""
 
     def test_mock_adapter_registered(self):
-        """Mock adapter should be registered."""
-        assert "mock" in ADAPTERS
+        """The registry holds the mock module under its id."""
+        assert ADAPTERS[mock.ID] is mock
 
     def test_mock_capabilities_pricing_models(self):
         """Mock adapter should declare all pricing models."""

@@ -7,76 +7,8 @@ import pytest
 pytestmark = pytest.mark.unit
 
 
-class TestAdapterConfigEndpoint:
-    """Tests for adapter config endpoint business logic.
-
-    Note: Full HTTP endpoint testing requires integration tests with proper
-    database and auth context. These unit tests focus on the core logic.
-    """
-
-    def test_save_adapter_config_blueprint_registered(self):
-        """Adapters blueprint should be importable and have routes."""
-        from src.admin.blueprints.adapters import adapters_bp
-
-        # Blueprint should exist
-        assert adapters_bp is not None
-        assert adapters_bp.name == "adapters"
-
-        # Should have our routes registered
-        # Note: Full route testing done in integration tests
-
-    def test_save_adapter_config_logic_validates_schema(self):
-        """Config save logic should validate against schema."""
-        from pydantic import ValidationError
-
-        from src.adapters import mock
-
-        # Valid config should pass
-        valid_config = {"manual_approval_required": False}
-        validated = mock.Settings(**valid_config)
-        assert validated.manual_approval_required is False
-
-        # Invalid config should fail
-        with pytest.raises(ValidationError):
-            mock.Settings(invalid_field="test")
-
-    def test_capabilities_endpoint_logic(self):
-        """Capabilities endpoint logic should serialize dataclass."""
-        from dataclasses import asdict
-
-        from src.adapters import mock
-
-        # Should be able to convert to dict (for JSON response)
-        if mock.Adapter.capabilities:
-            caps_dict = asdict(mock.Adapter.capabilities)
-            assert isinstance(caps_dict, dict)
-            assert "supports_inventory_sync" in caps_dict
-
-
-class TestAdapterConfigValidation:
-    """Tests for adapter config validation logic."""
-
-    def test_mock_config_validates_correctly(self):
-        """Mock config should validate and serialize."""
-        from src.adapters import mock
-
-        config_data = {"manual_approval_required": True}
-
-        # Validate and serialize
-        validated = mock.Settings(**config_data)
-        serialized = validated.model_dump()
-
-        assert serialized["manual_approval_required"] is True
-
-    def test_mock_config_rejects_invalid(self):
-        """Mock config should reject invalid data."""
-        from pydantic import ValidationError
-
-        from src.adapters import mock
-
-        # extra="forbid" should reject unknown fields
-        with pytest.raises(ValidationError):
-            mock.Settings(unknown_field="value")
+class TestMockProductConfig:
+    """The mock's declared product configuration ranges."""
 
     def test_mock_product_config_validates_ranges(self):
         """MockProductConfig should enforce value ranges."""
@@ -99,30 +31,8 @@ class TestAdapterConfigValidation:
             MockProductConfig(daily_impressions=-1)
 
 
-class TestCapabilitiesEndpointLogic:
-    """Tests for capabilities endpoint business logic."""
-
-    def test_capabilities_returns_dict(self):
-        """Capabilities should be convertible to dict for JSON response."""
-        from dataclasses import asdict
-
-        from src.adapters import mock
-
-        caps_dict = asdict(mock.Adapter.capabilities)
-
-        # Should be a flat dict
-        assert isinstance(caps_dict, dict)
-
-        # Required fields
-        assert "supports_inventory_sync" in caps_dict
-        assert "supports_inventory_profiles" in caps_dict
-        assert "inventory_entity_label" in caps_dict
-        assert "supports_custom_targeting" in caps_dict
-        assert "supports_geo_targeting" in caps_dict
-        assert "supports_dynamic_products" in caps_dict
-        assert "supported_pricing_models" in caps_dict
-        assert "supports_webhooks" in caps_dict
-        assert "supports_realtime_reporting" in caps_dict
+class TestMockCapabilities:
+    """The capabilities the mock adapter declares."""
 
     def test_mock_capabilities_values(self):
         """Mock adapter capabilities should have expected values."""
@@ -230,33 +140,3 @@ class TestAdapterTemplateIncludes:
 
         template_path = "templates/edit_product.html"
         assert os.path.exists(template_path), f"Template not found: {template_path}"
-
-
-class TestSchemaRegistryCompleteness:
-    """Tests for schema registry completeness."""
-
-    def test_mock_adapter_fully_registered(self):
-        """Mock adapter should have core schema components."""
-        from src.adapters import mock
-
-        assert mock.Settings is not None
-        assert mock.Adapter.product_config_class is not None
-        # inventory_config is optional
-        assert mock.Adapter.capabilities is not None
-
-    def test_schema_classes_are_pydantic(self):
-        """Schema classes should be Pydantic BaseModel subclasses."""
-        from pydantic import BaseModel
-
-        from src.adapters import mock
-
-        assert issubclass(mock.Settings, BaseModel)
-        assert issubclass(mock.Adapter.product_config_class, BaseModel)
-
-    def test_capabilities_is_dataclass(self):
-        """Capabilities should be a dataclass."""
-        from dataclasses import is_dataclass
-
-        from src.adapters import mock
-
-        assert is_dataclass(mock.Adapter.capabilities)

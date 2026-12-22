@@ -1115,7 +1115,7 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # @T-UC-010-local-no-ad-server-refused. A seller whose ad server cannot be resolved is refused
     # CONFIGURATION_ERROR, terminal (owner ruling 2026-12-20, docs/design/ad-server-boundary.md
     # "Work that has no product"); the generated text gives it a degraded answer.
-    # The audience_targeting_absent / conversion_tracking_absent rows keep the disabled-capability
+    # The audience_targeting_absent / conversion_tracking_absent rows keep only the disabled-capability
     # leg of their precondition, whose degraded answer stands.
 
     Examples:
@@ -1124,8 +1124,8 @@ Feature: BR-UC-010 Discover Seller Capabilities
       | db_fail                    | the database query fails                                                    | media_buy.portfolio is omitted (no real publisher domain, never fabricated)                                               |
       | no_principal               | a tenant is resolvable but no auth principal available                      | primary_channels absent and targeting equals exactly {geo_countries: true, geo_regions: true} with no reporting_delivery_methods, audience_targeting or conversion_tracking |
       | account_degraded           | a tenant is resolvable with partial account config                          | account present with non-empty supported_billing and no optional account fields                                           |
-      | audience_targeting_absent  | a tenant is resolvable but adapter unavailable or audience targeting disabled | media_buy.audience_targeting absent                                                                                       |
-      | conversion_tracking_absent | a tenant is resolvable but adapter unavailable or conversion tracking disabled | media_buy.conversion_tracking absent                                                                                      |
+      | audience_targeting_absent  | a tenant is resolvable with audience targeting disabled                     | media_buy.audience_targeting absent                                                                                                                         |
+      | conversion_tracking_absent | a tenant is resolvable with conversion tracking disabled                    | media_buy.conversion_tracking absent                                                                                                                        |
       | creative_absent            | a tenant is resolvable but creative not in supported_protocols              | creative section absent                                                                                                   |
 
   @T-UC-010-v31-supported-versions @v31 @main-flow @post-s16 @partition @boundary

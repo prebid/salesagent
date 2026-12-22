@@ -445,7 +445,6 @@ def unreached_buy_advisories(positions: Iterable[tuple[str, str]]) -> list[Error
     *positions* is ``(media_buy_id, path)``, *path* the buy's row in the response
     (``media_buys[2]``, ``media_buy_deliveries[0]``), which becomes the advisory's ``field``.
     """
-    # structural-guard: advisory per-buy result in the response's errors[]
     return [
         persisted_value_advisory(EntityRefDetails(media_buy_id=media_buy_id), field=path)
         for media_buy_id, path in positions

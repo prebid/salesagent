@@ -425,6 +425,11 @@ Feature: BR-UC-019 Query Media Buys
     And rejection_reason should be absent
     # BR-RULE-152 INV-5: rejection_reason is absent when approval_status is not rejected
 
+  # LOCAL EDIT (2026-12-22): no registered adapter declares supports_realtime_reporting false: GAM and
+  # the mock both report in real time, and Kevel, the adapter that did not, was removed with the other
+  # adapters (#2523). The "does not support realtime reporting" row grades the SNAPSHOT_UNSUPPORTED
+  # branch for the adapter that returns with Kevel's own pull request, through a stand-in ad server
+  # that declares the capability off; no seller today can reach that state.
   @T-UC-019-partition-snapshot @partition @include_snapshot
   Scenario Outline: Snapshot availability - <partition>
     Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
@@ -441,6 +446,8 @@ Feature: BR-UC-019 Query Media Buys
       | snapshot_supported_but_unavailable | the adapter supports realtime reporting but no data for pkg-001  | include_snapshot true       | package "pkg-001" should have snapshot_unavailable_reason "SNAPSHOT_TEMPORARILY_UNAVAILABLE"     |
       | snapshot_unsupported               | the adapter does not support realtime reporting                  | include_snapshot true       | package "pkg-001" should have snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"                 |
 
+  # LOCAL EDIT (2026-12-22): the "adapter does not support realtime" row grades the SNAPSHOT_UNSUPPORTED
+  # branch for the adapter that returns with Kevel's own pull request (see @T-UC-019-inv-153-3).
   @T-UC-019-boundary-snapshot @boundary @include_snapshot
   Scenario Outline: Snapshot availability boundary - <boundary_point>
     Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
@@ -619,6 +626,11 @@ Feature: BR-UC-019 Query Media Buys
     And package "pkg-001" should not have a snapshot_unavailable_reason field
     # BR-RULE-153 INV-1: Snapshot not requested means no snapshot fields
 
+  # LOCAL EDIT (2026-12-22): no registered adapter declares supports_realtime_reporting false: GAM and
+  # the mock both report in real time, and Kevel, the adapter that did not, was removed with the other
+  # adapters (#2523). The "does not support realtime reporting" rows grade the SNAPSHOT_UNSUPPORTED
+  # branch for the adapter that returns with Kevel's own pull request, through a stand-in ad server
+  # that declares the capability off; no seller today can reach that state.
   @T-UC-019-inv-153-3 @invariant @BR-RULE-153 @error
   Scenario: INV-3 holds - unsupported adapter sets SNAPSHOT_UNSUPPORTED for all packages
     Given the principal "buyer-001" owns media buy "mb-001" with packages "pkg-001" and "pkg-002"

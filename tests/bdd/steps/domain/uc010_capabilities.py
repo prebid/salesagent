@@ -490,15 +490,11 @@ def given_tenant_no_principal(ctx: dict) -> None:
     given_buyer_no_auth(ctx)
 
 
-@given(
-    parsers.re(
-        r"a tenant is resolvable but adapter unavailable or "
-        r"(?P<capability>audience targeting|conversion tracking) disabled$"
-    )
-)
+@given(parsers.re(r"a tenant is resolvable with (?P<capability>audience targeting|conversion tracking) disabled$"))
 def given_tenant_section_absent(ctx: dict, capability: str) -> None:
-    """audience_targeting_absent / conversion_tracking_absent rows: model the 'capability
-    disabled' leg. The 'adapter unavailable' leg is refused CONFIGURATION_ERROR (owner ruling
+    """audience_targeting_absent / conversion_tracking_absent rows: the capability is disabled.
+
+    A seller whose ad server cannot be resolved is refused CONFIGURATION_ERROR (owner ruling
     2026-12-20, @T-UC-010-local-no-ad-server-refused), so it has no degraded answer to grade."""
     _config(ctx)[capability.replace(" ", "_")] = False
 
