@@ -375,11 +375,6 @@ def then_stale_rows(ctx: dict, datatable: list) -> None:
     _rows_of_those_tenants(ctx, "stale_tenants", datatable)
 
 
-@given(parsers.parse('another tenant of this seller, on the "{adapter_type}" ad server'))
-def given_another_tenant_on_ad_server(ctx: dict, adapter_type: str) -> None:
-    ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(adapter_type=adapter_type)
-
-
 @given("another tenant of this seller, on Google Ad Manager on a network its credentials reach")
 def given_another_tenant_on_a_reached_gam_network(ctx: dict) -> None:
     env = _env(ctx)
