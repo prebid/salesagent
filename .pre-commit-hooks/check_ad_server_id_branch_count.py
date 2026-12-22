@@ -11,7 +11,9 @@ new branch with nothing failing. This counts the comments, and the templates' co
 
 - Fail only when a count increases
 - Auto-lower the baseline when a count decreases
-- Compares each baseline key against origin/main once the file exists there
+- Compares each baseline key against origin/main once the file exists there. Upstream source is
+  not counted: the comments arrive with the rule, so main's count before it says nothing about
+  the allowlist, and main's baseline file is the ceiling from the day it lands.
 
 Uses shared ``count_ratchet`` for the skeleton and JSON codec, as
 check_admin_raw_session_count.py does.
@@ -62,7 +64,6 @@ def main() -> int:
         baseline_file=baseline_file,
         update_baseline=args.update_baseline,
         repo_root=repo_root,
-        count_upstream=count_id_branches,
         read_baseline=read_baseline,
         write_baseline=write_baseline,
         increase_header="Ad server id branch count increased!",
