@@ -225,6 +225,27 @@ class InventorySync(Protocol):
         ...
 
 
+class ConnectionSummary(BaseModel):
+    """What an operator sees of a seller's connection to its ad server, whatever the ad server.
+
+    Read off the settings (``AdapterSettings.connection_summary``), so a page or a script shows
+    the account and how the seller signs in without asking which ad server it is.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    #: The seller's account on the ad server (GAM: the network code), or ``None`` for none.
+    network_id: str | None = None
+    #: How the seller signs in to it (GAM: ``"oauth"`` or ``"service_account"``), or ``None``
+    #: when no credential is stored.
+    sign_in_method: str | None = None
+
+    @property
+    def signs_in_with_oauth(self) -> bool:
+        """Whether the seller signs in with a user's OAuth refresh token, which the platform's OAuth client issued."""
+        return self.sign_in_method == "oauth"
+
+
 class AdapterSettings(BaseModel):
     """What every adapter's settings hold: the base of each module's ``Settings``.
 
@@ -247,6 +268,13 @@ class AdapterSettings(BaseModel):
         default_factory=lambda: ["create_media_buy", "update_media_buy", "add_creative_assets"],
         description="The operations manual approval covers",
     )
+
+    def connection_summary(self) -> ConnectionSummary:
+        """What an operator page or script shows of the connection these settings make.
+
+        An adapter that connects to no account answers with nothing set.
+        """
+        return ConnectionSummary()
 
     def is_configured(self) -> bool:
         """Whether these settings hold every value the adapter's operations need.

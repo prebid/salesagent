@@ -15,7 +15,6 @@ from typing import Any
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
-from src.adapters import gam
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import form_number, json_object_body, refuse_unapplied_sync_limits
 from src.core.adapter_factory import configured_ad_server, inventory_syncing_sellers
@@ -270,8 +269,8 @@ def list_tenants() -> tuple[Response, int]:
                         if last_sync
                         else None
                     ),
-                    # This API's field, for a GAM tenant's network
-                    "gam_network_code": settings.network_code if isinstance(settings, gam.Settings) else None,
+                    # This API's field, for the tenant's account on its ad server
+                    "gam_network_code": settings.connection_summary().network_id,
                 }
             )
         # A refused seller cannot be synced, so it is listed with its code and nothing in its place.

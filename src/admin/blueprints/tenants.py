@@ -16,7 +16,6 @@ from flask import Blueprint, flash, jsonify, redirect, render_template, request,
 from sqlalchemy import func, select
 
 from src.adapters import gam
-from src.adapters.gam.settings import OAuth
 from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
 from src.admin.utils import get_tenant_config_from_db, require_tenant_access
@@ -174,8 +173,8 @@ def tenant_settings(tenant_id, section=None):
         ad_server_refusal = sellers.refused[0] if sellers.refused else None
         ad_server_currencies = settings.supported_currencies() if settings is not None else None
 
-        # Get OAuth status for GAM
-        oauth_configured = isinstance(settings, gam.Settings) and isinstance(settings.auth, OAuth)
+        # Whether the seller signs in to its ad server with an OAuth token
+        oauth_configured = settings is not None and settings.connection_summary().signs_in_with_oauth
 
         # Check if GAM OAuth credentials are configured
         gam_oauth_configured = get_settings().auth.gam_oauth_configured
