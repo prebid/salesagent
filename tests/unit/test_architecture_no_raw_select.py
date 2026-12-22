@@ -260,9 +260,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/policy_service.py", "_update_currencies"),
     ("src/services/policy_service.py", "get_policies"),
     ("src/services/policy_service.py", "update_policies"),
-    # _check_critical_tasks, _check_optional_tasks and get_bulk_setup_status removed — the
-    # tenant, its auth config and its verified partners come through the repositories
-    ("src/services/setup_checklist_service.py", "get_setup_status"),
 }
 
 EXPECTED_VIOLATION_COUNT = len(ALLOWLIST)

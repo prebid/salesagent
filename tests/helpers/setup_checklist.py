@@ -1,9 +1,9 @@
 """Read the setup checklist the two ways production builds it, and hold them to one answer.
 
-``SetupChecklistService`` builds the checklist on two paths: ``get_setup_status()`` for one
-tenant with live queries, and ``get_bulk_setup_status()`` for the dashboard, from counts
-pre-fetched for many tenants. They assemble their task lists separately, so "the bulk path
-grades a task the way the per-tenant path does" is an invariant a test has to check.
+``SetupChecklistService`` answers on two paths: ``get_setup_status()`` for one tenant and
+``get_bulk_setup_status()`` for the dashboard. Both build through one function from grouped
+counts, and the bulk path caches, so "the bulk path grades a task the way the per-tenant path
+does" is still an answer a test can check.
 
 This module is the one place that check lives. The bulk path caches what it builds for five
 minutes, so a check that skips ``clear_cache()`` can read a stale bulk status and pass
@@ -18,7 +18,40 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from src.core.adapter_factory import seller_ad_server
+from src.core.database.repositories.publisher import NO_PUBLISHERS, AuthorizedCounts
 from src.services.setup_checklist_service import SetupChecklistService
+
+_SERVICE = "src.services.setup_checklist_service"
+
+
+@contextmanager
+def checklist_counts(
+    tenant_id: str,
+    *,
+    currencies: int = 0,
+    budget_limits: int = 0,
+    inventory: int = 0,
+    products: int = 0,
+    principals: int = 0,
+    authorized: AuthorizedCounts = NO_PUBLISHERS,
+) -> Iterator[None]:
+    """The grouped counts the checklist reads for *tenant_id*, for a unit test whose session is mocked.
+
+    The checklist counts per tenant through ``count_by_tenant`` (currency limits, those with a
+    daily budget, GAM inventory, products), ``count_principals_by_tenant`` and
+    ``count_authorized_by_tenant``; each answers here with the number given.
+    """
+
+    def by_model(_session: object, column: Any, _tenant_ids: object, *conditions: object) -> dict[str, int]:
+        counts = {"CurrencyLimit": budget_limits if conditions else currencies, "GAMInventory": inventory}
+        return {tenant_id: counts.get(column.class_.__name__, products)}
+
+    with (
+        patch(f"{_SERVICE}.count_by_tenant", side_effect=by_model),
+        patch(f"{_SERVICE}.count_principals_by_tenant", return_value={tenant_id: principals}),
+        patch(f"{_SERVICE}.count_authorized_by_tenant", return_value={tenant_id: authorized}),
+    ):
+        yield
 
 
 @contextmanager

@@ -13,7 +13,7 @@ import pytest
 
 from src.core.database.repositories.publisher import AuthorizedCounts
 from tests.factories.core import stand_in_gam_settings
-from tests.helpers.setup_checklist import checklist_session
+from tests.helpers.setup_checklist import checklist_counts, checklist_session
 from tests.utils.database_helpers import vhost_for
 
 
@@ -130,18 +130,12 @@ class TestSetupChecklistMockAdapter:
                 virtual_host=vhost_for(tenant_id),
             )
 
-            # Mock database queries - inventory synced (1000 records)
-            def scalar_side_effect(stmt):
-                # Return different values based on the query
-                # This is a simplification - in reality we'd inspect the statement
-                return 1000  # GAMInventory count
-
+            # Inventory synced (1000 records)
             mock_session.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
-            mock_session.scalar.side_effect = scalar_side_effect
 
             # Get setup status
-            service = SetupChecklistService(tenant_id)
-            status = service.get_setup_status()
+            with checklist_counts(tenant_id, inventory=1000):
+                status = SetupChecklistService(tenant_id).get_setup_status()
 
             # Find inventory sync task in critical tasks
             inventory_task = next((task for task in status["critical"] if task["key"] == "inventory_synced"), None)
@@ -230,18 +224,18 @@ class TestSetupChecklistMockAdapter:
 
                 # SSO is optional in multi-tenant mode, so no need for mock auth config
 
-                def scalar_side_effect(stmt):
-                    # Return counts for different queries (non-zero = requirements met)
-                    return 10  # At least 1 currency, property, product, principal, inventory
-
                 mock_session.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
-                mock_session.scalar.side_effect = scalar_side_effect
 
-                # The authorized properties are a repository read (one authorizing publisher,
-                # two properties), not a counted scalar.
-                with patch(
-                    "src.services.setup_checklist_service.PublisherRepository.count_authorized",
-                    return_value=AuthorizedCounts(publishers=1, properties=2, stale=0),
+                # Every count non-zero, so every requirement is met: currencies, products,
+                # principals, inventory, and one authorizing publisher with two properties.
+                with checklist_counts(
+                    tenant_id,
+                    currencies=10,
+                    budget_limits=10,
+                    inventory=10,
+                    products=10,
+                    principals=10,
+                    authorized=AuthorizedCounts(publishers=1, properties=2, stale=0),
                 ):
                     # Returns without raising when every requirement is met.
                     validate_setup_complete(tenant_id)

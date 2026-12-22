@@ -2,7 +2,7 @@
 
 ``_create_media_buy_impl`` calls ``validate_setup_complete(tenant_id)`` unconditionally,
 and a tenant is "set up" only when every CRITICAL task in
-``SetupChecklistService._check_critical_tasks`` is complete. The gate used to be skipped
+``SetupChecklistService._build_critical_tasks`` is complete. The gate used to be skipped
 for a caller that set the testing context's ``dry_run`` -- every create_media_buy test set
 it -- and that channel is gone (a1b79d22d), so a tenant such a test drives now needs the
 real rows.

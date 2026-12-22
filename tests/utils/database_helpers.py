@@ -518,7 +518,7 @@ def seed_targeting_test_tenant(
     Tenant + PropertyTag + CurrencyLimit + Principal, plus the two rows
     ``validate_setup_complete`` grades: an AuthorizedProperty, and an SSO config
     with setup mode off (single-tenant mode makes ``sso_configuration`` a
-    critical task — see SetupChecklistService._check_critical_tasks).
+    critical task — see SetupChecklistService._build_critical_tasks).
 
     ``_create_media_buy_impl`` calls ``validate_setup_complete`` unconditionally.
     It used to be skipped for a caller that set the testing context's ``dry_run``;
