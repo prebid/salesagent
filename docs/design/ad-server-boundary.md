@@ -189,25 +189,35 @@ advertiser per connection, change that resolution and not the contract.
 
 ## Work outside a request
 
-`get_adapter` takes the identity the adapter acts for. A request handler has the caller's.
-Work on a booked buy that runs outside a request acts as the caller who created the buy: the buy
-stores that caller (tenant and principal) together with the reporting webhook the buyer
-registered on `create_media_buy`. The daily delivery report, the admin's approval and the
-operations page all build the identity from the buy, `identity_of(buy)`. The delivery scheduler
-already works this way: it reads delivery for each buy and sends it to the webhook of the buy's
-principal.
+`get_adapter` takes the identity the adapter acts for. The identity is resolved once, where the
+work starts, and passed from there; nothing below that point resolves another.
 
-The creative push and the operations page's delivery metrics act as the buy's owner on the buy's
-own account, so they refuse a buy whose owner does not resolve, and a buy whose products were
-deleted ([Products under a live buy](#products-under-a-live-buy)). An owner does not resolve when
-the buy's account is in a status that blocks operations (suspended, closed, payment required:
-the statuses a request on that account is refused for) or the buy's principal is gone. On main
-they acted as the buy's principal with no account and built the tenant's adapter, so they pushed
-to, and read from, the ad server of a buy whose account was suspended or whose products were
-deleted; a principal that was gone was refused there too. Now `sync_creatives` reports the
-refused push to the buyer: the package goes to `assignment_errors`, and a creative the request
-only referenced fails with the refusal's code when it has one. The ad server is asked nothing.
-The operations page shows the buy without its delivery metrics and logs the refusal.
+**A request** has its own identity, and reaches only the buys on the account it names.
+`docs/building/by-layer/L1/security.mdx` (v3.2.7) :280: "Every piece of state — media buys,
+creatives, idempotency cache entries, session IDs, governance tokens — is scoped to the account
+that owns it", and "Isolation requires both checks", the principal's and the account's. A buy on
+another account is answered as one that doesn't exist: `sync_creatives` answers
+`PACKAGE_NOT_FOUND` before anything is written, `update_media_buy` answers `MEDIA_BUY_NOT_FOUND`,
+and `get_media_buy_delivery` reports it as not found when the request names an account. The push
+that follows a sync runs as the sync's caller.
+
+**Work on a stored buy with no request** (the admin's approval, the push after the seller approves
+a creative, the operations page's delivery metrics, the daily delivery report) acts as the buy's
+owner on the buy's account. It resolves that identity once from the stored ids,
+`identity_of(tenant_id, principal_id, account_id)`, with no unit of work open. The account is
+required. Every request that creates a buy names one, so a buy with no stored account is the
+seller's broken record, refused with `CONFIGURATION_ERROR`. The owner doesn't resolve either when
+the buy's principal is gone, or when its account is in a status that blocks operations
+(suspended, closed, payment required). The push and the operations page then refuse the buy, and
+the ad server is asked nothing. The order-approval poller runs as the buyer the order was booked
+for.
+
+**The hold of a changed creative under review** is work on the seller's account for the sync's
+caller, `seller_ad_server(tenant_id).adapter(identity)`. The ad server holds the creative itself,
+on every line item it is on, so no state of the creative's buys stops the hold. The hold is
+skipped only when every buy of the creative is on a sandbox account, because a sandbox buy makes
+no live call (`sandbox.mdx` :232). A creative records no account of its own (#2924), so a sandbox
+request that changes a creative a production buy serves doesn't hold it at the live ad server.
 
 Two parts of this are interim:
 
@@ -215,14 +225,15 @@ Two parts of this are interim:
   account. The spec is narrower (`docs/accounts/overview.mdx`, v3.2.7): `suspended` "allows
   read-only access to existing data" and `payment_required` "allows managing existing buys". When
   that check refuses by operation (#2905), the push and the operations page follow it.
-- A refused push still writes the assignment row before the push and keeps it, as main does for
-  every push failure, so `list_creatives` reads it back. The refusal moves ahead of the write when
-  the run re-checks the buy's account per task (#2903, #2904).
+- A push that fails, for example because the buy's product was deleted, still writes the
+  assignment row first and keeps it, as main does, so `list_creatives` reads it back. The refusal
+  moves ahead of the write when the run re-checks the buy per task (#2903, #2904).
 
-Operator work (inventory and orders sync, Test Connection, the operator's reporting pages) acts
-for no buyer. It reaches the ad server by connection key, as
-[Work that has no product](#work-that-has-no-product) describes, and never through
-`get_adapter`.
+**Work with no buyer** that builds an adapter (the sync API's inventory sync, Test Connection, the
+advertiser list, the format metrics job) acts for the seller, `seller_identity(tenant_id)`, called
+once where the page or job starts. It reaches the ad server by connection key, as
+[Work that has no product](#work-that-has-no-product) describes, and never through `get_adapter`.
+Work that has a buyer never uses the seller's identity.
 
 The plan is to take adapter calls off the request path entirely: a buyer request records the
 work, a queue worker calls the adapter, and the result reaches the buyer through the webhook.
