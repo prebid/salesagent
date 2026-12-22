@@ -433,34 +433,30 @@ def _read_for_packages(
     retained legacy reference at a dialled agent is fetched from that agent, and one the agent
     does not serve is refused unless the canonical mapping registry projects it.
     """
-    from src.core.format_resolver import is_dialled_agent_url, registry_projects
+    from src.core.format_resolver import registry_projects
 
     cid = str(creative.creative_id)
     # Get format specification from creative agent (uses in-memory cache with 30min TTL).
-    # Skip the fetch entirely for an adapter-provided pseudo-URL (e.g.
-    # broadstreet://<tenant_id>): those formats are served by the adapter
-    # in-process, so no dialled agent could ever resolve them, and the
-    # unconditional fetch below would reject a format the seller itself
-    # advertised (salesagent-ypgd). CounterpartyUrl marks BUYER provenance for
-    # a genuinely-dialled url — see _get_format_spec_sync's docstring. No
-    # field: create-media-buy-request.json defines no creative:{id} path, so
-    # there is no canonical request-document locator to name (a fabricated
-    # one is not honest — CounterpartyUrl(field=None) states that plainly).
+    # No registered ad server serves a format in-process, so every retained reference is
+    # fetched, and the egress seam refuses an agent_url it will not dial. CounterpartyUrl
+    # marks BUYER provenance -- see _get_format_spec_sync's docstring. No field:
+    # create-media-buy-request.json defines no creative:{id} path, so there is no canonical
+    # request-document locator to name (a fabricated one is not honest --
+    # CounterpartyUrl(field=None) states that plainly).
     # The stored identity, through the ONE row reader. The retained legacy assertion is
     # what names a format an AGENT serves; a creative identified by its canonical kind
     # asserts no reference, so there is no agent to dial and nothing here to check.
     identity = CreativeFormatIdentity.from_row(creative)
     assertion = identity.assertion
     format_spec = None
-    if assertion is not None and is_dialled_agent_url(assertion.agent_url):
+    if assertion is not None:
         format_spec = _get_format_spec_sync(
             assertion.agent_url,
             assertion.id,
             provenance=CounterpartyUrl(field=None),
         )
 
-        # Fail validation if format spec not found (no skipping!) — only
-        # meaningful once we know the agent SHOULD have it (a dialled url). A
+        # Fail validation if format spec not found (no skipping!). A
         # reference the canonical mapping registry projects is a real format whether
         # or not the agent's deprecated catalogue lists it (template-format-ids.mdx
         # § Compatibility, v3.2.7), the rule sync_creatives applies on the way in.

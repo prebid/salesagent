@@ -2140,6 +2140,26 @@ def given_creative_with_unreachable_agent(ctx: dict) -> None:
     ctx["creative_format_id"] = format_id
 
 
+@given("a creative with a format_id whose agent_url is not an HTTP address")
+def given_creative_with_non_http_agent_url(ctx: dict) -> None:
+    """A creative whose format names an agent at a non-HTTP address.
+
+    No registered ad server publishes a format at a non-HTTP agent_url, so the address names
+    no agent this seller will dial. The same creative on every transport.
+    """
+    env = ctx["env"]
+    ensure_tenant_principal(ctx, env)
+
+    format_id, _, _ = _format_payload(ctx, env)
+    creative_payload = CreativeAssetRequestFactory.payload(
+        creative_id="creative-non-http-001",
+        name="Non-HTTP Agent Creative",
+        format_id={"id": format_id, "agent_url": "adapter://formats"},
+    )
+    ctx.setdefault("creatives", []).append(creative_payload)
+    ctx["creative_format_id"] = format_id
+
+
 # "the request has an empty principal_id" is a sentence of the generic
 # ``given_buyer_no_auth`` (tests/bdd/steps/generic/given_auth.py): on the wire a principal
 # is present or absent, never empty, and absent is the state that step establishes.
@@ -4632,11 +4652,9 @@ def given_creative_with_known_http_format(ctx: dict) -> None:
     the agent-backed branch is skipped entirely — so the scenario asserted a preview
     that production had no path to produce.
 
-    HTTP-BASED: asserted rather than assumed, because it is the discriminator
-    against this outline's sibling row ``a creative with an adapter (non-HTTP)
-    format_id``. Production splits on ``is_dialled_agent_url`` (_validation.py:124),
-    so the same predicate decides it here — an ``adapter://`` DEFAULT_AGENT_URL would
-    silently turn this row into a duplicate of its sibling.
+    HTTP-BASED: asserted rather than assumed, because a non-HTTP agent_url names no agent
+    this seller dials and is refused (@T-UC-006-local-non-http-agent-url); the same
+    predicate production uses for a catalogue format decides it here.
     """
     from src.core.format_resolver import is_dialled_agent_url
 

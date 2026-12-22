@@ -1557,16 +1557,10 @@ def is_generative(fmt: Format) -> bool:
 def is_dialled_agent_url(agent_url: str) -> bool:
     """Whether *agent_url* names an endpoint we will actually dial over HTTP.
 
-    False for an adapter-provided pseudo-URL like ``broadstreet://<tenant_id>``
-    (advertised by ``creative_formats.py`` and the Broadstreet adapter): those
-    formats are served by the adapter in-process, so there is no request to
-    make, no address to judge, and an egress gate applied to one would refuse
-    a format the SELLER published to the buyer.
-
-    Shared by every format-fetch call site (``creatives/_validation.py``'s
-    ingest gate, ``media_buy_create.py``'s pre-adapter validation and asset
-    build) so the adapter-format exemption is decided once, here, rather than
-    re-derived per call site.
+    False for a pseudo-URL. No registered ad server publishes formats at one (the Broadstreet
+    adapter did, and returns in its own pull request), so a creative's reference is fetched
+    whatever its agent_url, and the egress seam refuses one it will not dial. Read only by
+    :func:`is_dialled_agent_format`, for a Format a creative agent's catalogue declares.
     """
     return agent_url.startswith(("http://", "https://"))
 

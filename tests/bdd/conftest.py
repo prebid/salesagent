@@ -6662,6 +6662,8 @@ _UC006_WIRED_SCENARIOS = frozenset(
         "T-UC-006-ext-e",
         "T-UC-006-ext-f",
         "T-UC-006-ext-g",
+        # A non-HTTP agent_url is refused like any url outside the egress policy (LOCAL EDIT).
+        "T-UC-006-local-non-http-agent-url",
         # And the rest of that sweep: per-item CONFIGURATION_ERROR read on the entry
         # (ext-i), the creative on the transport's own served format so only the
         # product's declared set varies (partition-assignment-fmt, which also absorbed
