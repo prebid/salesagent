@@ -69,6 +69,19 @@ def _job_answer(job: SyncJob) -> dict[str, Any]:
     return answer
 
 
+def _refuse_unapplied_limits(sync_type: str, data: dict[str, Any]) -> None:
+    """Refuse a limit posted for a sync that applies none: only a selective sync fetches values.
+
+    Raises:
+        InvalidFormInput: A full or inventory sync names a limit, for that field.
+    """
+    if sync_type == "selective":
+        return
+    for limit in ("custom_targeting_limit", "audience_segment_limit"):
+        if data.get(limit) is not None:
+            raise InvalidFormInput(FormIssue(limit, f"{limit} applies to a selective sync only"))
+
+
 @sync_api.route("/trigger/<tenant_id>", methods=["POST"])
 @require_sync_api_key
 def trigger_sync(tenant_id: str) -> tuple[Response, int]:
@@ -113,10 +126,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
             raise InvalidFormInput(FormIssue("sync_type", f"sync_type must be one of {', '.join(SYNC_TYPES)}"))
         if sync_type == "selective" and not sync_types:
             raise InvalidFormInput(FormIssue("sync_types", "sync_types is required for a selective sync"))
-        if sync_type != "selective":
-            for limit in ("custom_targeting_limit", "audience_segment_limit"):
-                if data.get(limit) is not None:
-                    raise InvalidFormInput(FormIssue(limit, f"{limit} applies to a selective sync only"))
+        _refuse_unapplied_limits(sync_type, data)
 
         # Check for recent sync if not forcing
         if not force:
