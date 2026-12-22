@@ -17,13 +17,7 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import select
 
-from src.admin.form_validation import (
-    form_number,
-    json_object_body,
-    required_values,
-    save_posted_settings,
-    validated_form_document,
-)
+from src.admin.form_validation import form_number, json_object_body, required_values
 from src.admin.utils import require_auth, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import caller_reads_json
@@ -47,6 +41,7 @@ from src.core.operator_errors import (
     UpstreamFailure,
     safe_error_message,
 )
+from src.core.posted_settings import save_posted_settings, validated_form_document
 from src.core.security.outbound_http import OutboundError
 from src.services.ai.config import DEFAULT_GOOGLE_MODEL, TenantAIConfig, uses_legacy_gemini_api_key
 from src.services.approximated_client import (
@@ -377,8 +372,7 @@ def update_adapter(tenant_id):
 
         # A request that names no adapter changes the settings of the one the tenant runs.
         settings = save_posted_settings(
-            db_session,
-            tenant_id,
+            AdapterConfigRepository(db_session, tenant_id),
             _posted_adapter_settings(source, form=not request.is_json),
             field=None,
             chosen=source.get("adapter") or None,

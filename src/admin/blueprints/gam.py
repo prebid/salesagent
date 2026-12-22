@@ -18,7 +18,7 @@ from src.adapters.gam.client import (
 )
 from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam.settings import OAuth, ServiceAccount, usable_client_email
-from src.admin.form_validation import json_object_body, parse_json_field, save_posted_settings
+from src.admin.form_validation import json_object_body, parse_json_field
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
@@ -26,8 +26,6 @@ from src.core.adapter_factory import (
     AdServerAccount,
     configured_ad_server,
     seller_ad_server,
-    settings_for_edit,
-    store_settings,
 )
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
@@ -46,6 +44,7 @@ from src.core.operator_errors import (
     StateConflict,
     TenantNotFound,
 )
+from src.core.posted_settings import save_posted_settings
 from src.core.resolved_identity import seller_identity
 
 logger = logging.getLogger(__name__)
@@ -343,11 +342,14 @@ def configure_gam(tenant_id):
             raise TenantNotFound(f"Tenant {tenant_id}")
 
         # A tenant with no ad server now runs GAM; one on another ad server is refused.
-        if auth_method == "service_account" and not service_account_json:
-            # A service-account save without a key keeps the stored key, and has none to keep.
-            adapter_configs = AdapterConfigRepository(db_session, tenant_id)
-            store_settings(adapter_configs, settings_for_edit(adapter_configs, gam).without_oauth())
-        network_currency = save_posted_settings(db_session, tenant_id, posted, field=None, module=gam).network_currency
+        # A service-account save without a key keeps the stored key, and drops an OAuth token.
+        network_currency = save_posted_settings(
+            AdapterConfigRepository(db_session, tenant_id),
+            posted,
+            field=None,
+            module=gam,
+            clear_oauth=auth_method == "service_account" and not service_account_json,
+        ).network_currency
 
         # Auto-create CurrencyLimit for GAM primary currency if it doesn't exist
         if network_currency:

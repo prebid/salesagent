@@ -5,7 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self, TypeVar
 
 if TYPE_CHECKING:
     from src.core.audit_logger import AuditLogger
@@ -252,6 +252,10 @@ class AdapterSettings(BaseModel):
         value is configured.
         """
         return True
+
+    def without_oauth(self) -> Self:
+        """These settings with no OAuth token. An adapter that holds none answers itself."""
+        return self
 
     def supported_currencies(self) -> frozenset[str] | None:
         """The currencies a buy on this ad server may be in; ``None`` accepts any currency."""

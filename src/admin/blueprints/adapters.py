@@ -5,13 +5,15 @@ import logging
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy.orm import attributes
 
-from src.admin.form_validation import form_number, json_object, required_values, save_posted_settings
+from src.admin.form_validation import form_number, json_object, required_values
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.database.database_session import get_db_session
 from src.core.database.models import UserRole
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.product import ProductRepository
 from src.core.operator_errors import FormIssue, InvalidFormInput
+from src.core.posted_settings import save_posted_settings
 
 logger = logging.getLogger(__name__)
 
@@ -121,7 +123,11 @@ def save_adapter_config(tenant_id, **kwargs):
 
     with get_db_session() as session:
         save_posted_settings(
-            session, tenant_id, config_data, field="config", chosen=adapter_type, chosen_field="adapter_type"
+            AdapterConfigRepository(session, tenant_id),
+            config_data,
+            field="config",
+            chosen=adapter_type,
+            chosen_field="adapter_type",
         )
         session.commit()
         logger.info(f"Saved adapter config for tenant {tenant_id}: {adapter_type}")

@@ -645,6 +645,17 @@ def stored_settings(config: AdapterConfig) -> AdapterSettings:
     return settings_of(_module(config), config)
 
 
+def default_settings(tenant_id: str, adapter_id: str) -> AdapterSettings:
+    """The defaults of the ad server *adapter_id* names, for a tenant that has no record yet.
+
+    Nothing is read or locked: a tenant being created has no record to edit.
+
+    Raises:
+        UnknownAdServerError: *adapter_id* names no registered adapter.
+    """
+    return _module_named(tenant_id, adapter_id).Settings()
+
+
 def adapter_id_of(settings: AdapterSettings) -> str:
     """The id of the adapter whose ``Settings`` *settings* are."""
     return {module.Settings: module.ID for module in ADAPTERS.values()}[type(settings)]

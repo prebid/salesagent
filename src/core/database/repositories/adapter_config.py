@@ -88,7 +88,7 @@ class AdapterConfigRepository:
         """
         config = self.find_for_update()
         if config is None:
-            self._session.add(AdapterConfig(tenant_id=self._tenant_id, adapter_type=adapter_type, config_json=settings))
+            self._session.add(unsaved_record(self._tenant_id, adapter_type, settings))
         else:
             config.adapter_type = adapter_type
             config.config_json = settings

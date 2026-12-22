@@ -9,7 +9,6 @@ from sqlalchemy import select
 
 from src.adapters import gam, mock
 from src.admin.blueprints.core import get_tenant_from_hostname
-from src.admin.form_validation import posted_settings
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
 from src.core.adapter_factory import adapter_id_of
@@ -19,6 +18,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, User
 from src.core.database.repositories import TenantLookupRepository
 from src.core.database.repositories.principal import PrincipalRepository
+from src.core.posted_settings import chosen_defaults
 from src.services.tenant_provisioning import (
     CurrencyLimitSetup,
     TenantSetup,
@@ -230,7 +230,7 @@ def provision_tenant():
         new_tenant = build_tenant(tenant_setup, now=now)
         # The ad server the signup chose starts with its defaults and is configured in the
         # tenant's settings. One this seller doesn't run is refused before anything is written.
-        settings = posted_settings(db_session, tenant_id, {}, field=None, chosen=adapter_type)
+        settings = chosen_defaults(tenant_id, adapter_type)
         # Both ids are freshly generated above (a uuid4 and its first 8 chars), so a
         # collision here would be a generator accident, not two users racing for the
         # same name — the SELECT above is a paranoia fast path, not a claim check.

@@ -19,15 +19,10 @@ import logging
 import math
 from collections.abc import Mapping
 from decimal import Decimal
-from typing import Any, overload
+from typing import Any
 
 from flask import request
-from pydantic import BaseModel, ValidationError
-from sqlalchemy.orm import Session
 
-from src.adapters.base import AdapterModule, AdapterSettings
-from src.core.adapter_factory import UnknownAdServerError, settings_for_edit, store_settings
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.helpers.publisher_property_helpers import STALE_SELECTION_MESSAGE
 from src.core.operator_errors import FormIssue, InvalidFormInput
 
@@ -86,116 +81,6 @@ def json_object(field: str, value: object) -> dict[str, Any]:
     if not isinstance(value, dict):
         raise InvalidFormInput(FormIssue(field, f"{field} must be a JSON object"))
     return value
-
-
-def validated_form_document[M: BaseModel](
-    model: type[M], field: str | None, document: object, *, posted_as: Mapping[str, str] | None = None
-) -> M:
-    """*document*, the value submitted as *field*, validated as *model*, or refused for *field*.
-
-    The refusal carries one issue per error pydantic found (:meth:`FormIssue.from_validation_error`,
-    which says what no *field* and *posted_as* mean): each names its location, never the
-    submitted value.
-    """
-    try:
-        return model.model_validate(document)
-    except ValidationError as e:
-        raise InvalidFormInput(*FormIssue.from_validation_error(field, e, document, posted_as=posted_as)) from e
-
-
-#: The names the settings page, the create-tenant form, signup and the tenant management API post
-#: ad-server settings under, with the setting each one is. They stay until the admin views are
-#: rendered from the settings themselves (#2529); a name that is not here is the setting's own.
-POSTED_SETTINGS = {
-    "gam_network_code": "network_code",
-    "gam_trafficker_id": "trafficker_id",
-    "gam_refresh_token": "auth",
-    "gam_manual_approval_required": "manual_approval_required",
-    "gam_manual_approval": "manual_approval_required",
-    "mock_manual_approval": "manual_approval_required",
-}
-
-
-@overload
-def save_posted_settings[SettingsT: AdapterSettings](
-    session: Session,
-    tenant_id: str,
-    posted: Mapping[str, object],
-    *,
-    field: str | None,
-    module: AdapterModule[SettingsT],
-) -> SettingsT: ...
-@overload
-def save_posted_settings(
-    session: Session,
-    tenant_id: str,
-    posted: Mapping[str, object],
-    *,
-    field: str | None,
-    chosen: object = None,
-    chosen_field: str = "adapter",
-) -> AdapterSettings: ...
-def save_posted_settings(
-    session: Session,
-    tenant_id: str,
-    posted: Mapping[str, object],
-    *,
-    field: str | None,
-    module: AdapterModule[Any] | None = None,
-    chosen: object = None,
-    chosen_field: str = "adapter",
-) -> AdapterSettings:
-    """Store the ad-server settings *posted* for *tenant_id*, and answer them all: the one way posted values are stored.
-
-    :func:`posted_settings`, then ``adapter_factory.store_settings``. The caller commits.
-    """
-    settings = posted_settings(
-        session, tenant_id, posted, field=field, module=module, chosen=chosen, chosen_field=chosen_field
-    )
-    store_settings(AdapterConfigRepository(session, tenant_id), settings)
-    return settings
-
-
-def posted_settings(
-    session: Session,
-    tenant_id: str,
-    posted: Mapping[str, object],
-    *,
-    field: str | None,
-    module: AdapterModule[Any] | None = None,
-    chosen: object = None,
-    chosen_field: str = "adapter",
-) -> AdapterSettings:
-    """The ad-server settings *tenant_id* has once *posted* is applied, validated and not stored.
-
-    *posted* is merged into the tenant's settings, setting by setting, so one it does not name
-    keeps its value. The adapter's ``Settings`` say what each may be. *field* is the field that
-    held *posted*, or None when its names are fields of the request itself. A route that creates
-    a tenant hands the answer to ``tenant_provisioning.add_tenant``; any other stores it
-    (:func:`save_posted_settings`).
-
-    The ad server is the one the tenant runs, unless *module* names the one whose own route this
-    is, or *chosen* is the id the operator posted as *chosen_field*
-    (``adapter_factory.settings_for_edit`` says what each means and what it refuses).
-
-    Raises:
-        InvalidFormInput: *chosen* names no ad server this seller runs, or a value is refused.
-    """
-    adapter_configs = AdapterConfigRepository(session, tenant_id)
-    if chosen is not None:
-        try:
-            current = settings_for_edit(adapter_configs, chosen=str(chosen))
-        except UnknownAdServerError as e:
-            raise InvalidFormInput(
-                FormIssue(chosen_field, f"{chosen_field}: names no ad server this seller runs")
-            ) from e
-    elif module is not None:
-        current = settings_for_edit(adapter_configs, module)
-    else:
-        current = settings_for_edit(adapter_configs)
-    posted_as = {POSTED_SETTINGS.get(name, name): name for name in posted}
-    changes = {POSTED_SETTINGS.get(name, name): value for name, value in posted.items()}
-    return validated_form_document(type(current), field, {**dict(current), **changes}, posted_as=posted_as)
 
 
 def required_values(data: dict[str, Any], *fields: str) -> list[Any]:

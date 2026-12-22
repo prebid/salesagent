@@ -19,7 +19,6 @@ from flask import (
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.admin.form_validation import posted_settings
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import session_caller_email
@@ -30,6 +29,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
+from src.core.posted_settings import chosen_defaults, posted_settings
 from src.services.tenant_provisioning import TenantSetup, add_tenant, build_tenant
 
 logger = logging.getLogger(__name__)
@@ -483,7 +483,7 @@ def create_tenant():
                 if (value := request.form.get(name, "").strip())
             }
             settings = posted_settings(
-                db_session, tenant_id, posted, field=None, chosen=ad_server, chosen_field="ad_server"
+                chosen_defaults(tenant_id, ad_server, chosen_field="ad_server"), posted, field=None
             )
 
         conflict = resolve_or_write(

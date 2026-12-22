@@ -19,11 +19,9 @@ import sys
 
 from src.adapters import gam, mock
 from src.adapters.base import AdapterSettings
-from src.admin.form_validation import validated_form_document
-from src.core.adapter_factory import UnknownAdServerError, settings_for_edit
-from src.core.database.database_session import get_db_session
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.adapter_factory import UnknownAdServerError, default_settings
 from src.core.operator_errors import InvalidFormInput
+from src.core.posted_settings import validated_form_document
 from src.services.tenant_provisioning import (
     DEFAULT_CURRENCIES,
     CreatedTenant,
@@ -125,8 +123,7 @@ def _adapter_settings(args: argparse.Namespace, tenant_id: str) -> AdapterSettin
         InvalidFormInput: The ad server has no setting a flag gives, or refuses its value; each
             issue names the flag.
     """
-    with get_db_session() as session:
-        defaults = settings_for_edit(AdapterConfigRepository(session, tenant_id), chosen=args.adapter)
+    defaults = default_settings(tenant_id, args.adapter)
     given = {"network_code": args.gam_network_code, "auth": args.gam_refresh_token}
     document = {
         "manual_approval_required": args.manual_approval,

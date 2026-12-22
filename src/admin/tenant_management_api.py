@@ -10,16 +10,9 @@ from sqlalchemy import delete, select
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth
 from src.admin.auth_helpers import require_api_key_auth
-from src.admin.form_validation import (
-    POSTED_SETTINGS,
-    json_object,
-    json_object_body,
-    posted_settings,
-    save_posted_settings,
-    validated_form_document,
-)
+from src.admin.form_validation import json_object, json_object_body
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import adapter_id_of, settings_for_edit, settings_of, store_settings
+from src.core.adapter_factory import adapter_id_of, settings_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -37,6 +30,13 @@ from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
 from src.core.operator_errors import FormIssue, InvalidFormInput
+from src.core.posted_settings import (
+    POSTED_SETTINGS,
+    chosen_defaults,
+    posted_settings,
+    save_posted_settings,
+    validated_form_document,
+)
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.services.tenant_provisioning import TenantSetup, add_tenant, build_tenant, default_platform_mappings
 
@@ -259,12 +259,9 @@ def create_tenant():
             None
             if data["ad_server"] is None
             else posted_settings(
-                db_session,
-                tenant_id,
+                chosen_defaults(tenant_id, data["ad_server"], chosen_field="ad_server"),
                 _posted_settings(data),
                 field=None,
-                chosen=data["ad_server"],
-                chosen_field="ad_server",
             )
         )
 
@@ -429,12 +426,13 @@ def update_tenant(tenant_id):
         # Update adapter config if provided
         if "adapter_config" in data:
             posted = _posted_settings(json_object("adapter_config", data["adapter_config"]))
-            if posted.get("gam_refresh_token") in (None, "") and "gam_refresh_token" in posted:
-                # An empty token removes the stored one, and no other credential.
+            # An empty token removes the stored one, and no other credential.
+            clear_oauth = "gam_refresh_token" in posted and posted["gam_refresh_token"] in (None, "")
+            if clear_oauth:
                 del posted["gam_refresh_token"]
-                adapter_configs = AdapterConfigRepository(db_session, tenant_id)
-                store_settings(adapter_configs, settings_for_edit(adapter_configs, gam).without_oauth())
-            save_posted_settings(db_session, tenant_id, posted, field="adapter_config")
+            save_posted_settings(
+                AdapterConfigRepository(db_session, tenant_id), posted, field="adapter_config", clear_oauth=clear_oauth
+            )
 
         db_session.commit()
 
