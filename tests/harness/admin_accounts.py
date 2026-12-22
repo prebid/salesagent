@@ -81,6 +81,15 @@ _NO_GAM_OAUTH_CLIENT_ON_E2E = e2e_unsupported(
     "stand-in can answer that exchange"
 )
 
+#: Why a completed orders sync is graded in process only. The configured network's orders sync reads
+#: every order and line item on the network in one request, which doesn't finish within the admin
+#: client's read timeout; the answer's shape is graded in process, on the stand-in network.
+_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY = e2e_unsupported(
+    "the configured network's orders sync reads every order and line item in one request, which "
+    "doesn't finish within the admin client's read timeout; the answer's shape is graded in process "
+    "on the stand-in network"
+)
+
 _NO_BROADSTREET_STAND_IN_ON_E2E = e2e_unsupported(
     "the live server calls Broadstreet's fixed API host, and nothing in the deployment points it elsewhere"
 )
@@ -781,6 +790,13 @@ class AdminAccountEnv(AdServerRecordMixin):
         self.seed_product(product_id, tenant_id=self._tenant_id)
         return product_id
 
+    def seed_principal(self, principal_id: str, *, platform_mappings: dict[str, Any]) -> None:
+        """Store an advertiser *principal_id* of this tenant, registered with *platform_mappings*."""
+        from tests.factories import PrincipalFactory
+
+        with self._seeding() as (_, tenant):
+            PrincipalFactory(tenant=tenant, principal_id=principal_id, platform_mappings=platform_mappings)
+
     def seed_media_buy_package(
         self, media_buy_id: str, package_id: str, *, budget: Decimal, created_budget: float
     ) -> None:
@@ -1099,6 +1115,22 @@ class AdminAccountEnv(AdServerRecordMixin):
             assert tenant is not None, f"no tenant {self._tenant_id!r}"
             return tenant.virtual_host_name
 
+    def stored_implementation_config(self, product_id: str) -> dict[str, Any] | None:
+        """The ad-server configuration this tenant's product *product_id* is stored with.
+
+        Raises:
+            AssertionError: The tenant holds no such product.
+        """
+        from sqlalchemy import select
+
+        from src.core.database.models import Product
+
+        with get_db_session() as session:
+            stmt = select(Product).filter_by(tenant_id=self._tenant_id, product_id=product_id)
+            product = session.scalars(stmt).first()
+            assert product is not None, f"no product {product_id!r} is stored"
+            return product.implementation_config
+
     def product_is_stored(self, product_id: str) -> bool:
         """Whether this tenant holds a product *product_id*."""
         from sqlalchemy import select
@@ -1331,6 +1363,14 @@ class AdminAccountEnv(AdServerRecordMixin):
     def sync_stats_by_api(self) -> AdminResponse:
         """GET the sync API's statistics, whose ``stale_tenants`` lists the tenants due a sync."""
         return self.client.request("get", "/api/sync/stats", headers={"X-API-Key": self._stored_api_key("api_key")})
+
+    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
+    def complete_orders_sync(self, tenant_id: str, *, by_sync_api: bool) -> AdminResponse:
+        """*tenant_id*'s orders sync, run to completion on the stand-in network: by the sync API, or by
+        the orders browser's script."""
+        if by_sync_api:
+            return self.sync_orders_by_api(tenant_id)
+        return self.fetch("post", f"/api/tenant/{tenant_id}/sync/orders", {})
 
     def sync_orders_by_api(self, tenant_id: str) -> AdminResponse:
         """POST the sync API's orders sync for *tenant_id*, as its scripted callers do."""

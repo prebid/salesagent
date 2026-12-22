@@ -1,22 +1,20 @@
-"""Service for managing GAM product implementation configurations."""
+"""GAM's product configuration: its creative slots, the defaults a product is seeded with, and the check a booking runs.
+
+A product's ``implementation_config`` is untyped JSON until the products-and-inventory step types
+it (docs/design/ad-server-boundary.md, "Typed product configuration"). Core reaches this through
+the adapter: ``Adapter.default_product_config``, ``Adapter.validate_product_config`` and
+``Adapter.creative_slot_sizes``.
+"""
 
 import json
 import logging
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from adcp.canonical_formats.compat_helpers import FormatIdInput
-from pydantic import ValidationError
-
-from src.core.format_resolver import upgraded_reference
-from src.core.format_satisfaction import declared_size_mode, product_declarations
+from src.core.format_satisfaction import product_declarations
+from src.core.format_slots import declaration_sizes, legacy_sizes
 
 logger = logging.getLogger(__name__)
-
-#: The slot a product gets when no declaration it carries states one. ``validate_config``
-#: below refuses a config with no placeholder, and this function SEEDS a config an operator
-#: edits afterwards, so it answers with a default rather than refusing.
-_FALLBACK_SIZE = (300, 250)
 
 #: Each canonical ``format_kind`` GAM has a creative family for, in the vocabulary
 #: ``implementation_config["supported_format_types"]`` is written in. ONE table rather than a
@@ -68,7 +66,7 @@ def gam_format_family(kind: str) -> str | None:
     return _GAM_FAMILY_BY_KIND.get(kind)
 
 
-def _placeholder(width: int, height: int, *, is_native: bool = False) -> dict[str, Any]:
+def gam_placeholder(width: int, height: int, *, is_native: bool = False) -> dict[str, Any]:
     """One GAM creative placeholder: a slot size, and how many creatives GAM waits for.
 
     ``int()`` because the pinned params generate scalar wrappers over ``int``
@@ -79,47 +77,33 @@ def _placeholder(width: int, height: int, *, is_native: bool = False) -> dict[st
 
 
 def declared_gam_slots(declarations: Iterable[Any]) -> list[dict[str, Any]]:
-    """The distinct GAM slots *declarations* state, each read by ATTRIBUTE.
+    """The distinct GAM slots *declarations* state: a native slot for a native kind, else its fixed sizes.
 
     The CANONICAL arm, read as a first-class input. ``format_kind`` is the identity every
-    layer of this seller shares, and ``core/product-format-declaration.json`` (AdCP)
-    makes ``params`` the per-kind canonical schema -- so a slot size is stated there, in the
-    arm the pin calls "the authoring path", and not only on the deprecated one.
+    layer of this seller shares, and ``core/product-format-declaration.json`` (AdCP) makes
+    ``params`` the per-kind canonical schema, so a slot size is stated there.
 
-    TWO CALLERS, TWO DIFFERENT PINNED CLASSES, and that is why this takes ``Iterable[Any]``
-    and reads ``.format_kind`` / ``.params`` rather than validating. The product seeder
-    hands it ``ProductFormatDeclaration`` arms (via :func:`product_declarations`, which
-    normalizes an ORM row's documents); the GAM order manager hands it
-    ``PackageFormatSnapshot`` arms off a package's recorded ``formats_to_provide``
-    (``salesagent-ol033.8``). Those are SIBLING generated unions over the same discriminator
-    -- a snapshot is ``allOf`` over the declaration schema plus package bindings -- so
-    re-validating one into the other is the class confusion that answered INTERNAL_ERROR for
-    every product of a tenant once (``salesagent-1d5z4``) and silently killed an approval
-    with no adapter call at all. Attribute reading is the adoption CLAUDE.md names for
-    exactly this, and both classes answer both attributes.
+    TWO CALLERS, TWO DIFFERENT PINNED CLASSES, read by attribute for the reason
+    :func:`format_slots.declaration_sizes` states: the product seeder hands it
+    ``ProductFormatDeclaration`` arms (via :func:`product_declarations`), and the GAM order
+    manager hands it ``PackageFormatSnapshot`` arms off a package's recorded
+    ``formats_to_provide`` (``salesagent-ol033.8``).
 
-    THE DIMENSIONS are :func:`format_satisfaction.declared_size_mode`'s, the reading the
-    creative reader takes too: a fixed ``width``/``height`` or ``sizes[]`` (a declaration
-    accepting several fixed sizes is several GAM slots). A declaration stating only a RANGE
-    -- ``min_width``/``max_width`` on ``image``, ``video_hosted`` and ``video_vast`` --
-    yields NO slot. A range is not a
-    slot size, and picking an endpoint would be the same invention as the 640x480 constant
-    this replaced; each caller decides what no slot means for it (the seeder defaults, the
-    adapter falls through to the deprecated arm).
-
-    DEDUPLICATED, because two declarations reaching one size are one slot: see
-    :func:`_one_per_slot`.
+    A native kind is GAM's 1x1 native slot, whose creative template decides the rendered size;
+    every other kind contributes the fixed sizes it states (:func:`format_slots.declaration_sizes`),
+    and a kind stating only a range contributes none. DEDUPLICATED, because two declarations
+    reaching one size are one slot: see :func:`_one_per_slot`.
     """
     slots: list[dict[str, Any]] = []
     for declaration in declarations:
         kind = str(declaration.format_kind)
         if gam_format_family(kind) == "native":
-            slots.append(_placeholder(1, 1, is_native=True))
+            slots.append(gam_placeholder(1, 1, is_native=True))
             continue
 
-        sizes, _ranges = declared_size_mode(declaration)
+        sizes = declaration_sizes(declaration)
         if sizes:
-            slots.extend(_placeholder(size.width, size.height) for size in sizes)
+            slots.extend(gam_placeholder(width, height) for width, height in sizes)
             continue
 
         logger.warning(
@@ -127,51 +111,6 @@ def declared_gam_slots(declarations: Iterable[Any]) -> list[dict[str, Any]]:
             kind,
         )
     return _one_per_slot(slots)
-
-
-def _legacy_placeholders(formats: Any) -> list[dict[str, Any]]:
-    """The GAM slots a product's deprecated ``format_ids[]`` imply.
-
-    ONE call answers both halves of the question. ``upgrade_legacy_format_id`` (through
-    ``format_resolver.upgraded_reference``, which canonically addresses the entry) keeps the
-    width and height a stored entry CARRIES (the format picker emits
-    ``{agent_url, id: "display_image", width, height}`` for a parameterized selection, and
-    ``_parse_format_entries`` stores it) and derives them from the id when the entry states
-    none (``display_728x90_image`` -> 728x90). It accepts the entry as a document, a model
-    or a bare string, so the two storage patterns need no branch here.
-
-    THE EIGHT-MEMBER DIMENSION MAP THAT STOOD HERE IS GONE, and not only because nothing
-    reached it: measured against ``tests/fixtures/creative_formats/reference_formats.json``,
-    its keys (``display_300x250``, ``display_320x100``, ``display_300x50``) match no id in
-    the catalogue, which carries ``display_300x250_image`` / ``_html`` / ``_generative`` and
-    a ``display_336x280`` the map lacked. The dimensions are in the data.
-
-    An entry the SDK cannot read is DROPPED with a warning rather than raising, the same
-    choice ``format_resolver.format_identity_or_none`` makes about the same arm and for the
-    same reason: this runs inside ``_create_media_buy_impl``'s auto-generation, where one
-    unusable row must not refuse the buy.
-    """
-    placeholders: list[dict[str, Any]] = []
-    for entry in formats or []:
-        try:
-            # Addressed first (``format_resolver.upgraded_reference``): the SDK upgrades a
-            # size-encoded id only for the reference agent and recognizes it by a partial
-            # URL canonicalization, so a stored respelling (a trailing root-label dot, a dot
-            # segment, the agent at another path) produced no placeholder.
-            upgraded = upgraded_reference(entry)
-        except (ValidationError, ValueError, TypeError, AttributeError):
-            logger.warning("Unusable stored format reference, ignored: %r", entry)
-            continue
-
-        if upgraded.width and upgraded.height:
-            placeholders.append(_placeholder(upgraded.width, upgraded.height))
-        else:
-            logger.warning(
-                "Format reference %r states no dimensions and none derive from its id, so it "
-                "contributes no GAM creative placeholder.",
-                upgraded.id,
-            )
-    return placeholders
 
 
 def _one_per_slot(placeholders: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -192,32 +131,33 @@ def _one_per_slot(placeholders: Iterable[dict[str, Any]]) -> list[dict[str, Any]
     return list(by_slot.values())
 
 
-def product_gam_slots(formats: Any, format_options: Any) -> list[dict[str, Any]]:
+def product_gam_slots(
+    formats: Iterable[object] | None, format_options: Iterable[object] | None
+) -> list[dict[str, Any]]:
     """The distinct GAM slots a product's two format arms STATE, and nothing invented.
 
-    THE CANONICAL ARM ANSWERS WHEN IT STATES A SIZE. ``core/product-format-declaration.json``
-    makes ``format_options[]`` "the closed set of accepted formats for this product" and says
-    legacy named formats "MUST be normalized to canonical declarations before comparison", so
-    the two arms are not unioned -- a product declaring one shape on both arms would
-    otherwise get that slot counted twice.
-
-    The deprecated arm is consulted when the canonical one yields nothing, which covers a
-    legacy-only product AND a canonical declaration stating only a range. Falling through
-    rather than stopping is the deliberate choice: a derived size an operator can correct is
-    more use than none, and the one product this reads oddly for -- a canonical video range
-    beside a legacy display size -- is mis-authored either way.
-
-    EMPTY IS A REAL ANSWER and the caller decides what it means, which is why the seeding
-    default lives in :func:`_creative_placeholders` and not here. A product whose
-    declarations state no slot genuinely states none; the config seeder answers with a
-    correctable default because ``validate_config`` refuses a config with no placeholder,
-    while ``gam_inventory_service``'s ad-unit scorer must score on NO size signal rather than
-    on an invented 300x250 that would match real inventory.
+    The canonical arm answers when it yields a slot, and the deprecated arm is read only when
+    it yields none, as :func:`format_slots.product_slot_sizes` reads them; GAM adds its native
+    slot for a native kind. EMPTY IS A REAL ANSWER and the caller decides what it means, which
+    is why the seeding default lives in :func:`_creative_placeholders` and not here: the config
+    seeder answers with a correctable default because ``validate_config`` refuses a config with
+    no placeholder, while ``gam_inventory_service``'s ad-unit scorer must score on NO size
+    signal rather than on an invented 300x250 that would match real inventory.
     """
-    return declared_gam_slots(product_declarations(format_options)) or _one_per_slot(_legacy_placeholders(formats))
+    return declared_gam_slots(product_declarations(format_options)) or _one_per_slot(
+        gam_placeholder(width, height) for width, height in legacy_sizes(formats)
+    )
 
 
-def _creative_placeholders(formats: Any, format_options: Any) -> list[dict[str, Any]]:
+#: The slot a product gets when no declaration it carries states one. ``validate_config``
+#: below refuses a config with no placeholder, and this function SEEDS a config an operator
+#: edits afterwards, so it answers with a default rather than refusing.
+_FALLBACK_SIZE = (300, 250)
+
+
+def _creative_placeholders(
+    formats: Sequence[object] | None, format_options: Iterable[object] | None
+) -> list[dict[str, Any]]:
     """The GAM creative placeholders to SEED a product's implementation_config with."""
     placeholders = product_gam_slots(formats, format_options)
     if placeholders:
@@ -229,7 +169,7 @@ def _creative_placeholders(formats: Any, format_options: Any) -> list[dict[str, 
         "different size.",
         *_FALLBACK_SIZE,
     )
-    return [_placeholder(*_FALLBACK_SIZE)]
+    return [gam_placeholder(*_FALLBACK_SIZE)]
 
 
 class GAMProductConfigService:
@@ -238,9 +178,9 @@ class GAMProductConfigService:
     @staticmethod
     def generate_default_config(
         delivery_type: str,
-        formats: Sequence[FormatIdInput] | None = None,
+        formats: Sequence[object] | None = None,
         *,
-        format_options: Any = None,
+        format_options: Iterable[object] | None = None,
     ) -> dict[str, Any]:
         """Generate default GAM implementation config based on product delivery type.
 
@@ -252,7 +192,7 @@ class GAMProductConfigService:
                 references whenever there are any: a bare id drops the width and height an
                 entry stores, and an id like ``display_image`` encodes none to derive.
             format_options: the product's canonical ``format_options`` arm, as the stored
-                documents or as the pinned union's validated arms. ``Any`` for the reason
+                documents or as the pinned union's validated arms. Untyped for the reason
                 ``format_satisfaction.product_declarations`` states: this is reached from an
                 ORM row and from a converted product, and that function is what reconciles
                 the two shapes.

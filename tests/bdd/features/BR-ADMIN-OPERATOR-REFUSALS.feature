@@ -721,8 +721,8 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | a GAM service account         |
       | a GAM connection test         |
 
-  # The orders sync is still GAM's own code until it moves behind an adapter operation with
-  # products and inventory. It answers another ad server's tenant as the inventory sync does
+  # The orders sync is the tenant's adapter's to offer (adapter.inventory_sync.orders), as the
+  # inventory sync is. It answers another ad server's tenant as the inventory sync does
   # (T-ADMIN-REFUSAL-083): the tenant's ad server doesn't do this work. On main, and before this
   # change, it said AnotherAdServerChosen, as though the operator had to switch ad servers.
   @T-ADMIN-REFUSAL-071 @json @gam-not-chosen @sync-api
@@ -911,7 +911,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | the GAM reporting             |
 
   # The orders browser's Sync Orders button runs the same orders sync as the sync API
-  # (GAMOrdersService.sync_tenant_orders_as_job): a recorded job, failed when GAM fails.
+  # (adapter.inventory_sync.orders): a recorded job, failed when GAM fails.
   @T-ADMIN-REFUSAL-067 @json @gam-service-account
   Scenario: An orders sync for a tenant on a GAM service account is recorded as failed when GAM refuses the account
     Given another tenant of this seller, on a GAM service account whose token endpoint refuses its token

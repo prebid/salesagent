@@ -307,6 +307,27 @@ def when_submit_add_product_for_selection(ctx: dict, selection: str, datatable: 
     ctx["admin_page"] = _env(ctx).submit_create_product(form)
 
 
+@then(parsers.parse('product "{product_id}" is stored with no ad-server configuration'))
+def then_product_stored_without_configuration(ctx: dict, product_id: str) -> None:
+    config = _env(ctx).stored_implementation_config(product_id)
+    assert not config, f"product {product_id!r} is stored with the ad-server configuration {config!r}"
+
+
+@then(
+    parsers.parse(
+        'product "{product_id}" is stored with Google Ad Manager\'s line-item defaults and a {width:d}x{height:d} placeholder'
+    )
+)
+def then_product_stored_with_gam_defaults(ctx: dict, product_id: str, width: int, height: int) -> None:
+    """GAM's seeded line item: its type and priority are set, and one placeholder per slot the formats state."""
+    config = _env(ctx).stored_implementation_config(product_id)
+    assert config is not None, f"product {product_id!r} is stored with no ad-server configuration"
+    assert config.get("line_item_type") and isinstance(config.get("priority"), int), f"no line-item defaults: {config}"
+    assert config.get("creative_placeholders") == [
+        {"width": width, "height": height, "expected_creative_count": 1, "is_native": False}
+    ], f"the seeded placeholders are {config.get('creative_placeholders')!r}"
+
+
 @then(parsers.re(r"the page links back to the seller's (?P<page>ad-server settings|dashboard)$"))
 def then_page_links_back(ctx: dict, page: str) -> None:
     soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
@@ -427,6 +448,37 @@ def then_sync_summary_loads_values_on_demand(ctx: dict) -> None:
     assert targeting["total_values"] == 0, f"Expected no values fetched, got {targeting}"
 
 
+@when(parsers.re(r"(?P<route>the sync API|the orders browser) runs that tenant's orders sync to completion$"))
+def when_orders_sync_runs_to_completion(ctx: dict, route: str) -> None:
+    ctx["admin_page"] = _env(ctx).complete_orders_sync(
+        ctx["admin_other_tenant_id"], by_sync_api=route == "the sync API"
+    )
+
+
+@then(
+    parsers.parse(
+        "the JSON answer is that tenant's completed orders sync job, "
+        'triggered by "{triggered_by}", as the status route answers it'
+    )
+)
+def then_answer_is_completed_orders_job(ctx: dict, triggered_by: str) -> None:
+    """The answer is the recorded orders job, completed, with the sync's order and line item counts.
+
+    It equals what the sync API's status route answers for the same ``sync_id``, the one job shape.
+    """
+    env = _env(ctx)
+    answer = _require_admin_page(ctx).get_json()
+    tenant_id = ctx["admin_other_tenant_id"]
+    expected = {"tenant_id": tenant_id, "sync_type": "orders", "status": "completed", "triggered_by": triggered_by}
+    assert {key: answer.get(key) for key in expected} == expected, f"the answer is {answer}"
+    summary = answer.get("summary") or {}
+    counts = (summary.get("orders", {}).get("total"), summary.get("line_items", {}).get("total"))
+    assert all(isinstance(count, int) for count in counts), f"the summary counts no orders and line items: {summary}"
+    status = env.sync_status_by_api(answer["sync_id"])
+    assert status.status_code == 200, f"the status route answered {status.status_code}"
+    assert status.get_json() == answer, f"the status route answers {status.get_json()}, the sync answered {answer}"
+
+
 @when("the GAM configuration page saves that tenant's service account key for a network it reaches")
 def when_gam_configuration_saves_service_account(ctx: dict) -> None:
     env = _env(ctx)
@@ -457,6 +509,33 @@ def then_connection_test_lists_the_networks_advertiser(ctx: dict) -> None:
 
 def _settings_page(ctx: dict) -> BeautifulSoup:
     return BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+
+
+@given(parsers.parse('the seller has an advertiser "{principal_id}" registered with the platform mappings {mappings}'))
+def given_advertiser_with_mappings(ctx: dict, principal_id: str, mappings: str) -> None:
+    _env(ctx).seed_principal(principal_id, platform_mappings=json.loads(mappings))
+
+
+@then(parsers.parse('the settings page shows the ad-server cards "{ad_servers}", marking "{current}" current'))
+def then_settings_page_ad_server_cards(ctx: dict, ad_servers: str, current: str) -> None:
+    """The chooser's cards name exactly *ad_servers*, in order, and only *current*'s carries ``current``."""
+    cards = _settings_page(ctx).select("#adserver .adapter-cards .adapter-card")
+    assert [card.get("data-ad-server") for card in cards] == [name.strip() for name in ad_servers.split(",")]
+    marked = [card.get("data-ad-server") for card in cards if "current" in card.get("class", [])]
+    assert marked == [current], f"the cards marked current are {marked!r}"
+
+
+@then(parsers.parse('the settings page shows advertiser "{principal_id}" with the platform badges "{badges}"'))
+def then_settings_page_advertiser_badges(ctx: dict, principal_id: str, badges: str) -> None:
+    """The advertiser's row in the advertisers table shows exactly *badges* in its platform mappings cell."""
+    rows = [
+        row
+        for row in _settings_page(ctx).select("table tbody tr")
+        if (code := row.select_one("td:nth-of-type(2) code")) is not None and code.get_text(strip=True) == principal_id
+    ]
+    assert len(rows) == 1, f"the advertisers table shows {len(rows)} rows for {principal_id!r}"
+    shown = [badge.get_text(strip=True) for badge in rows[0].select("td:nth-of-type(4) .badge")]
+    assert shown == [badges], f"advertiser {principal_id!r} shows the badges {shown!r}"
 
 
 @then(parsers.parse("the settings page tells its script the seller {runs} Google Ad Manager"))

@@ -546,9 +546,12 @@ class MediaBuyCreateEnv(
                 principal_id=self._principal_id, tenant_id=self._tenant_id, platform_mappings={"mock": {}}
             ),
         ).validate_media_buy_request
+        # The product configuration is the mock ad server's too: it seeds none and checks none.
+        mock_adapter.default_product_config.side_effect = mock.Adapter.default_product_config
+        mock_adapter.validate_product_config.side_effect = mock.Adapter.validate_product_config
         mock_adapter.add_creative_assets.return_value = None
 
-        # The approval replay and the retroactive push upload through the creatives manager
+        # The approval replay and the retroactive push upload through the creative trafficker
         # and read its answer: a creative it reports no status for is a failed push, which
         # the seller is told about. A real manager answers one status per asset, "approved"
         # when it took it (GAMCreativesManager.add_creative_assets), so this one does too.
@@ -557,7 +560,7 @@ class MediaBuyCreateEnv(
 
             return [AssetStatus(creative_id=asset["creative_id"], status="approved") for asset in assets]
 
-        mock_adapter.creatives_manager.add_creative_assets.side_effect = _creatives_manager_statuses
+        mock_adapter.creative_trafficker.add_creative_assets.side_effect = _creatives_manager_statuses
         mock_adapter.associate_creatives.return_value = None
         mock_adapter.manual_approval_required = False
         mock_adapter.manual_approval_operations = []
@@ -661,7 +664,7 @@ class MediaBuyCreateEnv(
 
         Reads ``adapter.add_creative_assets``, the spelling the SYNCHRONOUS create path
         uses. The approval and retroactive-push paths go through
-        ``adapter.creatives_manager.add_creative_assets`` instead; a scenario wanting those
+        ``adapter.creative_trafficker.add_creative_assets`` instead; a scenario wanting those
         needs its own seam rather than a widened one here, because which path ran is part of
         what it is asserting.
 
@@ -678,7 +681,7 @@ class MediaBuyCreateEnv(
     def creative_manager_assets(self) -> list[dict[str, Any]]:
         """The asset dicts the approval replay and the retroactive push handed the ad server.
 
-        Both reach it through ``adapter.creatives_manager.add_creative_assets``
+        Both reach it through ``adapter.creative_trafficker.add_creative_assets``
         (``execute_approved_media_buy`` and ``push_creative_to_existing_buy``), not the
         ``adapter.add_creative_assets`` the synchronous create path calls, so this is a seam
         of its own rather than a widened :meth:`uploaded_adapter_assets`: which path ran is
@@ -695,7 +698,7 @@ class MediaBuyCreateEnv(
         (``supports_creative_trafficking`` is False), so a server-side approval replay skips
         the upload and a server-side push has nothing to push, writing nothing.
         """
-        return self._assets_handed_to(lambda adapter: adapter.creatives_manager.add_creative_assets)
+        return self._assets_handed_to(lambda adapter: adapter.creative_trafficker.add_creative_assets)
 
     def _assets_handed_to(self, upload: Callable[[MagicMock], MagicMock]) -> list[dict[str, Any]]:
         """Every asset dict passed to *upload* on each adapter of :meth:`adapter_mocks`, in call order.

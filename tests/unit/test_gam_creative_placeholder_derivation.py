@@ -26,7 +26,7 @@ import logging
 
 import pytest
 
-from src.services.gam_product_config_service import GAMProductConfigService
+from src.adapters.gam.product_config import GAMProductConfigService
 
 CREATIVE_AGENT = "https://creative.adcontextprotocol.org"
 

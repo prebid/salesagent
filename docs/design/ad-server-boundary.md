@@ -351,12 +351,13 @@ operation on the adapter. The host gets the tenant's adapter from the factory an
 operation. A job that runs across tenants goes through every tenant with an ad server and asks
 each adapter; an adapter that does not do that work says so, and the job passes it by. An
 adapter asked directly for work it does not do refuses with a typed error. In #2523 this
-covers every site that reads an adapter's configuration, and both inventory sync entry points,
-which ask the adapter for its operation (`adapter.inventory_sync`), so a tenant whose ad server
-syncs no inventory is refused alike. The inventory page's background sync and the orders sync
-still run GAM's own code: their storage consumes GAM's own inventory and order types, so they
-move with the generic inventory and order models in the products-and-inventory step. Until then
-they stay GAM code that reads `gam.Settings`. The other branches follow their concerns.
+covers every site that reads an adapter's configuration, both inventory sync entry points and
+both orders sync entry points, which ask the adapter for its operation (`adapter.inventory_sync`
+and its `orders`), so a tenant whose ad server syncs no inventory is refused alike. The inventory
+page's background sync still runs GAM's own code, and GAM's orders sync still stores GAM's own
+order types: they move with the generic inventory and order models in the products-and-inventory
+step. Until then they stay GAM code that reads `gam.Settings`. The other branches follow their
+concerns.
 
 "Configured" is the settings' answer, `Settings.is_configured()`: every value an operation needs
 is present. For GAM that is a network code and a credential. The mock counts as configured only
@@ -406,7 +407,7 @@ Each invariant is enforced by a type, a single owner or a ban, in the step that 
 | An adapter's settings have one declaration and one reader | Type: the module's `Settings`; single owner: the factory's read | #2523 |
 | No dict crosses the adapter boundary | Type: `Adapter(settings, identity)` | #2523 |
 | The ad server has one source | Single owner: the factory reads the `adapter_config` record | #2523 |
-| An ad server's work lives in its module: the host gets the adapter from the factory and calls an operation | Single owner: the adapter module; no helper outside it answers "is this record that ad server?" | #2523, for every site that reads an adapter's configuration and both inventory sync entry points; the inventory page's background sync and the orders sync in the products-and-inventory step |
+| An ad server's work lives in its module: the host gets the adapter from the factory and calls an operation | Single owner: the adapter module; no helper outside it answers "is this record that ad server?" | #2523, for every site that reads an adapter's configuration and both inventory and orders sync entry points; the inventory page's background sync and the order storage in the products-and-inventory step |
 | Whether an ad server is configured has one answer | Single owner: the module's `Settings.is_configured()` | #2523 |
 | Core does not branch on the adapter | Removed concern by concern, each step deleting its branches | Each concern's step |
 | Core calls only the contract | Guard: no `hasattr` on an adapter and no manager reference outside the adapters | Step 3 |
@@ -463,7 +464,7 @@ the reference to port from.
      constructor takes the settings and the identity; the per-adapter columns are dropped. The
      data layer knows no adapter. Host code that did GAM's work with GAM's configuration calls
      an operation on the adapter it gets from the factory, and that work lives in the GAM
-     module; inventory and orders sync follow in the products-and-inventory step. Whether the
+     module; the inventory and order storage follow in the products-and-inventory step. Whether the
      ad server is configured is the settings' one answer.
   5. A buy's packages are read through `MediaBuy.packages`.
 - **Step 3: buys and delivery through the contract (#2483).** No schema change; the buyer sees no

@@ -800,8 +800,8 @@ class GamSellerMixin:
           plus the ad unit, with *implementation_config* (the keys the seller wrote by hand)
           over both.
         """
+        from src.adapters.gam.product_config import GAMProductConfigService
         from src.core.format_cache import DEFAULT_AGENT_URL
-        from src.services.gam_product_config_service import GAMProductConfigService
 
         if product_formats is None:
             product.format_ids = [{"agent_url": DEFAULT_AGENT_URL, "id": "display_300x250_image"}]

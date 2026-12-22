@@ -45,6 +45,7 @@ from src.core.schemas import AdCPPackageUpdate, AnyTargeting, Error, Targeting
 from src.core.validation_helpers import PACKAGES_FIELD, campaign_interval_violated, package_field_path
 
 if TYPE_CHECKING:
+    from src.core.adapter_factory import Adapter
     from src.core.database.models import Product
 
 #: Whether a buyer can sync catalogs to this seller. False until a sync_catalogs tool
@@ -54,26 +55,20 @@ if TYPE_CHECKING:
 CATALOG_MANAGEMENT_SUPPORTED: Final[bool] = False
 
 
-def supports_property_list_filtering(adapter: object | type | None) -> bool:
+def supports_property_list_filtering(adapter: "Adapter | type[Adapter] | None") -> bool:
     """Return True iff the bound adapter compiles ``targeting_overlay.property_list``.
 
-    Today no adapter sets ``supports_property_list_filtering=True``; the
-    declaration in ``get_adcp_capabilities`` is the canonical "False until an
-    adapter actually compiles it" anchor. When Kevel's siteId resolver lands,
-    Kevel's adapter class will set this ClassVar to True and the helper will
-    start returning True for tenants on Kevel. Other adapters hard-reject, at
-    which point this advisory path is unreachable for them. Centralizing the
-    check here keeps the wire declaration (capabilities) and the per-call
-    advisory (this module) in lockstep with one source of truth.
+    The adapter's declared capability (``AdapterCapabilities.supports_property_list_filtering``),
+    which no adapter sets today; the declaration in ``get_adcp_capabilities`` is the canonical
+    "False until an adapter actually compiles it" anchor. Centralizing the check here keeps the
+    wire declaration (capabilities) and the per-call advisory (this module) in lockstep with one
+    source of truth.
 
-    Accepts either an adapter INSTANCE (the post-construction create_media_buy
-    path) or an adapter CLASS (the principal-free capabilities-read path,
-    salesagent-dn2s) — the flag is a class attribute either way.
+    Accepts either an adapter INSTANCE (the post-construction create_media_buy path) or an
+    adapter CLASS (the principal-free capabilities-read path, salesagent-dn2s): both answer
+    ``capabilities``.
     """
-    if adapter is None:
-        return False
-    adapter_class = adapter if isinstance(adapter, type) else adapter.__class__
-    return bool(getattr(adapter_class, "supports_property_list_filtering", False))
+    return adapter is not None and adapter.capabilities.supports_property_list_filtering
 
 
 def _unsupported_package_member(
@@ -203,7 +198,7 @@ def build_property_list_unsupported_advisories(
 
 def property_list_unsupported_advisories(
     packages: list[Any] | None,
-    adapter: object | None,
+    adapter: "Adapter | None",
 ) -> list[Error] | None:
     """High-level wrapper: build advisories or return ``None`` when none apply.
 

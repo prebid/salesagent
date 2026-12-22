@@ -10,7 +10,6 @@ import pytest
 from pydantic import ValidationError
 
 from src.adapters.gam.implementation_config_schema import CustomCriterion, CustomTargeting, GAMImplementationConfig
-from src.admin.blueprints.products import custom_key_inventory_ids
 
 
 def _criterion(key_id: int, *values: int | str, exclude: bool = False) -> CustomCriterion:
@@ -248,11 +247,11 @@ def test_inventory_mappings_list_each_targeted_key_and_value_once():
         ]
     }
 
-    assert custom_key_inventory_ids(CustomTargeting.from_stored(stored)) == [
+    assert CustomTargeting.from_stored(stored).inventory_ids() == (
         "11001=448512",
         "11001=sports",
         "NOT_11002=9",
-    ]
+    )
 
 
 def test_implementation_config_reads_the_stored_format():

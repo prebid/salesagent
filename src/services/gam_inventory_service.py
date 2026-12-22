@@ -18,11 +18,11 @@ from sqlalchemy.orm import Session, scoped_session, sessionmaker
 from src.adapters.gam.inventory_discovery import (
     GAMInventoryDiscovery,
 )
+from src.adapters.gam.product_config import product_gam_slots
 from src.core.database.database_session import get_engine
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import GAMInventory, Product, ProductInventoryMapping
 from src.core.database.repositories.gam_inventory import inventory_row
-from src.services.gam_product_config_service import product_gam_slots
 
 
 class _ProcessEngineSession(Session):

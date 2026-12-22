@@ -1,0 +1,5 @@
+{% if config is mapping and config.advertiser_id %}
+<small class="badge bg-secondary me-1" title="Mock Adapter">Mock: {{ config.advertiser_id }}</small>
+{% else %}
+<small class="badge bg-secondary me-1" title="Mock Adapter">Mock</small>
+{% endif %}

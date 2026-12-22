@@ -12,7 +12,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-from src.adapters.base import AdapterSettings
+from src.adapters.base import AdapterSettings, ConnectionSummary
 from src.core.utils.encryption import Secret
 
 
@@ -127,6 +127,10 @@ class Settings(AdapterSettings):
     axe_exclude_key: Text = None
     axe_macro_key: Text = None
     custom_targeting_key_ids: dict[str, str] = Field(default_factory=dict)
+
+    def connection_summary(self) -> ConnectionSummary:
+        """The network code, and how the credential signs in."""
+        return ConnectionSummary(network_id=self.network_code, sign_in_method=self.auth.method if self.auth else None)
 
     def is_configured(self) -> bool:
         """A network code and a credential."""

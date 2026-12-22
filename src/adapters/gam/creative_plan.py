@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from src.adapters.gam.product_config import gam_format_family
 from src.adapters.gam.utils.macros import substitute_macros, substitute_tracking_urls
 from src.core.errors.codes import ErrorCode, ErrorCodeT
 from src.core.errors.details import ErrorProblem
@@ -53,7 +54,6 @@ from src.core.traffic_carrier import (
     TrafficSize,
     TrafficSizeRange,
 )
-from src.services.gam_product_config_service import gam_format_family
 
 
 @dataclass(frozen=True)

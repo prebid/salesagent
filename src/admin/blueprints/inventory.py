@@ -10,13 +10,15 @@ from src.adapters import gam
 from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import AdServerAccount, seller_ad_server
+from src.core.adapter_factory import AdServerAccount, seller_ad_server, seller_inventory_sync
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.gam_order import GAMOrderRepository
 from src.core.database.repositories.principal import PrincipalRepository
+from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.services.background_sync_service import start_inventory_sync_background
+from src.services.sync_jobs import job_answer
 
 logger = logging.getLogger(__name__)
 
@@ -307,19 +309,14 @@ def sync_orders(tenant_id):
     A failure marks the sync job failed and raises SyncFailed, which the admin error handler
     answers with the text the job stores.
     """
-    from src.adapters.gam.client import GAMClientManager
-    from src.services.gam_orders_service import GAMOrdersService
-
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
 
-    client_manager = GAMClientManager.for_seller(tenant_id)
+    sync_id = seller_inventory_sync(tenant_id).orders(triggered_by="admin_ui", triggered_by_id="system")
     with get_db_session() as db_session:
-        answer = GAMOrdersService(db_session).sync_tenant_orders_as_job(
-            tenant_id, client_manager, triggered_by="admin_ui", triggered_by_id="system"
-        )
-        return jsonify(answer)
+        jobs = SyncJobRepository(db_session, tenant_id)
+        return jsonify(job_answer(jobs.require(jobs.get, sync_id)))
 
 
 @inventory_bp.route("/api/tenant/<tenant_id>/orders", methods=["GET"])

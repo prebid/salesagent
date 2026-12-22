@@ -7,6 +7,7 @@ the admin UI's status routes read it. They all write it through
 inside :func:`recording_job_failure`, and a standalone caller directly.
 """
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -91,3 +92,25 @@ def recording_failure(db_session: Session, sync_job: SyncJob, context: str) -> I
         with recording_job_failure(tenant_id, sync_id, context):
             raise
         raise
+
+
+def job_answer(job: SyncJob) -> dict[str, Any]:
+    """The sync job *job* as the sync routes answer it: the one shape every trigger, status and history route shares."""
+    answer: dict[str, Any] = {
+        "sync_id": job.sync_id,
+        "tenant_id": job.tenant_id,
+        "adapter_type": job.adapter_type,
+        "sync_type": job.sync_type,
+        "status": job.status,
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+        "triggered_by": job.triggered_by,
+        "triggered_by_id": job.triggered_by_id,
+    }
+    if job.completed_at:
+        answer["completed_at"] = job.completed_at.isoformat()
+        answer["duration_seconds"] = (job.completed_at - job.started_at).total_seconds()
+    if job.summary:
+        answer["summary"] = json.loads(job.summary)
+    if job.error_message:
+        answer["error"] = job.error_message
+    return answer

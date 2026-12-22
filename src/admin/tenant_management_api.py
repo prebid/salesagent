@@ -8,7 +8,6 @@ from flask import Blueprint, jsonify, request
 from sqlalchemy import delete, select
 
 from src.adapters import gam
-from src.adapters.gam.settings import OAuth
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object, json_object_body
 from src.admin.utils.url_policy import require_allowed_url
@@ -363,7 +362,7 @@ def get_tenant(tenant_id):
             if adapter.adapter_type == gam.ID:
                 settings = AdServerAccount.of(tenant_id, adapter).settings_of(gam)
                 adapter_data |= {name: getattr(settings, POSTED_SETTINGS[name]) for name in _SETTINGS_FIELDS}
-                adapter_data["has_refresh_token"] = isinstance(settings.auth, OAuth)
+                adapter_data["has_refresh_token"] = settings.connection_summary().signs_in_with_oauth
                 # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
             result["adapter_config"] = adapter_data
 

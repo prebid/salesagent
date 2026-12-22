@@ -174,6 +174,25 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
       | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
 
+  # A new product starts with the configuration its seller's ad server seeds (#2523): Google Ad
+  # Manager seeds its line-item defaults with a creative placeholder per slot the product's formats
+  # state; the mock seeds none, since it reads none of GAM's keys. The add form declares an image
+  # of 300x250.
+  @T-ADMIN-ADSETTINGS-032
+  Scenario Outline: A product saved for a seller running <ad_server> starts with the configuration that ad server seeds
+    Given the seller holds a verified property of publisher "seeded-config-psatest.com"
+    And the seller runs the "<ad_server>" ad server
+    When the operator submits the add product form for "seeded-config-psatest.com:all_inventory" with:
+      | field      | value               |
+      | product_id | bdd_seeded_config   |
+      | name       | Seeded Config Probe |
+    Then product "bdd_seeded_config" is stored with <configuration>
+
+    Examples:
+      | ad_server         | configuration                                                  |
+      | mock              | no ad-server configuration                                     |
+      | google_ad_manager | Google Ad Manager's line-item defaults and a 300x250 placeholder |
+
   # A tenant gets its ad server the way an existing tenant changes it: every route that creates one
   # stores the posted settings through the adapter's own Settings, which say what a value may be.
   # Google Ad Manager's ids are numbers, and an API caller may send one as a number.
@@ -513,6 +532,55 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     And the settings page does not mark the Google Ad Manager card as the current ad server
     And the settings page does not show the inventory sync status
     And the settings page tells its script the seller does not run Google Ad Manager
+
+  # Both orders sync routes, the sync API's and the orders browser's, answer a sync GAM completed
+  # with the recorded job in the sync API's job shape: the answer the status route gives for the
+  # same job, so its id, its status and the sync's summary beside the job's own fields. The
+  # tenant's network is the stand-in, which holds no orders and no line items. Graded in process
+  # only: the configured network's orders sync reads every order and line item in one request,
+  # which doesn't finish within the admin client's read timeout (complete_orders_sync).
+  @T-ADMIN-ADSETTINGS-035 @json @sync-api @gam
+  Scenario: The sync API answers an orders sync GAM completed with its recorded job
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the sync API runs that tenant's orders sync to completion
+    Then the page returns status 200
+    And the JSON answer is that tenant's completed orders sync job, triggered by "api", as the status route answers it
+
+  @T-ADMIN-ADSETTINGS-036 @json @gam
+  Scenario: The orders browser answers an orders sync GAM completed with its recorded job
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the orders browser runs that tenant's orders sync to completion
+    Then the page returns status 200
+    And the JSON answer is that tenant's completed orders sync job, triggered by "admin_ui", as the status route answers it
+
+  # The chooser shows each ad server this seller runs as that ad server's own card
+  # (adapters/<id>/chooser_card.html), and marks the one the seller's record names.
+  @T-ADMIN-ADSETTINGS-033
+  Scenario Outline: The settings page shows a card for each ad server, marking the seller's - <ad_server>
+    Given the seller runs the "<ad_server>" ad server
+    When the operator opens the seller's settings page
+    Then the page returns status 200
+    And the settings page shows the ad-server cards "google_ad_manager, mock", marking "<ad_server>" current
+
+    Examples:
+      | ad_server         |
+      | mock              |
+      | google_ad_manager |
+
+  # A principal's registration with an ad server shows as that ad server's own badge
+  # (adapters/<id>/registration_badge.html).
+  @T-ADMIN-ADSETTINGS-034
+  Scenario Outline: An advertiser registered with the mock ad server shows the mock's badge - <registration>
+    Given the seller runs the "mock" ad server
+    And the seller has an advertiser "bdd_mock_buyer" registered with the platform mappings <mappings>
+    When the operator opens the seller's settings page
+    Then the page returns status 200
+    And the settings page shows advertiser "bdd_mock_buyer" with the platform badges "<badges>"
+
+    Examples:
+      | registration     | mappings                                  | badges           |
+      | an advertiser id | {"mock": {"advertiser_id": "mock_adv_1"}} | Mock: mock_adv_1 |
+      | no advertiser id | {"mock": {"enabled": true}}               | Mock             |
 
   # A tenant's public landing page, at the host it declares, shows the pending page until its ad
   # server is configured: for Google Ad Manager, a network code AND a credential. A tenant whose

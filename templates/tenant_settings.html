@@ -822,26 +822,12 @@
             <div class="form-section">
                 <h3>Available Ad Servers</h3>
                 <div class="adapter-cards">
-                    <div class="adapter-card {% if active_adapter == 'mock' %}current{% endif %}"
-                         onclick="selectAdapter('mock')">
-                        {% if active_adapter == 'mock' %}
-                        <span class="adapter-badge">Current</span>
-                        {% endif %}
-                        <h4>Mock (Testing)</h4>
-                        <p>Perfect for development and testing. No external setup required.</p>
-                    </div>
-
-                    <div id="gam-adapter-card" class="adapter-card {% if is_gam %}current{% endif %}"
-                         onclick="selectGAMAdapter()">
-                        {% if is_gam %}
-                        <span class="adapter-badge">Current</span>
-                        {% endif %}
-                        <h4>Google Ad Manager</h4>
-                        <p>Enterprise ad serving platform from Google</p>
-                        <div id="gam-prerequisite-notice" class="prerequisite-notice" style="display: none;">
-                            OAuth setup required in super admin settings
-                        </div>
-                    </div>
+                    {# Each registered ad server's own card (adapters/<id>/chooser_card.html). #}
+                    {% for ad_server in ad_servers %}
+                    {% with current = active_adapter == ad_server %}
+                    {% include "adapters/" ~ ad_server ~ "/chooser_card.html" %}
+                    {% endwith %}
+                    {% endfor %}
                 </div>
             </div>
 
@@ -1745,14 +1731,9 @@ Exclude any products that don't match the brand's tone.</pre>
                                                     {% else %}
                                                         <small class="badge bg-primary me-1" title="Google Ad Manager (not configured)">GAM: Not configured</small>
                                                     {% endif %}
-                                                {% elif platform == 'mock' %}
-                                                    {% if config is mapping and config.advertiser_id %}
-                                                        <small class="badge bg-secondary me-1" title="Mock Adapter">Mock: {{ config.advertiser_id }}</small>
-                                                    {% else %}
-                                                        <small class="badge bg-secondary me-1" title="Mock Adapter">Mock</small>
-                                                    {% endif %}
                                                 {% else %}
-                                                    <small class="badge bg-info me-1" title="{{ platform }}">{{ platform }}: {{ config if config is string else config|first if config is iterable else config }}</small>
+                                                    {# The platform's adapter's own badge, or the generic one. #}
+                                                    {% include ["adapters/" ~ platform ~ "/registration_badge.html", "adapters/registration_badge.html"] %}
                                                 {% endif %}
                                             {% endfor %}
                                         {% else %}

@@ -9,7 +9,6 @@ import sys
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.adapters import gam
 from src.core.adapter_factory import seller_ad_servers
 from src.core.database.repositories.adapter_config import read_active_sellers
 from src.core.database.repositories.uow import SyncJobUoW
@@ -35,9 +34,9 @@ def check_all_tenants():
         if tenant_id in refused:
             print(f"  Refused: {refused[tenant_id].code}")
             continue
-        settings = serving[tenant_id].account.settings
-        if isinstance(settings, gam.Settings):
-            print(f"  GAM Network Code: {settings.network_code}")
+        network_id = serving[tenant_id].account.settings.connection_summary().network_id
+        if network_id:
+            print(f"  Network: {network_id}")
 
     print("\n" + "=" * 80)
     print(f"Total tenants: {len(rows)}")

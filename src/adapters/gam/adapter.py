@@ -14,7 +14,7 @@ __all__ = [
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -32,6 +32,7 @@ from src.adapters.base import (
     AdServerAdapter,
     Advertiser,
     FormatDelivery,
+    ProductCustomTargeting,
     TargetingCapabilities,
 )
 
@@ -57,6 +58,7 @@ from src.adapters.gam.managers.orders import (
     read_product_settings,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
+from src.adapters.gam.product_config import GAMProductConfigService, product_gam_slots
 from src.adapters.gam.settings import Settings
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.core.audit_logger import get_audit_logger
@@ -829,9 +831,24 @@ class Adapter(AdServerAdapter[Settings]):
         companies = self.orders_manager.get_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)
         return [Advertiser(id=company["id"], name=company["name"], type=company["type"]) for company in companies]
 
-    def approve_order(self, order_id: str) -> bool:
-        """Ask GAM once to approve the order (delegated to the orders manager, one attempt)."""
+    def approve_order(self, order_id: str, *, wait: bool = False) -> bool:
+        """Ask GAM to approve the order (delegated to the orders manager).
+
+        Once, or with *wait* again while GAM is still forecasting the order's line items, up to
+        the orders manager's own limit.
+        """
+        if wait:
+            return self.orders_manager.approve_order(order_id)
         return self.orders_manager.approve_order(order_id, max_retries=1)
+
+    @property
+    def creative_trafficker(self) -> GAMCreativesManager:
+        """The creatives manager, which takes creatives onto GAM's booked orders.
+
+        Raises:
+            AdCPConfigurationError: The caller has no GAM advertiser (``field="creatives_manager"``).
+        """
+        return self._require_creatives_manager()
 
     def format_delivery(self, start: datetime, end: datetime) -> list[FormatDelivery]:
         """Delivery by country and creative size, from a GAM report with those two dimensions."""
@@ -1499,15 +1516,40 @@ class Adapter(AdServerAdapter[Settings]):
             ),
         )
 
-    def validate_product_config(self, config: dict[str, Any]) -> tuple[bool, str | None]:
-        """Validate GAM-specific product configuration."""
-        required_fields = ["network_code", "advertiser_id"]
+    @classmethod
+    def default_product_config(
+        cls,
+        delivery_type: str,
+        formats: Sequence[object] | None = None,
+        *,
+        format_options: Iterable[object] | None = None,
+    ) -> dict[str, Any]:
+        """GAM's defaults for the delivery type, with a creative placeholder per slot the formats state."""
+        return GAMProductConfigService.generate_default_config(delivery_type, formats, format_options=format_options)
 
-        for field in required_fields:
-            if not config.get(field):
-                return False, f"Missing required field: {field}"
+    @classmethod
+    def creative_slot_sizes(
+        cls, formats: Iterable[object] | None, format_options: Iterable[object] | None
+    ) -> list[tuple[int, int]]:
+        """GAM's slots: a native kind's 1x1 native slot, and every other kind's fixed sizes."""
+        return [(slot["width"], slot["height"]) for slot in product_gam_slots(formats, format_options)]
 
-        return True, None
+    @classmethod
+    def validate_product_config(cls, config: dict[str, Any]) -> tuple[bool, str | None]:
+        """Whether GAM can book a line item from *config*: a priority and creative placeholders."""
+        return GAMProductConfigService.validate_config(config)
+
+    @classmethod
+    def read_custom_targeting(cls, stored: object) -> ProductCustomTargeting:
+        """*stored* in any of its three formats, written back in the groups one.
+
+        Raises:
+            pydantic.ValidationError: *stored* is none of the formats GAM takes.
+        """
+        custom_targeting = CustomTargeting.from_stored(stored)
+        return ProductCustomTargeting(
+            stored=custom_targeting.to_stored(), inventory_ids=custom_targeting.inventory_ids()
+        )
 
     def _create_order_statement(self, order_id: int):
         """Helper method to create a GAM statement for order filtering."""

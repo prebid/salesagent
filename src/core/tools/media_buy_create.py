@@ -120,7 +120,6 @@ from enum import StrEnum
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.adapters import gam
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
 from src.core.adapter_factory import Adapter, BuyAdapters, seller_ad_server
 from src.core.audit_logger import get_audit_logger
@@ -134,6 +133,7 @@ from src.core.helpers.creative_helpers import (
 )
 from src.core.helpers.pricing_helpers import package_volume, pricing_info_for
 from src.core.logging_config import log_safe
+from src.core.operator_errors import AdServerOperationUnsupported
 from src.core.resolved_identity import AccountIdentity, ResolvedIdentity, identity_of
 from src.core.schemas import (
     AssetStatus,
@@ -175,7 +175,6 @@ from src.core.webhook_validator import (
 )
 from src.core.webhooks.registration import accept_push_notification_config
 from src.services.activity_feed import activity_feed
-from src.services.gam_product_config_service import GAMProductConfigService
 from src.services.targeting_capabilities import (
     property_list_unsupported_advisories,
     raise_if_property_targeting_violations,
@@ -1478,26 +1477,24 @@ def execute_approved_media_buy(
         # This is necessary because:
         # 1. GAM may still be processing inventory forecasts (NO_FORECAST_YET error)
         # 2. Creatives may have been uploaded after the initial approval attempt
-        logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} in GAM"))
+        logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} on the ad server"))
         try:
-            if hasattr(adapter, "orders_manager") and adapter.orders_manager:
-                approval_success = adapter.orders_manager.approve_order(order_id)
-                if approval_success:
-                    logger.info(log_safe(f"[APPROVAL] Successfully approved GAM order {order_id}"))
-                else:
-                    # GAM approval failed - return failure so status can be updated
-                    logger.warning(
-                        f"[APPROVAL] Failed to approve order {order_id}, "
-                        f"it will remain in DRAFT status. This may be due to missing creatives or "
-                        f"GAM still processing inventory forecasts."
-                    )
-                    return _mark_approval_failed(
-                        tenant_id,
-                        media_buy_id,
-                        AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id)),
-                    )
+            if adapter.approve_order(order_id, wait=True):
+                logger.info(log_safe(f"[APPROVAL] Successfully approved order {order_id}"))
             else:
-                logger.info("[APPROVAL] Adapter does not support order approval, skipping")
+                # Approval failed - return failure so status can be updated
+                logger.warning(
+                    f"[APPROVAL] Failed to approve order {order_id}, "
+                    f"it will remain in DRAFT status. This may be due to missing creatives or "
+                    f"the ad server still processing inventory forecasts."
+                )
+                return _mark_approval_failed(
+                    tenant_id,
+                    media_buy_id,
+                    AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id)),
+                )
+        except AdServerOperationUnsupported:
+            logger.info("[APPROVAL] Adapter does not support order approval, skipping")
         except Exception as approval_error:
             # Approval exception - return failure
             logger.error(f"[APPROVAL] Failed to approve order {order_id}: {approval_error}", exc_info=True)
@@ -1575,8 +1572,7 @@ def _creative_trafficker(adapter: Adapter, *, skip_unavailable_as: str | None = 
     The one place core decides creative trafficking, for the approval's upload, the push and
     the hold. An ad server that takes no creatives onto its orders (the mock, Kevel) answers
     None, and the caller has nothing to do. A sandbox account's simulator carries the fact of
-    the ad server it stands in for (``adapter_factory._build``). The ``hasattr`` probe is
-    the pre-existing one, kept here alone until #2483 moves creatives behind the contract.
+    the ad server it stands in for (``adapter_factory._build``).
 
     An ad server that takes creatives through an adapter that cannot upload them (GAM with no
     advertiser) is refused, for the push, which reports it to the seller. A caller that goes on
@@ -1589,13 +1585,13 @@ def _creative_trafficker(adapter: Adapter, *, skip_unavailable_as: str | None = 
     """
     if not adapter.capabilities.supports_creative_trafficking:
         return None
-    if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:
-        return adapter.creatives_manager
-    unavailable = AdCPConfigurationError(field="creatives_manager")
-    if skip_unavailable_as is None:
-        raise unavailable
-    logger.warning(log_safe(f"{skip_unavailable_as}: {unavailable!r}"))
-    return None
+    try:
+        return adapter.creative_trafficker
+    except AdCPConfigurationError as unavailable:
+        if skip_unavailable_as is None:
+            raise
+        logger.warning(log_safe(f"{skip_unavailable_as}: {unavailable!r}"))
+        return None
 
 
 @dataclass(frozen=True)
@@ -3408,56 +3404,51 @@ async def _create_media_buy_impl(
         product_ids = req.get_product_ids()
         products_in_buy = [p for p in catalog if p.product_id in product_ids]
 
-        # Validate and auto-generate GAM implementation_config for each product if needed
-        if isinstance(adapter, gam.Adapter):
-            gam_validator = GAMProductConfigService()
-            config_errors = []
-
-            for schema_product in products_in_buy:
-                # Auto-generate default config if missing
-                if not schema_product.implementation_config:
+        # Each product's configuration for the ad server: defaults the ad server fills in for a
+        # product with none (persisted), then its check of what the product books with.
+        config_errors = []
+        for schema_product in products_in_buy:
+            if not schema_product.implementation_config:
+                # delivery_type is a plain DeliveryType enum; normalize to its value
+                # ('guaranteed'/'non_guaranteed') so the ad server's equality check selects the
+                # right config branch (str(enum) would yield 'DeliveryType.guaranteed' and
+                # silently mis-route — PR1399). The format references themselves, not their ids:
+                # the seeder keeps the width and height a stored entry carries and derives them
+                # from the id only when it carries none, so ``display_image`` sized 970x250 seeds
+                # 970x250 rather than the 300x250 fallback (salesagent-rlirf).
+                defaults = adapter.default_product_config(
+                    enum_value(schema_product.delivery_type) or "non_guaranteed",
+                    schema_product.format_ids,
+                    format_options=schema_product.format_options,
+                )
+                if defaults is not None:
                     logger.info(
-                        f"Product '{schema_product.name}' ({schema_product.product_id}) is missing GAM configuration. "
-                        f"Auto-generating defaults based on product type."
+                        f"Product '{schema_product.name}' ({schema_product.product_id}) has no ad server "
+                        f"configuration. Auto-generating defaults based on product type."
                     )
-                    # Generate defaults based on product delivery type and formats.
-                    # delivery_type is a plain DeliveryType enum; normalize to its
-                    # value ('guaranteed'/'non_guaranteed') so generate_default_config's
-                    # equality check selects the right config branch (str(enum) would
-                    # yield 'DeliveryType.guaranteed' and silently mis-route — PR1399).
-                    delivery_type_str = enum_value(schema_product.delivery_type) or "non_guaranteed"
-                    # The references themselves, not their ids: the seeder keeps the width
-                    # and height a stored entry carries and derives them from the id only
-                    # when it carries none, so ``display_image`` sized 970x250 seeds 970x250
-                    # rather than the 300x250 fallback (salesagent-rlirf).
-                    schema_product.implementation_config = gam_validator.generate_default_config(
-                        delivery_type=delivery_type_str,
-                        formats=schema_product.format_ids,
-                        format_options=schema_product.format_options,
-                    )
+                    schema_product.implementation_config = defaults
 
                     # Persist the auto-generated config to database
-                    with MediaBuyUoW(tenant.tenant_id) as gam_uow:
+                    with MediaBuyUoW(tenant.tenant_id) as config_uow:
                         # FIXME(#1119): product update should use ProductRepository
-                        assert gam_uow.session is not None
+                        assert config_uow.session is not None
                         product_stmt = select(ModelProduct).filter_by(product_id=schema_product.product_id)
-                        db_product = gam_uow.session.scalars(product_stmt).first()
+                        db_product = config_uow.session.scalars(product_stmt).first()
                         if db_product:
                             db_product.implementation_config = schema_product.implementation_config
                             # UoW auto-commits on clean exit
-                            logger.info(f"Saved auto-generated GAM config for product {schema_product.product_id}")
+                            logger.info(f"Saved auto-generated config for product {schema_product.product_id}")
 
-                # Validate the config (whether existing or auto-generated)
-                impl_config = schema_product.implementation_config if schema_product.implementation_config else {}
-                is_valid, error_msg_temp = gam_validator.validate_config(impl_config)
-                error_msg = error_msg_temp if error_msg_temp else "Unknown error"
-                if not is_valid:
-                    config_errors.append(
-                        f"Product '{schema_product.name}' ({schema_product.product_id}) has invalid GAM configuration: {error_msg}"
-                    )
+            # Validate the config (whether existing or auto-generated)
+            is_valid, error_msg = adapter.validate_product_config(schema_product.implementation_config or {})
+            if not is_valid:
+                config_errors.append(
+                    f"Product '{schema_product.name}' ({schema_product.product_id}) has invalid ad server "
+                    f"configuration: {error_msg or 'Unknown error'}"
+                )
 
-            if config_errors:
-                raise AdCPValidationError(details=ValidationDetails(reasons=config_errors))
+        if config_errors:
+            raise AdCPValidationError(details=ValidationDetails(reasons=config_errors))
 
         product_auto_create = all(
             p.implementation_config.get("auto_create_enabled", True) if p.implementation_config else True
