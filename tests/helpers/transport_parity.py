@@ -44,7 +44,22 @@ def _assert_error_equivalent(via, client_result, code: str, *, recovery: str, ch
     # `status` came to exist on the dispatcher path and not on the client path
     # while every wire_error_envelope assertion stayed green. Comparing the
     # envelope makes that divergence observable here (wire-grading remediation).
-    assert via.envelope == client_result.envelope, (
+    import copy
+
+    from tests.harness.transport import Transport
+
+    envelopes = [copy.deepcopy(result.envelope) for result in (via, client_result)]
+    for envelope in envelopes:
+        if envelope["transport"] in (Transport.A2A.value, Transport.E2E_A2A.value) and "jsonrpc_error" not in envelope:
+            task = envelope.get("task")
+            assert isinstance(task, dict), f"A2A failure lost its native Task: {envelope!r}"
+            assert envelope["a2a_task_id"] == task["id"]
+            assert envelope["a2a_task_state"] == task["status"]["state"]
+            for field in ("id", "contextId"):
+                assert isinstance(task.get(field), str) and task[field], f"native Task lost {field}: {task!r}"
+                task[field] = f"per-invocation-{field}"
+            envelope["a2a_task_id"] = task["id"]
+    assert envelopes[0] == envelopes[1], (
         f"env.call_via and AdCPTestClient.call disagree on the error envelope: "
         f"{via.envelope!r} vs {client_result.envelope!r}"
     )

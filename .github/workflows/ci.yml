@@ -5,6 +5,13 @@ on:
     branches: [main, develop]
   pull_request:
     branches: [main, develop]
+    # On a draft pull request the heavy suites (Integration, E2E, BDD
+    # In-Network, Storyboard Conformance, Admin UI and the BDD shards, each
+    # `if: github.event.pull_request.draft != true`) are skipped and the quick
+    # jobs still run. ready_for_review joins the default three types so that
+    # marking the pull request ready starts a run with everything. On a push
+    # `github.event.pull_request` is empty, so the condition holds.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions: {}
@@ -35,7 +42,7 @@ jobs:
       contents: read
     timeout-minutes: 15
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -62,7 +69,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -80,7 +87,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -103,7 +110,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -121,7 +128,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -142,7 +149,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -185,7 +192,7 @@ jobs:
     # guards actually run.
     timeout-minutes: 30
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: ${{ runner.os == 'Linux' }}
@@ -232,6 +239,7 @@ jobs:
     # as a pass.
     needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read # pull adcp-creative-agent from ghcr.io (publish runs on main via publish-creative-agent.yml)
@@ -277,7 +285,7 @@ jobs:
         ports:
           - 5432:5432
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -374,12 +382,13 @@ jobs:
     name: E2E Tests
     needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read # pull adcp-creative-agent from ghcr.io (publish runs on main via publish-creative-agent.yml)
     timeout-minutes: 25
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -420,8 +429,8 @@ jobs:
       # resolves. Do NOT publish a host port or add a host-reachable alias to
       # make it resolvable from outside — "nothing exposed" is the invariant
       # this stack is built on.
-      - name: Run E2E suite in-network
-        run: ./run_all_tests.sh e2e
+      - name: Run E2E and browser suites in-network
+        run: ./run_all_tests.sh e2e,ui
         env:
           DOCKER_BUILDKIT: 1
           COMPOSE_DOCKER_CLI_BUILD: 1
@@ -455,6 +464,7 @@ jobs:
     name: BDD In-Network (e2e_rest)
     needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read # pull adcp-creative-agent from ghcr.io (publish runs on main via publish-creative-agent.yml)
@@ -463,7 +473,7 @@ jobs:
     # is measured, then ratchet the timeout down.
     timeout-minutes: 75
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -542,6 +552,7 @@ jobs:
     name: Storyboard Conformance
     needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read
@@ -551,7 +562,7 @@ jobs:
       # publish step writes there and the upload step reads it, so they must agree.
       STORYBOARD_REPORTS: storyboard-reports
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -717,6 +728,7 @@ jobs:
     name: Admin UI Tests
     needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
     timeout-minutes: 25
@@ -735,7 +747,7 @@ jobs:
         ports:
           - 5432:5432
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -760,6 +772,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
     timeout-minutes: 40
@@ -778,7 +791,7 @@ jobs:
         ports:
           - 5432:5432
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -844,14 +857,14 @@ jobs:
     # only job that collects `tests/bdd/` whole, and three of the four
     # collection observers ask for that full-tree target by name.
     needs: [bdd-tests-shard, bdd-in-network]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     permissions:
       contents: read
     # Was 5 while this job only read a result string. It now runs a real pytest
     # env, so it needs setup time; the suite itself is set operations over JSON.
     timeout-minutes: 15
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -934,7 +947,7 @@ jobs:
         ports:
           - 5432:5432
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -957,7 +970,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -1000,7 +1013,8 @@ jobs:
   summary:
     name: Summary
     runs-on: ubuntu-latest
-    if: always()
+    # Skipped on a draft: the suites it gates did not run there.
+    if: always() && github.event.pull_request.draft != true
     permissions:
       contents: read
     timeout-minutes: 5
@@ -1022,7 +1036,7 @@ jobs:
         coverage,
       ]
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true

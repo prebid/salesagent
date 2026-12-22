@@ -131,19 +131,17 @@ def test_every_entry_records_the_payload_it_dispatched(captured: list[Any]) -> N
 
 
 def test_call_via_forwards_req_unshaped_and_names_the_transport() -> None:
-    """The MCP branch no longer flattens ``req`` here — the env's dispatcher does.
+    """The MCP branch no longer flattens ``req`` here — the dispatch core does.
 
     ``_call_via`` used to merge ``req.model_dump(exclude_none=True)`` into the kwargs
     for MCP only, so the same scenario dispatched ``format_ids[]`` on MCP and
     ``req.format_ids[]`` on a2a/rest: a different key path and a different value type
     for 335 events, which would make ``compare_payloads``' transport-twin rule compare
-    unlike with unlike. Forwarding ``req=`` unchanged is equivalent for both remaining
-    callers because both dispatch on ``CreativeFormatsEnv``, whose ``deliver_mcp``
-    routes to ``_run_mcp_client`` — which pops ``req`` and performs the identical dump.
+    unlike with unlike. Forwarding ``req=`` unchanged is equivalent because the
+    dispatch core flattens it for every env (``flatten_payload``).
 
-    It is NOT equivalent for an env on the base client-core path, which would send
-    ``{"req": <model>}`` as the MCP arguments, so the OTHER half of the equivalence --
-    that the env really does the dump -- is measured against a live dispatch in
+    The OTHER half of the equivalence -- that the core really does the dump -- is
+    measured against a live dispatch in
     ``tests/integration/test_bdd_dispatch_seam.py`` rather than asserted about source.
     """
     from src.core.schemas import ListCreativeFormatsRequest
