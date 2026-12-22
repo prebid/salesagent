@@ -7,12 +7,12 @@ in, so the policy is graded by executing it rather than by string matching.
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
+from pathlib import Path
 
 import pytest
 
 from scripts.ci.workflow_helpers import load_ci_workflow
+from tests.helpers.bash_stubs import run_bash_with_stubs
 
 _NEEDS_RESULT = re.compile(r"\$\{\{ needs\.([a-z0-9-]+)\.result \}\}")
 
@@ -23,18 +23,13 @@ def _summary_script() -> str:
     return step["run"]
 
 
-def _run_summary(event: str, windows: str) -> int:
+def _run_summary(tmp_path: Path, event: str, windows: str) -> int:
     script = _NEEDS_RESULT.sub(
         lambda m: windows if m.group(1) == "unit-tests-windows" else "success",
         _summary_script(),
     )
-    bash = shutil.which("bash")
-    assert bash, "bash is required to run the Summary script"
-    return subprocess.run(
-        [bash, "-c", script],
-        env={"EVENT_NAME": event, "PATH": "/usr/bin:/bin"},
-        capture_output=True,
-        check=False,
+    return run_bash_with_stubs(
+        ["-c", script], stub_dir=tmp_path / "bin", stubs={}, env={"EVENT_NAME": event}
     ).returncode
 
 
@@ -56,5 +51,5 @@ def _run_summary(event: str, windows: str) -> int:
         ("workflow_dispatch", "cancelled", False),
     ],
 )
-def test_summary_windows_result_policy(event: str, windows: str, passes: bool) -> None:
-    assert (_run_summary(event, windows) == 0) is passes
+def test_summary_windows_result_policy(tmp_path: Path, event: str, windows: str, passes: bool) -> None:
+    assert (_run_summary(tmp_path, event, windows) == 0) is passes
