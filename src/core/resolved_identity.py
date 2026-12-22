@@ -10,7 +10,7 @@ import logging
 from collections.abc import Callable, Mapping
 from enum import StrEnum
 from functools import partial
-from typing import Literal, overload
+from typing import TYPE_CHECKING, Literal, overload
 
 from adcp.types import AccountReference, AccountReferenceById
 from pydantic import BaseModel, ConfigDict, InstanceOf
@@ -19,6 +19,9 @@ from src.core.schemas import Principal
 from src.core.schemas.account import Account
 from src.core.signing.capture import HttpExchange, SignatureSubject
 from src.core.tenant_context import TenantContext
+
+if TYPE_CHECKING:
+    from src.core.database.repositories.media_buy import BuyOwner
 
 logger = logging.getLogger(__name__)
 
@@ -599,20 +602,20 @@ def _resolve_identity(
     )
 
 
-def identity_of(tenant_id: str, principal_id: str, account_id: str) -> AccountIdentity:
-    """Resolution from STORED ids, for server-initiated work. Not for requests.
+def identity_of(owner: "BuyOwner") -> AccountIdentity:
+    """Resolution from a stored buy's owner, for server-initiated work. Not for requests.
 
     A request is resolved by ``_resolve_identity``: the host names the tenant and the
     token names the principal inside it. Some work on a stored buy runs with no request at
     all -- executing it after a human approved it, pushing a creative the seller approved, the
     operations page's metrics, the scheduled delivery report -- and acts on behalf of the
     row's owner, ON THE ROW'S ACCOUNT. The row carries the same facts the request path
-    derives, as ``tenant_id``, ``principal_id`` and ``account_id``, so this is the same
+    derives, read off it as *owner* (``repositories.media_buy.owner_of``), so this is the same
     resolution with those ids as its input: load the tenant, load the principal inside it,
     and load the account through the same access-checked lookup a request goes through. It
     lives here because this module is the one place an identity is constructed. A row
     whose tenant or principal is missing is broken seller data, not an authentication
-    outcome, and so is one with no account (``repositories.media_buy.stored_account_of``).
+    outcome, and so is one with no account, which ``owner_of`` refuses before this is called.
 
     Called ONCE, where such a run starts, with no unit of work open (it opens sessions of its
     own, #1644), and passed from there. Work a request started has the request's identity.
@@ -620,15 +623,17 @@ def identity_of(tenant_id: str, principal_id: str, account_id: str) -> AccountId
     from src.core.auth_utils import get_principal_by_id
     from src.core.exceptions import AdCPConfigurationError
 
-    tenant = TenantContext.load(tenant_id)
+    tenant = TenantContext.load(owner.tenant_id)
     if tenant is None:
         raise AdCPConfigurationError()
-    principal = get_principal_by_id(tenant_id, principal_id)
+    principal = get_principal_by_id(owner.tenant_id, owner.principal_id)
     if principal is None:
         raise AdCPConfigurationError()
     # The ARM, not a wrapper: the pinned SDK's AccountReference IS the two-arm union.
-    account_ref = AccountReferenceById(account_id=account_id)
-    return AccountIdentity(principal=principal, tenant=tenant, account=_load_account(account_ref, tenant_id, principal))
+    account_ref = AccountReferenceById(account_id=owner.account_id)
+    return AccountIdentity(
+        principal=principal, tenant=tenant, account=_load_account(account_ref, owner.tenant_id, principal)
+    )
 
 
 def seller_identity(tenant_id: str) -> PublicIdentity:

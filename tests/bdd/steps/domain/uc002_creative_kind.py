@@ -757,21 +757,28 @@ def then_creative_manager_handed_once_per_buy(ctx: dict, creative_id: str, packa
     )
 
 
+@given("the live media buy has no stored account")
+def given_live_buy_without_account(ctx: dict) -> None:
+    """The live buy's row names no account: it predates the column, or its account was deleted."""
+    ctx["env"].clear_buy_account(ctx["live_media_buy"].media_buy_id)
+
+
 @then(
-    parsers.parse(
-        'the seller\'s approval of creative "{withheld}" tells the seller it was not pushed to the live media buy, '
-        'with code "{code}", and the approval of creative "{pushed}" reports nothing'
+    parsers.re(
+        r'the seller\'s approval of creative "(?P<withheld>[^"]+)" tells the seller it was not pushed to the live '
+        r'media buy, with code "(?P<code>[^"]+)"(?:, and the approval of creative "(?P<pushed>[^"]+)" reports nothing)?$'
     )
 )
-def then_seller_told_creative_withheld(ctx: dict, withheld: str, code: str, pushed: str) -> None:
-    """The Admin UI route's answer names the withheld creative, the buy and the refusal's code; the pushed one's is clean."""
+def then_seller_told_creative_withheld(ctx: dict, withheld: str, code: str, pushed: str | None) -> None:
+    """The Admin UI route's answer names the withheld creative, the buy and the refusal's code; a pushed one's is clean."""
     approvals = ctx["seller_creative_approvals"]
     buy_id = ctx["live_media_buy"].media_buy_id
     assert approvals[withheld].get("warnings") == [f"Creative {withheld} was not pushed to buy {buy_id}: {code}"], (
         f"expected the seller to be told {withheld!r} was not pushed to {buy_id!r} with {code}; "
         f"the approval answered {approvals[withheld]!r}"
     )
-    then_seller_approval_reports_nothing(ctx, pushed)
+    if pushed is not None:
+        then_seller_approval_reports_nothing(ctx, pushed)
 
 
 @then(parsers.parse('the seller\'s approval of creative "{creative_id}" reports nothing'))

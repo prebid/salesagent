@@ -116,6 +116,33 @@ def stored_account_of(buy: MediaBuy) -> str:
     return buy.account_id
 
 
+@dataclass(frozen=True)
+class BuyOwner:
+    """Who a stored buy belongs to, and on which account: what work with no request acts as.
+
+    Read off the row by :func:`owner_of` while its unit is open, and resolved into an identity
+    (``resolved_identity.identity_of``) once the unit has closed (#1644).
+    """
+
+    tenant_id: str
+    principal_id: str
+    account_id: str
+    media_buy_id: str
+
+
+def owner_of(buy: MediaBuy) -> BuyOwner:
+    """The owner of *buy* on its account: the one read of it for work on a stored buy with no request.
+
+    The approval, the push after the seller approves a creative, the operations page's metrics and
+    the scheduled delivery report each act as the buy's owner, and each reads it here.
+
+    Raises:
+        AdCPPersistedStateError: CONFIGURATION_ERROR, terminal, naming the buy: it has no stored
+            account (:func:`stored_account_of`), so there is no account to act on.
+    """
+    return BuyOwner(buy.tenant_id, buy.principal_id, stored_account_of(buy), buy.media_buy_id)
+
+
 def on_account(buy: MediaBuy, account_id: str | None) -> bool:
     """Whether a request naming *account_id* reaches *buy*: THE account rule, for every tool.
 

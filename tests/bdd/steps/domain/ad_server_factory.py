@@ -129,6 +129,23 @@ def then_scheduled_report_interim(ctx: dict) -> None:
     )
 
 
+@then("the seller's endpoint receives no delivery report")
+def then_endpoint_receives_no_report(ctx: dict) -> None:
+    """No request the endpoint received carries a delivery report (``delivered_requests``).
+
+    Read off the delivered bytes, as the report Then above reads the one it gets. The trigger
+    route runs the send before it answers, so a report that went out is already there.
+    """
+    from tests.bdd.steps.domain.uc004_delivery import _sent_payload, _webhook_deliveries
+
+    reports = [
+        delivery
+        for delivery in _webhook_deliveries(ctx)
+        if "media_buy_deliveries" in ((_sent_payload(delivery) or {}).get("result") or {})
+    ]
+    assert reports == [], f"the endpoint received {len(reports)} delivery report(s): {[r.body for r in reports]!r}"
+
+
 @then("the refusal names the media buy it just created")
 def then_refusal_names_created_buy(ctx: dict) -> None:
     """The CONFIGURATION_ERROR's details name the created buy, off the wire: the refusal of a buy no ad server reaches."""

@@ -414,14 +414,37 @@ class BuyAdapters:
 
     The identity is the caller's, and this class resolves none. A buyer's request has its own. Work
     on a stored buy with no request (the approval, the push after a creative's approval, the
-    operations page) resolves the buy's owner once where it starts (``identity_of``), with nothing
-    open, and passes it here. A sandbox account is decided by that identity.
+    operations page, the scheduled delivery report) reads the buy's owner (``owner_of``) and
+    resolves it once where it starts (``identity_of``), with nothing open, and passes it here. A
+    flow on one stored buy asks :meth:`stored`. A sandbox account is decided by that identity.
     """
 
     def __init__(self, identity: ResolvedIdentity, uow: MediaBuyUoW | AdminCreativeUoW):
         assert uow.media_buys is not None and uow.products is not None, "BuyAdapters needs an open unit of work"
         self._identity = identity
         self._uow = uow
+
+    @classmethod
+    def stored(cls, identity: ResolvedIdentity, media_buy_id: str) -> BuyGroup:
+        """The one group of work on the stored buy *media_buy_id*, acting for *identity*.
+
+        The entry for a flow on one stored buy: the approval, the push, the operations page. It
+        reads the buy in a unit of its own, so call it with none open, after the identity was
+        resolved with none open (#1644): a request's own, or the buy's owner (``owner_of``,
+        ``identity_of``). The adapter outlives the unit.
+
+        Raises:
+            AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server
+                (:meth:`StoredBuys.one`).
+            AdCPInternalError: The buy reached more than one ad-server account.
+            AdCPConfigurationError: Its account's adapter cannot be built.
+        """
+        # Call-time import: tests patch src.core.database.repositories.MediaBuyUoW.
+        from src.core.database.repositories import MediaBuyUoW
+
+        with MediaBuyUoW(identity.tenant_id) as uow:
+            assert uow.media_buys is not None
+            return cls(identity, uow).of(uow.media_buys.get_by_ids([media_buy_id])).one()
 
     def of(self, buys: Sequence[MediaBuy]) -> StoredBuys:
         """The stored *buys*, grouped by the products their packages book, acting for this caller.

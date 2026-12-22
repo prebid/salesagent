@@ -83,7 +83,7 @@ from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
-from src.core.database.repositories.media_buy import on_account, stored_account_of
+from src.core.database.repositories.media_buy import on_account, owner_of
 from src.core.resolved_identity import ResolvedIdentity, identity_of
 from src.core.schemas import (
     AggregatedTotals,
@@ -159,7 +159,7 @@ def delivery_for_media_buy(
             end_date=end_date,
         ),
         # Resolution from stored ids: the job acts as the buy's owner, on the buy's account.
-        identity=identity_of(media_buy.tenant_id, media_buy.principal_id, stored_account_of(media_buy)),
+        identity=identity_of(owner_of(media_buy)),
         webhook_context=True,
     )
 
