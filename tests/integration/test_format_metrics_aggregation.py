@@ -24,6 +24,7 @@ import pytest
 from src.adapters import gam
 from src.adapters.gam.settings import ServiceAccount
 from src.core.adapter_factory import edited_settings
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.utils.encryption import Secret
 from tests.helpers.gam_credentials import (
     encrypted_with_another_key,
@@ -53,7 +54,7 @@ def _onboard_service_account_tenant(session, tenant_id: str, token_endpoint) -> 
     from tests.utils.tenant_setup import onboard_gam
 
     onboard_gam(TenantFactory(tenant_id=tenant_id, is_active=True), trafficker_id="metrics_trafficker")
-    with edited_settings(session, tenant_id, gam) as settings:
+    with edited_settings(AdapterConfigRepository(session, tenant_id), gam) as settings:
         settings.auth = ServiceAccount.for_key(
             service_account_json(project_id=PROJECT_ID, token_uri=f"{token_endpoint.base_url}/token")
         )
@@ -69,7 +70,7 @@ def service_account_tenant(factory_session, token_endpoint):
 def tenant_with_an_unreadable_key(factory_session, token_endpoint):
     """A service-account tenant whose stored key this deployment cannot decrypt, as after a key rotation."""
     _onboard_service_account_tenant(factory_session, "metrics_unreadable_tenant", token_endpoint)
-    with edited_settings(factory_session, "metrics_unreadable_tenant", gam) as settings:
+    with edited_settings(AdapterConfigRepository(factory_session, "metrics_unreadable_tenant"), gam) as settings:
         settings.auth = ServiceAccount(key_json=Secret(encrypted_with_another_key("{}")))
     factory_session.commit()
 

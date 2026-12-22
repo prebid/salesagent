@@ -35,6 +35,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories import TenantLookupRepository
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.operator_errors import (
     FormIssue,
@@ -1046,7 +1047,7 @@ def update_business_rules(tenant_id):
                     tenant.human_review_required = manual_approval_value
                     # The tenant's ad server takes the same setting, whichever adapter it is.
                     if tenant.adapter_config:
-                        with edited_settings(db_session, tenant_id) as adapter_settings:
+                        with edited_settings(AdapterConfigRepository(db_session, tenant_id)) as adapter_settings:
                             adapter_settings.manual_approval_required = manual_approval_value
 
                 db_session.commit()

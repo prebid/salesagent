@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from src.core.adapter_factory import edited_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, MediaBuy, Product, Tenant
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse, delete_product_as_seller
 from tests.helpers.admin_session import admin_session_payload, member_session_payload
@@ -883,7 +884,7 @@ class AdminAccountEnv:
             onboard_gam(tenant, trafficker_id="bdd_trafficker")
             if service_account_email is not None:
                 service_account_json = key_document(client_email=service_account_email)
-            with edited_settings(session, tenant.tenant_id, gam) as settings:
+            with edited_settings(AdapterConfigRepository(session, tenant.tenant_id), gam) as settings:
                 if service_account_json is not None:
                     settings.auth = ServiceAccount.for_key(service_account_json)
                 elif not connected:

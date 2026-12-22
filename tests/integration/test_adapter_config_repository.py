@@ -149,17 +149,20 @@ class TestSettingsStore:
         stored = mock.Settings(manual_approval_required=True, currencies=["EUR"])
         for tenant_id in ("repo_test_none", "repo_test_oauth"):
             with IntegrationEnv() as env:
-                store_settings(env.get_session(), tenant_id, stored)
+                store_settings(AdapterConfigRepository(env.get_session(), tenant_id), stored)
                 env.get_session().commit()
             assert settings_of(mock, read_adapter_config(tenant_id)) == stored
 
     def test_choosing_another_adapter_starts_from_its_defaults(self, _tenants, _encryption_key):
         with IntegrationEnv() as env:
             session = env.get_session()
-            assert settings_for_edit(session, "repo_test_oauth", chosen=mock.ID) == mock.Settings()
-            kept = settings_for_edit(session, "repo_test_oauth", chosen=gam.ID)
-            assert kept == settings_for_edit(session, "repo_test_oauth", gam)
-            assert settings_for_edit(session, "repo_test_none", gam) == gam.Settings()
+            assert (
+                settings_for_edit(AdapterConfigRepository(session, "repo_test_oauth"), chosen=mock.ID)
+                == mock.Settings()
+            )
+            kept = settings_for_edit(AdapterConfigRepository(session, "repo_test_oauth"), chosen=gam.ID)
+            assert kept == settings_for_edit(AdapterConfigRepository(session, "repo_test_oauth"), gam)
+            assert settings_for_edit(AdapterConfigRepository(session, "repo_test_none"), gam) == gam.Settings()
 
     def test_a_change_waits_for_the_one_in_progress_and_keeps_it(self, _tenants, _encryption_key):
         """Two operators change different settings of one tenant at once: both changes are stored.
@@ -178,7 +181,7 @@ class TestSettingsStore:
                     read_before = AdapterConfigRepository(session, "repo_test_oauth").find_by_tenant()
                     assert read_before is not None
                     waiting.set()
-                    with edited_settings(session, "repo_test_oauth", gam) as settings:
+                    with edited_settings(AdapterConfigRepository(session, "repo_test_oauth"), gam) as settings:
                         settings.trafficker_id = "999"
                     session.commit()
             except BaseException as e:
@@ -186,7 +189,7 @@ class TestSettingsStore:
                 waiting.set()
 
         with get_separate_session() as session:
-            with edited_settings(session, "repo_test_oauth", gam) as settings:
+            with edited_settings(AdapterConfigRepository(session, "repo_test_oauth"), gam) as settings:
                 second = threading.Thread(target=_second_edit)
                 second.start()
                 assert waiting.wait(timeout=10)

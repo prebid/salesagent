@@ -32,6 +32,7 @@ from src.core.database.models import (
     Tenant,
     User,
 )
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.tenant_provisioning import TenantProvisioningRepository
 from src.core.database.repositories.uow import TenantProvisioningUoW
 from src.core.json_validators import format_options_document
@@ -230,9 +231,8 @@ def seeded_product(tenant_id: str, spec: ProductSpec, publisher_selectors: list[
 
 
 def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup, settings: AdapterSettings) -> CreatedTenant:
-    session = uow.session
-    assert session is not None
     assert uow.tenants is not None and uow.principals is not None
+    assert uow.provisioning is not None and uow.adapter_configs is not None
     tenant_id = setup.resolved_tenant_id
     subdomain = setup.resolved_subdomain
     if uow.tenants.find_by_id_or_subdomain(tenant_id, subdomain) is not None:
@@ -241,8 +241,9 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup, settings: Adapte
         raise TenantAlreadyExistsError(f"a tenant is already served at {setup.virtual_host!r}")
 
     now = datetime.now(UTC)
-    add_tenant(
-        session,
+    _write_tenant(
+        uow.provisioning,
+        uow.adapter_configs,
         build_tenant(setup, now=now),
         settings,
         currency_limits=build_currency_limits(tenant_id, setup.currency_limits),
@@ -281,9 +282,29 @@ def add_tenant(
     which the tenant management API and the create-tenant form create. *currency_limits* and
     *admin_user* are added with it. The caller commits.
     """
-    TenantProvisioningRepository(session, tenant.tenant_id).add_tenant(tenant, currency_limits, admin_user=admin_user)
+    _write_tenant(
+        TenantProvisioningRepository(session, tenant.tenant_id),
+        AdapterConfigRepository(session, tenant.tenant_id),
+        tenant,
+        settings,
+        currency_limits=currency_limits,
+        admin_user=admin_user,
+    )
+
+
+def _write_tenant(
+    provisioning: TenantProvisioningRepository,
+    adapter_configs: AdapterConfigRepository,
+    tenant: Tenant,
+    settings: AdapterSettings | None,
+    *,
+    currency_limits: Iterable[CurrencyLimit],
+    admin_user: User | None,
+) -> None:
+    """The rows a tenant comes with, through the tenant's repositories: :func:`add_tenant`'s writes."""
+    provisioning.add_tenant(tenant, currency_limits, admin_user=admin_user)
     if settings is not None:
-        store_settings(session, tenant.tenant_id, settings)
+        store_settings(adapter_configs, settings)
 
 
 def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:

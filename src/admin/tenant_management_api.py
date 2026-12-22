@@ -32,6 +32,7 @@ from src.core.database.models import (
     User,
 )
 from src.core.database.repositories import TenantLookupRepository
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
@@ -431,7 +432,8 @@ def update_tenant(tenant_id):
             if posted.get("gam_refresh_token") in (None, "") and "gam_refresh_token" in posted:
                 # An empty token removes the stored one, and no other credential.
                 del posted["gam_refresh_token"]
-                store_settings(db_session, tenant_id, settings_for_edit(db_session, tenant_id, gam).without_oauth())
+                adapter_configs = AdapterConfigRepository(db_session, tenant_id)
+                store_settings(adapter_configs, settings_for_edit(adapter_configs, gam).without_oauth())
             save_posted_settings(db_session, tenant_id, posted, field="adapter_config")
 
         db_session.commit()

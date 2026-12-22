@@ -329,8 +329,9 @@ class GAMInventoryService:
             if key_mapping:
                 from src.adapters import gam
                 from src.core.adapter_factory import edited_settings
+                from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
-                with edited_settings(self.db, tenant_id, gam) as settings:
+                with edited_settings(AdapterConfigRepository(self.db, tenant_id), gam) as settings:
                     settings.custom_targeting_key_ids = key_mapping
                 self.db.commit()
                 logger.info(

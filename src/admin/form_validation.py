@@ -27,6 +27,7 @@ from sqlalchemy.orm import Session
 
 from src.adapters.base import AdapterModule, AdapterSettings
 from src.core.adapter_factory import UnknownAdServerError, settings_for_edit, store_settings
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.helpers.publisher_property_helpers import STALE_SELECTION_MESSAGE
 from src.core.operator_errors import FormIssue, InvalidFormInput
 
@@ -151,7 +152,7 @@ def save_posted_settings(
     settings = posted_settings(
         session, tenant_id, posted, field=field, module=module, chosen=chosen, chosen_field=chosen_field
     )
-    store_settings(session, tenant_id, settings)
+    store_settings(AdapterConfigRepository(session, tenant_id), settings)
     return settings
 
 
@@ -180,17 +181,18 @@ def posted_settings(
     Raises:
         InvalidFormInput: *chosen* names no ad server this seller runs, or a value is refused.
     """
+    adapter_configs = AdapterConfigRepository(session, tenant_id)
     if chosen is not None:
         try:
-            current = settings_for_edit(session, tenant_id, chosen=str(chosen))
+            current = settings_for_edit(adapter_configs, chosen=str(chosen))
         except UnknownAdServerError as e:
             raise InvalidFormInput(
                 FormIssue(chosen_field, f"{chosen_field}: names no ad server this seller runs")
             ) from e
     elif module is not None:
-        current = settings_for_edit(session, tenant_id, module)
+        current = settings_for_edit(adapter_configs, module)
     else:
-        current = settings_for_edit(session, tenant_id)
+        current = settings_for_edit(adapter_configs)
     posted_as = {POSTED_SETTINGS.get(name, name): name for name in posted}
     changes = {POSTED_SETTINGS.get(name, name): value for name, value in posted.items()}
     return validated_form_document(type(current), field, {**dict(current), **changes}, posted_as=posted_as)

@@ -37,6 +37,7 @@ from sqlalchemy.orm import Session
 
 from src.core.database.database_session import get_db_session, get_separate_session
 from src.core.database.repositories.account import AccountRepository
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.audit_log import AuditLogRepository
 from src.core.database.repositories.creative import CreativeAssignmentRepository, CreativeRepository
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
@@ -52,6 +53,7 @@ from src.core.database.repositories.signing_key import SigningKeyRepository
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
+from src.core.database.repositories.tenant_provisioning import TenantProvisioningRepository
 from src.core.database.repositories.workflow import WorkflowRepository
 
 logger = logging.getLogger(__name__)
@@ -328,9 +330,10 @@ class WorkflowUoW(BaseUoW):
 class TenantConfigUoW(BaseUoW):
     """Unit of Work for tenant configuration reads.
 
-    Wraps a database session and provides a tenant-scoped TenantConfigRepository, and the
+    Wraps a database session and provides a tenant-scoped TenantConfigRepository, the
     tenant's audit log for a settings page that shows what its configuration did (the
-    Policy page's recent policy checks).
+    Policy page's recent policy checks), and its ad-server record, for a change to its
+    adapter's settings (``adapter_factory.edited_settings``).
     Auto-commits on clean exit, rolls back on exception.
 
     Args:
@@ -339,15 +342,18 @@ class TenantConfigUoW(BaseUoW):
 
     tenant_config: TenantConfigRepository | None
     audit_logs: AuditLogRepository | None
+    adapter_configs: AdapterConfigRepository | None
 
     def _init_repos(self) -> None:
         assert self._session is not None
         self.tenant_config = TenantConfigRepository(self._session, self._tenant_id)
         self.audit_logs = AuditLogRepository(self._session, self._tenant_id)
+        self.adapter_configs = AdapterConfigRepository(self._session, self._tenant_id)
 
     def _clear_repos(self) -> None:
         self.tenant_config = None
         self.audit_logs = None
+        self.adapter_configs = None
 
 
 class PrincipalUoW(BaseUoW):
@@ -638,11 +644,15 @@ class TenantProvisioningUoW(BaseUoW):
     """
 
     tenants: TenantLookupRepository | None
+    provisioning: TenantProvisioningRepository | None
+    adapter_configs: AdapterConfigRepository | None
     principals: PrincipalRepository | None
     publishers: PublisherRepository | None
     products: ProductRepository | None
 
     _REPOSITORIES: ClassVar[Mapping[str, type]] = {
+        "provisioning": TenantProvisioningRepository,
+        "adapter_configs": AdapterConfigRepository,
         "principals": PrincipalRepository,
         "publishers": PublisherRepository,
         "products": ProductRepository,

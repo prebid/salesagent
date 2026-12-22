@@ -61,7 +61,7 @@ from src.adapters import gam
 from src.adapters.gam.settings import ServiceAccount
 from src.core.adapter_factory import edited_settings, seller_ad_server
 from src.core.config import get_settings
-from src.core.database.database_session import get_db_session
+from src.core.database.repositories.uow import TenantConfigUoW
 from src.core.operator_errors import ServerNotConfigured, StateConflict, safe_error_message
 
 logger = logging.getLogger(__name__)
@@ -220,10 +220,10 @@ class GCPServiceAccountService:
 
             # GAM's credential: the key, with its client_email. The settings are read here, after
             # GCP answered, so what was saved meanwhile is kept.
-            with get_db_session() as session:
-                with edited_settings(session, tenant_id, gam) as settings:
+            with TenantConfigUoW(tenant_id) as uow:
+                assert uow.adapter_configs is not None
+                with edited_settings(uow.adapter_configs, gam) as settings:
                     settings.auth = ServiceAccount.for_key(service_account_json)
-                session.commit()
 
             logger.info(f"Stored service account credentials for tenant {tenant_id}")
 
@@ -444,11 +444,11 @@ class GCPServiceAccountService:
             self._delete_service_account_from_gcp(service_account_email)
 
             # Clear the deleted account's key; a credential saved meanwhile is another one, and stays.
-            with get_db_session() as session:
-                with edited_settings(session, tenant_id, gam) as settings:
+            with TenantConfigUoW(tenant_id) as uow:
+                assert uow.adapter_configs is not None
+                with edited_settings(uow.adapter_configs, gam) as settings:
                     if _service_account_email(settings) == service_account_email:
                         settings.auth = None
-                session.commit()
 
             logger.info(f"Cleared service account for tenant {tenant_id}")
             return True

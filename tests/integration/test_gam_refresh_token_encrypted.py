@@ -14,6 +14,7 @@ from src.adapters import gam
 from src.adapters.gam.settings import OAuth
 from src.core.adapter_factory import edited_settings, settings_of
 from src.core.database.models import AdapterConfig
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.utils.encryption import decrypt_api_key
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -56,7 +57,7 @@ def _stored_token(env) -> str | None:
 
 def _store_token(env, token: str | None) -> None:
     """Write *token* as GAM's credential, as every production writer does: read, change, store."""
-    with edited_settings(env.get_session(), TENANT_ID, gam) as settings:
+    with edited_settings(AdapterConfigRepository(env.get_session(), TENANT_ID), gam) as settings:
         settings.auth = OAuth.for_token(token) if token else None
     env.get_session().commit()
 

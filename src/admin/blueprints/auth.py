@@ -30,6 +30,7 @@ from src.core.adapter_factory import edited_settings
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.domain_config import (
     get_oauth_redirect_uri,
@@ -875,7 +876,7 @@ def gam_callback():
 
         # Store the refresh token as GAM's credential. A tenant with no ad server now runs GAM; one
         # on another ad server is refused.
-        with edited_settings(db_session, tenant_id, gam) as settings:
+        with edited_settings(AdapterConfigRepository(db_session, tenant_id), gam) as settings:
             settings.auth = OAuth.for_token(refresh_token)
 
         db_session.commit()

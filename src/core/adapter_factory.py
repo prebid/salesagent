@@ -55,8 +55,6 @@ from src.core.operator_errors import (
 )
 
 if TYPE_CHECKING:
-    from sqlalchemy.orm import Session
-
     from src.core.database.models import AdapterConfig, MediaBuy, Product
     from src.core.database.repositories.uow import AdminCreativeUoW, MediaBuyUoW
     from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
@@ -325,11 +323,13 @@ def seller_inventory_sync(tenant_id: str) -> InventorySync:
 class BuyGroup:
     """Stored buys on one ad-server account, for one caller: the work on them shares one adapter.
 
-    ``key`` names the account (:func:`_key`), ``identity`` the caller the adapter acts for, and
+    ``key`` names the account (:func:`_key`) and ``account`` is it, for its settings' answers
+    (the currencies a buy on it may be in). ``identity`` is the caller the adapter acts for, and
     ``media_buy_ids`` the buys, in the order they were asked for.
     """
 
     key: ConnectionKey
+    account: AdServerAccount
     identity: ResolvedIdentity
     adapter: Adapter
     media_buy_ids: tuple[str, ...]
@@ -512,19 +512,19 @@ def _grouped(identity: ResolvedIdentity, rows: Iterable[tuple[str | None, Produc
     products span keys lands in each key's group (#2483 books it across them). A row with no buy
     id (a buy being created) adds no id.
     """
-    adapters: dict[tuple[ConnectionKey, bool], Adapter] = {}
+    accounts: dict[tuple[ConnectionKey, bool], tuple[AdServerAccount, Adapter]] = {}
     buys: dict[tuple[ConnectionKey, bool], dict[str, None]] = {}
     for media_buy_id, product, sandbox in rows:
         group = (_key(product), sandbox)
-        if group not in adapters:
+        if group not in accounts:
             account = AdServerAccount.of(product.tenant_id, product.tenant.adapter_config)
-            adapters[group] = account.adapter(identity, sandbox=sandbox)
+            accounts[group] = account, account.adapter(identity, sandbox=sandbox)
             buys[group] = {}
         if media_buy_id is not None:
             buys[group][media_buy_id] = None
     return tuple(
-        BuyGroup(key=key, identity=identity, adapter=adapter, media_buy_ids=tuple(buys[key, sandbox]))
-        for (key, sandbox), adapter in adapters.items()
+        BuyGroup(key=key, account=account, identity=identity, adapter=adapter, media_buy_ids=tuple(buys[key, sandbox]))
+        for (key, sandbox), (account, adapter) in accounts.items()
     )
 
 
@@ -623,31 +623,32 @@ def adapter_id_of(settings: AdapterSettings) -> str:
     return {module.Settings: module.ID for module in ADAPTERS.values()}[type(settings)]
 
 
-def store_settings(session: Session, tenant_id: str, settings: AdapterSettings) -> None:
-    """Store *settings* as *tenant_id*'s: the one write of an adapter's settings. The caller commits.
+def store_settings(adapter_configs: AdapterConfigRepository, settings: AdapterSettings) -> None:
+    """Store *settings* as the tenant's: the one write of an adapter's settings. The caller commits.
 
-    The record names the adapter whose ``Settings`` these are, so its id and its document cannot
-    disagree. A tenant with no record gets one, and one that named another adapter now names this.
+    *adapter_configs* is the tenant's repository, from the caller's unit of work. The record names
+    the adapter whose ``Settings`` these are, so its id and its document cannot disagree. A tenant
+    with no record gets one, and one that named another adapter now names this.
     """
-    AdapterConfigRepository(session, tenant_id).save(adapter_id_of(settings), settings)
+    adapter_configs.save(adapter_id_of(settings), settings)
 
 
 @overload
-def settings_for_edit(session: Session, tenant_id: str) -> AdapterSettings: ...
+def settings_for_edit(adapter_configs: AdapterConfigRepository) -> AdapterSettings: ...
 @overload
 def settings_for_edit[SettingsT: AdapterSettings](
-    session: Session, tenant_id: str, module: AdapterModule[SettingsT]
+    adapter_configs: AdapterConfigRepository, module: AdapterModule[SettingsT]
 ) -> SettingsT: ...
 @overload
-def settings_for_edit(session: Session, tenant_id: str, *, chosen: str) -> AdapterSettings: ...
+def settings_for_edit(adapter_configs: AdapterConfigRepository, *, chosen: str) -> AdapterSettings: ...
 def settings_for_edit(
-    session: Session, tenant_id: str, module: AdapterModule[Any] | None = None, *, chosen: str | None = None
+    adapter_configs: AdapterConfigRepository, module: AdapterModule[Any] | None = None, *, chosen: str | None = None
 ) -> AdapterSettings:
-    """*tenant_id*'s settings, to change and give back to :func:`store_settings`.
+    """The tenant's settings, to change and give back to :func:`store_settings`.
 
-    Read when called, with the record locked until *session*'s transaction ends, so a change
-    another operator commits meanwhile is waited for and kept. Hold it for the change alone: no
-    call to another system belongs between this and the commit.
+    Read when called, with the record locked until the unit's transaction ends, so a change another
+    operator commits meanwhile is waited for and kept. Hold it for the change alone: no call to
+    another system belongs between this and the commit.
 
     * With neither *module* nor *chosen*: the settings of the ad server the tenant runs.
     * With *module*, for that ad server's own code: the tenant's settings for it, or its defaults
@@ -662,9 +663,10 @@ def settings_for_edit(
         AnotherAdServerChosen: The tenant's record names another adapter than *module*.
         AdCPConfigurationError: The stored settings do not validate.
     """
+    tenant_id = adapter_configs.tenant_id
     if chosen is not None:
         module = _module_named(tenant_id, chosen)
-    record = AdapterConfigRepository(session, tenant_id).find_for_update()
+    record = adapter_configs.find_for_update()
     if module is None:
         return AdServerAccount.of(tenant_id, record).settings
     if record is None or (chosen is not None and record.adapter_type != module.ID):
@@ -674,28 +676,27 @@ def settings_for_edit(
 
 @overload
 def edited_settings[SettingsT: AdapterSettings](
-    session: Session, tenant_id: str, module: AdapterModule[SettingsT]
+    adapter_configs: AdapterConfigRepository, module: AdapterModule[SettingsT]
 ) -> AbstractContextManager[SettingsT]: ...
 @overload
-def edited_settings(session: Session, tenant_id: str) -> AbstractContextManager[AdapterSettings]: ...
+def edited_settings(adapter_configs: AdapterConfigRepository) -> AbstractContextManager[AdapterSettings]: ...
 def edited_settings(
-    session: Session, tenant_id: str, module: AdapterModule[Any] | None = None
+    adapter_configs: AdapterConfigRepository, module: AdapterModule[Any] | None = None
 ) -> AbstractContextManager[AdapterSettings]:
-    """*tenant_id*'s settings, to change by assignment in a ``with`` block. The caller commits.
+    """The tenant's settings, to change by assignment in a ``with`` block. The caller commits.
 
-    :func:`settings_for_edit`, whose refusals it raises, then :func:`store_settings` when the
-    block exits cleanly. A block that raises stores nothing.
+    Read, and the record locked, when the block is entered (:func:`settings_for_edit`, whose
+    refusals it raises), then stored (:func:`store_settings`) when the block exits cleanly. A
+    block that raises stores nothing.
     """
-    settings = (
-        settings_for_edit(session, tenant_id) if module is None else settings_for_edit(session, tenant_id, module)
-    )
-    return _edited(session, tenant_id, settings)
+    return _edited(adapter_configs, module)
 
 
 @contextmanager
-def _edited[SettingsT: AdapterSettings](session: Session, tenant_id: str, settings: SettingsT) -> Iterator[SettingsT]:
+def _edited(adapter_configs: AdapterConfigRepository, module: AdapterModule[Any] | None) -> Iterator[AdapterSettings]:
+    settings = settings_for_edit(adapter_configs) if module is None else settings_for_edit(adapter_configs, module)
     yield settings
-    store_settings(session, tenant_id, settings)
+    store_settings(adapter_configs, settings)
 
 
 def settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], config: AdapterConfig) -> SettingsT:

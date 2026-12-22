@@ -33,6 +33,7 @@ from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, UserRole
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.gam_order import GAMLineItemRepository, GAMOrderRepository
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
@@ -344,7 +345,8 @@ def configure_gam(tenant_id):
         # A tenant with no ad server now runs GAM; one on another ad server is refused.
         if auth_method == "service_account" and not service_account_json:
             # A service-account save without a key keeps the stored key, and has none to keep.
-            store_settings(db_session, tenant_id, settings_for_edit(db_session, tenant_id, gam).without_oauth())
+            adapter_configs = AdapterConfigRepository(db_session, tenant_id)
+            store_settings(adapter_configs, settings_for_edit(adapter_configs, gam).without_oauth())
         network_currency = save_posted_settings(db_session, tenant_id, posted, field=None, module=gam).network_currency
 
         # Auto-create CurrencyLimit for GAM primary currency if it doesn't exist

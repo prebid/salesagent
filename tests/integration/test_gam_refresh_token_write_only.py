@@ -21,6 +21,7 @@ from src.adapters.gam.settings import OAuth, ServiceAccount
 from src.core.adapter_factory import edited_settings, settings_of
 from src.core.config import get_settings
 from src.core.database.models import AdapterConfig
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from tests.helpers.gam_credentials import service_account_json
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -95,7 +96,7 @@ def test_the_settings_page_never_contains_the_stored_token(gam_tenant, authentic
 
 def test_a_service_account_tenant_never_falls_back_to_a_stored_token(gam_tenant, google, authenticated_admin_client):
     session = gam_tenant.get_session()
-    with edited_settings(session, TENANT_ID, gam) as settings:
+    with edited_settings(AdapterConfigRepository(session, TENANT_ID), gam) as settings:
         settings.auth = ServiceAccount.for_key(service_account_json())
     session.commit()
 
