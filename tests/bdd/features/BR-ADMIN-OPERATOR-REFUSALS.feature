@@ -697,6 +697,9 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   # Only a write of GAM's settings to another ad server's record says to choose GAM first
   # (AnotherAdServerChosen, T-ADMIN-REFUSAL-069). On main the sync and reporting routes answered a
   # tenant on another ad server with 400 and their own sentences.
+  # The six GAM reporting routes refuse first, before any other read (GAMReportingService.for_seller),
+  # so a principal's reports name a principal the tenant does not have: before, those two routes
+  # looked the principal up first and answered 404 "Principal not found".
   @T-ADMIN-REFUSAL-070 @json @gam-not-chosen
   Scenario Outline: A request for <request> of a tenant running another ad server is refused as a conflict
     Given another tenant of this seller
@@ -713,6 +716,8 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | an advertiser's GAM summary   |
       | the GAM country breakdown     |
       | the GAM ad unit breakdown     |
+      | a principal's GAM reporting   |
+      | a principal's GAM summary     |
       | a GAM service account         |
       | a GAM connection test         |
 

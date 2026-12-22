@@ -467,7 +467,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
   # (ToolingSettings.gam_suite_network), and Google answers the configured key.
   @T-ADMIN-ADSETTINGS-031 @json @gam
   Scenario: A GAM service account saved on the configuration page builds the GAM adapter, which reads the network
-    Given another tenant of this seller, on Google Ad Manager signed in by OAuth
+    Given another tenant of this seller, signed in to Google Ad Manager with an OAuth token
     When the GAM configuration page saves that tenant's service account key for a network it reaches
     Then the page returns status 200
     And that tenant's ad server is built as "google_ad_manager" with:

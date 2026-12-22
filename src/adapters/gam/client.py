@@ -10,7 +10,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any, Protocol
 
-from googleads import ad_manager
+from googleads import ad_manager, oauth2
 
 from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import UpstreamFailure, safe_error_message
@@ -42,6 +42,18 @@ def _operator_call(call: str) -> Iterator[None]:
     except _GAM_CALL_ERRORS as fault:
         context = f"GAM {call} failed"
         raise GAMCallFailed(context, details=(safe_error_message(fault, context),)) from fault
+
+
+def signed_in_client(
+    credentials: oauth2.GoogleRefreshableOAuth2Client, network_code: str | None = None
+) -> ad_manager.AdManagerClient:
+    """GAM's client for *credentials* (:func:`.auth.sign_in`), on *network_code*, or on no network yet.
+
+    The one construction of googleads' client. With no network code the client can only ask which
+    networks the credentials reach (:func:`accessible_networks`), as the admin app's network
+    detection and connection test do before the operator has chosen one.
+    """
+    return ad_manager.AdManagerClient(credentials, "Prebid Sales Agent", network_code=network_code)
 
 
 def safe_get(obj, key, default=None):
@@ -209,10 +221,7 @@ class GAMClientManager:
             # Get credentials from auth manager
             credentials = self.auth_manager.get_credentials()
 
-            # Create AdManager client
-            ad_manager_client = ad_manager.AdManagerClient(
-                credentials, "Prebid Sales Agent", network_code=self.network_code
-            )
+            ad_manager_client = signed_in_client(credentials, self.network_code)
 
             logger.info(
                 f"GAM client initialized for network {self.network_code} using {self.auth_manager.get_auth_method()}"

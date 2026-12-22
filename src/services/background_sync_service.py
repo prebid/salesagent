@@ -169,7 +169,6 @@ def _run_sync_thread(
         logger.info(f"[{sync_id}] Starting inventory sync for {tenant_id}")
 
         # Import here to avoid circular dependencies
-        from src.adapters.gam.client import GAMClientManager
         from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
         from src.core.database.models import Tenant
         from src.services.gam_inventory_service import GAMInventoryService
@@ -181,11 +180,9 @@ def _run_sync_thread(
                 raise SyncFailed(sync_id, "Tenant not found")
 
         try:
-            client_manager = GAMClientManager.for_seller(tenant_id)
+            discovery = GAMInventoryDiscovery.for_seller(tenant_id)
         except SELLER_REFUSALS as e:
             raise SyncFailed(sync_id, seller_refusal(e).MESSAGE) from e
-
-        client = client_manager.get_client()
 
         # Get last successful sync time for incremental mode
         last_sync_time = None
@@ -208,8 +205,6 @@ def _run_sync_thread(
         total_phases = 7 if sync_mode == "full" else 6  # Add delete phase for full reset
         phase_offset = 1 if sync_mode == "full" else 0
 
-        # Initialize discovery
-        discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
         start_time = datetime.now(UTC)
 
         # Helper function to update progress

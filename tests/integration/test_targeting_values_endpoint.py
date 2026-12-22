@@ -8,6 +8,7 @@ from unittest.mock import ANY, call, patch
 
 import pytest
 
+from src.adapters.gam.inventory_discovery import CustomTargetingValue, GAMInventoryDiscovery
 from src.core.operator_errors import AdServerOperationUnsupported
 from tests.factories import AdapterConfigFactory, GAMInventoryFactory, TenantFactory
 from tests.factories.core import stand_in_gam_settings
@@ -34,24 +35,25 @@ def gam_custom_targeting_key(bound_factory_session):
 
 
 @pytest.fixture
-def gam_discovery():
-    """Stand-in for the GAM API: the inventory discovery class, answering no values by default."""
-    with patch("src.adapters.gam.inventory_discovery.GAMInventoryDiscovery") as discovery_class:
-        discovery_class.return_value.discover_custom_targeting_values_for_key.return_value = []
-        yield discovery_class
+def discover_values():
+    """Stand-in for the GAM API: the inventory discovery's values lookup, answering no values by default.
+
+    Autospecced, so each call records the discovery it was asked of as its first argument.
+    """
+    with patch.object(
+        GAMInventoryDiscovery, "discover_custom_targeting_values_for_key", autospec=True, return_value=[]
+    ) as discover:
+        yield discover
 
 
 def _values_url(tenant_id, key_id):
     return f"/api/tenant/{tenant_id}/targeting/values/{key_id}"
 
 
-def test_get_targeting_values_endpoint(authenticated_admin_session, gam_custom_targeting_key, gam_discovery):
+def test_get_targeting_values_endpoint(authenticated_admin_session, gam_custom_targeting_key, discover_values):
     """Test /api/tenant/{id}/targeting/values/{key_id} queries GAM and returns values."""
-    from src.adapters.gam.inventory_discovery import CustomTargetingValue
-
     tenant, key = gam_custom_targeting_key
-    discover = gam_discovery.return_value.discover_custom_targeting_values_for_key
-    discover.return_value = [
+    discover_values.return_value = [
         CustomTargetingValue(
             id="val_001",
             custom_targeting_key_id=key.inventory_id,
@@ -87,14 +89,15 @@ def test_get_targeting_values_endpoint(authenticated_admin_session, gam_custom_t
     mock_ad_manager_client.assert_called_once_with(
         mock_oauth_client.return_value, "Prebid Sales Agent", network_code="123456"
     )
-    [discovery_call] = gam_discovery.call_args_list
-    assert discovery_call == call(client=ANY, tenant_id=tenant.tenant_id)
-    # Discovery gets that client: a call on one of its services reaches the built client's
-    # service (GAMClientManager.get_client wraps it to retry quota refusals).
-    discovery_call.kwargs["client"].GetService("CustomTargetingService").getCustomTargetingValuesByStatement("query")
+    [discover_call] = discover_values.call_args_list
+    assert discover_call == call(ANY, key.inventory_id, max_values=1000)
+    discovery = discover_call.args[0]
+    assert discovery.tenant_id == tenant.tenant_id
+    # Discovery holds that client: a call on one of its services reaches the built client's
+    # service (GAMClientManager.get_client and the discovery wrap it to retry quota refusals).
+    discovery.client.GetService("CustomTargetingService").getCustomTargetingValuesByStatement("query")
     built_service = mock_ad_manager_client.return_value.GetService.return_value
     built_service.getCustomTargetingValuesByStatement.assert_called_once_with("query")
-    discover.assert_called_once_with(key.inventory_id, max_values=1000)
 
     # Validate response
     assert response.status_code == 200, f"Expected 200, got {response.status_code}: {response.data}"
@@ -125,7 +128,7 @@ def test_get_targeting_values_endpoint(authenticated_admin_session, gam_custom_t
     assert soccer["match_type"] == "BROAD"
 
 
-def test_get_targeting_values_empty_result(authenticated_admin_session, gam_custom_targeting_key, gam_discovery):
+def test_get_targeting_values_empty_result(authenticated_admin_session, gam_custom_targeting_key, discover_values):
     """Test endpoint returns empty array when GAM returns no values for key."""
     tenant, key = gam_custom_targeting_key
 
@@ -137,7 +140,7 @@ def test_get_targeting_values_empty_result(authenticated_admin_session, gam_cust
     assert data["values"] == []
 
 
-def test_get_targeting_values_is_never_cached(authenticated_admin_session, gam_custom_targeting_key, gam_discovery):
+def test_get_targeting_values_is_never_cached(authenticated_admin_session, gam_custom_targeting_key, discover_values):
     """The values come from GAM live, so no cache may serve an earlier answer (#1045)."""
     tenant, key = gam_custom_targeting_key
 

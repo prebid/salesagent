@@ -5,17 +5,17 @@ import logging
 
 from flask import Blueprint, jsonify, render_template
 from google.auth.exceptions import RefreshError
-from googleads import ad_manager, oauth2
+from googleads import oauth2
 from sqlalchemy import select
 
 from src.adapters import gam
 from src.adapters.gam.auth import sign_in
 from src.adapters.gam.client import (
     GAMCallFailed,
-    GAMClientManager,
     accessible_networks,
     current_network,
     current_network_user,
+    signed_in_client,
 )
 from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam.settings import OAuth, ServiceAccount, usable_client_email
@@ -186,8 +186,8 @@ def detect_gam_network(tenant_id):
     # Test if credentials are valid
     _refresh_or_refuse(oauth2_client)
 
-    # Create GAM client
-    client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent")
+    # A client on no network yet: it asks which networks the token reaches
+    client = signed_in_client(oauth2_client)
 
     # If network_code provided (user selected from multiple networks),
     # get trafficker ID and network currency for that network
@@ -408,8 +408,7 @@ def get_gam_custom_targeting_keys(tenant_id):
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
 
-    client = GAMClientManager.for_seller(tenant_id).get_client()
-    discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
+    discovery = GAMInventoryDiscovery.for_seller(tenant_id)
 
     # Get custom targeting keys
     keys = discovery.discover_custom_targeting()
@@ -596,6 +595,8 @@ def test_gam_connection(tenant_id):
         else:
             auth_method = "service_account"
 
+    # A service account signs in on its stored network; OAuth asks with none, for every network it reaches.
+    network_code: str | None = None
     if auth_method == "oauth":
         # OAuth flow with refresh token
         if not refresh_token:
@@ -639,13 +640,7 @@ def test_gam_connection(tenant_id):
     else:
         raise InvalidFormInput(FormIssue("auth_method", "auth_method must be one of oauth, service_account"))
 
-    # Initialize GAM client to get network info
-    # Note: For service account auth, network_code is required and retrieved from adapter_config
-    # For OAuth, we can call getAllNetworks without a network_code
-    if auth_method == "service_account":
-        client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup", network_code=network_code)
-    else:
-        client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup")
+    client = signed_in_client(oauth2_client, network_code)
 
     # Get all networks user has access to. A failed lookup raises GAMCallFailed, which the
     # error handler answers.
@@ -693,7 +688,7 @@ def test_gam_connection(tenant_id):
             network_code = networks[0]["networkCode"]
             logger.info(f"Reinitializing client with network code: {network_code}")
 
-            client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup", network_code=network_code)
+            client = signed_in_client(oauth2_client, network_code)
 
             # Every advertiser of the network, asked of the adapter built for the credentials just
             # tested, before they are saved, acting for no buyer.
