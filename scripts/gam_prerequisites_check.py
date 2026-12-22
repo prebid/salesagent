@@ -67,7 +67,7 @@ def network_client_manager(network: GamSuiteNetwork) -> "GAMClientManager":
     """
     from src.adapters.gam import GAMClientManager
 
-    return GAMClientManager(onboarded_settings(network))
+    return GAMClientManager.for_settings(onboarded_settings(network))
 
 
 def check_suite_network(*, skip: bool) -> int:

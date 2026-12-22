@@ -166,6 +166,18 @@ class GAMClientManager:
 
         return cls(configured_ad_server(tenant_id).settings_of(gam))
 
+    @classmethod
+    def for_settings(cls, settings: Settings) -> "GAMClientManager":
+        """The client manager for GAM settings that are no seller's record, signed in on use.
+
+        For a caller outside this package that holds settings of its own, such as the GAM test
+        suite's network, built from its environment (``scripts/gam_prerequisites_check``).
+
+        Raises:
+            AdCPConfigurationError: The settings name no network code or hold no credential.
+        """
+        return cls(settings)
+
     def get_client(self) -> ad_manager.AdManagerClient:
         """Get or create the GAM API client.
 

@@ -1,0 +1,18 @@
+# Part of the constructor rules; their reasons are in adapters-constructed-by-their-owners.yml.
+id: gam-sign-in-constructed-by-the-gam-module
+language: Python
+severity: error
+message: >-
+  GAMClientManager and GAMAuthManager are constructed only in src/adapters/gam. Call the GAM
+  module's function for the work (GAMClientManager.for_seller or .for_settings, gam.auth.sign_in).
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/adapters/gam/**"
+rule:
+  any:
+    - pattern: GAMClientManager($$$)
+    - pattern: $M.GAMClientManager($$$)
+    - pattern: GAMAuthManager($$$)
+    - pattern: $M.GAMAuthManager($$$)
