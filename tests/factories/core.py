@@ -71,7 +71,17 @@ def updated_in_place(session: Any, model_class: type, key: Any, fields: dict[str
     For a factory whose key names a row another factory already created: a caller naming that
     row is asking for it, and inserting a second is an IntegrityError. *key* is the primary key,
     or a mapping of the columns of a unique key.
+
+    A field *model_class* doesn't have is refused, as SQLAlchemy's constructor refuses it on the
+    insert path: set on an existing row it would land as an attribute nothing reads, so a test
+    naming a column that no longer exists would pass its setup and fail somewhere unrelated.
+
+    Raises:
+        TypeError: A field names no attribute of *model_class*.
     """
+    for field in fields:
+        if not hasattr(model_class, field):
+            raise TypeError(f"{field!r} is an invalid keyword argument for {model_class.__name__}")
     if session is None:
         return None
     existing = _row_named(session, model_class, key) if isinstance(key, Mapping) else session.get(model_class, key)
