@@ -498,12 +498,14 @@ class TestCreateMediaBuyValidation:
         # in for the row: the impl reads it off ``identity.tenant`` in production too.
         identity = fabricated_account_identity(principal_id="principal_1", human_review_required=False)
 
-        # Build a mock UoW: the offered product, and a session whose .first() returns the
-        # currency limit, then the seller's ad-server record (the mock, which takes any currency)
+        # Build a mock UoW: the offered product, on the seller's ad-server record (the mock, which
+        # takes any currency), and a session whose .first() returns the currency limit
         record = AdapterConfigFactory.build(tenant_id=identity.tenant_id, adapter_type="mock")
+        product.tenant_id = identity.tenant_id
+        product.tenant.adapter_config = record
         session = MagicMock()
         scalars_result = MagicMock()
-        scalars_result.first = MagicMock(side_effect=[cl, record])
+        scalars_result.first = MagicMock(side_effect=[cl])
         session.scalars.return_value = scalars_result
 
         mock_uow = MagicMock()
