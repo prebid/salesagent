@@ -16,7 +16,7 @@ from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import joinedload
 
 from src.adapters import gam
-from src.adapters.gam.implementation_config_schema import CustomTargeting
+from src.adapters.base import ProductCustomTargeting
 from src.admin.form_validation import (
     FORMAT_OPTIONS,
     form_number,
@@ -28,7 +28,7 @@ from src.admin.form_validation import (
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.operator_errors import flash_refusal
-from src.core.adapter_factory import AdServerAccount
+from src.core.adapter_factory import Adapter, AdServerAccount
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import (
@@ -69,7 +69,6 @@ from src.core.publisher_format_catalog import (
     stored_declaration,
 )
 from src.core.schemas import Format
-from src.services.gam_product_config_service import GAMProductConfigService
 
 logger = logging.getLogger(__name__)
 
@@ -77,21 +76,25 @@ logger = logging.getLogger(__name__)
 products_bp = Blueprint("products", __name__)
 
 
-def _stored_custom_targeting(custom_targeting_keys: object) -> CustomTargeting | None:
-    """``custom_targeting_keys`` read into the model, or ``None`` when GAM cannot take it."""
+def _stored_custom_targeting(
+    adapter_class: type[Adapter], custom_targeting_keys: object
+) -> ProductCustomTargeting | None:
+    """``custom_targeting_keys`` as the ad server reads it, or ``None`` when it cannot take it."""
     try:
-        return CustomTargeting.from_stored(custom_targeting_keys)
+        return adapter_class.read_custom_targeting(custom_targeting_keys)
     except ValidationError as exc:
         logger.warning("Custom targeting GAM cannot take: %s", exc)
         return None
 
 
-def _read_gam_custom_targeting(custom_targeting_keys: object) -> CustomTargeting | None:
-    """``custom_targeting_keys`` read into the model, or ``None`` after saying on the form why GAM cannot take it.
+def _read_gam_custom_targeting(
+    adapter_class: type[Adapter], custom_targeting_keys: object
+) -> ProductCustomTargeting | None:
+    """``custom_targeting_keys`` as the ad server reads it, or ``None`` after saying on the form why GAM cannot take it.
 
     Refused here, the seller fixes it on the product rather than a buyer's media buy failing.
     """
-    custom_targeting = _stored_custom_targeting(custom_targeting_keys)
+    custom_targeting = _stored_custom_targeting(adapter_class, custom_targeting_keys)
     if custom_targeting is None:
         flash(
             "Custom targeting is not in a form GAM can take. Every key must be a GAM key ID, every value a "
@@ -582,27 +585,10 @@ _FORM_OWNED_COLUMNS = tuple(
 )
 
 
-def custom_key_inventory_ids(custom_targeting: CustomTargeting) -> list[str]:
-    """The ``custom_key`` inventory IDs a product's custom targeting maps to.
-
-    Each is ``<key_id>=<value>``, ``NOT_``-prefixed for an excluded key. A criterion that
-    appears in more than one group is listed once, since a mapping is unique per product.
-    """
-    return list(
-        dict.fromkeys(
-            f"{'NOT_' if criterion.exclude else ''}{criterion.key_id}={value}"
-            for branch in custom_targeting.branches
-            for criterion in branch
-            for value in criterion.values
-        )
-    )
-
-
 def create_custom_key_inventory_mappings(
-    db_session, tenant_id: str, product_id: str, custom_targeting: CustomTargeting
+    db_session, tenant_id: str, product_id: str, inventory_ids: Sequence[str]
 ) -> int:
-    """Add a ``custom_key`` ProductInventoryMapping for each of ``custom_key_inventory_ids``; return how many."""
-    inventory_ids = custom_key_inventory_ids(custom_targeting)
+    """Add a ``custom_key`` ProductInventoryMapping for each of *inventory_ids*; return how many."""
     for inventory_id in inventory_ids:
         db_session.add(
             ProductInventoryMapping(
@@ -873,9 +859,9 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
             )
 
 
-def _product_form_context(tenant_id: str) -> tuple[Tenant, str, list[str]] | None:
-    """The tenant, its ad server's id and the currencies its products may price in (USD when it has
-    none), for the product forms; None when no tenant has this id.
+def _product_form_context(tenant_id: str) -> tuple[Tenant, str, type[Adapter], list[str]] | None:
+    """The tenant, its ad server's id and adapter class, and the currencies its products may price in
+    (USD when it has none), for the product forms; None when no tenant has this id.
 
     The forms are the ad server's, so a seller with none, or with an unknown one, is refused.
     """
@@ -884,10 +870,10 @@ def _product_form_context(tenant_id: str) -> tuple[Tenant, str, list[str]] | Non
         if tenant is None:
             return None
         config = tenant.adapter_config
-        AdServerAccount.of(tenant_id, config)
+        account = AdServerAccount.of(tenant_id, config)
         assert config is not None  # the gate refused a missing record
         currencies = CurrencyLimitRepository(db_session, tenant_id).currency_codes() or ["USD"]
-        return tenant, config.adapter_type, currencies
+        return tenant, config.adapter_type, account.adapter_class, currencies
 
 
 @products_bp.route("/add", methods=["GET", "POST"])
@@ -899,7 +885,7 @@ def add_product(tenant_id):
     if context is None:
         flash("Tenant not found", "error")
         return redirect(url_for("products.list_products", tenant_id=tenant_id))
-    tenant, adapter_type, currencies = context
+    tenant, adapter_type, adapter_class, currencies = context
 
     if request.method == "POST":
         # Sanitize form data
@@ -987,21 +973,18 @@ def add_product(tenant_id):
                     else:
                         delivery_type = "non_guaranteed"
 
-                # Build implementation config based on adapter type
-                implementation_config = {}
+                # The ad server's defaults for a new product. ``None`` for the legacy arm: a
+                # product created here has none. The seeder takes ``format_options`` so it can
+                # derive its placeholder from the canonical declarations (cd0d9921f) the product
+                # will be served -- its profile's when it links one.
+                implementation_config = (
+                    adapter_class.default_product_config(delivery_type, None, format_options=contract.format_options)
+                    or {}
+                )
                 # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
                 # ast-grep-ignore: no-ad-server-id-branch
                 if adapter_type == gam.ID:
                     # Parse GAM-specific fields from unified form
-                    gam_config_service = GAMProductConfigService()
-                    # ``None`` for the legacy arm: a product created here has none. The
-                    # seeder takes ``format_options`` so it can derive its placeholder from
-                    # the canonical declarations (cd0d9921f) the product will be served --
-                    # its profile's when it links one.
-                    base_config = gam_config_service.generate_default_config(
-                        delivery_type, None, format_options=contract.format_options
-                    )
-
                     # Add ad unit/placement targeting if provided
                     ad_unit_ids = form_data.get("targeted_ad_unit_ids", "").strip()
                     validated_ad_unit_ids = []
@@ -1044,7 +1027,7 @@ def add_product(tenant_id):
                             # Continue anyway - they might be valid in GAM but not synced yet
 
                         validated_ad_unit_ids = id_list
-                        base_config["targeted_ad_unit_ids"] = id_list
+                        implementation_config["targeted_ad_unit_ids"] = id_list
 
                     placement_ids = form_data.get("targeted_placement_ids", "").strip()
                     validated_placement_ids = []
@@ -1074,28 +1057,15 @@ def add_product(tenant_id):
                             # Continue anyway - they might be valid in GAM but not synced yet
 
                         validated_placement_ids = id_list
-                        base_config["targeted_placement_ids"] = id_list
+                        implementation_config["targeted_placement_ids"] = id_list
 
-                    base_config["include_descendants"] = form_data.get("include_descendants") == "on"
+                    implementation_config["include_descendants"] = form_data.get("include_descendants") == "on"
 
                     # Add GAM-specific settings
                     if form_data.get("line_item_type"):
-                        base_config["line_item_type"] = form_data["line_item_type"]
+                        implementation_config["line_item_type"] = form_data["line_item_type"]
                     if form_data.get("priority"):
-                        base_config["priority"] = int(form_data["priority"])
-
-                    implementation_config = base_config
-                else:
-                    # For other adapters, use simple config
-                    gam_config_service = GAMProductConfigService()
-                    # ``None`` for the legacy arm, because a product created here has no
-                    # legacy arm to hand over. ``generate_default_config`` declares
-                    # ``formats`` optional and takes ``format_options`` precisely so the
-                    # seeder can derive its sizes from the canonical declarations
-                    # (cd0d9921f) the product will be served -- its profile's when it links one.
-                    implementation_config = gam_config_service.generate_default_config(
-                        delivery_type, None, format_options=contract.format_options
-                    )
+                        implementation_config["priority"] = int(form_data["priority"])
 
                 # Parse targeting template from form (includes custom targeting key-value pairs)
                 targeting_template = parse_json_field(
@@ -1104,17 +1074,17 @@ def add_product(tenant_id):
 
                 # The widget sends the product's whole custom targeting; GAM reads it from
                 # implementation_config, stored as the model writes it
-                custom_targeting = CustomTargeting()
+                custom_key_ids: tuple[str, ...] = ()
                 if targeting_template.get("key_value_pairs"):
                     implementation_config["custom_targeting_keys"] = targeting_template["key_value_pairs"]
                     # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
                     # ast-grep-ignore: no-ad-server-id-branch
                     if adapter_type == gam.ID:
-                        read = _read_gam_custom_targeting(implementation_config["custom_targeting_keys"])
+                        read = _read_gam_custom_targeting(adapter_class, implementation_config["custom_targeting_keys"])
                         if read is None:
                             return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
-                        custom_targeting = read
-                        implementation_config["custom_targeting_keys"] = custom_targeting.to_stored()
+                        custom_key_ids = read.inventory_ids
+                        implementation_config["custom_targeting_keys"] = read.stored
 
                 # Build product kwargs, excluding None values for JSON fields that have database constraints
                 product_kwargs = {
@@ -1304,9 +1274,9 @@ def add_product(tenant_id):
                             db_session.add(mapping)
 
                     # Save custom targeting key mappings
-                    if custom_targeting.branches:
+                    if custom_key_ids:
                         mapping_count = create_custom_key_inventory_mappings(
-                            db_session, tenant_id, product.product_id, custom_targeting
+                            db_session, tenant_id, product.product_id, custom_key_ids
                         )
                         logger.info(
                             f"Created {mapping_count} custom targeting key mappings for product {product.product_id}"
@@ -1339,7 +1309,7 @@ def edit_product(tenant_id, product_id):
     if context is None:
         flash("Tenant not found", "error")
         return redirect(url_for("products.list_products", tenant_id=tenant_id))
-    tenant, adapter_type, currencies = context
+    tenant, adapter_type, adapter_class, currencies = context
 
     # The canonical arm, parsed in the same pre-session window and for the same reason.
     # Presence of the KEY is the operator's intent: the editor is always submitted, so a
@@ -1538,16 +1508,16 @@ def edit_product(tenant_id, product_id):
                 # The widget sends the product's whole custom targeting, stored as the model
                 # writes it. An empty one keeps a stored config GAM cannot take: the edit page
                 # could not show that config, so the seller has not cleared it.
-                stored = _stored_custom_targeting(base_config.get("custom_targeting_keys") or {})
+                stored = _stored_custom_targeting(adapter_class, base_config.get("custom_targeting_keys") or {})
                 submitted = targeting_template.get("key_value_pairs")
-                custom_targeting = stored or CustomTargeting()
+                custom_key_ids = stored.inventory_ids if stored else ()
                 if submitted is not None:
-                    read = _read_gam_custom_targeting(submitted)
+                    read = _read_gam_custom_targeting(adapter_class, submitted)
                     if read is None:
                         return redirect(url_for("products.edit_product", tenant_id=tenant_id, product_id=product_id))
-                    if read.branches or stored is not None:
-                        custom_targeting = read
-                        base_config["custom_targeting_keys"] = read.to_stored()
+                    if read.inventory_ids or stored is not None:
+                        custom_key_ids = read.inventory_ids
+                        base_config["custom_targeting_keys"] = read.stored
 
                 # Store targeting_template in product
                 product.targeting_template = targeting_template
@@ -1606,7 +1576,7 @@ def edit_product(tenant_id, product_id):
                             already_mapped.is_primary = idx == 0
 
                 # Custom targeting keys
-                create_custom_key_inventory_mappings(db_session, tenant_id, product_id, custom_targeting)
+                create_custom_key_inventory_mappings(db_session, tenant_id, product_id, custom_key_ids)
 
             # Update pricing options (AdCP PR #88)
             # Note: min_spend is now stored in pricing_options[].min_spend_per_package
@@ -1792,14 +1762,14 @@ def edit_product(tenant_id, product_id):
         # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
         # ast-grep-ignore: no-ad-server-id-branch
         if adapter_type == gam.ID and targeting_template.get("key_value_pairs"):
-            shown = _read_gam_custom_targeting(targeting_template["key_value_pairs"])
+            shown = _read_gam_custom_targeting(adapter_class, targeting_template["key_value_pairs"])
             if shown is None:
                 flash(
                     "The product's stored custom targeting is not shown below. Saving keeps it as it is "
                     "until you set new custom targeting.",
                     "error",
                 )
-            targeting_template["key_value_pairs"] = (shown or CustomTargeting()).to_stored()
+            targeting_template["key_value_pairs"] = (shown or adapter_class.read_custom_targeting({})).stored
 
         product_dict = {
             "product_id": product.product_id,

@@ -23,8 +23,8 @@ from unittest.mock import patch
 import pytest
 
 from src.adapters import gam
+from src.adapters.gam.product_config import GAMProductConfigService
 from src.core.schemas import CreateMediaBuyRequest
-from src.services.gam_product_config_service import GAMProductConfigService
 from tests.factories import PricingOptionFactory, ProductFactory
 from tests.factories.core import PropertyTagFactory
 from tests.harness.media_buy_create import MediaBuyCreateEnv
@@ -87,9 +87,11 @@ def _auto_configure(product_id: str, **product_columns: Any) -> dict[str, Any]:
         )
         PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
 
-        # Enter the GAM auto-config branch, guarded by the adapter being GAM's
-        # (``isinstance(adapter, gam.Adapter)``): the stand-in answers as a GAM adapter.
-        env.mock["adapter"].return_value.__class__ = gam.Adapter
+        # The stand-in answers the product configuration as GAM's adapter does: it seeds a
+        # product with none (``default_product_config``) and checks it before booking.
+        stand_in = env.mock["adapter"].return_value
+        stand_in.default_product_config.side_effect = gam.Adapter.default_product_config
+        stand_in.validate_product_config.side_effect = gam.Adapter.validate_product_config
 
         with patch.object(GAMProductConfigService, "generate_default_config", side_effect=_spy):
             env.call_impl(req=_make_request(product_id))

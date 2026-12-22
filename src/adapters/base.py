@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -413,6 +413,18 @@ class Advertiser(BaseModel):
     type: str
 
 
+class ProductCustomTargeting(BaseModel):
+    """A product's custom targeting as its ad server reads it (``AdServerAdapter.read_custom_targeting``)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    #: The document ``implementation_config["custom_targeting_keys"]`` stores, in the form the
+    #: ad server writes it, which the product form's targeting widget edits.
+    stored: dict[str, Any]
+    #: The ``custom_key`` inventory ids it maps to, each once; none when it targets nothing.
+    inventory_ids: tuple[str, ...]
+
+
 class FormatDelivery(BaseModel):
     """Delivery of one creative size in one country over a period, as the ad server reported it."""
 
@@ -495,13 +507,27 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         """
         raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} lists no advertisers")
 
-    def approve_order(self, order_id: str) -> bool:
-        """Ask the ad server once to approve the booked order *order_id*; whether it did.
+    def approve_order(self, order_id: str, *, wait: bool = False) -> bool:
+        """Ask the ad server to approve the booked order *order_id*; whether it did.
+
+        Once, or with *wait* again while the ad server is not ready to approve it yet (GAM is
+        still forecasting its line items), up to the ad server's own limit.
 
         Raises:
             AdServerOperationUnsupported: The adapter approves no orders.
         """
         raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} approves no orders")
+
+    @property
+    def creative_trafficker(self) -> CreativeTrafficker:
+        """The service that takes creatives onto this ad server's booked orders (``supports_creative_trafficking``).
+
+        Raises:
+            AdServerOperationUnsupported: The adapter traffics no creatives.
+            AdCPConfigurationError: The ad server takes creatives, but this adapter cannot
+                upload them (GAM acting for a caller with no advertiser).
+        """
+        raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} traffics no creatives")
 
     def format_delivery(self, start: datetime, end: datetime) -> list[FormatDelivery]:
         """Delivery by country and creative size from *start* to *end* (``supports_format_delivery_reporting``).
@@ -841,12 +867,44 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         """
         pass
 
-    def validate_product_config(self, config: dict[str, Any]) -> tuple[bool, str | None]:
+    # ------------------------------------------------------------------
+    # Product configuration: what a product's ``implementation_config`` holds for this ad server.
+    # Untyped JSON until the products-and-inventory step types it (docs/design/ad-server-boundary.md,
+    # "Typed product configuration"); until then the adapter answers about the document.
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def default_product_config(
+        cls,
+        delivery_type: str,
+        formats: Sequence[object] | None = None,
+        *,
+        format_options: Iterable[object] | None = None,
+    ) -> dict[str, Any] | None:
+        """The ``implementation_config`` a product with none of its own starts with on this ad server.
+
+        *delivery_type* is ``"guaranteed"`` or ``"non_guaranteed"``; *formats* and
+        *format_options* are the product's two format arms. ``None``: this ad server needs none.
         """
-        Validate product-specific configuration for this adapter.
-        Returns (is_valid, error_message)
+        return None
+
+    @classmethod
+    def validate_product_config(cls, config: dict[str, Any]) -> tuple[bool, str | None]:
+        """Whether this ad server can book a product configured with *config*, and why not.
+
+        Asked of every product in a buy before it is booked. Returns (is_valid, error_message).
         """
         return True, None
+
+    @classmethod
+    def read_custom_targeting(cls, stored: object) -> ProductCustomTargeting:
+        """A product's stored custom targeting (``implementation_config["custom_targeting_keys"]``), as this ad server reads it.
+
+        Raises:
+            pydantic.ValidationError: The ad server cannot take *stored*.
+            AdServerOperationUnsupported: The ad server takes no custom targeting.
+        """
+        raise AdServerOperationUnsupported(f"{cls.__module__} takes no custom targeting")
 
     async def get_available_inventory(self) -> dict[str, Any]:
         """

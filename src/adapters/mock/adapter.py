@@ -18,6 +18,7 @@ from src.adapters.base import (
     AdServerAdapter,
     Advertiser,
     BaseProductConfig,
+    CreativeTrafficker,
     TargetingCapabilities,
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
@@ -121,7 +122,7 @@ class MockProductConfig(BaseProductConfig):
 class _SimulatedCreativesManager:
     """The simulator's creative service: what core asks of an ad server's creative manager.
 
-    Core pushes a creative to a booked order through ``adapter.creatives_manager`` (the
+    Core pushes a creative to a booked order through ``adapter.creative_trafficker`` (the
     seller's approval of a buy or of a creative) and holds one through
     ``set_creative_serving``. A sandbox account is answered by this simulator whatever ad
     server the seller runs (``adapter_factory._build``), and sandbox.mdx (v3.2.7) :235 asks
@@ -195,10 +196,10 @@ class Adapter(AdServerAdapter[Settings]):
         super().__init__(settings, identity)
         self.audit_logger = get_audit_logger(ID, self.tenant_id)
         self._order_name_template = identity.tenant.order_name_template
-        self.creatives_manager: _SimulatedCreativesManager | None = None
+        self._creative_trafficker: _SimulatedCreativesManager | None = None
         if settings.traffics_creatives:
             self.capabilities = replace(type(self).capabilities, supports_creative_trafficking=True)
-            self.creatives_manager = _SimulatedCreativesManager(self)
+            self._creative_trafficker = _SimulatedCreativesManager(self)
 
         # Initialize HITL configuration from principal's platform_mappings
         self._initialize_hitl_config()
@@ -223,10 +224,21 @@ class Adapter(AdServerAdapter[Settings]):
             return []
         return [advertiser]
 
-    def approve_order(self, order_id: str) -> bool:
-        """The simulated ad server approves every order."""
+    def approve_order(self, order_id: str, *, wait: bool = False) -> bool:
+        """The simulated ad server approves every order, at once."""
         self.log(f"Simulated: order {order_id} approved")
         return True
+
+    @property
+    def creative_trafficker(self) -> CreativeTrafficker:
+        """The simulator's creative service, when it stands in for an ad server that traffics creatives.
+
+        Raises:
+            AdServerOperationUnsupported: The simulator traffics no creatives (``traffics_creatives`` unset).
+        """
+        if self._creative_trafficker is None:
+            return super().creative_trafficker
+        return self._creative_trafficker
 
     @staticmethod
     def get_supported_pricing_models() -> set[str]:
@@ -1546,33 +1558,6 @@ class Adapter(AdServerAdapter[Settings]):
                 )
             ],
         )
-
-    def validate_product_config(self, config: dict[str, Any]) -> tuple[bool, str | None]:
-        """Validate mock adapter configuration."""
-        errors: list[str] = []
-
-        # Validate ranges
-        if config.get("fill_rate", 0) < 0 or config.get("fill_rate", 0) > 100:
-            errors.append("Fill rate must be between 0 and 100")
-
-        if config.get("error_rate", 0) < 0 or config.get("error_rate", 0) > 100:
-            errors.append("Error rate must be between 0 and 100")
-
-        if config.get("ctr", 0) < 0 or config.get("ctr", 0) > 100:
-            errors.append("CTR must be between 0 and 100")
-
-        if config.get("viewability_rate", 0) < 0 or config.get("viewability_rate", 0) > 100:
-            errors.append("Viewability rate must be between 0 and 100")
-
-        if config.get("daily_impressions", 0) < 1000:
-            errors.append("Daily impressions must be at least 1000")
-
-        if config.get("latency_ms", 0) < 0:
-            errors.append("Latency cannot be negative")
-
-        if errors:
-            return False, "; ".join(errors)
-        return True, None
 
     def _calculate_delivery_progress(self, profile: str, current_day: int, total_days: int) -> float:
         """Calculate delivery progress based on profile.

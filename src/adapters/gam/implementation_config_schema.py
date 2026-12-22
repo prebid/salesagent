@@ -153,6 +153,21 @@ class CustomTargeting(BaseModel):
         )
         return cls(branches=(criteria,) if criteria else ())
 
+    def inventory_ids(self) -> tuple[str, ...]:
+        """The ``custom_key`` inventory IDs this targeting maps to.
+
+        Each is ``<key_id>=<value>``, ``NOT_``-prefixed for an excluded key. A criterion that
+        appears in more than one branch is listed once, since a mapping is unique per product.
+        """
+        return tuple(
+            dict.fromkeys(
+                f"{'NOT_' if criterion.exclude else ''}{criterion.key_id}={value}"
+                for branch in self.branches
+                for criterion in branch
+                for value in criterion.values
+            )
+        )
+
     def to_stored(self) -> dict[str, Any]:
         """This targeting in the groups format, which ``from_stored`` reads back unchanged.
 
