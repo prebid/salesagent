@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.core.adapter_factory import SELLER_REFUSALS, configured_ad_server, seller_refusal
+from src.core.adapter_factory import SELLER_REFUSALS, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.sync_job import SyncJobRepository
@@ -181,11 +181,11 @@ def _run_sync_thread(
                 raise SyncFailed(sync_id, "Tenant not found")
 
         try:
-            settings = configured_ad_server(tenant_id).settings_of(gam)
+            client_manager = GAMClientManager.for_seller(tenant_id)
         except SELLER_REFUSALS as e:
             raise SyncFailed(sync_id, seller_refusal(e).MESSAGE) from e
 
-        client = GAMClientManager(settings).get_client()
+        client = client_manager.get_client()
 
         # Get last successful sync time for incremental mode
         last_sync_time = None

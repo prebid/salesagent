@@ -145,6 +145,27 @@ class GAMClientManager:
         self._client: ad_manager.AdManagerClient | None = None
         self._health_checker: GAMHealthChecker | None = None
 
+    @classmethod
+    def for_seller(cls, tenant_id: str) -> "GAMClientManager":
+        """The client manager of the seller *tenant_id*: its configured account's GAM settings, signed in on use.
+
+        The one way host code reaches a seller's GAM network for work GAM doesn't yet offer as an
+        adapter operation (the orders sync, the inventory page's sync, reporting, targeting keys
+        and values). The settings ride on the manager (``.settings``), so a caller needing one of
+        them (the network's time zone) reads it here, not in a second read.
+
+        Raises:
+            TenantNotConfiguredError: The tenant has no ad server, or an unknown one.
+            AdServerNotConfigured: Its ad server is not configured.
+            AdServerOperationUnsupported: Its ad server is not GAM.
+            StoredSettingsInvalid: Its stored settings do not validate.
+        """
+        # Call time: the factory imports the adapters, this module among them.
+        from src.adapters import gam
+        from src.core.adapter_factory import configured_ad_server
+
+        return cls(configured_ad_server(tenant_id).settings_of(gam))
+
     def get_client(self) -> ad_manager.AdManagerClient:
         """Get or create the GAM API client.
 

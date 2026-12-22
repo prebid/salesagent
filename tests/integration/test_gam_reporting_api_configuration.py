@@ -21,12 +21,19 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 _MODULE = "src.admin.blueprints.gam_reporting_api"
 
 
+def _configured() -> gam.Settings:
+    """A GAM account the reporting routes read: a network code and a credential.
+
+    Built in the test, not at collection, which has no ENCRYPTION_KEY to encrypt with.
+    """
+    return gam.Settings(network_code="12345678", auth=OAuth.for_token("stand-in"))
+
+
 @pytest.fixture
 def reporting_service():
-    """Stand-in for GAM: the client and the reporting service the routes build from it."""
+    """Stand-in for GAM: the signed-in client and the reporting service the routes build from it."""
     with (
-        patch(f"{_MODULE}.get_ad_manager_client_for_tenant"),
-        patch("scripts.ops.gam_helper.ensure_network_timezone", return_value="America/New_York"),
+        patch("src.adapters.gam.client.GAMClientManager.get_client"),
         patch(f"{_MODULE}.GAMReportingService") as service_class,
     ):
         service = service_class.return_value
@@ -37,7 +44,7 @@ def reporting_service():
 def test_a_tenant_on_gam_through_its_adapter_config_gets_reporting(
     authenticated_admin_session, bound_factory_session, reporting_service
 ):
-    tenant = TenantFactory(ad_server=gam.Settings())
+    tenant = TenantFactory(ad_server=_configured())
 
     response = authenticated_admin_session.get(
         f"/api/tenant/{tenant.tenant_id}/gam/reporting/advertiser/123/summary?date_range=today"
@@ -53,7 +60,7 @@ def test_a_tenant_on_gam_through_its_adapter_config_gets_reporting(
 def test_a_principal_mapped_in_the_admin_ui_gets_its_reporting(
     authenticated_admin_session, bound_factory_session, reporting_service
 ):
-    tenant = TenantFactory(ad_server=gam.Settings())
+    tenant = TenantFactory(ad_server=_configured())
     principal = PrincipalFactory(tenant=tenant, platform_mappings={"google_ad_manager": {"advertiser_id": "4242"}})
 
     response = authenticated_admin_session.get(

@@ -10,7 +10,7 @@ from src.adapters import gam
 from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import AdServerAccount, configured_ad_server, seller_ad_server, seller_inventory_sync
+from src.core.adapter_factory import AdServerAccount, seller_ad_server, seller_inventory_sync
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.gam_order import GAMOrderRepository
@@ -200,12 +200,10 @@ def get_targeting_values(tenant_id, key_id):
 
     # Query GAM in real-time for values
     logger.info(f"Fetching targeting values for tenant={tenant_id}, key_id={key_id}")
-    settings = configured_ad_server(tenant_id).settings_of(gam)
-
     from src.adapters.gam.client import GAMClientManager
     from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
-    gam_ad_manager_client = GAMClientManager(settings).get_client()
+    gam_ad_manager_client = GAMClientManager.for_seller(tenant_id).get_client()
     gam_client = GAMInventoryDiscovery(client=gam_ad_manager_client, tenant_id=tenant_id)
 
     # Fetch values from GAM (max 1000 to avoid timeout)
@@ -307,16 +305,17 @@ def sync_orders(tenant_id):
     A failure marks the sync job failed and raises SyncFailed, which the admin error handler
     answers with the text the job stores.
     """
+    from src.adapters.gam.client import GAMClientManager
     from src.services.gam_orders_service import GAMOrdersService
 
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
 
-    settings = configured_ad_server(tenant_id).settings_of(gam)
+    client_manager = GAMClientManager.for_seller(tenant_id)
     with get_db_session() as db_session:
         answer = GAMOrdersService(db_session).sync_tenant_orders_as_job(
-            tenant_id, settings, triggered_by="admin_ui", triggered_by_id="system"
+            tenant_id, client_manager, triggered_by="admin_ui", triggered_by_id="system"
         )
         return jsonify(answer)
 

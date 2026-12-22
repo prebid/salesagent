@@ -18,7 +18,6 @@ from googleads import ad_manager
 
 from src.core.exceptions import AdCPConfigurationError
 
-from .error_handler import quota_retrying_client
 from .logging import logger
 
 if TYPE_CHECKING:
@@ -73,17 +72,14 @@ class GAMHealthChecker:
     def _init_client(self) -> bool:
         """Initialize GAM client for health checks.
 
-        Signs in with the settings' credential, OAuth or service account, through GAMAuthManager.
+        The client GAM's client manager builds from the settings: the one sign-in, OAuth or
+        service account, and the one quota retry.
         """
         try:
-            from src.adapters.gam.auth import GAMAuthManager
+            # Call time: the client module imports this one.
+            from src.adapters.gam.client import GAMClientManager
 
-            auth_manager = GAMAuthManager(self.settings.auth)
-            oauth2_client = auth_manager.get_credentials()
-
-            self.client = quota_retrying_client(
-                ad_manager.AdManagerClient(oauth2_client, "AdCP Health Check", network_code=self.settings.network_code)
-            )
+            self.client = GAMClientManager(self.settings).get_client()
             return True
 
         except Exception as e:

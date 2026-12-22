@@ -16,6 +16,7 @@ from sqlalchemy import create_engine, or_, select
 from sqlalchemy.orm import Session, joinedload, scoped_session, sessionmaker
 
 from src.adapters import gam
+from src.adapters.gam.client import GAMClientManager
 from src.adapters.gam.orders_discovery import GAMOrdersDiscovery, LineItem, Order
 from src.core.database.db_config import DatabaseConfig
 from src.core.database.integrity import resolve_or_write
@@ -61,16 +62,15 @@ class GAMOrdersService:
         return sync_summary
 
     def sync_tenant_orders_as_job(
-        self, tenant_id: str, settings: gam.Settings, *, triggered_by: str, triggered_by_id: str
+        self, tenant_id: str, client_manager: GAMClientManager, *, triggered_by: str, triggered_by_id: str
     ) -> dict[str, Any]:
         """Sync *tenant_id*'s orders and line items from GAM, recorded as one orders ``SyncJob``.
 
-        The one orders sync both orders sync routes run. *settings* are GAM's settings, off the
-        tenant's configured account (``configured_ad_server``). Returns the
+        The one orders sync both orders sync routes run. *client_manager* is the seller's
+        (``GAMClientManager.for_seller``), which signs in when the sync starts. Returns the
         answer: ``sync_id``, ``status`` ("completed") and the sync's ``summary``. A failure
         marks the job failed and raises ``SyncFailed`` (:func:`recording_failure`).
         """
-        from src.adapters.gam.client import GAMClientManager
         from src.core.database.repositories.sync_job import SyncJobRepository
         from src.services.sync_jobs import recording_failure
 
@@ -86,8 +86,7 @@ class GAMOrdersService:
         self.db.commit()
 
         with recording_failure(self.db, sync_job, f"Orders sync failed for tenant {tenant_id}"):
-            client = GAMClientManager(settings).get_client()
-            summary = self.sync_tenant_orders(tenant_id, client)
+            summary = self.sync_tenant_orders(tenant_id, client_manager.get_client())
             sync_jobs.mark_completed(sync_job.sync_id, summary)
             self.db.commit()
 

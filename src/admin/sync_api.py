@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from src.adapters import gam
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
-from src.core.adapter_factory import Sellers, configured_ad_server, seller_ad_servers_doing, seller_inventory_sync
+from src.core.adapter_factory import Sellers, seller_ad_servers_doing, seller_inventory_sync
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
@@ -372,14 +372,15 @@ def sync_tenant_orders(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        settings = configured_ad_server(tenant_id).settings_of(gam)
+        from src.adapters.gam.client import GAMClientManager
+        from src.services.gam_orders_service import GAMOrdersService
+
+        client_manager = GAMClientManager.for_seller(tenant_id)
 
         # A failure marks the job failed and raises SyncFailed, which the admin error
         # handler answers with the text the job stores.
-        from src.services.gam_orders_service import GAMOrdersService
-
         answer = GAMOrdersService(db_session()).sync_tenant_orders_as_job(
-            tenant_id, settings, triggered_by="api", triggered_by_id="tenant_management_api"
+            tenant_id, client_manager, triggered_by="api", triggered_by_id="tenant_management_api"
         )
         return jsonify(answer), 200
 

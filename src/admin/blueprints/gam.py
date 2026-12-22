@@ -9,6 +9,7 @@ from googleads import ad_manager, oauth2
 from sqlalchemy import select
 
 from src.adapters import gam
+from src.adapters.gam.auth import GAMAuthManager
 from src.adapters.gam.client import (
     GAMCallFailed,
     GAMClientManager,
@@ -18,13 +19,12 @@ from src.adapters.gam.client import (
 )
 from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam.settings import OAuth, ServiceAccount, usable_client_email
-from src.admin.form_validation import json_object_body, parse_json_field
+from src.admin.form_validation import json_object_body
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.adapter_factory import (
     AdServerAccount,
-    configured_ad_server,
     seller_ad_server,
 )
 from src.core.config import get_settings
@@ -178,21 +178,10 @@ def detect_gam_network(tenant_id):
         raise InvalidFormInput(FormIssue("refresh_token", "refresh_token is required"))
 
     # Create a temporary GAM client with just the refresh token
-    from googleads import ad_manager, oauth2
-
-    # Get OAuth credentials from validated configuration
-    gam_auth = get_settings().auth
-    if not gam_auth.gam_oauth_configured:
+    if not get_settings().auth.gam_oauth_configured:
         raise GAMOAuthNotConfigured(f"GAM network detection for tenant {tenant_id}")
-    client_id = gam_auth.gam_oauth_client_id
-    client_secret = gam_auth.gam_oauth_client_secret
-
-    # Create OAuth2 client with refresh token
-    oauth2_client = oauth2.GoogleRefreshTokenClient(
-        client_id=client_id,
-        client_secret=client_secret,
-        refresh_token=refresh_token,
-    )
+    # GAM's one sign-in, with this deployment's OAuth client
+    oauth2_client = GAMAuthManager(OAuth.for_token(refresh_token)).get_credentials()
 
     # Test if credentials are valid
     _refresh_or_refuse(oauth2_client)
@@ -419,7 +408,7 @@ def get_gam_custom_targeting_keys(tenant_id):
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
 
-    client = GAMClientManager(configured_ad_server(tenant_id).settings_of(gam)).get_client()
+    client = GAMClientManager.for_seller(tenant_id).get_client()
     discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
 
     # Get custom targeting keys
@@ -607,32 +596,18 @@ def test_gam_connection(tenant_id):
         else:
             auth_method = "service_account"
 
-    # Get OAuth credentials from the settings
-    gam_auth = get_settings().auth
-    client_id = gam_auth.gam_oauth_client_id
-    client_secret = gam_auth.gam_oauth_client_secret
-
-    oauth2_client = None
-
     if auth_method == "oauth":
         # OAuth flow with refresh token
         if not refresh_token:
             raise InvalidFormInput(FormIssue("refresh_token", "Refresh token is required for OAuth authentication"))
 
-        if not gam_auth.gam_oauth_configured:
+        if not get_settings().auth.gam_oauth_configured:
             raise GAMOAuthNotConfigured(f"GAM connection test for tenant {tenant_id}")
 
-        # Test by creating credentials and making a simple API call
-        # Create GoogleAds OAuth2 client with refresh token
-        oauth2_client = oauth2.GoogleRefreshTokenClient(
-            client_id=client_id,
-            client_secret=client_secret,
-            refresh_token=refresh_token,
-        )
-
-        # Test if credentials are valid by trying to refresh
-        _refresh_or_refuse(oauth2_client)
         tested_auth: OAuth | ServiceAccount = OAuth.for_token(refresh_token)
+        # GAM's one sign-in, then a token refresh, which tells a token GAM refuses
+        oauth2_client = GAMAuthManager(tested_auth).get_credentials()
+        _refresh_or_refuse(oauth2_client)
 
     elif auth_method == "service_account":
         # Service account flow: the key stored in GAM's settings
@@ -657,18 +632,9 @@ def test_gam_connection(tenant_id):
                 ),
             )
 
-        service_account_info = parse_json_field("service_account_json", stored.auth.key_json.reveal())
-
-        # Create credentials from service account (in-memory, no temp file needed)
-        from google.oauth2 import service_account
-
-        credentials = service_account.Credentials.from_service_account_info(
-            service_account_info,
-            scopes=["https://www.googleapis.com/auth/dfp"],
-        )
-        # Wrap in GoogleCredentialsClient for AdManagerClient compatibility
-        oauth2_client = oauth2.GoogleCredentialsClient(credentials)
         tested_auth = stored.auth
+        # GAM's one sign-in, as the adapter signs in with the stored key
+        oauth2_client = GAMAuthManager(tested_auth).get_credentials()
 
     else:
         raise InvalidFormInput(FormIssue("auth_method", "auth_method must be one of oauth, service_account"))
