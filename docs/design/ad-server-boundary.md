@@ -73,9 +73,10 @@ tenant later adds keys, not a contract change.
 
 Work on a buy goes through one entry, `BuyAdapters`, opened on the request's unit of work. For
 a buy being created, it answers from the products the request names. For stored buys, it loads
-each buy's products, calls `get_adapter` for each with the identity of the caller who created
-the buy (see [Work outside a request](#work-outside-a-request)), and groups the buys by
-connection key. A buy sits on one ad-server account, the tenant's, until #2483 books one buy
+each buy's products, calls `get_adapter` for each with the identity its caller passes, and groups
+the buys by connection key. A request passes its own identity; work with no request passes the
+identity of the buy's owner, resolved where that work starts (see
+[Work outside a request](#work-outside-a-request)). A buy sits on one ad-server account, the tenant's, until #2483 books one buy
 across keys (plan on each, then execute); a buy across keys is booked, never refused.
 
 A request that names a sandbox account gets the simulating adapter, decided inside the factory
