@@ -1,8 +1,9 @@
-"""GAM's product configuration: the defaults a product is seeded with, and the check a booking runs.
+"""GAM's product configuration: its creative slots, the defaults a product is seeded with, and the check a booking runs.
 
 A product's ``implementation_config`` is untyped JSON until the products-and-inventory step types
 it (docs/design/ad-server-boundary.md, "Typed product configuration"). Core reaches this through
-the adapter: ``Adapter.default_product_config`` and ``Adapter.validate_product_config``.
+the adapter: ``Adapter.default_product_config``, ``Adapter.validate_product_config`` and
+``Adapter.creative_slot_sizes``.
 """
 
 import json
@@ -10,9 +11,143 @@ import logging
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from src.services.gam_product_config_service import gam_placeholder, product_gam_slots
+from src.core.format_satisfaction import product_declarations
+from src.core.format_slots import declaration_sizes, legacy_sizes
 
 logger = logging.getLogger(__name__)
+
+#: Each canonical ``format_kind`` GAM has a creative family for, in the vocabulary
+#: ``implementation_config["supported_format_types"]`` is written in. ONE table rather than a
+#: native set beside a type set, because the native decision IS a family: a native line item
+#: takes a 1x1 slot and lets its creative template decide the rendered size, which
+#: ``managers/orders.py`` renders as ``creativeSizeType: "NATIVE"``, and that is where the
+#: native row is grounded. ``formats/canonical/native_in_feed.json``'s ``main_image_sizes``
+#: is the native image ASSET's size, not the slot's, so it is deliberately not read.
+#:
+#: HAND-WRITTEN ON PURPOSE, and it cannot be otherwise: a canonical kind's GAM creative type
+#: is a judgement about a vendor, stated nowhere in the pin. What IS derived is that every
+#: key names a kind the pin declares and that the pin has grown no kind this table ignores
+#: silently -- ``tests/unit/test_gam_placeholders_from_snapshots.py`` asserts both against
+#: ``core/product-format-declaration.json``'s discriminator, so a pin bump that adds a kind
+#: fails there rather than being classified by accident.
+#:
+#: FOUR OF THE PIN'S SIXTEEN KINDS ARE DELIBERATELY ABSENT -- ``agent_placement``,
+#: ``coordinated_placements``, ``sponsored_placement`` and ``custom``. Each is a composition
+#: contract or a seller-defined shape rather than a creative of a GAM type, and none of them
+#: states a slot size. They contribute no placeholder and are NOT refused: GAM makes no claim
+#: that it cannot place them, so a refusal would have nothing to cite, and ``custom`` is by
+#: definition whatever this seller defines it to be. The audio rows ARE here, because GAM
+#: states the opposite -- it has no standalone audio line item, which is the refusal
+#: ``managers/orders.py`` already raises for the deprecated arm.
+_GAM_FAMILY_BY_KIND = {
+    "display_tag": "display",
+    "html5": "display",
+    "image": "display",
+    "image_carousel": "display",
+    "responsive_creative": "display",
+    "seller_rendered_stateful_display": "display",
+    "native_in_feed": "native",
+    "video_hosted": "video",
+    "video_vast": "video",
+    "audio_daast": "audio",
+    "audio_hosted": "audio",
+    "audio_vast": "audio",
+}
+
+
+def gam_format_family(kind: str) -> str | None:
+    """The GAM creative family *kind* traffics as, or ``None`` when this seller has none.
+
+    The one reader of :data:`_GAM_FAMILY_BY_KIND`, so that the adapter's
+    ``supported_format_types`` gate and this module's slot derivation classify a kind the
+    same way. ``None`` is a real answer and not an error: see the table's own note on the
+    four kinds it does not classify.
+    """
+    return _GAM_FAMILY_BY_KIND.get(kind)
+
+
+def gam_placeholder(width: int, height: int, *, is_native: bool = False) -> dict[str, Any]:
+    """One GAM creative placeholder: a slot size, and how many creatives GAM waits for.
+
+    ``int()`` because the pinned params generate scalar wrappers over ``int``
+    (``adcp.types._scalar.ScalarInt``); the value compares and serializes as an ``int``
+    either way, and naming the type here keeps the seeded document plain.
+    """
+    return {"width": int(width), "height": int(height), "expected_creative_count": 1, "is_native": is_native}
+
+
+def declared_gam_slots(declarations: Iterable[Any]) -> list[dict[str, Any]]:
+    """The distinct GAM slots *declarations* state: a native slot for a native kind, else its fixed sizes.
+
+    The CANONICAL arm, read as a first-class input. ``format_kind`` is the identity every
+    layer of this seller shares, and ``core/product-format-declaration.json`` (AdCP) makes
+    ``params`` the per-kind canonical schema, so a slot size is stated there.
+
+    TWO CALLERS, TWO DIFFERENT PINNED CLASSES, read by attribute for the reason
+    :func:`format_slots.declaration_sizes` states: the product seeder hands it
+    ``ProductFormatDeclaration`` arms (via :func:`product_declarations`), and the GAM order
+    manager hands it ``PackageFormatSnapshot`` arms off a package's recorded
+    ``formats_to_provide`` (``salesagent-ol033.8``).
+
+    A native kind is GAM's 1x1 native slot, whose creative template decides the rendered size;
+    every other kind contributes the fixed sizes it states (:func:`format_slots.declaration_sizes`),
+    and a kind stating only a range contributes none. DEDUPLICATED, because two declarations
+    reaching one size are one slot: see :func:`_one_per_slot`.
+    """
+    slots: list[dict[str, Any]] = []
+    for declaration in declarations:
+        kind = str(declaration.format_kind)
+        if gam_format_family(kind) == "native":
+            slots.append(gam_placeholder(1, 1, is_native=True))
+            continue
+
+        sizes = declaration_sizes(declaration)
+        if sizes:
+            slots.extend(gam_placeholder(width, height) for width, height in sizes)
+            continue
+
+        logger.warning(
+            "Format declaration of kind %r states no fixed slot size, so it contributes no GAM creative placeholder.",
+            kind,
+        )
+    return _one_per_slot(slots)
+
+
+def _one_per_slot(placeholders: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """*placeholders* with each distinct slot kept once, in declared order.
+
+    Two declarations reaching the same size is ordinary -- ``display_728x90_image`` and a
+    picker-parameterized ``display_image`` at 728x90 are one slot -- and emitting it twice
+    tells GAM to wait for two creatives there, since ``expected_creative_count`` is 1 per
+    placeholder. That is the "X out of Y expected" state ``managers/orders.py`` already
+    filters for on the media-buy side.
+    """
+    by_slot: dict[tuple[int, int, bool], dict[str, Any]] = {}
+    for placeholder in placeholders:
+        by_slot.setdefault(
+            (placeholder["width"], placeholder["height"], placeholder["is_native"]),
+            placeholder,
+        )
+    return list(by_slot.values())
+
+
+def product_gam_slots(
+    formats: Iterable[object] | None, format_options: Iterable[object] | None
+) -> list[dict[str, Any]]:
+    """The distinct GAM slots a product's two format arms STATE, and nothing invented.
+
+    The canonical arm answers when it yields a slot, and the deprecated arm is read only when
+    it yields none, as :func:`format_slots.product_slot_sizes` reads them; GAM adds its native
+    slot for a native kind. EMPTY IS A REAL ANSWER and the caller decides what it means, which
+    is why the seeding default lives in :func:`_creative_placeholders` and not here: the config
+    seeder answers with a correctable default because ``validate_config`` refuses a config with
+    no placeholder, while ``gam_inventory_service``'s ad-unit scorer must score on NO size
+    signal rather than on an invented 300x250 that would match real inventory.
+    """
+    return declared_gam_slots(product_declarations(format_options)) or _one_per_slot(
+        gam_placeholder(width, height) for width, height in legacy_sizes(formats)
+    )
+
 
 #: The slot a product gets when no declaration it carries states one. ``validate_config``
 #: below refuses a config with no placeholder, and this function SEEDS a config an operator

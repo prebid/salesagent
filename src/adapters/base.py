@@ -919,6 +919,21 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         return None
 
     @classmethod
+    def creative_slot_sizes(
+        cls, formats: Iterable[object] | None, format_options: Iterable[object] | None
+    ) -> list[tuple[int, int]]:
+        """The distinct creative slots, as ``(width, height)``, a product's two format arms take on this ad server.
+
+        The sizes its delivery reporting names a product's creatives by (``format_delivery``),
+        which the dynamic pricing matches its metrics on. By default the fixed sizes the
+        declarations state (``format_slots.product_slot_sizes``); an ad server with slots of its
+        own answers them.
+        """
+        from src.core.format_slots import product_slot_sizes
+
+        return product_slot_sizes(formats, format_options)
+
+    @classmethod
     def validate_product_config(cls, config: dict[str, Any]) -> tuple[bool, str | None]:
         """Whether this ad server can book a product configured with *config*, and why not.
 

@@ -556,6 +556,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                 tenant_id=tenant.tenant_id,
                 country_code=country_code,
                 min_exposures=getattr(req.filters, "min_exposures", None) if req.filters else None,
+                adapter_class=adapter_class,
             )
     except (ImportError, RuntimeError, OSError) as e:
         # structural-guard: fail-open is conformant at —

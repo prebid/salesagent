@@ -58,7 +58,7 @@ from src.adapters.gam.managers.orders import (
     read_product_settings,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
-from src.adapters.gam.product_config import GAMProductConfigService
+from src.adapters.gam.product_config import GAMProductConfigService, product_gam_slots
 from src.adapters.gam.settings import Settings
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.core.audit_logger import get_audit_logger
@@ -1526,6 +1526,13 @@ class Adapter(AdServerAdapter[Settings]):
     ) -> dict[str, Any]:
         """GAM's defaults for the delivery type, with a creative placeholder per slot the formats state."""
         return GAMProductConfigService.generate_default_config(delivery_type, formats, format_options=format_options)
+
+    @classmethod
+    def creative_slot_sizes(
+        cls, formats: Iterable[object] | None, format_options: Iterable[object] | None
+    ) -> list[tuple[int, int]]:
+        """GAM's slots: a native kind's 1x1 native slot, and every other kind's fixed sizes."""
+        return [(slot["width"], slot["height"]) for slot in product_gam_slots(formats, format_options)]
 
     @classmethod
     def validate_product_config(cls, config: dict[str, Any]) -> tuple[bool, str | None]:
