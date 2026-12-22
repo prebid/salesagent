@@ -5,10 +5,11 @@ track::storyboard::step]``) had two parsers: ``storyboard_roadmap._ledgered_fail
 owned the regex, and ``storyboard_check_index._ledger_steps`` reached into that
 module's underscore-private ``_LEDGER_ID_RE`` as a sibling view — the exact pattern
 this repo's structural guards ban for ``storyboard_spec`` primitives, just not yet
-enforced here. The two curated YAML loaders (the issue map, the wireability map) had
+enforced here. The curated YAML loaders (the issue map, the wireability map) had
 the same shape: one lived behind ``storyboard_roadmap._load_issue_map`` and was
 reached into privately by ``storyboard_check_index``; the other was local to
-``storyboard_check_index`` alone. This module is the one owner for all of it.
+``storyboard_check_index`` alone. This module is the one owner for all of it, and
+``load_obligation_section`` is the one body every curated loader reads through.
 
 ``LedgerCheckId`` is a LOSSLESS identity record: ``parse(line).format()`` reconstructs
 the bracket content exactly, with no normalization baked in. The ledger spells
@@ -207,6 +208,25 @@ def load(path: Path) -> list[LedgerCheckId]:
     return storyboard_spec.parse_ledger_lines(path, grammar=LedgerCheckId.parse)
 
 
+def load_obligation_section(repo: Path, rel: Path, key: str, *, required: bool) -> Any:
+    """The *key* section of the curated YAML at ``repo / rel``; None when it is empty.
+
+    Every curated ``docs/test-obligations`` loader routes through here, so each one
+    states whether an absent file is an answer. ``required=False`` reads a missing
+    file as an empty section (the issue map: nothing triaged yet, which the triage
+    gate then fails on). ``required=True`` raises ``FileNotFoundError`` instead, for
+    a map whose absence would otherwise publish a confident default.
+    """
+    import yaml
+
+    path = repo / rel
+    if not path.is_file():
+        if required:
+            raise FileNotFoundError(f"{rel.as_posix()} is missing under {repo}")
+        return None
+    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get(key)
+
+
 ISSUE_MAP = Path("docs") / "test-obligations" / "storyboard-issue-map.yaml"
 
 
@@ -223,13 +243,7 @@ def load_issue_map(repo: Path) -> dict[str, dict[str, Any]]:
     means the pinned spec grades this, we do not test it, and nobody is
     tracking it.
     """
-    import yaml
-
-    path = repo / ISSUE_MAP
-    if not path.is_file():
-        return {}
-    loaded = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    return loaded.get("storyboards") or {}
+    return load_obligation_section(repo, ISSUE_MAP, "storyboards", required=False) or {}
 
 
 WIREABILITY = Path("docs") / "test-obligations" / "storyboard-wireability.yaml"
@@ -243,12 +257,7 @@ def load_wireability(repo: Path) -> dict[str, dict[str, Any]]:
     status as the issue map -- curated, reviewable, joined rather than
     inferred.
     """
-    import yaml
-
-    path = repo / WIREABILITY
-    if not path.is_file():
-        return {}
-    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("steps") or {}
+    return load_obligation_section(repo, WIREABILITY, "steps", required=False) or {}
 
 
 def load_wireability_untriaged(repo: Path) -> set[str]:
@@ -260,9 +269,4 @@ def load_wireability_untriaged(repo: Path) -> set[str]:
     checks against: a graded step missing from ``load_wireability()`` fails
     the guard UNLESS its key also appears here.
     """
-    import yaml
-
-    path = repo / WIREABILITY
-    if not path.is_file():
-        return set()
-    return set((yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("untriaged") or [])
+    return set(load_obligation_section(repo, WIREABILITY, "untriaged", required=False) or [])

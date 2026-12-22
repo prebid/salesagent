@@ -36,12 +36,11 @@ Three functions in `src/admin/utils/helpers.py` decide admin access. `is_super_a
 
 `require_tenant_access()` protects the tenant routes. `tenant_access()` makes the decision, in the following order:
 
-1. Outside production, a session that carries the `test_user` key passes for the tenant it names, or for every tenant when it names the super admin role. Only the test helpers sign such a session; no route creates one.
-2. The guard redirects a request with no signed-in user to the tenant login page. When the caller reads JSON, it answers `401` instead.
-3. A session from a tenant's own SSO reaches only the tenant it was issued for. For any other tenant, the guard answers `403`.
-4. A super admin passes for every tenant.
-5. Any other user needs an active `User` row for the tenant. Without one, the guard answers `403`.
-6. The role on that row must permit the request, as [Tenant users](#tenant-users) describes. Otherwise the guard answers `403`.
+1. The guard redirects a request with no signed-in user to the tenant login page. When the caller reads JSON, it answers `401` instead.
+2. A session from a tenant's own SSO reaches only the tenant it was issued for. For any other tenant, the guard answers `403`.
+3. A super admin passes for every tenant.
+4. Any other user needs an active `User` row for the tenant. Without one, the guard answers `403`.
+5. The role on that row must permit the request, as [Tenant users](#tenant-users) describes. Otherwise the guard answers `403`.
 
 The caller reads JSON unless the request asks for a page: a browser navigation, which sends `Sec-Fetch-Mode: navigate`, or a request whose `Accept` header ranks `text/html` above `application/json`. To a caller that reads JSON, the `401` and each `403` carry the body `{"success": false, "error": ...}`. A browser gets the login redirect or an HTML page.
 

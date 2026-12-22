@@ -1,0 +1,37 @@
+# No test of `request.method` against "GET" in the admin app.
+#
+# A form page and its submit are two views on one path: the page is registered with
+# `methods=["GET"]` and the submit with `methods=["POST"]`, so the router decides which runs.
+# One view that serves both has to decide again in its body, and `if request.method == "GET":`
+# decides it wrongly: Flask answers HEAD from a GET rule, so HEAD takes the other branch and
+# runs the submit. HEAD is in SAFE_METHODS (src/admin/csrf.py), so the CSRF check and
+# `role_permits` (src/admin/utils/helpers.py) had already passed it as a read. Nine form views
+# did this (#2293).
+#
+# WHAT THIS BANS, in src/admin only: a comparison that holds `request.method` and the string
+# literal "GET". That covers `==`, `!=`, either operand order, and membership in a literal
+# collection (`request.method in ("GET", "HEAD")`). A view that still dispatches in its body
+# tests `request.method == "POST"`, which keeps every other method out of the submit branch
+# and matches nothing here. A comparison with a named set (`request.method in SAFE_METHODS`)
+# holds no literal and matches nothing either.
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: admin-no-get-method-test
+language: Python
+severity: error
+message: >-
+  Do not test request.method against "GET" in src/admin: HEAD is routed to a GET rule and
+  takes the other branch. Register the page view with methods=["GET"] and the submit view
+  with methods=["POST"] on the same path, so the router decides.
+files:
+  - "src/admin/**/*.py"
+rule:
+  kind: comparison_operator
+  all:
+    - has:
+        kind: attribute
+        regex: ^request\.method$
+    - has:
+        stopBy: end
+        kind: string
+        regex: ^["']GET["']$

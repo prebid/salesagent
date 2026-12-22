@@ -457,6 +457,9 @@ def test_an_unsignable_leg_refuses_every_realization(integration_db, signed):
     from tests.harness.transport import MissingToolNameError
 
     with _SignedDispatchEnv(tenant_id=SIGNING_TENANT_ID, principal_id=SIGNING_PRINCIPAL_ID) as env:
+        # This control needs a genuinely unnamed MCP call: E2E dispatch now
+        # honors the same declared default as the in-process dispatcher.
+        env.MCP_TOOL = ""
         for leg in UNSIGNABLE_LEGS:
             with pytest.raises(NotImplementedError, match="cannot be realized"):
                 env.call_via(leg, signed=signed)

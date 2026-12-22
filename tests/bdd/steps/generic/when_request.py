@@ -67,10 +67,8 @@ def _call_via(
 
     ``req`` SHAPING. The MCP branch used to flatten ``req.model_dump(exclude_none=True)``
     into the kwargs; ``dispatch_request`` forwards ``req=`` unchanged. That is
-    equivalent for both remaining ``req``-passing callers, because both dispatch on
-    ``CreativeFormatsEnv``, whose ``deliver_mcp`` override routes to ``_run_mcp_client``
-    — which pops ``req`` and performs the IDENTICAL ``model_dump(exclude_none=True)``
-    with the same "explicit kwargs win" precedence (tests/harness/_base.py). Deleting
+    equivalent because the dispatch core flattens ``req`` for every env, with the same
+    "explicit kwargs win" precedence (``flatten_payload``, tests/harness/client.py). Deleting
     the shaping is also what makes the capture transport-INDEPENDENT: with it, the same
     scenario recorded ``format_ids[].agent_url`` on MCP and ``req.format_ids[].agent_url``
     on a2a/rest — a different key path and a different value type for 335 events — and
