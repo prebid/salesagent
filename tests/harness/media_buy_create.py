@@ -30,7 +30,7 @@ from src.core.schemas._base import CreateMediaBuyResult
 from tests.factories.mint import mint, mint_id
 from tests.factories.principal import PrincipalFactory
 from tests.harness._base import IntegrationEnv, json_safe
-from tests.harness._mixins import AdServerStandInMixin
+from tests.harness._mixins import AdServerRecordMixin, AdServerStandInMixin
 from tests.harness._realize import realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
@@ -58,9 +58,7 @@ OMIT_ACCOUNT: Any = object()
 
 def _no_ad_server_record_on_the_live_stack(self: MediaBuyCreateEnv) -> None:
     """Realize ``remove_ad_server_record`` on the live e2e stack: delete the row the live server reads."""
-    from tests.factories.core import remove_adapter_config
-
-    remove_adapter_config(self, self._tenant_id)
+    AdServerRecordMixin.remove_ad_server_record(self)
 
 
 def _live_ad_server_on_the_live_stack(
@@ -204,6 +202,7 @@ def _restore_creative_ids(req: CreateMediaBuyRequest, flat: dict[str, Any]) -> N
 
 
 class MediaBuyCreateEnv(
+    AdServerRecordMixin,
     AdServerStandInMixin,
     GamSellerMixin,
     PublisherAdagentsMixin,
@@ -831,7 +830,6 @@ class MediaBuyCreateEnv(
         """
         from src.adapters import gam
         from src.adapters.gam.settings import OAuth
-        from tests.factories.core import set_adapter_type
 
         self.setup_default_data()
         settings = (
@@ -841,7 +839,7 @@ class MediaBuyCreateEnv(
             if adapter_type == gam.ID
             else None
         )
-        set_adapter_type(self, self._tenant_id, adapter_type, settings)
+        self._store_ad_server_record(adapter_type, settings)
 
     def _default_account_id(self) -> str:
         """The seeded account's id, or a literal when there is no DB bound.

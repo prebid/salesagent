@@ -100,7 +100,7 @@ def given_tenant_on_gam_with_service_account(ctx: dict, email: str) -> None:
 
 @given(parsers.parse('the tenant\'s ad-server record names Google Ad Manager "{spelling}"'))
 def given_record_spells_gam(ctx: dict, spelling: str) -> None:
-    _env(ctx).spell_adapter_type(spelling)
+    _env(ctx).run_ad_server(spelling)
 
 
 @given(parsers.parse('the tenant\'s inventory sync "{sync_id}" is running'))

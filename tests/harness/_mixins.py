@@ -807,14 +807,19 @@ def stand_in_builders(builder: MagicMock, *, is_real: Callable[[], bool] = lambd
     ``_instantiate`` is where an adapter is constructed. Patching it, and nothing above it, lets
     the real record read, sandbox decision, settings read, buy-to-account resolution and
     refusals run in every test: *builder* is called with the settings and the identity, and its
-    ``return_value`` is the adapter. While *is_real* answers True the real constructor builds
-    instead, which is how an env hands the decision back to production.
+    ``return_value`` is the adapter. The class the factory chose is the one fact it decides at
+    this line, so each build appends it to ``builder.built_adapters`` with the settings, as
+    ``(adapter_class, settings)``: a Then that names the adapter built reads that, not the record.
+    While *is_real* answers True the real constructor builds instead, which is how an env hands
+    the decision back to production.
     """
     from src.core import adapter_factory
 
     original = adapter_factory._instantiate
+    builder.built_adapters = []
 
     def instantiate(adapter_class: Any, settings: Any, identity: Any) -> Any:
+        builder.built_adapters.append((adapter_class, settings))
         if is_real():
             return original(adapter_class, settings, identity)
         return builder(settings, identity)
@@ -849,36 +854,78 @@ def ad_server_stand_in(adapter: Any = None) -> Iterator[MagicMock]:
 class AdServerRecordMixin:
     """An env whose scenario sets the tenant's ``adapter_config`` record: the ad server the factory reads.
 
-    A seller-wide answer (``get_products``, ``get_adcp_capabilities``, ``list_creative_formats``)
-    reads the record through ``adapter_factory.seller_ad_server`` on every transport, so the record
-    is the whole setup. The env's tenant may be shared by every scenario over e2e, so the record's
-    ad server is put back when the env exits.
+    THE ONE OWNER of a scenario's record in the harness. A seller-wide answer (``get_products``,
+    ``get_adcp_capabilities``, ``list_creative_formats``) and every admin page read the record
+    through the factory, so the record is the whole setup. Over e2e the env's tenant may be
+    shared by every scenario, so the record as it stood before the scenario's first change, its
+    ad server and its settings, is put back when the env exits.
+
+    An env reaches its tenant through :meth:`_record_seeding` and registers the restore through
+    :meth:`_on_ad_server_exit`; the defaults are an ``IntegrationEnv``'s session and guard.
     """
 
     _tenant_id: str
+    _ad_server_restore_registered: bool = False
 
-    def run_ad_server(self, adapter_type: str) -> None:
-        """The tenant's record names *adapter_type*, for this scenario."""
-        from tests.factories.core import set_adapter_type
+    def run_ad_server(self, adapter_type: str, settings: Any = None) -> None:
+        """The tenant's record names *adapter_type*, for this scenario.
 
-        self._restore_ad_server_on_exit()
-        set_adapter_type(self, self._tenant_id, adapter_type)
+        With *settings* (that adapter's ``Settings``) the record holds them; without, it keeps
+        what it holds, or starts the adapter's defaults when it named another adapter.
+        """
+        self._store_ad_server_record(adapter_type, settings)
 
     def remove_ad_server_record(self) -> None:
         """The tenant has no record, for this scenario: its operator chose no ad server."""
-        from tests.factories.core import remove_adapter_config
+        from tests.factories.core import delete_adapter_config
 
         self._restore_ad_server_on_exit()
-        remove_adapter_config(self, self._tenant_id)
+        with self._record_seeding() as (session, tenant):
+            delete_adapter_config(session, tenant.tenant_id)
+
+    def _store_ad_server_record(self, adapter_type: str, settings: Any = None) -> None:
+        """Write the record :meth:`run_ad_server` names, with the restore registered first."""
+        from tests.factories import AdapterConfigFactory
+
+        self._restore_ad_server_on_exit()
+        with self._record_seeding() as (_session, tenant):
+            AdapterConfigFactory(tenant=tenant, adapter_type=adapter_type, settings=settings)
 
     def _restore_ad_server_on_exit(self) -> None:
-        """Put the tenant's ad server back when the env exits, as the record names it now (``mock`` if none)."""
-        from src.core.database.models import AdapterConfig
-        from tests.factories.core import set_adapter_type
+        """Put the record back as it stands now, once, when the env exits: its id and its settings, or none."""
+        import copy
 
-        previous = self.get_session().get(AdapterConfig, self._tenant_id)
-        restore = previous.adapter_type if previous is not None else "mock"
-        self._guard("ad_server", lambda: set_adapter_type(self, self._tenant_id, restore))
+        from src.core.database.models import AdapterConfig
+        from tests.factories import AdapterConfigFactory
+        from tests.factories.core import delete_adapter_config
+
+        if self._ad_server_restore_registered:
+            return
+        self._ad_server_restore_registered = True
+        with self._record_seeding() as (session, tenant):
+            row = session.get(AdapterConfig, tenant.tenant_id)
+            saved = None if row is None else (row.adapter_type, copy.deepcopy(row.config_json))
+
+        def restore() -> None:
+            with self._record_seeding() as (session, tenant):
+                if saved is None:
+                    delete_adapter_config(session, tenant.tenant_id)
+                else:
+                    AdapterConfigFactory(tenant=tenant, adapter_type=saved[0], config_json=saved[1])
+
+        self._on_ad_server_exit(restore)
+
+    @contextmanager
+    def _record_seeding(self) -> Iterator[tuple[Any, Any]]:
+        """This env's session and tenant, committed when the block exits."""
+        from src.core.database.models import Tenant
+
+        session = self.get_session()  # type: ignore[attr-defined]
+        yield session, session.get(Tenant, self._tenant_id)
+        self._commit_factory_data()  # type: ignore[attr-defined]
+
+    def _on_ad_server_exit(self, cleanup: Callable[[], None]) -> None:
+        self._guard("ad_server", cleanup)  # type: ignore[attr-defined]
 
 
 class AdServerStandInMixin:

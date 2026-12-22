@@ -206,6 +206,23 @@ class AdminClient:
             drop_stated_session_cookie(self._http)
         return AdminResponse.from_requests(response)
 
+    def get_landing_page(self, host: str) -> AdminResponse:
+        """GET the root page as a visitor at *host* does: the public landing page of the tenant declaring it.
+
+        The landing page is the AdCP server's root route, not an admin page, so in process it is
+        served by the server's own app, and over e2e by the live server at this client's origin;
+        on both, the ``Host`` names the tenant.
+        """
+        if self._flask_client is not None:
+            from starlette.testclient import TestClient
+
+            from src.app import app
+
+            served = TestClient(app).get("/", headers={"Host": host}, follow_redirects=False)
+            return AdminResponse(served.status_code, served.content, served.headers)
+        response = self._http.get(f"{self._base_url}/", headers={"Host": host}, allow_redirects=False, timeout=60)
+        return AdminResponse.from_requests(response)
+
     def submit(
         self,
         path: str,

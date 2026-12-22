@@ -57,7 +57,7 @@ def _settings_document(datatable: list) -> dict[str, Any]:
 
 @given(parsers.parse('the seller runs the "{adapter_type}" ad server'))
 def given_seller_runs_ad_server(ctx: dict, adapter_type: str) -> None:
-    _env(ctx).spell_adapter_type(adapter_type)
+    _env(ctx).run_ad_server(adapter_type)
 
 
 @given("the seller's stored ad-server settings do not validate")
@@ -68,7 +68,7 @@ def given_seller_settings_do_not_validate(ctx: dict) -> None:
 @given(parsers.parse('the seller runs the "{adapter_type}" ad server with:'))
 def given_seller_runs_ad_server_with(ctx: dict, adapter_type: str, datatable: list) -> None:
     settings = ADAPTERS[adapter_type].Settings.model_validate(_settings_document(datatable))
-    _env(ctx).spell_adapter_type(adapter_type, settings)
+    _env(ctx).run_ad_server(adapter_type, settings)
 
 
 @when(parsers.parse('the settings page saves the seller\'s ad server as "{adapter_type}" with:'))
@@ -182,7 +182,56 @@ def then_ad_server_built_with(ctx: dict, whose: str, adapter_type: str, datatabl
 
 @given(parsers.parse('another tenant of this seller named "{name}", whose ad server is "{adapter_type}"'))
 def given_named_tenant_with_ad_server(ctx: dict, name: str, adapter_type: str) -> None:
-    _env(ctx).seed_tenant(adapter_type=adapter_type, name=name)
+    ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(adapter_type=adapter_type, name=name)
+
+
+#: GAM's settings a tenant holds, by the half of the configuration the scenario names.
+_GAM_HALVES = {
+    "a network code and no credential": {"auth": None},
+    "a credential and no network code": {"network_code": None},
+    "a network code and a credential": {},
+}
+
+
+@given(
+    parsers.re(
+        r'another tenant of this seller named "(?P<name>[^"]+)", on Google Ad Manager with '
+        r"(?P<half>a network code and no credential|a credential and no network code|a network code and a credential)$"
+    )
+)
+def given_named_tenant_on_gam(ctx: dict, name: str, half: str) -> None:
+    from src.adapters import gam
+    from tests.factories.core import stand_in_gam_settings
+
+    ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(
+        adapter_type=gam.ID, settings=stand_in_gam_settings(**_GAM_HALVES[half]), name=name
+    )
+
+
+@when("a visitor opens that tenant's landing page")
+def when_visitor_opens_landing_page(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).open_landing_page(ctx["admin_other_tenant_id"])
+
+
+@then(parsers.re(r"the landing page (?P<shows>shows|does not show) the pending configuration notice$"))
+def then_landing_page_pending(ctx: dict, shows: str) -> None:
+    page = _require_admin_page(ctx).data.decode()
+    assert ("Pending Configuration" in page) is (shows == "shows"), page[:400]
+
+
+@then(parsers.parse('the landing page names "{name}"'))
+def then_landing_page_names(ctx: dict, name: str) -> None:
+    page = _require_admin_page(ctx).data.decode()
+    assert name in page, f"the landing page does not name {name!r}: {page[:400]}"
+
+
+@then(parsers.parse('the landing page shows the "{refusal}" refusal'))
+def then_landing_page_refusal(ctx: dict, refusal: str) -> None:
+    from src.core import operator_errors
+
+    page = _require_admin_page(ctx).data.decode()
+    message = getattr(operator_errors, refusal).MESSAGE
+    assert message in page, f"the landing page does not show {refusal}'s message: {page[:400]}"
 
 
 @when("the operator opens the seller's settings page")
@@ -321,6 +370,11 @@ def then_stale_rows(ctx: dict, datatable: list) -> None:
     _rows_of_those_tenants(ctx, "stale_tenants", datatable)
 
 
+@given(parsers.parse('another tenant of this seller, on the "{adapter_type}" ad server'))
+def given_another_tenant_on_ad_server(ctx: dict, adapter_type: str) -> None:
+    ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(adapter_type=adapter_type)
+
+
 @given("another tenant of this seller, on Google Ad Manager on a network its credentials reach")
 def given_another_tenant_on_a_reached_gam_network(ctx: dict) -> None:
     env = _env(ctx)
@@ -368,3 +422,33 @@ def then_connection_test_lists_the_networks_advertiser(ctx: dict) -> None:
     listed = [company for company in companies if company["id"] == advertiser_id]
     assert len(listed) == 1, f"Expected the advertiser {advertiser_id} once in {companies}"
     assert listed[0]["type"] == "ADVERTISER", listed[0]
+
+
+def _settings_page(ctx: dict) -> BeautifulSoup:
+    return BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+
+
+@then(parsers.parse("the settings page tells its script the seller {runs} Google Ad Manager"))
+def then_settings_script_is_gam(ctx: dict, runs: str) -> None:
+    """``#settings-config[data-is-gam]``, which the page's script branches on, says whether the seller runs GAM."""
+    config = _settings_page(ctx).select_one("#settings-config")
+    assert config is not None, "the settings page has no #settings-config element"
+    expected = {"runs": "true", "does not run": "false"}[runs]
+    assert config.get("data-is-gam") == expected, f"#settings-config carries data-is-gam={config.get('data-is-gam')!r}"
+
+
+@then(parsers.parse("the settings page {marks} the Google Ad Manager card as the current ad server"))
+def then_gam_card_current(ctx: dict, marks: str) -> None:
+    """The GAM card carries the ``current`` class exactly when the page says the seller runs GAM."""
+    card = _settings_page(ctx).select_one("#gam-adapter-card")
+    assert card is not None, "the settings page has no Google Ad Manager card"
+    expected = {"marks": True, "does not mark": False}[marks]
+    assert ("current" in card.get("class", [])) is expected, f"the GAM card's classes are {card.get('class')!r}"
+
+
+@then(parsers.parse("the settings page {shows} the inventory sync status"))
+def then_inventory_sync_status(ctx: dict, shows: str) -> None:
+    """The inventory section's GAM sync status block is rendered exactly when the seller runs GAM."""
+    headings = [h3.get_text(strip=True) for h3 in _settings_page(ctx).select("#inventory h3")]
+    expected = {"shows": True, "does not show": False}[shows]
+    assert ("Inventory Sync Status" in headings) is expected, f"the inventory section's headings are {headings!r}"

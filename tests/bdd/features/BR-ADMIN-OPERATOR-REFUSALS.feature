@@ -650,6 +650,9 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     Then the page returns status 409
     And the JSON response has "success" as false
     And the JSON error is the "AnotherAdServerChosen" refusal
+    And that tenant's ad server is built as "mock" with:
+      | field                    | value |
+      | manual_approval_required | false |
 
   # A request that needs the tenant's GAM connection is refused by one class, AdServerNotConfigured,
   # wherever it is asked: configured_ad_server (src.core.adapter_factory) is the one readiness check.

@@ -222,6 +222,17 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | a service account | auth.method | service_account |
       | an OAuth token    | auth        | None            |
 
+  # An empty refresh token removes an OAuth token, and a tenant running the mock holds none: the
+  # update has nothing to change, is answered 200, and stores nothing.
+  @T-ADMIN-ADSETTINGS-023 @json
+  Scenario: An empty refresh token sent for a tenant running the mock changes nothing
+    Given another tenant of this seller, on the "mock" ad server
+    When the tenant management API updates that tenant's ad server with {"gam_refresh_token": ""}
+    Then the page returns status 200
+    And that tenant's ad server is built as "mock" with:
+      | field                    | value |
+      | manual_approval_required | false |
+
   # Google takes seconds to create the account and its key. What another operator saves in that
   # time is stored when the key arrives, so storing the key changes the credential alone. Google's
   # IAM service has no stand-in the live server could be pointed at, so this runs in process.
@@ -424,3 +435,52 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | signup                    | {"adapter": "google_ad_manager"}   | google_ad_manager |
       | signup                    | {"adapter": "mock"}                | mock              |
       | the tenant management API | {"ad_server": "google_ad_manager"} | google_ad_manager |
+
+  # The seller's settings page answers whether the seller runs Google Ad Manager from the
+  # record: a record naming Google Ad Manager's id is a GAM seller, so the page marks the GAM
+  # card current and shows the inventory sync status. The mock record is the control.
+  @T-ADMIN-ADSETTINGS-024
+  Scenario: The settings page of a seller whose record names Google Ad Manager shows it runs Google Ad Manager
+    Given the seller runs the "google_ad_manager" ad server
+    When the operator opens the seller's settings page
+    Then the page returns status 200
+    And the settings page marks the Google Ad Manager card as the current ad server
+    And the settings page shows the inventory sync status
+    And the settings page tells its script the seller runs Google Ad Manager
+
+  @T-ADMIN-ADSETTINGS-025
+  Scenario: The settings page of a seller whose record names the mock ad server does not show Google Ad Manager
+    Given the seller runs the "mock" ad server
+    When the operator opens the seller's settings page
+    Then the page returns status 200
+    And the settings page does not mark the Google Ad Manager card as the current ad server
+    And the settings page does not show the inventory sync status
+    And the settings page tells its script the seller does not run Google Ad Manager
+
+  # A tenant's public landing page, at the host it declares, shows the pending page until its ad
+  # server is configured: for Google Ad Manager, a network code AND a credential. A tenant whose
+  # record names an ad server this seller doesn't run is refused, and the visitor sees that refusal,
+  # with its status (owner ruling 2026-12-20). The configured page names the tenant, so a crash page,
+  # which is also not the pending page, fails the configured row.
+  @T-ADMIN-ADSETTINGS-026
+  Scenario Outline: A tenant's landing page is pending until its ad server is configured - <state>
+    Given the deployment serves many tenants
+    And another tenant of this seller named "Readiness Publisher", <state>
+    When a visitor opens that tenant's landing page
+    Then the page returns status 200
+    And the landing page <shows> the pending configuration notice
+    And the landing page names "Readiness Publisher"
+
+    Examples:
+      | state                                                       | shows         |
+      | on Google Ad Manager with a network code and no credential | shows         |
+      | on Google Ad Manager with a credential and no network code | shows         |
+      | on Google Ad Manager with a network code and a credential  | does not show |
+
+  @T-ADMIN-ADSETTINGS-027
+  Scenario: A tenant whose record names an ad server this seller doesn't run shows the refusal on its landing page
+    Given the deployment serves many tenants
+    And another tenant of this seller named "Readiness Publisher", whose ad server is "__no_such_ad_server__"
+    When a visitor opens that tenant's landing page
+    Then the page returns status 409
+    And the landing page shows the "AdServerNotAvailable" refusal

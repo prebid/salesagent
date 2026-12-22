@@ -147,44 +147,6 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | no ad-server record       | the tenant has no ad server configuration            |
       | an unknown ad server      | the tenant runs the "__no_such_ad_server__" ad server |
 
-  # The seller's settings page answers whether the seller runs Google Ad Manager from the
-  # record: a record naming Google Ad Manager's id is a GAM seller, so the page marks the GAM
-  # card current and shows the inventory sync status. The mock record is the control.
-  @T-ADAPTER-FACTORY-gam-settings @ad_server_factory_products
-  Scenario Outline: The settings page of a seller whose record names "<adapter_type>" shows it runs Google Ad Manager
-    Given a tenant is configured for product discovery
-    And the tenant runs the "<adapter_type>" ad server
-    When the seller opens the settings page
-    Then the settings page marks the Google Ad Manager card as the current ad server
-    And the settings page shows the inventory sync status
-    And the settings page tells its script the seller runs Google Ad Manager
-
-    Examples:
-      | adapter_type      |
-      | google_ad_manager |
-
-  @T-ADAPTER-FACTORY-gam-settings-control @ad_server_factory_products
-  Scenario: The settings page of a seller whose record names the mock ad server does not show Google Ad Manager
-    Given a tenant is configured for product discovery
-    And the tenant runs the "mock" ad server
-    When the seller opens the settings page
-    Then the settings page does not mark the Google Ad Manager card as the current ad server
-    And the settings page does not show the inventory sync status
-    And the settings page tells its script the seller does not run Google Ad Manager
-
-  # GAM sign-in keeps the record's ad server (owner ruling 2026-12-15): a seller running the
-  # mock ad server keeps running the mock until its operator switches the ad server. A record
-  # holds one adapter's settings, so GAM's sign-in is refused on the mock's record (#2523).
-  @T-ADAPTER-FACTORY-gam-sign-in-keeps-ad-server @ad_server_factory_products
-  Scenario: A seller running the mock ad server cannot save a Google Ad Manager sign-in, and keeps running the mock
-    Given a tenant is configured for product discovery
-    And the tenant runs the "mock" ad server
-    When the seller saves a Google Ad Manager sign-in on the settings page
-    Then the page returns status 409
-    And the JSON error is the "AnotherAdServerChosen" refusal
-    When the seller opens the settings page
-    Then the settings page tells its script the seller does not run Google Ad Manager
-
   # The setup gate refuses a seller whose ad server is not configured: the setup checklist's
   # ad-server task asks the adapter's settings (is_configured), which for Google Ad Manager need a
   # network code AND a credential, and create_media_buy is gated on that task. Each row lacks one

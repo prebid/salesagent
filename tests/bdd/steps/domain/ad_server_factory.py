@@ -10,7 +10,6 @@ buy's product through the admin console), and read the refusal off the wire. Dis
 
 from __future__ import annotations
 
-from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
@@ -23,7 +22,6 @@ from tests.bdd.steps._outcome_helpers import (
     wire_entry_position,
     wire_field,
 )
-from tests.bdd.steps.domain.admin_accounts import _require_admin_page
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.factories.product import priced_product
 
@@ -175,46 +173,6 @@ def then_delivery_reports_created_buy(ctx: dict) -> None:
     media_buy_id = ctx["created_media_buy_id"]
     reported = [delivery.get("media_buy_id") for delivery in wire_field(ctx, "media_buy_deliveries")]
     assert reported == [media_buy_id], f"delivery reported {reported!r}, not the created buy {media_buy_id!r}"
-
-
-@when("the seller saves a Google Ad Manager sign-in on the settings page")
-def when_seller_saves_gam_sign_in(ctx: dict) -> None:
-    ctx["admin_page"] = ctx["env"].save_gam_sign_in()
-
-
-@when("the seller opens the settings page")
-def when_seller_opens_settings_page(ctx: dict) -> None:
-    ctx["admin_page"] = ctx["env"].open_settings_page()
-
-
-def _settings_page(ctx: dict) -> BeautifulSoup:
-    return BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
-
-
-@then(parsers.parse("the settings page tells its script the seller {runs} Google Ad Manager"))
-def then_settings_script_is_gam(ctx: dict, runs: str) -> None:
-    """``#settings-config[data-is-gam]``, which the page's script branches on, says whether the seller runs GAM."""
-    config = _settings_page(ctx).select_one("#settings-config")
-    assert config is not None, "the settings page has no #settings-config element"
-    expected = {"runs": "true", "does not run": "false"}[runs]
-    assert config.get("data-is-gam") == expected, f"#settings-config carries data-is-gam={config.get('data-is-gam')!r}"
-
-
-@then(parsers.parse("the settings page {marks} the Google Ad Manager card as the current ad server"))
-def then_gam_card_current(ctx: dict, marks: str) -> None:
-    """The GAM card carries the ``current`` class exactly when the page says the seller runs GAM."""
-    card = _settings_page(ctx).select_one("#gam-adapter-card")
-    assert card is not None, "the settings page has no Google Ad Manager card"
-    expected = {"marks": True, "does not mark": False}[marks]
-    assert ("current" in card.get("class", [])) is expected, f"the GAM card's classes are {card.get('class')!r}"
-
-
-@then(parsers.parse("the settings page {shows} the inventory sync status"))
-def then_inventory_sync_status(ctx: dict, shows: str) -> None:
-    """The inventory section's GAM sync status block is rendered exactly when the seller runs GAM."""
-    headings = [h3.get_text(strip=True) for h3 in _settings_page(ctx).select("#inventory h3")]
-    expected = {"shows": True, "does not show": False}[shows]
-    assert ("Inventory Sync Status" in headings) is expected, f"the inventory section's headings are {headings!r}"
 
 
 @then(parsers.parse("the response's errors carry no {code}"))

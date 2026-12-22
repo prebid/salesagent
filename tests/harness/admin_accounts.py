@@ -27,6 +27,7 @@ from src.core.adapter_factory import edited_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, MediaBuy, Product, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from tests.harness._mixins import AdServerRecordMixin
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse, delete_product_as_seller
 from tests.helpers.admin_session import admin_session_payload, member_session_payload
@@ -106,7 +107,7 @@ def _product_edit_path(tenant_id: str, product_id: str) -> str:
     return f"/tenant/{tenant_id}/products/{product_id}/edit"
 
 
-class AdminAccountEnv:
+class AdminAccountEnv(AdServerRecordMixin):
     """Test environment for admin account management BDD scenarios.
 
     Manages Flask test client lifecycle, authentication, and test data setup.
@@ -985,18 +986,6 @@ class AdminAccountEnv:
         """An advertiser the network of :meth:`onboard_gam_on_a_network_it_reaches` holds: its company id."""
         return STAND_IN_ADVERTISER_ID
 
-    def spell_adapter_type(self, spelling: str, settings: Any = None) -> None:
-        """This env's tenant's ``adapter_config`` record names its ad server *spelling*.
-
-        With *settings* (that adapter's ``Settings``), the record holds them; without, it keeps
-        what it holds, or starts the adapter's defaults when it named another adapter.
-        """
-        from tests.factories import AdapterConfigFactory
-
-        self._run_the_mock_again_on_exit()
-        with self._seeding() as (_, tenant):
-            AdapterConfigFactory(tenant=tenant, adapter_type=spelling, settings=settings)
-
     def store_unreadable_settings(self) -> None:
         """This env's tenant runs GAM, with a stored settings document GAM's ``Settings`` refuse.
 
@@ -1004,44 +993,35 @@ class AdminAccountEnv:
         would be in. Written past the settings store, which only stores settings that validate.
         """
         from src.adapters import gam
-        from tests.factories import AdapterConfigFactory
 
-        self._run_the_mock_again_on_exit()
-        with self._seeding() as (_, tenant):
-            AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID, settings={"no_such_setting": True})
+        self._store_ad_server_record(gam.ID, {"no_such_setting": True})
 
-    def _run_the_mock_again_on_exit(self) -> None:
-        """This env's tenant runs the mock again once the env exits, as :meth:`_ensure_tenant` left it.
+    @contextmanager
+    def _record_seeding(self) -> Iterator[tuple[Session, Tenant]]:
+        """The record mixin's tenant: this env's, read in a factory session that commits."""
+        with self._seeding() as seeded:
+            yield seeded
 
-        Over e2e every scenario shares the tenant, and a page that needs its ad server refuses one
-        with none or an unknown one, so a scenario's record must not reach the next.
-        """
-        from src.adapters import mock
-        from tests.factories import AdapterConfigFactory
-
-        def _run_the_mock() -> None:
-            with self._seeding() as (_, tenant):
-                AdapterConfigFactory(tenant=tenant, adapter_type=mock.ID, settings=mock.Settings())
-
-        self._in_process_cleanups.callback(_run_the_mock)
+    def _on_ad_server_exit(self, cleanup: Callable[[], None]) -> None:
+        """The record mixin's restore runs as the env exits, in either mode."""
+        self._in_process_cleanups.callback(cleanup)
 
     def build_seller_ad_server(self, tenant_id: str | None = None) -> tuple[type, Any]:
-        """Build *tenant_id*'s ad server (this env's tenant by default) as production does; answer its class and the settings it was built with.
+        """Build *tenant_id*'s ad server (this env's tenant by default) as production does; answer the class built and its settings.
 
         Production's factory reads the record and its settings (``seller_ad_server``) and builds
         the adapter for the seller (``seller_identity``). The ad server itself is stood in for at
-        the factory's builder, so no build reaches Google; the settings are the ones the real
-        constructor would have been handed.
+        the factory's one constructor call, so no build reaches Google; the class and the settings
+        are the ones that call was handed, which the stand-in records (``built_adapters``).
         """
         from src.core.adapter_factory import seller_ad_server
         from src.core.resolved_identity import seller_identity
         from tests.harness._mixins import ad_server_stand_in
 
         with ad_server_stand_in() as builder:
-            account = seller_ad_server(tenant_id or self._tenant_id)
-            account.adapter(seller_identity(tenant_id or self._tenant_id))
-        settings, _identity = builder.call_args.args
-        return account.adapter_class, settings
+            seller_ad_server(tenant_id or self._tenant_id).adapter(seller_identity(tenant_id or self._tenant_id))
+        ((adapter_class, settings),) = builder.built_adapters
+        return adapter_class, settings
 
     def seed_running_inventory_sync(self, sync_id: str, *, tenant_id: str | None = None, **columns: Any) -> None:
         """Store an inventory sync *sync_id* of *tenant_id* (this env's by default), still running.
@@ -1181,11 +1161,15 @@ class AdminAccountEnv:
                 session.commit()
 
     def remove_ad_server_record(self, tenant_id: str | None = None) -> None:
-        """*tenant_id* (this env's tenant by default) has no ``adapter_config`` record: no ad server chosen."""
+        """*tenant_id* (this env's tenant by default) has no ``adapter_config`` record: no ad server chosen.
+
+        Another tenant is one this env seeded for the scenario, so nothing restores its record.
+        """
         from tests.factories.core import delete_adapter_config
 
         if tenant_id is None:
-            self._run_the_mock_again_on_exit()
+            super().remove_ad_server_record()
+            return
         with self._seeding(tenant_id) as (session, tenant):
             delete_adapter_config(session, tenant.tenant_id)
 
@@ -1231,14 +1215,16 @@ class AdminAccountEnv:
 
     # ── API callers, the business-rules fetch, sync jobs (BR-ADMIN-UNEXPECTED-ERRORS) ──
 
-    def seed_tenant(self, *, gam: bool = False, adapter_type: str | None = "mock", **columns: Any) -> str:
+    def seed_tenant(
+        self, *, gam: bool = False, adapter_type: str | None = "mock", settings: Any = None, **columns: Any
+    ) -> str:
         """Store a tenant of its own, for a scenario whose fault or write must not reach the shared one.
 
         With *gam*, the tenant is onboarded to Google Ad Manager (:meth:`onboard_gam`), so the
         sync API builds its adapter without calling Google. *adapter_type* is the type of the
-        tenant's ``adapter_config`` record, with that adapter's defaults; ``None`` is a tenant that
-        has chosen none (no record), and an id no adapter has is a record naming it.
-        *columns* are further ``Tenant`` columns.
+        tenant's ``adapter_config`` record, with that adapter's defaults or *settings* (its
+        ``Settings``); ``None`` is a tenant that has chosen none (no record), and an id no adapter
+        has is a record naming it. *columns* are further ``Tenant`` columns.
         Returns the tenant id.
         """
         import uuid
@@ -1252,7 +1238,7 @@ class AdminAccountEnv:
             tenant = TenantFactory(
                 tenant_id=tenant_id,
                 virtual_host=f"{tenant_id.replace('_', '-')}.example.com",
-                ad_server=module.Settings() if module is not None else None,
+                ad_server=(settings or module.Settings()) if module is not None else None,
                 **columns,
             )
             if adapter_type is not None and module is None:
@@ -1260,6 +1246,12 @@ class AdminAccountEnv:
         if gam:
             self.onboard_gam(tenant_id=tenant_id)
         return tenant_id
+
+    def open_landing_page(self, tenant_id: str) -> AdminResponse:
+        """A visitor opens *tenant_id*'s public landing page, at the host the tenant declares."""
+        with self._seeding(tenant_id) as (_, tenant):
+            host = tenant.virtual_host
+        return self.client.get_landing_page(host)
 
     def delete_tenant_by_management_api(self, tenant_id: str) -> AdminResponse:
         """DELETE *tenant_id* through the tenant management API as curl does: no body and ``Accept: */*``."""

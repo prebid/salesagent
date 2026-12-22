@@ -7,11 +7,9 @@ module never asks which adapter the tenant uses. A tenant with no ad server is r
 
 import logging
 
-from sqlalchemy import select
-
 from src.core.adapter_factory import seller_ad_server
 from src.core.database.database_session import get_db_session
-from src.core.database.models import Tenant
+from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 
 logger = logging.getLogger(__name__)
 
@@ -31,8 +29,8 @@ def is_tenant_ad_server_configured(tenant_id: str) -> bool:
         AdCPConfigurationError: The ad server's stored settings do not validate.
     """
     with get_db_session() as session:
-        tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id, is_active=True)).first()
-    if not tenant:
+        active = TenantLookupRepository(session).find_active_by_id(tenant_id) is not None
+    if not active:
         logger.warning(f"Tenant {tenant_id} not found or inactive")
         return False
     configured = seller_ad_server(tenant_id).settings.is_configured()
