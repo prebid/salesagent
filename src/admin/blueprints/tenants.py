@@ -20,7 +20,7 @@ from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
 from src.admin.utils import get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import seller_ad_servers
+from src.core.adapter_factory import registered_adapter_ids, seller_ad_servers
 from src.core.config import get_settings
 from src.core.config_loader import is_single_tenant_mode
 from src.core.database.database_session import get_db_session
@@ -312,6 +312,7 @@ def tenant_settings(tenant_id, section=None):
             tenant_id=tenant_id,
             section=section or "general",
             active_adapter=active_adapter,
+            ad_servers=sorted(registered_adapter_ids()),
             is_gam=is_gam,
             settings=settings,
             ad_server_refusal=ad_server_refusal,

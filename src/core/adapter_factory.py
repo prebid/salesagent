@@ -223,7 +223,8 @@ def registered_adapter_ids() -> frozenset[str]:
     """The adapter ids the registry holds: a record naming another is one the factory refuses.
 
     For a query that sorts records before the factory reads them (the admin index's
-    configured filter); only :func:`_module` turns a stored id into an adapter.
+    configured filter), and for the settings page's ad-server chooser, which shows each one's
+    own card; only :func:`_module` turns a stored id into an adapter.
     """
     return frozenset(ADAPTERS)
 
