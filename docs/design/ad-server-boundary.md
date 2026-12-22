@@ -204,10 +204,8 @@ that follows a sync runs as the sync's caller.
 **Work on a stored buy with no request** (the admin's approval, the push after the seller approves
 a creative, the operations page's delivery metrics, the daily delivery report) acts as the buy's
 owner on the buy's account. The owner is read off the row by `owner_of(buy)` while the unit of
-work is open, and resolved once by `identity_of(owner)` after it has closed. The account is
-required. Every request that creates a buy names one, so a buy with no stored account is the
-seller's broken record, refused with `CONFIGURATION_ERROR`. The owner doesn't resolve either when
-the buy's principal is gone, or when its account is in a status that blocks operations
+work is open, and resolved once by `identity_of(owner)` after it has closed. The owner doesn't
+resolve when the buy's principal is gone, or when its account is in a status that blocks operations
 (suspended, closed, payment required). The push and the operations page then refuse the buy, and
 the ad server is asked nothing. The order-approval poller runs as the buyer the order was booked
 for.
@@ -551,8 +549,6 @@ Amendments approved by the owner on 2026-12-21:
   [Work outside a request](#work-outside-a-request).
 - A request reaches only the buys on the account it names: `sync_creatives`, `update_media_buy`
   and `get_media_buy_delivery` answer a buy on another account as not found, in
-  [Work outside a request](#work-outside-a-request).
-- A buy with no stored account is refused with `CONFIGURATION_ERROR`, in
   [Work outside a request](#work-outside-a-request).
 - The hold of a changed creative under review is work on the seller's account for the sync's
   caller, skipped only when every buy of the creative is on a sandbox account, in
