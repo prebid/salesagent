@@ -195,4 +195,4 @@ class TestGAMPackageTypes:
 
         assert principal.principal_id == "test_advertiser"
         assert principal.platform_mappings["google_ad_manager"]["advertiser_id"] == "123456"
-        assert principal.get_adapter_id(gam.ID) == "123456"
+        assert principal.advertiser_id_on(gam.ID) == "123456"

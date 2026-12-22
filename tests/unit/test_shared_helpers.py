@@ -1,7 +1,7 @@
 """Unit tests for shared helper functions extracted during DRY refactoring.
 
 Covers:
-- resolve_adapter_id() in src/adapters/constants.py
+- resolve_advertiser_id() in src/core/platform_mappings.py
 - _build_package_responses() and _build_create_success() in src/adapters/base.py
 
 """
@@ -12,66 +12,66 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from src.adapters import gam, mock
-from src.adapters.constants import resolve_adapter_id
+from src.core.platform_mappings import resolve_advertiser_id
 from src.core.schemas import MediaPackage
 from tests.factories.principal import PrincipalFactory
 
 # ---------------------------------------------------------------------------
-# resolve_adapter_id
+# resolve_advertiser_id
 # ---------------------------------------------------------------------------
 
 
 class TestResolveAdvertiserFromMappings:
-    """Tests for resolve_adapter_id() — maps an adapter id + platform_mappings to an advertiser ID."""
+    """Tests for resolve_advertiser_id() — maps an adapter id + platform_mappings to an advertiser ID."""
 
     def test_gam_nested_advertiser_id(self):
         """GAM resolves advertiser_id from the mapping under its id."""
         mappings = {"google_ad_manager": {"advertiser_id": "12345"}}
-        assert resolve_adapter_id(mappings, gam.ID) == "12345"
+        assert resolve_advertiser_id(mappings, gam.ID) == "12345"
 
     def test_mock_nested_advertiser_id(self):
         """Mock adapter resolves advertiser_id from nested mock dict."""
         mappings = {"mock": {"advertiser_id": "mock-1"}}
-        assert resolve_adapter_id(mappings, mock.ID) == "mock-1"
+        assert resolve_advertiser_id(mappings, mock.ID) == "mock-1"
 
     def test_nested_id_field_fallback(self):
         """When advertiser_id is absent, falls back to 'id' field."""
         mappings = {"mock": {"id": "fallback-id"}}
-        assert resolve_adapter_id(mappings, mock.ID) == "fallback-id"
+        assert resolve_advertiser_id(mappings, mock.ID) == "fallback-id"
 
     def test_nested_company_id_field_fallback(self):
         """When advertiser_id and id are absent, falls back to 'company_id'."""
         mappings = {"mock": {"company_id": "comp-77"}}
-        assert resolve_adapter_id(mappings, mock.ID) == "comp-77"
+        assert resolve_advertiser_id(mappings, mock.ID) == "comp-77"
 
     def test_nested_field_priority_order(self):
         """advertiser_id takes priority over id and company_id."""
         mappings = {"mock": {"advertiser_id": "first", "id": "second", "company_id": "third"}}
-        assert resolve_adapter_id(mappings, mock.ID) == "first"
+        assert resolve_advertiser_id(mappings, mock.ID) == "first"
 
     def test_id_takes_priority_over_company_id(self):
         """id takes priority over company_id when advertiser_id is absent."""
         mappings = {"mock": {"id": "second", "company_id": "third"}}
-        assert resolve_adapter_id(mappings, mock.ID) == "second"
+        assert resolve_advertiser_id(mappings, mock.ID) == "second"
 
     def test_empty_platform_mappings(self):
         """Empty platform_mappings dict returns None."""
-        assert resolve_adapter_id({}, gam.ID) is None
+        assert resolve_advertiser_id({}, gam.ID) is None
 
     def test_platform_key_present_but_empty_dict(self):
         """Platform key exists but contains an empty dict; returns None."""
         mappings = {"google_ad_manager": {}}
-        assert resolve_adapter_id(mappings, gam.ID) is None
+        assert resolve_advertiser_id(mappings, gam.ID) is None
 
     def test_none_advertiser_id_returns_none(self):
         """If advertiser_id is explicitly None, returns None."""
         mappings = {"mock": {"advertiser_id": None}}
-        assert resolve_adapter_id(mappings, mock.ID) is None
+        assert resolve_advertiser_id(mappings, mock.ID) is None
 
     def test_integer_advertiser_id_coerced_to_string(self):
         """Integer values are coerced to string."""
         mappings = {"mock": {"advertiser_id": 42}}
-        assert resolve_adapter_id(mappings, mock.ID) == "42"
+        assert resolve_advertiser_id(mappings, mock.ID) == "42"
 
 
 # ---------------------------------------------------------------------------

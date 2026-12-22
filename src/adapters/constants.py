@@ -19,12 +19,7 @@ UPDATE_ACTIONS = {
 # All adapters must support these standard actions
 REQUIRED_UPDATE_ACTIONS = list(UPDATE_ACTIONS.keys())
 
-# Re-export platform mapping symbols from core layer.
-# These were moved to src/core/platform_mappings.py to fix the reverse
-# dependency (core importing from adapters).  Adapter code that already
-# imports from this module continues to work via these re-exports.
 from src.core.errors.details import CapabilityRefusalDetails
-from src.core.platform_mappings import resolve_adapter_id  # noqa: F401
 
 
 def require_supported_update_action(action: str) -> None:

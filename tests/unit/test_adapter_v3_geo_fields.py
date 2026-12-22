@@ -15,7 +15,7 @@ from tests.factories import FrequencyCapFactory
 def _make_principal(adapter_key: str = "kevel") -> MagicMock:
     """Create a minimal mock Principal for adapter construction."""
     principal = MagicMock()
-    principal.get_adapter_id.return_value = "12345"
+    principal.advertiser_id_on.return_value = "12345"
     principal.name = "test_principal"
     principal.principal_id = "test_001"
     principal.platform_mappings = {adapter_key: {"advertiser_id": "12345"}}

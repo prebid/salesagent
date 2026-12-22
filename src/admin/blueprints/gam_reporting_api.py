@@ -63,7 +63,7 @@ def _principal_gam_advertiser_id(tenant_id: str, principal_id: str) -> tuple[boo
         principal = uow.principals.get(principal_id)
         if principal is None:
             return False, None
-        return True, principal.get_adapter_id(gam.ID)
+        return True, principal.advertiser_id_on(gam.ID)
 
 
 @gam_reporting_api.route("/api/tenant/<tenant_id>/gam/reporting", methods=["GET"])

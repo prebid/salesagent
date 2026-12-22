@@ -160,7 +160,7 @@ class Adapter(AdServerAdapter[Settings]):
         Raises:
             AdCPConfigurationError: The registration is not a GAM company id (GAM's ids are integers).
         """
-        advertiser_id = self.principal.get_adapter_id(ID) if self.principal is not None else None
+        advertiser_id = self.principal.advertiser_id_on(ID) if self.principal is not None else None
         if advertiser_id is not None and advertiser_id != "":
             try:
                 int(advertiser_id)

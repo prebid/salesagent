@@ -177,7 +177,7 @@ def get_format_templates():
     that can be configured with width/height/duration parameters.
 
     Query parameters:
-        adapter_type: Optional adapter id filter (``AdServerAdapter.id``)
+        adapter_type: Optional adapter id filter (the module's ``ID``)
 
     Returns:
         JSON object with templates and common sizes from GAM_STANDARD_SIZES

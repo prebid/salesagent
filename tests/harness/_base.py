@@ -2966,7 +2966,7 @@ class IntegrationEnv(BaseTestEnv):
         """This env's principal is *advertiser_id* at the ad server whose mapping key is *platform_key*.
 
         The principal's ``platform_mappings`` entry the adapter reads its advertiser from
-        (``platform_mappings.resolve_adapter_id``), committed. Other entries are kept.
+        (``platform_mappings.resolve_advertiser_id``), committed. Other entries are kept.
         """
         _tenant, principal = self.setup_default_data()
         principal.platform_mappings = {

@@ -506,8 +506,8 @@ class TestAdCPContract:
         assert schema.name == "Test Advertiser"
 
         # Test adapter ID retrieval (AdCP requirement for multi-platform support)
-        assert schema.get_adapter_id(gam.ID) == "123456"
-        assert schema.get_adapter_id(mock.ID) == "test"
+        assert schema.advertiser_id_on(gam.ID) == "123456"
+        assert schema.advertiser_id_on(mock.ID) == "test"
 
     def test_adcp_get_products_request(self):
         """Test AdCP get_products request per spec - all fields optional.
