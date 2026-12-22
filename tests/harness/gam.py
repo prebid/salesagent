@@ -414,11 +414,16 @@ class GamSellerMixin:
         """GAM's report job ends in *job_status*, and the finished report holds *rows*.
 
         Rows are keyed by GAM's own column names (``Dimension.*``, ``Column.*``), as
-        ``serve_gam_report`` writes them.
+        ``serve_gam_report`` writes them. Setting the stand-in up asks it for its report service;
+        that is the harness's set-up, not the seller's request, so :meth:`gam_requests_since_sale`
+        does not count it.
         """
+        before = self._gam_requests()
         self.mock["gam_report_download"].return_value = serve_gam_report(
             self.mock["gam_client"].return_value, rows=list(rows), job_status=job_status
         )
+        if hasattr(self, "_gam_requests_at_sale"):
+            self._gam_requests_at_sale = self._gam_requests_at_sale + (self._gam_requests() - before)
 
     @realize_e2e(_live_server_builds_its_own_adapter)
     def sell_through_tenant_adapter(self) -> None:
@@ -936,7 +941,8 @@ class GamSellerMixin:
 
         Each service it asked for (``"Service"``) and each call on one (``"Service.method"``),
         including a service asked for and then failed before any call. The harness's own
-        set-up of the stand-in network, before and during the sale, is not counted.
+        set-up of the stand-in network is not counted: before and during the sale, and the
+        report rows it serves after it (:meth:`serve_gam_report_rows`).
         """
         return sorted((self._gam_requests() - self._gam_requests_at_sale).elements())
 
