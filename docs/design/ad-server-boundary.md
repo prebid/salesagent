@@ -386,7 +386,7 @@ key:
 | Module | May | May not |
 |---|---|---|
 | Core (tools, services) | Call the factory and the contract; group packages by connection key; ask the adapter for readiness | Ask which adapter a record names, reach an adapter's internals, construct an adapter, read a settings document, read a vendor id outside the placement |
-| The factory (`get_adapter`, `BuyAdapters`, `seller_ad_server`) | Look up a stored id in the registry; read settings through a module's `Settings`; construct every adapter | Be bypassed: an ast-grep rule (`adapters-constructed-by-their-owners`) keeps adapter constructors here, and GAM's client and sign-in managers in `src/adapters` |
+| The factory (`get_adapter`, `BuyAdapters`, `seller_ad_server`) | Look up a stored id in the registry; read settings through a module's `Settings`; construct every adapter | Be bypassed: ast-grep rules (`adapters-constructed-by-their-owners`) keep adapter constructors in `_instantiate` here, and GAM's client and sign-in managers in `src/adapters/gam`, across `src/` and `scripts/` |
 | An adapter module (`src/adapters/<name>/`) | Expose `ID`, `Adapter` and `Settings` (and each later member of the interface); implement the contract; decide readiness from its settings | Read a row, from step 3 on: until then the GAM managers and the mock read and write their own rows, and step 3 moves that storage behind repositories and bans the database layer under the adapters. |
 | Repositories and models | Store and read placements, product configuration and the settings document as a string and a document | Know which adapter a record names, or check a stored id |
 | Admin views | Act on the account their route names | Branch on the ad server: per-ad-server pages belong to that ad server's own views |
