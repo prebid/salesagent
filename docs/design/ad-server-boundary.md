@@ -512,9 +512,9 @@ Amendments to the design approved on 2026-12-13, each approved by the owner:
 - Until #2483, a stored buy that reaches no adapter keeps its status-derived `valid_actions`, a
   known departure from `get_media_buys.mdx:17` (2026-12-15), in
   [Products under a live buy](#products-under-a-live-buy).
-- The creative push and the operations page's delivery metrics refuse a buy whose owner does not
-  resolve on the buy's account, or whose products were deleted, where main pushed and read
-  (2026-12-16), in [Work outside a request](#work-outside-a-request).
+- The push after a creative's approval and the operations page's delivery metrics refuse a buy
+  whose owner does not resolve on the buy's account, or whose products were deleted, where main
+  pushed and read (2026-12-16), in [Work outside a request](#work-outside-a-request).
 
 Amendments approved by the owner on 2026-12-17 and 2026-12-18:
 
@@ -541,6 +541,20 @@ Amendments approved by the owner on 2026-12-17 and 2026-12-18:
   is configured only in a testing deployment (2026-12-19).
 - No ad server means raise, everywhere: no caller catches the factory's refusal to substitute
   defaults, an empty answer or "not configured" (2026-12-20).
+
+Amendments approved by the owner on 2026-12-21:
+
+- An identity is resolved once, where the work starts, and passed; nothing below resolves
+  another. Work with no buyer uses `seller_identity(tenant_id)`, in
+  [Work outside a request](#work-outside-a-request).
+- A request reaches only the buys on the account it names: `sync_creatives`, `update_media_buy`
+  and `get_media_buy_delivery` answer a buy on another account as not found, in
+  [Work outside a request](#work-outside-a-request).
+- A buy with no stored account is refused with `CONFIGURATION_ERROR`, in
+  [Work outside a request](#work-outside-a-request).
+- The hold of a changed creative under review is work on the seller's account for the sync's
+  caller, skipped only when every buy of the creative is on a sandbox account, in
+  [Work outside a request](#work-outside-a-request).
 
 A change to this page is an owner-approved amendment, in its own commit, listed in the pull
 request's description. When code and this page disagree, the code is wrong.
