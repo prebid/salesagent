@@ -38,6 +38,10 @@ class CreativeAgentRepository:
     def tenant_id(self) -> str:
         return self._tenant_id
 
+    def get(self, agent_id: int) -> CreativeAgent | None:
+        """The creative agent with row id *agent_id* in this tenant, or ``None``."""
+        return self._session.scalars(select(CreativeAgent).filter_by(id=agent_id, tenant_id=self._tenant_id)).first()
+
     def get_enabled(self) -> list[CreativeAgent]:
         """This tenant's enabled creative agents, highest priority (lowest number) first.
 
