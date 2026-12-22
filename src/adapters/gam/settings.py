@@ -82,8 +82,14 @@ def _text_value(value: object) -> object:
 
 
 def _currency_value(value: object) -> object:
-    """A currency's three-letter code, in capitals."""
-    return (value.strip()[:3].upper() or None) if isinstance(value, str) else value
+    """A currency's ISO 4217 code, in capitals; a blank one is none, and anything else is refused, never
+    cut to three letters ("US Dollar" would become "US ", and refuse every buy in dollars)."""
+    if not isinstance(value, str):
+        return value
+    code = value.strip().upper()
+    if code and not (len(code) == 3 and code.isascii() and code.isalpha()):
+        raise ValueError("must be a three-letter code")
+    return code or None
 
 
 def _without_blanks(value: object) -> object:

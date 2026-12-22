@@ -269,6 +269,25 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | field            | value |
       | network_currency | EUR   |
 
+  # A currency is its three-letter ISO 4217 code. A value that isn't one is refused for its field,
+  # never cut to three letters: "US Dollar" stored as "US " would refuse every buy in dollars.
+  @T-ADMIN-ADSETTINGS-030 @json @adapter-config
+  Scenario Outline: A network currency that is not a three-letter code is refused, and nothing is stored - <posted>
+    When the adapter settings save a "google_ad_manager" config with "network_currency" set to "<posted>"
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field            | text                                                         |
+      | network_currency | network_currency: Value error, must be a three-letter code |
+    And the seller's ad server is built as "mock" with:
+      | field                    | value |
+      | manual_approval_required | false |
+
+    Examples:
+      | posted    |
+      | US Dollar |
+      | US        |
+
   # The same page without its script posts a form, where a ticked box is "on" and an unticked one
   # is absent.
   @T-ADMIN-ADSETTINGS-014
