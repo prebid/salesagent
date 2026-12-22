@@ -18,11 +18,12 @@ from sqlalchemy import func, select
 from src.adapters import gam
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
-from src.core.adapter_factory import Sellers, seller_ad_servers_doing, seller_inventory_sync
+from src.core.adapter_factory import Sellers, configured_ad_server, seller_ad_servers_doing
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.operator_errors import FormIssue, InvalidFormInput
+from src.core.resolved_identity import seller_identity
 from src.services.gam_inventory_service import db_session as gam_db_session
 
 logger = logging.getLogger(__name__)
@@ -98,8 +99,8 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
 
         # The tenant's ad server, configured, and its inventory sync: each state of the record is
         # refused as a conflict, and an ad server that syncs no inventory refuses the sync. The
-        # sync acts for no buyer.
-        inventory_sync = seller_inventory_sync(tenant_id)
+        # sync acts for no buyer, the seller itself, resolved here where the work starts.
+        inventory_sync = configured_ad_server(tenant_id).adapter(seller_identity(tenant_id)).inventory_sync
 
         # Get request parameters
         data = json_object_body()

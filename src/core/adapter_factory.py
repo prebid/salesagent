@@ -31,7 +31,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar, NewType, overload
 
 from src.adapters import ADAPTERS, mock
-from src.adapters.base import AdapterCapabilities, AdapterModule, AdapterSettings, AdServerAdapter, InventorySync
+from src.adapters.base import AdapterCapabilities, AdapterModule, AdapterSettings, AdServerAdapter
 from src.core.database.repositories.adapter_config import (
     AdapterConfigRepository,
     read_active_sellers,
@@ -341,19 +341,6 @@ def configured_ad_server(tenant_id: str) -> AdServerAccount:
     if not account.settings.is_configured():
         raise AdServerNotConfigured(f"Tenant {tenant_id}'s ad server is not configured")
     return account
-
-
-def seller_inventory_sync(tenant_id: str) -> InventorySync:
-    """The seller's inventory sync, acting for no buyer: what every inventory-sync entry asks for.
-
-    Raises:
-        TenantNotConfiguredError: The tenant has no ad server, or an unknown one.
-        AdServerNotConfigured: Its ad server is not configured (:func:`configured_ad_server`).
-        AdServerOperationUnsupported: Its ad server syncs no inventory.
-    """
-    from src.core.resolved_identity import seller_identity
-
-    return configured_ad_server(tenant_id).adapter(seller_identity(tenant_id)).inventory_sync
 
 
 @dataclass(frozen=True)
