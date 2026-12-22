@@ -126,11 +126,10 @@ class TestCreateTenantWritesTheAdServerRecord:
 
         record = read_adapter_config(TENANT_ID)
         assert record is not None, "create_tenant wrote no adapter_config record"
-        from src.adapters import gam
-        from src.core.adapter_factory import settings_of
+        from src.core.adapter_factory import stored_settings
 
         assert record.adapter_type == "google_ad_manager"
-        assert settings_of(gam, record).network_code == "21700000"
+        assert stored_settings(record).network_code == "21700000"
 
     def test_a_tenant_that_chose_no_ad_server_has_no_record(self, client, factory_session):
         from src.core.database.repositories.adapter_config import read_adapter_config

@@ -221,7 +221,7 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Given the caller is an active member of the target tenant
     When the caller sends GET to the <route> of the target tenant
     Then the page returns status 409
-    And the JSON error is the "AnotherAdServerChosen" refusal
+    And the JSON error is the "AdServerOperationUnsupported" refusal
 
     Examples:
       | route                       |
@@ -252,7 +252,7 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Given the caller is a super admin of a different tenant with no membership in the target tenant
     When the caller sends GET to the <route> of the target tenant
     Then the page returns status 409
-    And the JSON error is the "AnotherAdServerChosen" refusal
+    And the JSON error is the "AdServerOperationUnsupported" refusal
 
     Examples:
       | route                       |

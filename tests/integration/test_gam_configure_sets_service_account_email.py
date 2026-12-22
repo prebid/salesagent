@@ -26,7 +26,7 @@ from sqlalchemy import select
 
 from src.adapters import gam, mock
 from src.adapters.gam.settings import ServiceAccount
-from src.core.adapter_factory import settings_of
+from src.core.adapter_factory import stored_settings
 from src.core.database.models import AdapterConfig
 from src.core.tenant_status import is_tenant_ad_server_configured
 from tests.helpers.gam_credentials import service_account_key
@@ -61,7 +61,7 @@ def stored_adapter_config(env) -> AdapterConfig | None:
 def stored_service_account(env) -> ServiceAccount | None:
     """The service-account credential GAM's stored settings hold, if any."""
     config = stored_adapter_config(env)
-    auth = settings_of(gam, config).auth if config is not None else None
+    auth = stored_settings(config).auth if config is not None else None
     return auth if isinstance(auth, ServiceAccount) else None
 
 
@@ -82,7 +82,7 @@ def test_gam_sign_in_keeps_the_ad_server_of_an_existing_record(authenticated_adm
     record's ad server (owner ruling 2026-12-15, as on main). A record holds one adapter's
     settings, so GAM's are not written to the mock's record: the save is refused (409) until the
     operator chooses Google Ad Manager. The OAuth callback is refused by the same settings
-    read (``settings_of``).
+    read (``settings_for_edit``).
     """
     from src.core.database.models import Tenant
     from tests.factories import AdapterConfigFactory
@@ -95,7 +95,7 @@ def test_gam_sign_in_keeps_the_ad_server_of_an_existing_record(authenticated_adm
     config = stored_adapter_config(gam_env)
     assert config is not None
     assert config.adapter_type == "mock"
-    assert settings_of(mock, config) == mock.Settings()
+    assert stored_settings(config) == mock.Settings()
 
 
 def test_pasted_key_sets_email_and_configures_tenant(authenticated_admin_client, gam_env):
@@ -118,7 +118,7 @@ def test_network_code_only_update_keeps_email(authenticated_admin_client, gam_en
     assert reported_email(authenticated_admin_client) == CLIENT_EMAIL
     config = stored_adapter_config(gam_env)
     assert config is not None
-    assert settings_of(gam, config).network_code == "87654321"
+    assert stored_settings(config).network_code == "87654321"
     assert stored_service_account(gam_env) is not None
     assert stored_service_account(gam_env).client_email == CLIENT_EMAIL
 

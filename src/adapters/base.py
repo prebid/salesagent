@@ -911,7 +911,7 @@ class AdapterModule(Protocol[ModuleSettingsT]):
     the module constant a record stores and the registry keys by; ``Adapter`` and ``Settings``
     carry the same names in every module. The registry (``src.adapters.ADAPTERS``) is typed by
     this protocol, so mypy checks each module against it, and the protocol is generic in the
-    module's ``Settings``, so ``settings_of(gam, record)`` is a ``gam.Settings``. The interface
+    module's ``Settings``, so ``account.settings_of(gam)`` is a ``gam.Settings``. The interface
     grows one concern at a time (docs/design/ad-server-boundary.md, "An adapter is a module").
     """
 

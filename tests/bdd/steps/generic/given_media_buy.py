@@ -1315,7 +1315,7 @@ def _setup_ad_server_currencies(ctx: dict, currency: str, *, secondary: list[str
     server reads as well.
     """
     from src.adapters import mock
-    from src.core.adapter_factory import settings_of
+    from src.core.adapter_factory import stored_settings
     from src.core.database.models import AdapterConfig
     from tests.factories.core import set_adapter_type
 
@@ -1323,7 +1323,7 @@ def _setup_ad_server_currencies(ctx: dict, currency: str, *, secondary: list[str
     tenant_id = ctx["tenant"].tenant_id
     CurrencyLimitFactory(tenant=ctx["tenant"], currency_code=currency)
     row = env.get_session().get(AdapterConfig, tenant_id)
-    settings = settings_of(mock, row) if row is not None and row.adapter_type == mock.ID else mock.Settings()
+    settings = stored_settings(row) if row is not None and row.adapter_type == mock.ID else mock.Settings()
     settings.currencies = ["USD", *secondary]
     set_adapter_type(env, tenant_id, mock.ID, settings)
     _select_currency_option(ctx, currency)

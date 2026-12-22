@@ -13,7 +13,7 @@ from typing import Any, NoReturn
 from sqlalchemy import func, select
 
 from src.adapters import gam
-from src.core.adapter_factory import seller_ad_server, settings_of
+from src.core.adapter_factory import AdServerAccount, seller_ad_server
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
@@ -52,7 +52,7 @@ def _axe_keys_task(tenant_id: str, adapter_config: AdapterConfig | None) -> "Set
     """
     keys: dict[str, str | None] = {"Include": None, "Exclude": None, "Macro": None}
     if adapter_config is not None and adapter_config.adapter_type == gam.ID:
-        settings = settings_of(gam, adapter_config)
+        settings = AdServerAccount.of(tenant_id, adapter_config).settings_of(gam)
         keys = {
             "Include": settings.axe_include_key,
             "Exclude": settings.axe_exclude_key,

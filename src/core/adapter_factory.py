@@ -48,6 +48,7 @@ from src.core.operator_errors import (
     AdServerNotAvailable,
     AdServerNotChosen,
     AdServerNotConfigured,
+    AdServerOperationUnsupported,
     AdServerSettingsInvalid,
     AnotherAdServerChosen,
     OperatorRefusal,
@@ -174,13 +175,22 @@ class AdServerAccount:
         return stored_settings(self._config)
 
     def settings_of[S: AdapterSettings](self, module: AdapterModule[S]) -> S:
-        """The account's settings as *module*'s, for that ad server's own code (:func:`settings_of`).
+        """The account's settings as *module*'s, for that ad server's own operator work.
+
+        The work an adapter does not yet offer as an operation (GAM's orders sync, reporting,
+        targeting values, connection test) reads its settings here. A tenant on another ad server is
+        refused as an operation that ad server doesn't offer is; only writing one ad server's
+        settings to another's record says to choose it first (:func:`settings_for_edit`).
 
         Raises:
-            AnotherAdServerChosen: The account is another adapter's.
+            AdServerOperationUnsupported: The account is another adapter's.
             StoredSettingsInvalid: The settings do not validate.
         """
-        return settings_of(module, self._config)
+        if _module(self._config).ID != module.ID:
+            raise AdServerOperationUnsupported(
+                f"Tenant {self.key}'s ad server is {self._config.adapter_type!r}, not {module.ID!r}"
+            )
+        return _settings_of(module, self._config)
 
 
 def seller_ad_server(tenant_id: str) -> AdServerAccount:
@@ -594,11 +604,11 @@ def _build(identity: PublicIdentity, config: AdapterConfig, *, sandbox: bool) ->
             "adapter instead of the tenant's configured %r",
             config.adapter_type,
         )
-        simulated = settings_of(mock, config) if module is mock else mock.Settings()
-        # A copy: settings_of may answer the record's own instance.
+        simulated = _settings_of(mock, config) if module is mock else mock.Settings()
+        # A copy: _settings_of may answer the record's own instance.
         traffics = module.Adapter.capabilities.supports_creative_trafficking
         return _instantiate(mock.Adapter, simulated.model_copy(update={"traffics_creatives": traffics}), identity)
-    return _instantiate(module.Adapter, settings_of(module, config), identity)
+    return _instantiate(module.Adapter, _settings_of(module, config), identity)
 
 
 def _instantiate(adapter_class: type[Adapter], settings: AdapterSettings, identity: PublicIdentity) -> Adapter:
@@ -642,7 +652,7 @@ def stored_settings(config: AdapterConfig) -> AdapterSettings:
         TenantNotConfiguredError: The record names no registered adapter.
         AdCPConfigurationError: The settings do not validate.
     """
-    return settings_of(_module(config), config)
+    return _settings_of(_module(config), config)
 
 
 def default_settings(tenant_id: str, adapter_id: str) -> AdapterSettings:
@@ -709,7 +719,7 @@ def settings_for_edit(
         return AdServerAccount.of(tenant_id, record).settings
     if record is None or (chosen is not None and record.adapter_type != module.ID):
         return module.Settings()
-    return settings_of(module, record)
+    return _settings_of(module, record)
 
 
 @overload
@@ -737,13 +747,13 @@ def _edited(adapter_configs: AdapterConfigRepository, module: AdapterModule[Any]
     store_settings(adapter_configs, settings)
 
 
-def settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], config: AdapterConfig) -> SettingsT:
+def _settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], config: AdapterConfig) -> SettingsT:
     """The settings *config* holds for *module*: the one read of an adapter's settings.
 
-    The factory reads a record's settings with the module's ``Settings`` before it builds the
-    adapter, and code that works with one ad server's settings (GAM's sign-in, sync and
-    reporting) calls this with that module, ``settings_of(gam, config)``, which is a
-    ``gam.Settings``. Nothing reads the settings any other way.
+    Private to the factory: it reads a record's settings with the module's ``Settings`` before it
+    builds the adapter and for a settings edit, and code outside reads an account's settings
+    through :meth:`AdServerAccount.settings_of` or :attr:`AdServerAccount.settings`. Its refusal of
+    another adapter's record is the settings write's (:func:`settings_for_edit`).
 
     Raises:
         UnknownAdServerError: *config* names no registered adapter.

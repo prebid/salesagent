@@ -704,7 +704,7 @@ def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> Adap
     """
     from src.adapters import mock
     from src.adapters.mock.settings import TestBehavior
-    from src.core.adapter_factory import settings_of, stored_settings
+    from src.core.adapter_factory import stored_settings
 
     session = env.get_session()
     row = session.get(AdapterConfig, tenant_id)
@@ -719,7 +719,7 @@ def set_adapter_test_behavior(env: Any, tenant_id: str, **behavior: Any) -> Adap
         row = AdapterConfigFactory(tenant=session.get(Tenant, tenant_id), adapter_type=row.adapter_type, settings=other)
         env._commit_factory_data()
         return row
-    settings = settings_of(mock, row) if row is not None else mock.Settings()
+    settings = stored_settings(row) if row is not None else mock.Settings()
     if "manual_approval_required" in behavior:
         # The mock's own setting, not a fault knob.
         settings.manual_approval_required = bool(behavior.pop("manual_approval_required"))

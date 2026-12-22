@@ -130,7 +130,7 @@ class GAMClientManager:
         """The client for the network *settings* name, signed in with their credential.
 
         Built only from GAM's typed settings: stored settings the factory read
-        (``settings_of(gam, record)``), or posted values validated by the same model (the
+        (``account.settings_of(gam)``), or posted values validated by the same model (the
         connection test).
 
         Raises:

@@ -141,14 +141,14 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | GAM reporting page | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
 
   # The reporting page is Google Ad Manager's, so a seller running another ad server is refused as
-  # GAM's other routes refuse it (T-ADMIN-REFUSAL-070). Its record needs no repair, so the page
-  # links back to the seller's dashboard.
+  # GAM's other routes refuse it (T-ADMIN-REFUSAL-070): its ad server doesn't report this way. Its
+  # record needs no repair, so the page links back to the seller's dashboard.
   @T-ADMIN-ADSETTINGS-007
   Scenario: The GAM reporting page refuses a seller running another ad server, linking to its dashboard
     Given the seller runs the "mock" ad server
     When the operator opens the seller's GAM reporting page
     Then the page returns status 409
-    And the page shows the "AnotherAdServerChosen" refusal
+    And the page shows the "AdServerOperationUnsupported" refusal
     And the page links back to the seller's dashboard
 
   # The form an operator had open when the record changed. Nothing is stored for an ad server the

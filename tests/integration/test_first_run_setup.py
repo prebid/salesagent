@@ -36,8 +36,8 @@ from scripts.setup.setup_tenant import (
     create_tenant,
 )
 from scripts.setup.setup_tenant import main as setup_main
-from src.adapters import gam, mock
-from src.core.adapter_factory import settings_of
+from src.adapters import mock
+from src.core.adapter_factory import stored_settings
 from src.core.credentials import hash_token
 from src.core.database.models import AdapterConfig, CurrencyLimit, PricingOption, Product, Tenant, User
 from src.core.database.repositories.principal_lookup import find_principal_by_token_hash
@@ -108,7 +108,7 @@ def test_the_setup_commands_flags_are_the_chosen_ad_servers_settings(bound_facto
 
     assert setup_main([*command, "--gam-network-code", "123456", "--gam-refresh-token", "cli-token"]) == 0
 
-    settings = settings_of(gam, bound_factory_session.get(AdapterConfig, "flags"))
+    settings = stored_settings(bound_factory_session.get(AdapterConfig, "flags"))
     assert (settings.network_code, settings.auth.refresh_token.reveal(), settings.manual_approval_required) == (
         "123456",
         "cli-token",

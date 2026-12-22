@@ -12,7 +12,7 @@ from sqlalchemy import select, text
 
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth
-from src.core.adapter_factory import edited_settings, settings_of
+from src.core.adapter_factory import edited_settings, stored_settings
 from src.core.database.models import AdapterConfig
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.utils.encryption import decrypt_api_key
@@ -51,7 +51,7 @@ def _reloaded(env) -> AdapterConfig:
 
 def _stored_token(env) -> str | None:
     """The refresh token GAM's stored settings hold, decrypted."""
-    auth = settings_of(gam, _reloaded(env)).auth
+    auth = stored_settings(_reloaded(env)).auth
     return auth.refresh_token.reveal() if isinstance(auth, OAuth) else None
 
 

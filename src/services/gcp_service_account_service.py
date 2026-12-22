@@ -157,7 +157,7 @@ class GCPServiceAccountService:
 
         Raises:
             TenantNotConfiguredError: If the tenant has no ad server, or an unknown one
-            AnotherAdServerChosen: If the tenant's ad server is not GAM
+            AdServerOperationUnsupported: If the tenant's ad server is not GAM
             ServiceAccountAlreadyExists: If the tenant already has a service account
             Exception: If service account creation fails
         """
@@ -432,7 +432,7 @@ class GCPServiceAccountService:
 
         Raises:
             TenantNotConfiguredError: The tenant has no ad server, or an unknown one.
-            AnotherAdServerChosen: The tenant's ad server is not GAM.
+            AdServerOperationUnsupported: The tenant's ad server is not GAM.
             Exception: If deletion fails
         """
         service_account_email = self.get_service_account_email(tenant_id)

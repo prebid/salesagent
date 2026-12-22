@@ -23,7 +23,7 @@ from sqlalchemy import delete
 
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth, ServiceAccount
-from src.core.adapter_factory import seller_ad_server, settings_of
+from src.core.adapter_factory import seller_ad_server, stored_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
 from src.core.database.models import Principal as ModelPrincipal
@@ -180,7 +180,7 @@ class TestGamSettingsOfTheRecord:
 
     def test_oauth_settings_hold_the_refresh_token(self, oauth_tenant, _encryption_key):
         """An OAuth tenant's settings hold its refresh token, and no service-account key."""
-        settings = settings_of(gam, read_adapter_config(oauth_tenant["tenant_id"]))
+        settings = stored_settings(read_adapter_config(oauth_tenant["tenant_id"]))
 
         assert isinstance(settings.auth, OAuth)
         assert settings.auth.refresh_token.reveal() == "test_oauth_refresh_token"
@@ -188,7 +188,7 @@ class TestGamSettingsOfTheRecord:
 
     def test_sa_settings_hold_the_service_account_key(self, sa_tenant, _encryption_key):
         """A service-account tenant's settings hold its key, and no refresh token."""
-        settings = settings_of(gam, read_adapter_config(sa_tenant["tenant_id"]))
+        settings = stored_settings(read_adapter_config(sa_tenant["tenant_id"]))
 
         assert isinstance(settings.auth, ServiceAccount)
         assert json.loads(settings.auth.key_json.reveal())["type"] == "service_account"

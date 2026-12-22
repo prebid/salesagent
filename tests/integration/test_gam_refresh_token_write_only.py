@@ -18,7 +18,7 @@ from sqlalchemy import select
 
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth, ServiceAccount
-from src.core.adapter_factory import edited_settings, settings_of
+from src.core.adapter_factory import AdServerAccount, edited_settings
 from src.core.config import get_settings
 from src.core.database.models import AdapterConfig
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
@@ -127,6 +127,8 @@ def test_configure_with_a_blank_token_keeps_the_stored_one(gam_tenant, google, a
     assert response.status_code == 200, response.get_json()
     session = gam_tenant.get_session()
     session.expire_all()
-    stored = settings_of(gam, session.scalars(select(AdapterConfig).filter_by(tenant_id=TENANT_ID)).one())
+    stored = AdServerAccount.of(
+        TENANT_ID, session.scalars(select(AdapterConfig).filter_by(tenant_id=TENANT_ID)).one()
+    ).settings_of(gam)
     assert isinstance(stored.auth, OAuth)
     assert stored.auth.refresh_token.reveal() == STORED_TOKEN
