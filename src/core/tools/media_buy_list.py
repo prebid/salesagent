@@ -20,7 +20,8 @@ takes two questions, in this order.
   question 2 decides what happens instead. ``_persisted_revision`` and
   ``_compute_status`` raise ``AdCPPersistedStateError`` to signal this — a
   fabricated ``revision`` is a concurrency token nobody looked up, and a defaulted
-  ``status`` is a lifecycle claim nobody defined.
+  ``status`` is a lifecycle claim nobody defined. A row on no account
+  (``stored_account_of``) is the same: no account can be assumed for it.
 
 **2. Did the buyer name this row?** ``_buyer_named_rows`` reads the request shape.
 
@@ -36,7 +37,8 @@ takes two questions, in this order.
   ``@T-UC-019-listing-omits-unrenderable-row``.
 
 So: never fabricate a required field; never fail a whole listing over one row;
-never answer "not found" when the buyer named the row that broke.
+never answer "not found" when the buyer named the row that broke. The policy is
+``_media_buy_status.refuse_or_omit``, which ``get_media_buy_delivery`` applies too.
 """
 
 from __future__ import annotations
@@ -54,7 +56,7 @@ from sqlalchemy.orm import Session
 
 from src.core.errors.details import ConfigurationDetails, EntityRefDetails
 from src.core.resolved_identity import ResolvedIdentity
-from src.core.tools._media_buy_status import resolve_canonical_status, seller_valid_actions
+from src.core.tools._media_buy_status import refuse_or_omit, resolve_canonical_status, seller_valid_actions
 
 logger = logging.getLogger(__name__)
 
@@ -108,7 +110,7 @@ from src.core.adapter_factory import BuyAdapters, StoredBuys
 from src.core.database.models import CreativeAssignment, MediaBuy
 from src.core.database.repositories import MediaBuyUoW
 from src.core.database.repositories.creative import CreativeRepository
-from src.core.database.repositories.media_buy import stored_line_item_id
+from src.core.database.repositories.media_buy import stored_account_of, stored_line_item_id
 from src.core.exceptions import (
     AdCPPersistedStateError,
     AdCPValidationError,
@@ -490,11 +492,7 @@ def _fetch_target_media_buys(
     # turns an AccountReference -- id, or a natural key of brand + operator -- into one id on
     # the identity, once, for every tool. Filtering here on the raw reference would re-do that
     # resolution in a read path and get a different answer for the natural-key form.
-    buys = uow.media_buys.get_by_principal(
-        principal_id,
-        media_buy_ids=req.media_buy_ids,
-        account_id=account_id,
-    )
+    buys = uow.media_buys.get_by_principal(principal_id, account_id=account_id, media_buy_ids=req.media_buy_ids)
 
     kept: list[tuple[MediaBuy, MediaBuyStatus, int]] = []
     for buy in buys:
@@ -509,16 +507,14 @@ def _fetch_target_media_buys(
             wire_status = _compute_status(buy, today)
             if filter_statuses is not None and wire_status not in filter_statuses:
                 continue
+            # A row on no account is reached only by a request that names none
+            # (``get_by_principal``), and is the same kind of seller-side defect.
+            stored_account_of(buy)
             revision = _persisted_revision(buy)
-        except AdCPPersistedStateError:
-            if buyer_named_rows:
-                # The buyer named this row, so a listing without it answers "no such
-                # media buy" — a worse answer than the terminal error naming the
-                # seller-side defect (ruling R-M1).
-                raise
+        except AdCPPersistedStateError as defect:
             # Omitted rows name the collection: they have no position in the response.
-            row_advisories.append(
-                persisted_value_advisory(EntityRefDetails(media_buy_id=buy.media_buy_id), field="media_buys")
+            refuse_or_omit(
+                defect, buy.media_buy_id, named=buyer_named_rows, advisories=row_advisories, field="media_buys"
             )
             continue
         kept.append((buy, wire_status, revision))

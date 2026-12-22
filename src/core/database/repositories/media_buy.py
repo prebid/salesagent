@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol
 
-from sqlalchemy import and_, select
+from sqlalchemy import ColumnElement, and_, select, true
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.database.models import (
@@ -143,19 +143,18 @@ def owner_of(buy: MediaBuy) -> BuyOwner:
     return BuyOwner(buy.tenant_id, buy.principal_id, stored_account_of(buy), buy.media_buy_id)
 
 
-def on_account(buy: MediaBuy, account_id: str | None) -> bool:
-    """Whether a request naming *account_id* reaches *buy*: THE account rule, for every tool.
+def _on_account(account_id: str | None) -> ColumnElement[bool]:
+    """THE account rule, as the clause every read on a buyer's behalf applies: the buys a request reaches.
 
     docs/building/by-layer/L1/security.mdx (v3.2.7): state "is scoped to the account that owns
-    it", and "Isolation requires both checks", the principal's and the account's. The caller
-    answers a buy this does not reach as one that does not exist. ``None`` is a request that names
-    no account, which reaches the principal's buys on every account.
-
-    Raises:
-        AdCPPersistedStateError: The buy has no stored account (:func:`stored_account_of`).
+    it", and "Isolation requires both checks", the principal's and the account's. ``None`` is a
+    request that names no account, which reaches the principal's buys on every account
+    (get-media-buys-request.json and get-media-buy-delivery-request.json, ``account``: "When
+    omitted, returns data across all accessible accounts"), and so also any it holds on none
+    (:func:`stored_account_of`). A request that names an account reaches only the buys on it,
+    never one on no account, so the reader answers that buy as one that does not exist.
     """
-    stored = stored_account_of(buy)
-    return account_id is None or stored == account_id
+    return true() if account_id is None else MediaBuy.account_id == account_id
 
 
 class MediaBuyRepository(SessionEffectsMixin):
@@ -301,25 +300,27 @@ class MediaBuyRepository(SessionEffectsMixin):
         self,
         principal_id: str,
         *,
+        account_id: str | None,
         media_buy_ids: list[str] | None = None,
         statuses: list[PersistedMediaBuyStatus] | None = None,
-        account_id: str | None = None,
     ) -> list[MediaBuy]:
-        """Get media buys for a principal within the tenant.
+        """The principal's buys a request naming *account_id* reaches (:func:`_on_account`), within the tenant.
 
-        Filters are combined with AND. Pass None to skip a filter. A caller that keeps some of
-        the buys and works through their packages loads them with :meth:`load_packages`.
+        *account_id* is required, so no read on a buyer's behalf can leave the account out. With
+        None the rows include any the principal holds on no account; the caller refuses or omits
+        each (:func:`stored_account_of` names the defect). The other filters are combined with
+        AND, None skipping one. A caller that keeps some of the buys and works through their
+        packages loads them with :meth:`load_packages`.
         """
         stmt = select(MediaBuy).where(
             MediaBuy.tenant_id == self._tenant_id,
             MediaBuy.principal_id == principal_id,
+            _on_account(account_id),
         )
         if media_buy_ids is not None:
             stmt = stmt.where(MediaBuy.media_buy_id.in_(media_buy_ids))
         if statuses is not None:
             stmt = stmt.where(MediaBuy.status.in_(statuses))
-        if account_id is not None:
-            stmt = stmt.where(MediaBuy.account_id == account_id)
         return list(self._session.scalars(stmt).all())
 
     def get_active(self) -> list[MediaBuy]:
@@ -423,24 +424,29 @@ class MediaBuyRepository(SessionEffectsMixin):
         column is NOT NULL, so a None here would compile to ``IS NULL`` and silently
         match nothing instead of failing loudly.
 
-        Scoped to the account the request names as well (:func:`on_account`), so a package of the
-        caller's buy on another account is not found either.
+        Scoped to the account the request names as well (:func:`_on_account`), so a package of the
+        caller's buy on another account, or on none, is not found either. A request that names no
+        account and names a package of a buy on none is refused, as a read naming such a buy is.
+
+        Raises:
+            AdCPPersistedStateError: *account_id* is None and the package's buy has no stored account.
 
         Returns (MediaPackage, MediaBuy) tuple or None if not found. Reads the buy holding the
         package, with its packages, and takes the package off ``buy.packages``.
         """
-        buys = self._session.scalars(
+        buy = self._session.scalars(
             select(MediaBuy)
             .where(
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
+                _on_account(account_id),
                 MediaBuy.packages.any(package_id=package_id),
             )
             .options(selectinload(MediaBuy.packages))
-        ).all()
-        buy = next((buy for buy in buys if on_account(buy, account_id)), None)
+        ).first()
         if buy is None:
             return None
+        stored_account_of(buy)
         return next(package for package in buy.packages if package.package_id == package_id), buy
 
     # ------------------------------------------------------------------

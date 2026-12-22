@@ -43,6 +43,9 @@ from typing import Any
 from adcp.server.helpers import valid_actions_for_status
 
 from src.core.database.models import PersistedMediaBuyStatus
+from src.core.errors.details import EntityRefDetails
+from src.core.exceptions import AdCPPersistedStateError
+from src.core.schemas import Error, persisted_value_advisory
 
 #: The ``update_media_buy`` actions the SDK's state machine lists that THIS seller does not
 #: perform, each mapped to the request field that asks for it.
@@ -230,3 +233,25 @@ def resolve_canonical_status(buy: Any, reference_date: date) -> str:
     if reference_date > end_compare:
         return "completed"
     return "active"
+
+
+def refuse_or_omit(
+    defect: AdCPPersistedStateError, media_buy_id: str, *, named: bool, advisories: list[Error], field: str
+) -> None:
+    """What a read does with a stored buy it reached and cannot serve: the one policy of both read tools.
+
+    *defect* is the seller's store defect the buy carries: a status or revision outside its
+    column's vocabulary, or no stored account (``stored_account_of``). The buyer cannot repair
+    any of them. When the buyer *named* the buy by id, the read is refused with *defect*: an
+    answer without it would read "no such media buy" for the buy they asked about (ruling R-M1).
+    Otherwise the buy is left out and *advisories* names it at *field*, the response's
+    collection, and the read serves the rest: one broken row does not deny the buyer every buy
+    they hold, and get_media_buy_delivery.mdx (v3.2.7) :19 "Sales agents MUST NOT refuse
+    delivery reporting — or narrow its coverage".
+
+    Raises:
+        AdCPPersistedStateError: *defect*, when the buyer named the buy.
+    """
+    if named:
+        raise defect
+    advisories.append(persisted_value_advisory(EntityRefDetails(media_buy_id=media_buy_id), field=field))

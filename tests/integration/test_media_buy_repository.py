@@ -16,6 +16,7 @@ from sqlalchemy import delete
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, PersistedMediaBuyStatus, Principal, Tenant
 from tests.factories import CreativeAssignmentFactory
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.principal import plaintext_token_for
 from tests.harness._base import BareIntegrationEnv
 from tests.integration.conftest import make_media_buy, make_package
@@ -199,7 +200,7 @@ class TestGetByPrincipal:
 
         with get_db_session() as session:
             repo = MediaBuyRepository(session, seed_data["tenant_a"])
-            results = repo.get_by_principal(seed_data["principal_a"])
+            results = repo.get_by_principal(seed_data["principal_a"], account_id=None)
             assert len(results) == 2
             ids = {mb.media_buy_id for mb in results}
             assert ids == {"mb_a1", "mb_a2"}
@@ -209,7 +210,9 @@ class TestGetByPrincipal:
 
         with get_db_session() as session:
             repo = MediaBuyRepository(session, seed_data["tenant_a"])
-            results = repo.get_by_principal(seed_data["principal_a"], statuses=[PersistedMediaBuyStatus.ACTIVE])
+            results = repo.get_by_principal(
+                seed_data["principal_a"], account_id=None, statuses=[PersistedMediaBuyStatus.ACTIVE]
+            )
             assert len(results) == 1
             assert results[0].media_buy_id == "mb_a2"
 
@@ -218,7 +221,7 @@ class TestGetByPrincipal:
 
         with get_db_session() as session:
             repo = MediaBuyRepository(session, seed_data["tenant_a"])
-            results = repo.get_by_principal(seed_data["principal_a"], media_buy_ids=["mb_a1"])
+            results = repo.get_by_principal(seed_data["principal_a"], account_id=None, media_buy_ids=["mb_a1"])
             assert len(results) == 1
             assert results[0].media_buy_id == "mb_a1"
 
@@ -286,7 +289,7 @@ class TestFindPackageWithMediaBuyPrincipalScope:
             MediaPackageFactory(media_buy=buy, package_id="pkg_owned")
             session = env.get_session()
             repo = MediaBuyRepository(session, "pkg_scope_own")
-            result = repo.find_package_with_media_buy("pkg_owned", "prin_owner", account_id=None)
+            result = repo.find_package_with_media_buy("pkg_owned", "prin_owner", account_id=buy.account_id)
 
         assert result is not None
         package, media_buy = result
@@ -306,8 +309,8 @@ class TestFindPackageWithMediaBuyPrincipalScope:
             MediaPackageFactory(media_buy=buy_a, package_id="pkg_example_a")
             session = env.get_session()
             repo = MediaBuyRepository(session, "pkg_scope_cross")
-            as_b = repo.find_package_with_media_buy("pkg_example_a", "prin_b", account_id=None)
-            as_a = repo.find_package_with_media_buy("pkg_example_a", "prin_a", account_id=None)
+            as_b = repo.find_package_with_media_buy("pkg_example_a", "prin_b", account_id=buy_a.account_id)
+            as_a = repo.find_package_with_media_buy("pkg_example_a", "prin_a", account_id=buy_a.account_id)
 
         assert as_b is None, "principal B must not resolve principal A's package"
         assert as_a is not None, "principal A still resolves their own package"
@@ -321,7 +324,7 @@ class TestFindPackageWithMediaBuyPrincipalScope:
             PrincipalFactory(tenant=tenant, principal_id="prin_missing")
             session = env.get_session()
             repo = MediaBuyRepository(session, "pkg_scope_missing")
-            result = repo.find_package_with_media_buy("pkg_absent", "prin_missing", account_id=None)
+            result = repo.find_package_with_media_buy("pkg_absent", "prin_missing", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert result is None
 

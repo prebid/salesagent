@@ -110,6 +110,12 @@ def _stub_media_buy_reads(uow, row, media_buy_id: str | None = None):
         )
     else:
         repo.get_by_id_or_raise.return_value = row
+    # The update tool reaches the buy through the scoped read (``get_by_principal``), which
+    # answers it only to its owner. The account half of that scope is graded by
+    # local-request-account-scope.feature on every transport.
+    repo.get_by_principal.side_effect = lambda principal_id, **_scope: (
+        [row] if row is not None and row.principal_id == principal_id else []
+    )
 
 
 def _stub_package_reads(repo, package):

@@ -58,7 +58,7 @@ def _read_the_buys(buy_count: int, *, one_held_first: bool = False) -> tuple[lis
                 # The unit already holds this buy, its packages not loaded.
                 uow.media_buys.get_by_id(buys[0].media_buy_id)
             with _statements() as sent:
-                rows = uow.media_buys.get_by_principal(principal.principal_id)
+                rows = uow.media_buys.get_by_principal(principal.principal_id, account_id=None)
                 uow.media_buys.load_packages(rows)
                 stored = BuyAdapters(identity, uow).of(rows)
                 packages = {row.media_buy_id: [package.package_id for package in row.packages] for row in rows}

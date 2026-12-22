@@ -3064,10 +3064,29 @@ class IntegrationEnv(BaseTestEnv):
 
         ``media_buys.account_id`` is nullable, and its foreign key is ``ON DELETE SET NULL``.
         """
+        self.set_buy_account(media_buy_id, None)
+
+    def set_buy_account(self, media_buy_id: str, account_id: str | None) -> None:
+        """The buy *media_buy_id* is stored on the account *account_id*, or on none for None."""
         from src.core.database.models import MediaBuy
 
-        self.get_one(MediaBuy, media_buy_id=media_buy_id).account_id = None
+        self.get_one(MediaBuy, media_buy_id=media_buy_id).account_id = account_id
         self._commit_factory_data()
+
+    def seed_buy_without_account(self) -> str:
+        """A live buy of the default principal's with no stored account, beside its others; its id.
+
+        The same row on e2e: the live server reads the shared database.
+        """
+        from tests.factories import MediaBuyFactory
+        from tests.factories.mint import mint_id
+
+        tenant, principal = self.setup_default_data()
+        media_buy = MediaBuyFactory(
+            tenant=tenant, principal=principal, media_buy_id=mint_id("mb"), status="active", account_id=None
+        )
+        self._commit_factory_data()
+        return media_buy.media_buy_id
 
     def buy_account_reference(self, media_buy_id: str) -> dict[str, str]:
         """The account the buy *media_buy_id* is on, as a request's ``account`` names it."""

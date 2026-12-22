@@ -63,7 +63,7 @@ from src.core.database.models import (
     Product as DBProduct,
 )
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
-from src.core.database.repositories.media_buy import on_account, stored_package_of
+from src.core.database.repositories.media_buy import stored_package_of
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.errors.details import (
     AdapterFailureDetails,
@@ -827,34 +827,30 @@ def _verify_principal(
 
     Raises:
         AdCPMediaBuyNotFoundError: Media buy not found, owned by another principal, or on another
-            account than the request names (``on_account``)
-        AdCPPersistedStateError: The media buy has no stored account
+            account than the request names, or on none (``get_by_principal``)
     """
     principal_id = identity.principal.principal_id
     tenant = identity.tenant
 
-    # Fetch the media buy (raises AdCPMediaBuyNotFoundError if absent)
-    media_buy = repo.get_by_id_or_raise(media_buy_id)
-
-    violation = None
-    if media_buy.principal_id != principal_id:
-        violation = f"Principal does not own media buy (owner: {media_buy.principal_id})"
-    elif not on_account(media_buy, identity.account_id):
-        violation = f"Media buy is on account {media_buy.account_id}, and the request names {identity.account_id}"
-    if violation is not None:
-        # Log security violation
+    if repo.get_by_principal(principal_id, account_id=identity.account_id, media_buy_ids=[media_buy_id]):
+        return
+    stored = repo.get_by_id(media_buy_id)
+    if stored is not None:
+        # Log security violation: the buy exists, and the request does not reach it.
         security_logger = get_audit_logger("AdCP", tenant.tenant_id)
         security_logger.log_security_violation(
             operation="access_media_buy",
             principal_id=principal_id,
             resource_id=media_buy_id,
-            reason=violation,
+            reason=f"Principal does not own media buy (owner: {stored.principal_id})"
+            if stored.principal_id != principal_id
+            else f"Media buy is on account {stored.account_id}, and the request names {identity.account_id}",
         )
-        # The buyer gets the absent-buy answer, byte for byte: L1/security.mdx (3.2.7)
-        # "the body MUST NOT distinguish 'unauthorized' from 'not found'", and
-        # enums/error-code.json MEDIA_BUY_NOT_FOUND covers a buy "not accessible to the
-        # requesting agent". Same class and details as get_by_id_or_raise above.
-        raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
+    # The buyer gets the absent-buy answer, byte for byte: L1/security.mdx (3.2.7)
+    # "the body MUST NOT distinguish 'unauthorized' from 'not found'", and
+    # enums/error-code.json MEDIA_BUY_NOT_FOUND covers a buy "not accessible to the
+    # requesting agent".
+    raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
 
 
 def _refuse_stale_revision(req: UpdateMediaBuyRequest, repo: MediaBuyRepository) -> None:
