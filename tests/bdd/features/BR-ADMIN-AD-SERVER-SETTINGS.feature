@@ -266,8 +266,8 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     Then the page returns status 400
     And the JSON error is the "InvalidFormInput" refusal
     And the JSON issues are:
-      | field            | text                                                         |
-      | network_currency | network_currency: Value error, must be a three-letter code |
+      | field            | text                                                               |
+      | network_currency | network_currency: This field does not match the required pattern. |
     And the seller's ad server is built as "mock" with:
       | field                    | value |
       | manual_approval_required | false |

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
 from src.adapters.base import AdapterSettings
 from src.core.utils.encryption import Secret
@@ -82,14 +82,10 @@ def _text_value(value: object) -> object:
 
 
 def _currency_value(value: object) -> object:
-    """A currency's ISO 4217 code, in capitals; a blank one is none, and anything else is refused, never
-    cut to three letters ("US Dollar" would become "US ", and refuse every buy in dollars)."""
-    if not isinstance(value, str):
-        return value
-    code = value.strip().upper()
-    if code and not (len(code) == 3 and code.isascii() and code.isalpha()):
-        raise ValueError("must be a three-letter code")
-    return code or None
+    """A currency as its code is written, in capitals; a blank one is none. ``CurrencyCode`` then
+    refuses anything but three letters, never cutting a value to three ("US Dollar" would become
+    "US ", and refuse every buy in dollars)."""
+    return (value.strip().upper() or None) if isinstance(value, str) else value
 
 
 def _without_blanks(value: object) -> object:
@@ -102,7 +98,9 @@ Auth = Annotated[OAuth | ServiceAccount, Field(discriminator="method")]
 
 #: Text the seller enters. GAM's ids are numbers, so a number is taken as its digits.
 Text = Annotated[Annotated[str, Field(coerce_numbers_to_str=True)] | None, BeforeValidator(_text_value)]
-Currency = Annotated[str, BeforeValidator(_currency_value)]
+#: An ISO 4217 code: three capital letters.
+CurrencyCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
+Currency = Annotated[CurrencyCode, BeforeValidator(_currency_value)]
 
 
 class Settings(AdapterSettings):
@@ -116,7 +114,7 @@ class Settings(AdapterSettings):
     network_code: Text = None
     trafficker_id: Text = None
     auth: Annotated[Auth | None, BeforeValidator(_auth_value)] = None
-    network_currency: Annotated[str | None, BeforeValidator(_currency_value)] = Field(
+    network_currency: Annotated[CurrencyCode | None, BeforeValidator(_currency_value)] = Field(
         default=None, description="ISO 4217; read from the network"
     )
     secondary_currencies: Annotated[list[Currency], BeforeValidator(_without_blanks)] = Field(
