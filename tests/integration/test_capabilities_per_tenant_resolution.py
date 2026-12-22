@@ -45,6 +45,7 @@ from adcp.types.domains.enums.channels import MediaChannel
 
 from src.adapters import mock
 from tests.factories import ProductFactory
+from tests.factories.core import set_adapter_type
 from tests.factories.publisher import authorize_publishers
 from tests.harness._base import IntegrationEnv
 
@@ -71,6 +72,34 @@ def _tenant_with_a_portfolio(env: IntegrationEnv) -> tuple:
     authorize_publishers(tenant, "partner.psatest.com")
     env._commit_factory_data()
     return tenant, principal
+
+
+@pytest.mark.requires_db
+class TestAResolvableAdapterIsUnaffected:
+    """A tenant whose record names a registered adapter answers from that adapter's defaults."""
+
+    def test_a_resolvable_adapter_is_unaffected(self, integration_db):
+        """A normally-configured tenant degrades nothing and advises nothing.
+
+        The refusal of an unknown adapter type it was the control for is graded on the wire by
+        @T-UC-010-local-no-ad-server-refused and @T-ADAPTER-FACTORY-no-ad-server-capabilities.
+        """
+        with IntegrationEnv(tenant_id="t_ok_adapter", principal_id="p_ok_adapter") as env:
+            tenant, _principal = _tenant_with_a_portfolio(env)
+            set_adapter_type(env, tenant.tenant_id, "mock")
+
+            from src.core.tools.capabilities import _get_adcp_capabilities_impl
+
+            response = _get_adcp_capabilities_impl(None, env.identity)
+
+        assert response.media_buy is not None
+        assert response.media_buy.portfolio.primary_channels == [
+            CHANNEL for CHANNEL in MediaChannel if CHANNEL.value in mock.Adapter.default_channels
+        ], (
+            "a tenant on the mock adapter with no catalog must report the adapter class's "
+            f"own default_channels, got {response.media_buy.portfolio.primary_channels!r}"
+        )
+        assert not response.errors, f"a healthy tenant recorded a degradation advisory: {response.errors!r}"
 
 
 @pytest.mark.requires_db
