@@ -20,7 +20,6 @@ from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 
-from src.adapters import mock
 from src.adapters.base import AdapterSettings
 from src.core.adapter_factory import adapter_id_of, store_settings
 from src.core.credentials import mint_token
@@ -36,7 +35,6 @@ from src.core.database.repositories.adapter_config import AdapterConfigRepositor
 from src.core.database.repositories.tenant_provisioning import TenantProvisioningRepository
 from src.core.database.repositories.uow import TenantProvisioningUoW
 from src.core.json_validators import format_options_document
-from src.core.platform_mappings import MOCK_ADVERTISER_PREFIX
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.services.publisher_ingest import seed_publisher_document, website_document, website_property_id
 
@@ -256,7 +254,7 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup, settings: Adapte
         token,
         principal_id=principal_id,
         name=setup.principal_name or f"{setup.name} Default Principal",
-        platform_mappings=default_platform_mappings(tenant_id, adapter_id_of(settings)),
+        platform_mappings=default_platform_mappings(settings),
     )
     return CreatedTenant(tenant_id=tenant_id, subdomain=subdomain, principal_id=principal_id, token=token)
 
@@ -376,13 +374,12 @@ def build_currency_limits(tenant_id: str, limits: Iterable[CurrencyLimitSetup]) 
     ]
 
 
-def default_platform_mappings(tenant_id: str, adapter_id: str | None) -> dict[str, dict[str, str]]:
+def default_platform_mappings(settings: AdapterSettings | None) -> dict[str, dict[str, str]]:
     """The platform mapping a tenant's default principal starts with: the one writer of it.
 
-    *adapter_id* is the ad server stored for the tenant, or None when it has none, and then there
-    is no mapping. The mock adapter gets an advertiser of its own. Any other adapter gets an empty
-    advertiser under its id, the key it reads, chosen per principal in the Admin UI.
+    *settings* are the ad server stored for the tenant, or None when it has none, and then there is
+    no mapping. The principal is mapped under the id of the ad server whose settings these are, the
+    key its adapter reads, with its advertiser still to be chosen per principal in the Admin UI.
+    Every ad server starts alike: no branch here asks which one it is.
     """
-    if adapter_id is None:
-        return {}
-    return {adapter_id: {"advertiser_id": f"{MOCK_ADVERTISER_PREFIX}{tenant_id}" if adapter_id == mock.ID else ""}}
+    return {} if settings is None else {adapter_id_of(settings): {"advertiser_id": ""}}

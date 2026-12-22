@@ -468,6 +468,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     When <route> is asked to create a tenant with <posted>
     Then that tenant is stored
     And that tenant's one principal is mapped to the "<ad_server>" ad server alone
+    And that principal's advertiser on that ad server is still to be chosen
 
     Examples:
       | route                     | posted                             | ad_server         |

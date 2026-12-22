@@ -11,7 +11,6 @@ from src.adapters import gam, mock
 from src.admin.blueprints.core import get_tenant_from_hostname
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
-from src.core.adapter_factory import adapter_id_of
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -276,7 +275,7 @@ def provision_tenant():
             principal_id=f"{tenant_id}_default",
             name=f"{publisher_name} Demo Principal",
             # Mapped to the ad server the tenant runs, under the key its adapter reads.
-            platform_mappings=default_platform_mappings(tenant_id, adapter_id_of(settings)),
+            platform_mappings=default_platform_mappings(settings),
             created_at=now,
         )
 

@@ -350,7 +350,7 @@ def seed_storyboard_tenant() -> str:
                 STORYBOARD_TOKEN,
                 principal_id=principal_id,
                 name="Storyboard Conformance Principal",
-                platform_mappings={"mock": {"advertiser_id": "storyboard-advertiser"}},
+                platform_mappings={mock.ID: {"advertiser_id": "storyboard-advertiser"}},
                 billing_passthrough_only=passthrough_only,
             )
             try:

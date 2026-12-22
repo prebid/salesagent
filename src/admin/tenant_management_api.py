@@ -12,7 +12,7 @@ from src.adapters.gam.settings import OAuth
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object, json_object_body
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import AdServerAccount, adapter_id_of
+from src.core.adapter_factory import AdServerAccount
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -276,7 +276,6 @@ def create_tenant():
         )
         if conflict is not None:
             return conflict
-        adapter_id = adapter_id_of(settings) if settings is not None else None
 
         # Create default principal if requested
         principal_token = None
@@ -287,7 +286,7 @@ def create_tenant():
             new_principal, principal_token = PrincipalRepository(db_session, tenant_id).issue(
                 principal_id=principal_id,
                 name=f"{data['name']} Default Principal",
-                platform_mappings=default_platform_mappings(tenant_id, adapter_id),
+                platform_mappings=default_platform_mappings(settings),
                 created_at=datetime.now(UTC),
             )
 

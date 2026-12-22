@@ -304,6 +304,7 @@ def seed() -> None:
 
     from sqlalchemy import select
 
+    from src.adapters import mock
     from src.core.agent_identity import brand_json_url
     from src.core.database.database_session import get_db_session
     from src.core.database.models import Tenant
@@ -337,7 +338,7 @@ def seed() -> None:
                 COUNTERPARTY_PRINCIPAL_TOKEN,
                 principal_id=COUNTERPARTY_PRINCIPAL_ID,
                 name="Storyboard conformance runner",
-                platform_mappings={"mock": {"advertiser_id": "storyboard-conformance-runner"}},
+                platform_mappings={mock.ID: {"advertiser_id": "storyboard-conformance-runner"}},
                 agent_url=COUNTERPARTY_AGENT_URL,
                 billing_passthrough_only=passthrough_only,
             )

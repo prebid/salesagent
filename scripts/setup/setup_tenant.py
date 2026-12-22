@@ -17,7 +17,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from src.adapters import gam, mock
+from src.adapters import mock
 from src.adapters.base import AdapterSettings
 from src.core.adapter_factory import UnknownAdServerError, default_settings
 from src.core.operator_errors import InvalidFormInput
@@ -35,11 +35,9 @@ __all__ = ["DEFAULT_CURRENCIES", "CreatedTenant", "TenantAlreadyExistsError", "T
 
 def print_created(setup: TenantSetup, created: CreatedTenant, *, adapter_id: str) -> None:
     """Tell the operator what was created, and show the principal token, once."""
-    gam_note = ""
-    if adapter_id == gam.ID:
-        gam_note = (
-            "\n   For GAM, set the advertiser mapping in the Admin UI before this principal\n   can create media buys."
-        )
+    advertiser_note = (
+        "\n   Choose this principal's advertiser on the ad server in the Admin UI before it\n   creates media buys."
+    )
     access = []
     if setup.authorized_domains:
         access.append(f"   Authorized domains: {', '.join(setup.authorized_domains)}")
@@ -62,7 +60,7 @@ Principal token for MCP/A2A/REST (principal {created.principal_id}). It is shown
    {created.token}
 
 Use it in the script from docs/quickstart.md step 7. A request names this tenant by
-its Host ({setup.virtual_host}) or by the header x-adcp-tenant: {created.tenant_id}{gam_note}
+its Host ({setup.virtual_host}) or by the header x-adcp-tenant: {created.tenant_id}{advertiser_note}
 
 Access control:
 {access_info}

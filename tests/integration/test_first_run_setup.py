@@ -99,7 +99,7 @@ def test_setup_tenant_creates_exactly_what_it_says(bound_factory_session):
     principal = find_principal_by_token_hash(session, hash_token(created.token))
     assert principal is not None, "the printed token does not resolve to a principal"
     assert (principal.tenant_id, principal.principal_id) == ("acme", created.principal_id)
-    assert principal.platform_mappings == {"mock": {"advertiser_id": "mock_acme"}}
+    assert principal.platform_mappings == {mock.ID: {"advertiser_id": ""}}
 
 
 def test_the_setup_commands_flags_are_the_chosen_ad_servers_settings(bound_factory_session, capsys):

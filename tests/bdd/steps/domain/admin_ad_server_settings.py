@@ -142,6 +142,13 @@ def then_new_tenants_principal_mapped_to(ctx: dict, adapter_type: str) -> None:
     assert list(mappings[0]) == [adapter_type], f"the principal is mapped to {sorted(mappings[0])}"
 
 
+@then("that principal's advertiser on that ad server is still to be chosen")
+def then_new_principals_advertiser_still_to_be_chosen(ctx: dict) -> None:
+    (mapping,) = _env(ctx).principal_mappings_of(ctx["admin_other_tenant_id"])
+    ((adapter_id, platform),) = mapping.items()
+    assert platform == {"advertiser_id": ""}, f"the principal's {adapter_id} mapping is {platform}"
+
+
 @then("that tenant has chosen no ad server")
 def then_new_tenant_has_no_ad_server(ctx: dict) -> None:
     assert not _env(ctx).has_ad_server_record(ctx["admin_other_tenant_id"]), "the tenant has an adapter_config record"
