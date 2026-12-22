@@ -2,7 +2,7 @@
 #
 # Run as its own line in `make quality` and `make quality-ci`, beside ruff-ownership.toml:
 #
-#     uv run ruff check --config ruff-layers.toml --no-respect-gitignore src/core/database/
+#     uv run ruff check --config ruff-layers.toml --ignore-noqa --no-respect-gitignore src/core/database/
 #
 # WHY. Importing any module under src.adapters runs the package's __init__, which imports
 # every adapter, and each adapter imports back into src.core. An ORM model or a repository
@@ -13,12 +13,17 @@
 # that (#2523).
 #
 # TID251 flags a banned module however it is imported: at the top, inside a function, under
-# TYPE_CHECKING, or as a submodule (src.adapters.gam). The lines that still import an adapter
-# module carry `# noqa: TID251` with the issue that moves them; this config runs without
-# --ignore-noqa so those stay visible, one line each, and the list only shrinks.
+# TYPE_CHECKING, or as a submodule (src.adapters.gam). It runs with --ignore-noqa, so an inline
+# `# noqa: TID251` silences nothing: a module that still imports an adapter is exempt only by an
+# entry in [lint.per-file-ignores] below, with the issue that moves it, where review sees the list
+# grow. The list only shrinks.
 
 [lint]
 select = ["TID251"]
 
 [lint.flake8-tidy-imports.banned-api]
 "src.adapters".msg = "the data layer names no adapter; ask the adapter factory or the adapter's own package"
+
+[lint.per-file-ignores]
+# FIXME(#2529): the GAM inventory service moves behind the access by connection key (PR 3).
+"src/core/database/repositories/gam_inventory.py" = ["TID251"]
