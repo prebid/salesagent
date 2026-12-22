@@ -533,6 +533,35 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     And the settings page does not show the inventory sync status
     And the settings page tells its script the seller does not run Google Ad Manager
 
+  # The chooser shows each ad server this seller runs as that ad server's own card
+  # (adapters/<id>/chooser_card.html), and marks the one the seller's record names.
+  @T-ADMIN-ADSETTINGS-033
+  Scenario Outline: The settings page shows a card for each ad server, marking the seller's - <ad_server>
+    Given the seller runs the "<ad_server>" ad server
+    When the operator opens the seller's settings page
+    Then the page returns status 200
+    And the settings page shows the ad-server cards "google_ad_manager, mock", marking "<ad_server>" current
+
+    Examples:
+      | ad_server         |
+      | mock              |
+      | google_ad_manager |
+
+  # A principal's registration with an ad server shows as that ad server's own badge
+  # (adapters/<id>/registration_badge.html).
+  @T-ADMIN-ADSETTINGS-034
+  Scenario Outline: An advertiser registered with the mock ad server shows the mock's badge - <registration>
+    Given the seller runs the "mock" ad server
+    And the seller has an advertiser "bdd_mock_buyer" registered with the platform mappings <mappings>
+    When the operator opens the seller's settings page
+    Then the page returns status 200
+    And the settings page shows advertiser "bdd_mock_buyer" with the platform badges "<badges>"
+
+    Examples:
+      | registration     | mappings                                  | badges           |
+      | an advertiser id | {"mock": {"advertiser_id": "mock_adv_1"}} | Mock: mock_adv_1 |
+      | no advertiser id | {"mock": {"enabled": true}}               | Mock             |
+
   # A tenant's public landing page, at the host it declares, shows the pending page until its ad
   # server is configured: for Google Ad Manager, a network code AND a credential. A tenant whose
   # record names an ad server this seller doesn't run is refused, and the visitor sees that refusal,

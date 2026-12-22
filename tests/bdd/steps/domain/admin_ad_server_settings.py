@@ -487,6 +487,33 @@ def _settings_page(ctx: dict) -> BeautifulSoup:
     return BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
 
 
+@given(parsers.parse('the seller has an advertiser "{principal_id}" registered with the platform mappings {mappings}'))
+def given_advertiser_with_mappings(ctx: dict, principal_id: str, mappings: str) -> None:
+    _env(ctx).seed_principal(principal_id, platform_mappings=json.loads(mappings))
+
+
+@then(parsers.parse('the settings page shows the ad-server cards "{ad_servers}", marking "{current}" current'))
+def then_settings_page_ad_server_cards(ctx: dict, ad_servers: str, current: str) -> None:
+    """The chooser's cards name exactly *ad_servers*, in order, and only *current*'s carries ``current``."""
+    cards = _settings_page(ctx).select("#adserver .adapter-cards .adapter-card")
+    assert [card.get("data-ad-server") for card in cards] == [name.strip() for name in ad_servers.split(",")]
+    marked = [card.get("data-ad-server") for card in cards if "current" in card.get("class", [])]
+    assert marked == [current], f"the cards marked current are {marked!r}"
+
+
+@then(parsers.parse('the settings page shows advertiser "{principal_id}" with the platform badges "{badges}"'))
+def then_settings_page_advertiser_badges(ctx: dict, principal_id: str, badges: str) -> None:
+    """The advertiser's row in the advertisers table shows exactly *badges* in its platform mappings cell."""
+    rows = [
+        row
+        for row in _settings_page(ctx).select("table tbody tr")
+        if (code := row.select_one("td:nth-of-type(2) code")) is not None and code.get_text(strip=True) == principal_id
+    ]
+    assert len(rows) == 1, f"the advertisers table shows {len(rows)} rows for {principal_id!r}"
+    shown = [badge.get_text(strip=True) for badge in rows[0].select("td:nth-of-type(4) .badge")]
+    assert shown == [badges], f"advertiser {principal_id!r} shows the badges {shown!r}"
+
+
 @then(parsers.parse("the settings page tells its script the seller {runs} Google Ad Manager"))
 def then_settings_script_is_gam(ctx: dict, runs: str) -> None:
     """``#settings-config[data-is-gam]``, which the page's script branches on, says whether the seller runs GAM."""
