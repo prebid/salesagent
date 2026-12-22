@@ -18,6 +18,7 @@ from tests.bdd.steps._outcome_helpers import (
     delivered_advisory_errors,
     wire_advisory,
     wire_advisory_errors,
+    wire_dict,
     wire_entry,
     wire_entry_position,
     wire_field,
@@ -49,6 +50,8 @@ def when_change_created_buy_budget(ctx: dict) -> None:
     from tests.bdd.steps.domain.uc003_update_media_buy import apply_required_update_fields
 
     media_buy_id = capture_created_media_buy(ctx)
+    # The create's answer, which a read-back of the update compares the stored buy with.
+    ctx.setdefault("created_buy", wire_dict(ctx))
     package_id = wire_field(ctx, "packages")[0]["package_id"]
     update = {"media_buy_id": media_buy_id, "packages": [{"package_id": package_id, "budget": 1500}]}
     dispatch_request(ctx, **apply_required_update_fields(ctx, update))
