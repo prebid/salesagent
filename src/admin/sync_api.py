@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 
 from src.adapters import gam
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
-from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
+from src.admin.form_validation import form_number, json_object_body, refuse_unapplied_sync_limits
 from src.core.adapter_factory import Sellers, configured_ad_server, seller_ad_servers_doing
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.sync_job import SyncJobRepository
@@ -40,6 +40,9 @@ SYNC_API_CONFIG_KEY = "api_key"
 
 #: The ``sync_type`` values the trigger route runs.
 SYNC_TYPES = ("full", "inventory", "targeting", "selective")
+
+#: The inventory kinds a selective sync reads (``InventorySync.selective``).
+SELECTIVE_KINDS = ("ad_units", "placements", "labels", "custom_targeting", "audience_segments")
 
 require_sync_api_key = require_api_key_auth(
     setting="sync_api_key",
@@ -68,6 +71,34 @@ def _job_answer(job: SyncJob) -> dict[str, Any]:
     if job.error_message:
         answer["error"] = job.error_message
     return answer
+
+
+def _sync_request(data: dict[str, Any], sync_type: str) -> tuple[bool, list[str], int, int | None]:
+    """``force``, the kinds and the two limits *data* sends, each checked against its type before the ad
+    server is asked: a kind list sent as text would be read letter by letter, a limit sent as text
+    would fail after the ad server's calls, and the text "false" would count as forcing.
+
+    Raises:
+        InvalidFormInput: A value that is not of its field's type, or out of its range.
+    """
+    force = data.get("force", False)
+    if not isinstance(force, bool):
+        raise InvalidFormInput(FormIssue("force", "force must be true or false"))
+    sync_types = data.get("sync_types", [])
+    if sync_type == "selective" and not sync_types:
+        raise InvalidFormInput(FormIssue("sync_types", "sync_types is required for a selective sync"))
+    if not isinstance(sync_types, list) or not set(sync_types) <= set(SELECTIVE_KINDS):
+        raise InvalidFormInput(
+            FormIssue("sync_types", f"sync_types must be a list drawn from {', '.join(SELECTIVE_KINDS)}")
+        )
+    custom_targeting_limit = form_number(
+        int, "custom_targeting_limit", data.get("custom_targeting_limit", 1000), min_val=1
+    )
+    raw_segment_limit = data.get("audience_segment_limit")
+    audience_segment_limit = (
+        None if raw_segment_limit is None else form_number(int, "audience_segment_limit", raw_segment_limit, min_val=1)
+    )
+    return force, sync_types, custom_targeting_limit, audience_segment_limit
 
 
 @sync_api.route("/trigger/<tenant_id>", methods=["POST"])
@@ -105,16 +136,10 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         # Get request parameters
         data = json_object_body()
         sync_type = data.get("sync_type", "full")
-        force = data.get("force", False)
-        custom_targeting_limit = data.get("custom_targeting_limit", 1000)
-        audience_segment_limit = data.get("audience_segment_limit")
-        sync_types = data.get("sync_types", [])
-
         if sync_type not in SYNC_TYPES:
             raise InvalidFormInput(FormIssue("sync_type", f"sync_type must be one of {', '.join(SYNC_TYPES)}"))
-        if sync_type == "selective" and not sync_types:
-            raise InvalidFormInput(FormIssue("sync_types", "sync_types is required for a selective sync"))
         refuse_unapplied_sync_limits(data, applied=sync_type == "selective")
+        force, sync_types, custom_targeting_limit, audience_segment_limit = _sync_request(data, sync_type)
 
         # Check for recent sync if not forcing
         if not force:

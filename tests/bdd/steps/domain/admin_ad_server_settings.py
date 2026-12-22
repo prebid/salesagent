@@ -400,6 +400,11 @@ def when_inventory_page_sync_asked_with_a_limit(ctx: dict, field: str, limit: in
     ctx["admin_page"] = _env(ctx).start_inventory_sync_of(ctx["admin_other_tenant_id"], body)
 
 
+@when(parsers.parse("the sync API is sent the body '{body}' for that tenant"))
+def when_sync_api_sent_body(ctx: dict, body: str) -> None:
+    ctx["admin_page"] = _env(ctx).trigger_sync_by_api(ctx["admin_other_tenant_id"], json.loads(body))
+
+
 @then("the sync API's history of that tenant lists no sync job")
 def then_sync_history_lists_no_job(ctx: dict) -> None:
     history = _env(ctx).sync_history_by_api(ctx["admin_other_tenant_id"])

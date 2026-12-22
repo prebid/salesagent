@@ -396,6 +396,29 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | full      | audience_segment_limit |
       | inventory | audience_segment_limit |
 
+  # The sync API checks what it is sent before it asks the ad server: a kind list that is a string
+  # would be read letter by letter, a limit in text would fail after the calls were made, and the
+  # string "false" would count as forcing the sync.
+  @T-ADMIN-ADSETTINGS-029 @json @sync-api @gam
+  Scenario Outline: The sync API refuses a value that is not of its field's type - <field>
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the sync API is sent the body '<body>' for that tenant
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text   |
+      | <field> | <text> |
+    And the sync API's history of that tenant lists no sync job
+
+    Examples:
+      | field                  | body                                                                                            | text                                                                                               |
+      | sync_types             | {"sync_type": "selective", "sync_types": "ad_units"}                                            | sync_types must be a list drawn from ad_units, placements, labels, custom_targeting, audience_segments |
+      | sync_types             | {"sync_type": "selective", "sync_types": ["ad_unit"]}                                           | sync_types must be a list drawn from ad_units, placements, labels, custom_targeting, audience_segments |
+      | custom_targeting_limit | {"sync_type": "selective", "sync_types": ["custom_targeting"], "custom_targeting_limit": "many"} | custom_targeting_limit must be a number                                                            |
+      | custom_targeting_limit | {"sync_type": "selective", "sync_types": ["custom_targeting"], "custom_targeting_limit": 0}      | custom_targeting_limit must be at least 1                                                          |
+      | audience_segment_limit | {"sync_type": "selective", "sync_types": ["audience_segments"], "audience_segment_limit": -5}   | audience_segment_limit must be at least 1                                                          |
+      | force                  | {"sync_type": "inventory", "force": "false"}                                                    | force must be true or false                                                                        |
+
   # The inventory page's sync applies no limit in any mode: its background sync fetches no
   # custom targeting values and bounds no audience segments. A limit posted to it is refused the
   # same way, and no sync runs. The page's selective-sync dialog no longer offers the two fields.
