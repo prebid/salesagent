@@ -20,7 +20,7 @@ from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.principal import plaintext_token_for
 from tests.harness._base import BareIntegrationEnv
 from tests.integration.conftest import make_media_buy, make_package
-from tests.utils.database_helpers import delete_tenant, tenant_row_counts, vhost_for
+from tests.utils.database_helpers import delete_tenant, seed_buyer_account, tenant_row_counts, vhost_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -80,6 +80,7 @@ def principal_a(tenant_a):
             platform_mappings={"mock": {"advertiser_id": "adv_a"}},
         )
         session.add(principal)
+        seed_buyer_account(session, tenant_a, principal_id)
         session.commit()
     yield principal_id
 
@@ -97,6 +98,7 @@ def principal_b(tenant_b):
             platform_mappings={"mock": {"advertiser_id": "adv_b"}},
         )
         session.add(principal)
+        seed_buyer_account(session, tenant_b, principal_id)
         session.commit()
     yield principal_id
 
@@ -423,7 +425,7 @@ class TestIdempotencyKeyLookup:
 
         with get_db_session() as session:
             repo = MediaBuyRepository(session, tenant_a)
-            found = repo.find_by_idempotency_key(idem_key, principal_a)
+            found = repo.find_by_idempotency_key(idem_key, principal_a, account_id=DEFAULT_TEST_ACCOUNT_ID)
             assert found is not None
             assert found.media_buy_id == "mb_idem_1"
 
@@ -433,7 +435,9 @@ class TestIdempotencyKeyLookup:
 
         with get_db_session() as session:
             repo = MediaBuyRepository(session, tenant_a)
-            found = repo.find_by_idempotency_key("nonexistent-key-1234", principal_a)
+            found = repo.find_by_idempotency_key(
+                "nonexistent-key-1234", principal_a, account_id=DEFAULT_TEST_ACCOUNT_ID
+            )
             assert found is None
 
     def test_idempotency_key_scoped_to_tenant(self, tenant_a, tenant_b, principal_a, principal_b):
@@ -450,12 +454,12 @@ class TestIdempotencyKeyLookup:
 
         with get_db_session() as session:
             repo_a = MediaBuyRepository(session, tenant_a)
-            found_a = repo_a.find_by_idempotency_key(idem_key, principal_a)
+            found_a = repo_a.find_by_idempotency_key(idem_key, principal_a, account_id=DEFAULT_TEST_ACCOUNT_ID)
             assert found_a is not None
             assert found_a.media_buy_id == "mb_idem_a"
 
             repo_b = MediaBuyRepository(session, tenant_b)
-            found_b = repo_b.find_by_idempotency_key(idem_key, principal_b)
+            found_b = repo_b.find_by_idempotency_key(idem_key, principal_b, account_id=DEFAULT_TEST_ACCOUNT_ID)
             assert found_b is not None
             assert found_b.media_buy_id == "mb_idem_b"
 
@@ -485,6 +489,7 @@ class TestIdempotencyKeyLookup:
                 currency="USD",
                 start_time=datetime(2026, 1, 1, tzinfo=UTC),
                 end_time=datetime(2026, 12, 31, tzinfo=UTC),
+                account_id=DEFAULT_TEST_ACCOUNT_ID,
             )
             session.commit()
             assert buy.idempotency_key == idem_key
@@ -492,7 +497,7 @@ class TestIdempotencyKeyLookup:
         # Verify persisted
         with get_db_session() as session:
             repo = MediaBuyRepository(session, tenant_a)
-            found = repo.find_by_idempotency_key(idem_key, principal_a)
+            found = repo.find_by_idempotency_key(idem_key, principal_a, account_id=DEFAULT_TEST_ACCOUNT_ID)
             assert found is not None
             assert found.media_buy_id == "mb_idem_create"
 
@@ -521,9 +526,6 @@ class TestIdempotencyKeyLookup:
             assert found is not None
             assert found.media_buy_id == "mb_acct_scoped"
 
-            # The default (no account) renders IS NULL — it must NOT match the
-            # account-scoped row (the silent narrowing the threading prevents).
-            assert repo.get_by_id_or_idempotency_key(idem_key, principal_id) is None
             assert repo.get_by_id_or_idempotency_key(idem_key, principal_id, account_id="other") is None
 
 

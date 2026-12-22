@@ -14,7 +14,7 @@ from src.core.database.models import Creative, CreativeAssignment, MediaBuy, Med
 from tests.factories import stamp_format_identity
 from tests.factories.media_buy import bare_package_row
 from tests.factories.principal import plaintext_token_for
-from tests.utils.database_helpers import vhost_for
+from tests.utils.database_helpers import seed_buyer_account, vhost_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -88,6 +88,7 @@ class TestMediaBuyReadinessService:
             media_buy = MediaBuy(
                 media_buy_id=media_buy_id,
                 tenant_id=test_tenant,
+                account_id=seed_buyer_account(session, test_tenant),
                 principal_id=test_principal,
                 order_name="Draft Order",
                 advertiser_name="Test Advertiser",
@@ -123,6 +124,7 @@ class TestMediaBuyReadinessService:
             media_buy = MediaBuy(
                 media_buy_id=media_buy_id,
                 tenant_id=test_tenant,
+                account_id=seed_buyer_account(session, test_tenant),
                 principal_id=test_principal,
                 order_name="Needs Creatives Order",
                 advertiser_name="Test Advertiser",
@@ -160,6 +162,7 @@ class TestMediaBuyReadinessService:
             media_buy = MediaBuy(
                 media_buy_id=media_buy_id,
                 tenant_id=test_tenant,
+                account_id=seed_buyer_account(session, test_tenant),
                 principal_id=test_principal,
                 order_name="Needs Approval Order",
                 advertiser_name="Test Advertiser",
@@ -195,6 +198,7 @@ class TestMediaBuyReadinessService:
             media_buy = MediaBuy(
                 media_buy_id=media_buy_id,
                 tenant_id=test_tenant,
+                account_id=seed_buyer_account(session, test_tenant),
                 principal_id=test_principal,
                 order_name="Scheduled Order",
                 advertiser_name="Test Advertiser",
@@ -261,6 +265,7 @@ class TestMediaBuyReadinessService:
             media_buy = MediaBuy(
                 media_buy_id=media_buy_id,
                 tenant_id=test_tenant,
+                account_id=seed_buyer_account(session, test_tenant),
                 principal_id=test_principal,
                 order_name="Live Order",
                 advertiser_name="Test Advertiser",
@@ -324,6 +329,7 @@ class TestMediaBuyReadinessService:
             media_buy = MediaBuy(
                 media_buy_id=media_buy_id,
                 tenant_id=test_tenant,
+                account_id=seed_buyer_account(session, test_tenant),
                 principal_id=test_principal,
                 order_name="Completed Order",
                 advertiser_name="Test Advertiser",
@@ -357,6 +363,7 @@ class TestMediaBuyReadinessService:
                 MediaBuy(
                     media_buy_id="mb_live_1",
                     tenant_id=test_tenant,
+                    account_id=seed_buyer_account(session, test_tenant),
                     principal_id=test_principal,
                     order_name="Live 1",
                     advertiser_name="Test",
@@ -371,6 +378,7 @@ class TestMediaBuyReadinessService:
                 MediaBuy(
                     media_buy_id="mb_completed_1",
                     tenant_id=test_tenant,
+                    account_id=seed_buyer_account(session, test_tenant),
                     principal_id=test_principal,
                     order_name="Completed 1",
                     advertiser_name="Test",

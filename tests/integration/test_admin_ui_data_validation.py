@@ -10,6 +10,7 @@ Data tests: "Does it show the right data?" (content validation)
 import pytest
 
 from tests.factories.principal import plaintext_token_for
+from tests.utils.database_helpers import seed_buyer_account
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -453,6 +454,7 @@ class TestDashboardDataValidation:
             for i in range(5):
                 media_buy = MediaBuy(
                     tenant_id=tenant_id,
+                    account_id=seed_buyer_account(db_session, tenant_id),
                     media_buy_id=f"test_mb_dashboard_{i}",
                     principal_id=principal.principal_id,
                     order_name=f"Test Order Dashboard {i}",
@@ -511,6 +513,7 @@ class TestMediaBuysDataValidation:
             # Create media buy with complex raw_request (packages, creatives)
             media_buy = MediaBuy(
                 tenant_id=tenant_id,
+                account_id=seed_buyer_account(db_session, tenant_id),
                 media_buy_id="test_mb_duplicate_check",
                 principal_id="test_principal_mb",
                 order_name="Test Order Duplicate Check",
@@ -571,6 +574,7 @@ class TestMediaBuysDataValidation:
             for status in statuses:
                 media_buy = MediaBuy(
                     tenant_id=tenant_id,
+                    account_id=seed_buyer_account(db_session, tenant_id),
                     media_buy_id=f"test_mb_{status}",
                     principal_id="test_principal_status",
                     order_name=f"Test Order {status}",

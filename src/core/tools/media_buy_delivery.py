@@ -83,7 +83,7 @@ from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
-from src.core.database.repositories.media_buy import owner_of, stored_account_of
+from src.core.database.repositories.media_buy import owner_of
 from src.core.resolved_identity import ResolvedIdentity, identity_of
 from src.core.schemas import (
     AggregatedTotals,
@@ -104,7 +104,6 @@ from src.core.schemas import (
 from src.core.tools._media_buy_status import (
     CANONICAL_STATUSES,
     NO_MORE_DATA_STATUSES,
-    refuse_or_omit,
     resolve_canonical_status,
 )
 
@@ -212,9 +211,9 @@ def get_media_buy_delivery(
         assert uow.media_buys is not None
         repo = uow.media_buys
 
-        # Diff requested IDs vs found IDs to report missing ones, beside each reached buy left out
+        target_media_buys = _get_target_media_buys(req, identity, repo, reference_date)
+        # Diff requested IDs vs found IDs to report missing ones
         not_found_errors: list[Error] = []
-        target_media_buys = _get_target_media_buys(req, identity, repo, reference_date, not_found_errors)
         # Per-buy adapter failures degrade (UC-004): record an advisory error and continue
         # with the other buys instead of aborting the whole multi-buy request.
         adapter_errors: list[Error] = []
@@ -721,16 +720,8 @@ def _get_target_media_buys(
     identity: ResolvedIdentity,
     repo: MediaBuyRepository,
     reference_date: date,
-    advisories: list[Error],
 ) -> list[tuple[str, MediaBuy]]:
-    """The caller's buys the request asks for and reaches (``get_by_principal``), each with its id.
-
-    A reached buy on no account is refused or left out, by the policy get_media_buys applies to
-    the same row (``refuse_or_omit``); one left out is named in *advisories*.
-
-    Raises:
-        AdCPPersistedStateError: The request names a buy that has no stored account.
-    """
+    """The caller's buys the request asks for and reaches (``get_by_principal``), each with its id."""
     principal_id = identity.principal_id
     # The internal delivery filter vocabulary is exactly the canonical status
     # set (pending_creatives, pending_start, active, paused, completed,
@@ -752,18 +743,7 @@ def _get_target_media_buys(
 
     # Filter on the persisted status (authoritative), date-refined against the same
     # reference date the reported status uses.
-    kept: list[MediaBuy] = []
-    for buy in fetched_buys:
-        if resolve_canonical_status(buy, reference_date) not in filter_statuses:
-            continue
-        try:
-            stored_account_of(buy)
-        except AdCPPersistedStateError as defect:
-            refuse_or_omit(
-                defect, buy.media_buy_id, named=has_explicit_ids, advisories=advisories, field="media_buy_deliveries"
-            )
-            continue
-        kept.append(buy)
+    kept = [buy for buy in fetched_buys if resolve_canonical_status(buy, reference_date) in filter_statuses]
     repo.load_packages(kept)
     return [(buy.media_buy_id, buy) for buy in kept]
 

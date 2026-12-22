@@ -25,6 +25,7 @@ from src.core.database.models import (
 from src.core.database.repositories.delivery import DeliveryRepository
 from src.core.webhooks.delivery import WebhookDeliveryOutcome, WebhookTaskContext
 from tests.factories.principal import plaintext_token_for
+from tests.utils.database_helpers import seed_buyer_account
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -123,6 +124,7 @@ def media_buy_a(tenant_a, principal_a):
         mb = MediaBuy(
             media_buy_id=media_buy_id,
             tenant_id=tenant_a,
+            account_id=seed_buyer_account(session, tenant_a),
             principal_id=principal_a,
             order_name="Delivery Order A",
             advertiser_name="Test Advertiser",
@@ -144,6 +146,7 @@ def media_buy_b(tenant_b, principal_b):
         mb = MediaBuy(
             media_buy_id=media_buy_id,
             tenant_id=tenant_b,
+            account_id=seed_buyer_account(session, tenant_b),
             principal_id=principal_b,
             order_name="Delivery Order B",
             advertiser_name="Test Advertiser B",

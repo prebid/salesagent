@@ -332,10 +332,6 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
   # suspended one answers the same. A sandbox one matters most: the request names a production
   # account, and sandbox.mdx :232 allows a sandbox buy no call to the live ad server.
   #
-  # A buy with no stored account is on none that a request could name, and sync_creatives always
-  # names one (sync-creatives-request.json /required). So its package is not found either, exactly as
-  # one on another account (local-request-account-scope.feature states the rule for every tool).
-  #
   # sync_creatives is atomic (sync-creatives-request.json: "'strict' fails entire sync on any
   # validation error"), so the creative sent beside the assignment is not stored either. Ungraded
   # by the storyboards.
@@ -356,7 +352,6 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
       | another account       | the account of the buyer's buy with package "pkg-elsewhere" is active                 | PACKAGE_NOT_FOUND   | correctable |
       | a suspended account   | the account of the buyer's buy with package "pkg-elsewhere" is suspended              | PACKAGE_NOT_FOUND   | correctable |
       | a sandbox account     | the account of the buyer's buy with package "pkg-elsewhere" is active, and a sandbox  | PACKAGE_NOT_FOUND   | correctable |
-      | no stored account     | the buyer's buy with package "pkg-elsewhere" has no stored account                    | PACKAGE_NOT_FOUND   | correctable |
 
   # The push that is not made. A push sent to the ad server and refused there leaves no creative
   # either, so the scenarios above cannot see it. This sibling counts the requests the seller made
@@ -376,7 +371,6 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
       | another account   | the account of the buyer's buy with package "pkg-unreached" is active                |
       | account suspended | the account of the buyer's buy with package "pkg-unreached" is suspended             |
       | sandbox account   | the account of the buyer's buy with package "pkg-unreached" is active, and a sandbox |
-      | no stored account | the buyer's buy with package "pkg-unreached" has no stored account                   |
 
   # A creative on a buy on a sandbox account is never held at the seller's live ad server:
   # docs/media-buy/advanced-topics/sandbox.mdx (v3.2.7) :232 "MUST NOT make real ad platform API

@@ -757,12 +757,6 @@ def then_creative_manager_handed_once_per_buy(ctx: dict, creative_id: str, packa
     )
 
 
-@given("the live media buy has no stored account")
-def given_live_buy_without_account(ctx: dict) -> None:
-    """The live buy's row names no account: it predates the column, or its account was deleted."""
-    ctx["env"].clear_buy_account(ctx["live_media_buy"].media_buy_id)
-
-
 @then(
     parsers.re(
         r'the seller\'s approval of creative "(?P<withheld>[^"]+)" tells the seller it was not pushed to the live '

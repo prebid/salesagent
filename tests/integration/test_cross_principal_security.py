@@ -22,7 +22,7 @@ from src.core.schemas import ListCreativesResponse, UpdateMediaBuyRequest
 from src.core.schemas.creative import ListCreativesRequest
 from tests.factories import stamp_format_identity
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import create_tenant_with_timestamps, seed_buyer_account
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -89,6 +89,7 @@ class TestCrossPrincipalSecurity:
             # Create media buy owned by Advertiser A
             media_buy_a = MediaBuy(
                 tenant_id="security_test_tenant",
+                account_id=seed_buyer_account(session, "security_test_tenant"),
                 media_buy_id="media_buy_a",
                 principal_id="advertiser_a",
                 order_name="Security Test Order A",

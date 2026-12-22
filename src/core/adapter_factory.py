@@ -515,11 +515,8 @@ class BuyAdapters:
         }
         # A stored buy's own account decides sandbox, whatever account the request names: a read
         # naming none reaches buys on every account (sandbox.mdx 3.2.7 :11 "Sandbox is
-        # account-level, not per-request"). A buy with no stored account has none to decide.
-        sandbox_of = {
-            buy.media_buy_id: bool(buy.account.sandbox) if buy.account is not None else self._identity.in_sandbox
-            for buy in buys
-        }
+        # account-level, not per-request").
+        sandbox_of = {buy.media_buy_id: bool(buy.account.sandbox) for buy in buys}
         rows: list[tuple[str | None, Product, bool]] = []
         unreached: list[UnreachedBuy] = []
         for media_buy_id, product_ids in product_ids_of.items():

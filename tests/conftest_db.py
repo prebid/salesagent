@@ -17,6 +17,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session as SASession
 
 from tests.helpers.postgres_admin import drop_database
+from tests.utils.database_helpers import seed_buyer_account
 
 # Set test mode before any imports
 os.environ["PYTEST_CURRENT_TEST"] = "true"
@@ -349,6 +350,7 @@ def test_media_buy(db_session, test_tenant, test_principal, test_product):
     media_buy = MediaBuy(
         media_buy_id=f"test_media_buy_{unique_id}",
         tenant_id=test_tenant.tenant_id,
+        account_id=seed_buyer_account(db_session, test_tenant.tenant_id),
         principal_id=test_principal.principal_id,
         order_name=f"Test Order {unique_id}",
         advertiser_name=f"Test Advertiser {unique_id}",

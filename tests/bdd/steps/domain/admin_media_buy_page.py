@@ -58,11 +58,6 @@ def given_buy_account_status(ctx: dict, label: str, status: str) -> None:
     _env(ctx).put_buy_on_account(_buy_id(ctx, label), status=status)
 
 
-@given(parsers.parse('the buy "{label}" has no stored account'))
-def given_buy_without_account(ctx: dict, label: str) -> None:
-    _env(ctx).clear_buy_account(_buy_id(ctx, label))
-
-
 @when(parsers.parse('the operator opens the page of the buy "{label}"'))
 def when_operator_opens_buy_page(ctx: dict, label: str) -> None:
     ctx["admin_page"] = _env(ctx).get_media_buy_page(_buy_id(ctx, label))

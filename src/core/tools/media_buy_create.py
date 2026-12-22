@@ -1550,8 +1550,8 @@ def execute_approved_media_buy(
             )
 
     except AdCPPersistedStateError as e:
-        # The persisted row refused reconstruction (a NULL account_id, above); no adapter
-        # ran, so this is a store defect and not an adapter failure. The buy stays
+        # The persisted row refused reconstruction; no adapter ran, so this is a store
+        # defect and not an adapter failure. The buy stays
         # pending_approval so an operator who repairs the row can retry.
         logger.error(f"[APPROVAL] Persisted media buy {media_buy_id} cannot be acted on: {e}", exc_info=True)
         return ApprovalResult.failed(e)
@@ -1728,8 +1728,8 @@ def push_creative_to_existing_buy(
         )
 
     except AdCPSalesAgentError as refusal:
-        # The seller's own refusal of the buy (it has no stored account, its owner does not
-        # resolve, or no ad server reaches it): logged with its code, and nothing is pushed.
+        # The seller's own refusal of the buy (its owner does not resolve, or no ad server
+        # reaches it): logged with its code, and nothing is pushed.
         logger.warning(
             log_safe(f"[GATE-PUSH] Creative {creative_id} not pushed to buy {media_buy_id}: {refusal.error_code}")
         )
@@ -2216,7 +2216,7 @@ def _raise_degraded_replay_outcome(
     idempotency_key: str,
     principal_id: str,
     *,
-    account_id: str | None = None,
+    account_id: str,
     req: CreateMediaBuyRequest | None = None,
 ) -> NoReturn:
     """Fail closed when the dup-booking backstop fired.
@@ -2335,7 +2335,7 @@ def _resolve_idempotency_race_or_raise(
     *,
     idempotency_key: str | None,
     principal_id: str,
-    account_id: str | None,
+    account_id: str,
     req: CreateMediaBuyRequest | None = None,
     media_buy_id: str | None = None,
 ) -> NoReturn:

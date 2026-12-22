@@ -45,7 +45,12 @@ from tests.utils.tenant_setup import seed_ad_server_record
 
 
 def make_media_buy(tenant_id: str, principal_id: str, media_buy_id: str, **kwargs) -> MediaBuy:
-    """Helper to construct a MediaBuy ORM object with required fields."""
+    """Helper to construct a MediaBuy ORM object with required fields, on the tenant's default account.
+
+    The account row is the caller's: ``seed_buyer_account`` creates it.
+    """
+    from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
+
     defaults = {
         "order_name": f"Order {media_buy_id}",
         "advertiser_name": "Test Advertiser",
@@ -53,6 +58,7 @@ def make_media_buy(tenant_id: str, principal_id: str, media_buy_id: str, **kwarg
         "end_date": date(2026, 12, 31),
         "status": "draft",
         "raw_request": {"test": True},
+        "account_id": DEFAULT_TEST_ACCOUNT_ID,
     }
     defaults.update(kwargs)
     return MediaBuy(

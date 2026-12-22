@@ -743,11 +743,6 @@ def given_booked_buy_account_status(ctx: dict, package_id: str, status: str, san
     env.put_buy_on_account(env.booked_buy_id(package_id), status=status, sandbox=True if sandbox else None)
 
 
-@given(parsers.parse('the buyer\'s buy with package "{package_id}" has no stored account'))
-def given_booked_buy_without_account(ctx: dict, package_id: str) -> None:
-    ctx["env"].clear_buy_account(ctx["env"].booked_buy_id(package_id))
-
-
 @given(parsers.parse('the request names the account of the buyer\'s buy with package "{package_id}"'))
 def given_request_names_booked_buys_account(ctx: dict, package_id: str) -> None:
     """The request's ``account`` is the one the buy booking *package_id* is on."""

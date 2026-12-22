@@ -13,6 +13,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, Principal, PushNotificationConfig, Tenant
 from src.services.delivery_simulator import delivery_simulator
 from tests.factories.principal import plaintext_token_for
+from tests.utils.database_helpers import seed_buyer_account
 from tests.utils.tenant_setup import seed_ad_server_record
 
 pytestmark = [pytest.mark.integration]
@@ -130,6 +131,7 @@ class TestDeliverySimulatorRestart:
             for i in range(3):
                 media_buy = MediaBuy(
                     tenant_id=test_tenant,
+                    account_id=seed_buyer_account(session, test_tenant),
                     media_buy_id=f"buy_restart_test_{i}",
                     principal_id=test_principal,
                     status="active",  # Active status
@@ -195,6 +197,7 @@ class TestDeliverySimulatorRestart:
 
             media_buy = MediaBuy(
                 tenant_id=test_tenant,
+                account_id=seed_buyer_account(session, test_tenant),
                 media_buy_id=media_buy_id,
                 principal_id="principal_no_webhook",
                 status="active",
@@ -242,6 +245,7 @@ class TestDeliverySimulatorRestart:
             for i in range(5):
                 media_buy = MediaBuy(
                     tenant_id=test_tenant,
+                    account_id=seed_buyer_account(session, test_tenant),
                     media_buy_id=f"buy_cardinality_{i}",
                     principal_id=test_principal,
                     status="active",

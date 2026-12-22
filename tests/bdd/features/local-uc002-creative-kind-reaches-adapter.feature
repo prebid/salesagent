@@ -303,23 +303,6 @@ Feature: The ad server receives each creative as its canonical kind and the repr
     Then the ad server's creative manager receives creative "cr-late" of kind "display_tag" as the ad tag "https://ads.example-adserver.com/tag?slot=12"
     And the ad server's creative manager receives creative "cr-late" sized "300x250, 728x90"
 
-  # The push after the seller approves a creative acts as the buy's owner on the buy's own
-  # account. A buy with no stored account is on none (every request that creates a buy names
-  # one: create-media-buy-request.json, AdCP 3.2.7, `/required`), so the seller cannot act for
-  # the buyer and the creative is not pushed. The approval itself stands and tells the seller
-  # why, with CONFIGURATION_ERROR (enums/error-code.json: "the buyer cannot fix it, retrying will
-  # not help"). The scenario above is the control: the same live buy, with its account, takes the
-  # creative.
-  @T-UC-002-local-creative-kind-retroactive-push-no-stored-account @extension @creative
-  Scenario: A creative the seller approves for a live buy with no stored account is not pushed, and the seller is told why
-    Given the product publishes a display_tag format option for tag_url delivery accepting sizes "300x250, 728x90"
-    And the buyer holds a live media buy booked at the ad server as order "order-live" with package "pkg-live"
-    And the live media buy has no stored account
-    And the buyer's creative "cr-late", under review, a display_tag carrying the tag URL "https://ads.example-adserver.com/tag?slot=12", is assigned to package "pkg-live" of the live media buy
-    When the seller approves creative "cr-late"
-    Then the ad server's creative manager is handed no creative
-    And the seller's approval of creative "cr-late" tells the seller it was not pushed to the live media buy, with code "CONFIGURATION_ERROR"
-
   # A creative whose size the option does not accept is refused on every path that pushes it
   # (core/product.json format_options, and formats/canonical/image.json `sizes`, a closed set).
   # Create refuses the buy before the ad server is reached, with enums/error-code.json

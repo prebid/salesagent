@@ -27,8 +27,7 @@ from src.core.database.models import (
     PersistedMediaBuyStatus,
 )
 from src.core.database.repositories.effects import SessionEffectsMixin
-from src.core.errors.details import ConfigurationDetails, EntityRefDetails
-from src.core.exceptions import AdCPPersistedStateError
+from src.core.errors.details import EntityRefDetails
 from src.core.idempotency_canonical import canonical_request_hash
 from src.core.stored_package import StoredPackage
 
@@ -101,21 +100,6 @@ def stored_package_of(package: MediaPackage) -> StoredPackage:
     )
 
 
-def stored_account_of(buy: MediaBuy) -> str:
-    """The account *buy* is on: the one reader of the column for work that depends on it.
-
-    Every request that creates a buy names its account (create-media-buy-request.json, v3.2.7,
-    ``/required``), so a row without one is this seller's store defect: it predates the column, or
-    its account was deleted (the foreign key sets NULL). No account can be assumed for it.
-
-    Raises:
-        AdCPPersistedStateError: CONFIGURATION_ERROR, terminal, naming the buy: it has none.
-    """
-    if buy.account_id is None:
-        raise AdCPPersistedStateError(details=ConfigurationDetails(media_buy_id=buy.media_buy_id))
-    return buy.account_id
-
-
 @dataclass(frozen=True)
 class BuyOwner:
     """Who a stored buy belongs to, and on which account: what work with no request acts as.
@@ -135,12 +119,8 @@ def owner_of(buy: MediaBuy) -> BuyOwner:
 
     The approval, the push after the seller approves a creative, the operations page's metrics and
     the scheduled delivery report each act as the buy's owner, and each reads it here.
-
-    Raises:
-        AdCPPersistedStateError: CONFIGURATION_ERROR, terminal, naming the buy: it has no stored
-            account (:func:`stored_account_of`), so there is no account to act on.
     """
-    return BuyOwner(buy.tenant_id, buy.principal_id, stored_account_of(buy), buy.media_buy_id)
+    return BuyOwner(buy.tenant_id, buy.principal_id, buy.account_id, buy.media_buy_id)
 
 
 def _on_account(account_id: str | None) -> ColumnElement[bool]:
@@ -150,9 +130,9 @@ def _on_account(account_id: str | None) -> ColumnElement[bool]:
     it", and "Isolation requires both checks", the principal's and the account's. ``None`` is a
     request that names no account, which reaches the principal's buys on every account
     (get-media-buys-request.json and get-media-buy-delivery-request.json, ``account``: "When
-    omitted, returns data across all accessible accounts"), and so also any it holds on none
-    (:func:`stored_account_of`). A request that names an account reaches only the buys on it,
-    never one on no account, so the reader answers that buy as one that does not exist.
+    omitted, returns data across all accessible accounts"). A request that names an account
+    reaches only the buys on it, so the reader answers a buy on another account as one that does
+    not exist.
     """
     return true() if account_id is None else MediaBuy.account_id == account_id
 
@@ -257,35 +237,26 @@ class MediaBuyRepository(SessionEffectsMixin):
             .with_for_update(key_share=True)
         ).first()
 
-    def find_by_idempotency_key(
-        self, idempotency_key: str, principal_id: str, account_id: str | None = None
-    ) -> MediaBuy | None:
+    def find_by_idempotency_key(self, idempotency_key: str, principal_id: str, *, account_id: str) -> MediaBuy | None:
         """Find an existing media buy by idempotency_key within (tenant, principal, account).
 
         The AdCP idempotency scope is (agent, account, key): the same key under a
-        different account is an independent request, never a hit. ``account_id is
-        None`` matches rows stored with no account (``IS NULL``), mirroring the
-        NULLS NOT DISTINCT unique backstop index.
+        different account is an independent request, never a hit.
         """
         return self._session.scalars(
             select(MediaBuy).where(
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
-                # SQLAlchemy renders ``== None`` as ``IS NULL`` — matches no-account rows.
                 MediaBuy.account_id == account_id,
                 MediaBuy.idempotency_key == idempotency_key,
             )
         ).first()
 
-    def get_by_id_or_idempotency_key(
-        self, identifier: str, principal_id: str, account_id: str | None = None
-    ) -> MediaBuy | None:
+    def get_by_id_or_idempotency_key(self, identifier: str, principal_id: str, *, account_id: str) -> MediaBuy | None:
         """Get a media buy by ID first, then fall back to idempotency_key.
 
         ``account_id`` scopes the idempotency-key fallback to the spec's
-        (agent, account, key) tuple. It is threaded through to
-        ``find_by_idempotency_key`` rather than dropped — otherwise the
-        fallback would silently match only no-account (``IS NULL``) rows.
+        (agent, account, key) tuple.
         """
         result = self.get_by_id(identifier)
         if result is None:
@@ -306,11 +277,10 @@ class MediaBuyRepository(SessionEffectsMixin):
     ) -> list[MediaBuy]:
         """The principal's buys a request naming *account_id* reaches (:func:`_on_account`), within the tenant.
 
-        *account_id* is required, so no read on a buyer's behalf can leave the account out. With
-        None the rows include any the principal holds on no account; the caller refuses or omits
-        each (:func:`stored_account_of` names the defect). The other filters are combined with
-        AND, None skipping one. A caller that keeps some of the buys and works through their
-        packages loads them with :meth:`load_packages`.
+        *account_id* is required, so no read on a buyer's behalf can leave the account out; None
+        is a request that names none. The other filters are combined with AND, None skipping one.
+        A caller that keeps some of the buys and works through their packages loads them with
+        :meth:`load_packages`.
         """
         stmt = select(MediaBuy).where(
             MediaBuy.tenant_id == self._tenant_id,
@@ -425,11 +395,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         match nothing instead of failing loudly.
 
         Scoped to the account the request names as well (:func:`_on_account`), so a package of the
-        caller's buy on another account, or on none, is not found either. A request that names no
-        account and names a package of a buy on none is refused, as a read naming such a buy is.
-
-        Raises:
-            AdCPPersistedStateError: *account_id* is None and the package's buy has no stored account.
+        caller's buy on another account is not found either.
 
         Returns (MediaPackage, MediaBuy) tuple or None if not found. Reads the buy holding the
         package, with its packages, and takes the package off ``buy.packages``.
@@ -446,7 +412,6 @@ class MediaBuyRepository(SessionEffectsMixin):
         ).first()
         if buy is None:
             return None
-        stored_account_of(buy)
         return next(package for package in buy.packages if package.package_id == package_id), buy
 
     # ------------------------------------------------------------------
@@ -537,7 +502,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         packages: Sequence[RequestedPackage] = (),
         by_alias: bool = False,
         created_at: datetime.datetime | None = None,
-        account_id: str | None = None,
+        account_id: str,
         creative_deadline: datetime.datetime | None = None,
     ) -> MediaBuy:
         """Create a MediaBuy from a request model, serializing raw_request at the DB boundary.
@@ -604,6 +569,7 @@ class MediaBuyRepository(SessionEffectsMixin):
             # the request it was handed.
             "payload_hash": canonical_request_hash(req) if getattr(req, "idempotency_key", None) else None,
             "creative_deadline": creative_deadline,
+            "account_id": account_id,
         }
         if campaign_objective is not None:
             kwargs["campaign_objective"] = campaign_objective
@@ -611,8 +577,6 @@ class MediaBuyRepository(SessionEffectsMixin):
             kwargs["kpi_goal"] = kpi_goal
         if created_at is not None:
             kwargs["created_at"] = created_at
-        if account_id is not None:
-            kwargs["account_id"] = account_id
 
         media_buy = MediaBuy(**kwargs)
         self._stamp_confirmation_if_needed(media_buy, seller_committed=seller_committed)

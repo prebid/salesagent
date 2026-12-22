@@ -417,19 +417,3 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Given the seller deletes the product of the media buy it just created
     When the seller's scheduler sends the delivery report of the media buy it just created
     Then the scheduled report covers the media buy it just created with zero impressions and zero spend, marked partial data, with one advisory naming it
-
-  # The scheduled report acts as the buy's owner on the buy's own account. A buy with no stored
-  # account is on none: it predates the column, or its account was deleted, and every request
-  # that creates a buy names one (create-media-buy-request.json, AdCP 3.2.7, `/required`). The
-  # seller cannot act on the buyer's behalf on an account it cannot name, so it sends no report
-  # and logs the refusal. The scenario above is the control: the same buy, with its account, is
-  # reported. Ungraded by the storyboards.
-  @T-ADAPTER-FACTORY-no-stored-account-webhook @ad_server_factory_webhook
-  Scenario: The scheduled delivery report of a buy with no stored account is not sent
-    Given a valid create_media_buy request with packages
-    And the account exists and is active
-    When the Buyer Agent sends the create_media_buy request
-    Then the response should succeed
-    Given the media buy it just created has no stored account
-    When the seller's scheduler sends the delivery report of the media buy it just created
-    Then the seller's endpoint receives no delivery report
