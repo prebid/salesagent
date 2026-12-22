@@ -22,6 +22,7 @@ import pytest
 from scripts.audit import storyboard_coverage_map, storyboard_roadmap, storyboard_run_diff, storyboard_spec
 from scripts.audit import storyboard_scoreboard as board_mod
 from tests.helpers.run_identity_record import write_run_identity
+from tests.unit._storyboard_guard_env import ADCP_HOME, REPO_ROOT, requires_pinned_bundle
 
 NOW = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.UTC)
 
@@ -65,10 +66,12 @@ def _summary(passed: int, skipped_by_reason: dict[str, int]) -> dict[str, Any]:
 def _record() -> dict[str, Any]:
     """A runner record, shaped as ``storyboard_run_<protocol>.json`` is."""
 
-    def step(name: str, passed: bool, skip_reason: str | None = None) -> dict[str, Any]:
+    def step(name: str, passed: bool, skip_reason: str | None = None, error: str | None = None) -> dict[str, Any]:
         s: dict[str, Any] = {"step": name, "task": name, "passed": passed}
         if skip_reason:
             s.update(skipped=True, skip_reason=skip_reason)
+        if error:
+            s["error"] = error
         return s
 
     return {
@@ -109,6 +112,26 @@ def _record() -> dict[str, Any]:
                         "scenario": "media_buy_seller/invalid_transitions/cancel_twice",
                         "steps": [step("cancel", False)],
                     },
+                ],
+            },
+            # Two storyboards the roadmap has no row for: the run's record still counts them.
+            {
+                "track": "accounts",
+                "label": "Accounts",
+                "status": "partial",
+                "scenarios": [
+                    {
+                        "scenario": "account_change_feed/capability_unsupported",
+                        "steps": [
+                            step(
+                                "Storyboard skipped: capability not supported by this agent",
+                                True,
+                                "capability_unsupported",
+                                "Capability predicate `account.change_feed` not satisfied.",
+                            )
+                        ],
+                    },
+                    {"scenario": "oauth_setup/flow", "steps": [step("token", False, error="expected 401, got 200")]},
                 ],
             },
         ],
@@ -198,11 +221,9 @@ def _fixed_roadmap(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     return seen
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    _fixed_roadmap(monkeypatch)
-    _bundle(tmp_path)
-    run = tmp_path / "test-results" / "innet_010126_0000"
+def _write_run(root: Path, record: dict[str, Any]) -> None:
+    """A run directory under *root*: both protocols' summaries, and *record* as mcp's runner record."""
+    run = root / "test-results" / "innet_010126_0000"
     (run / "storyboard").mkdir(parents=True)
     write_run_identity(run)
     reasons = {
@@ -213,7 +234,14 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         (run / "storyboard" / f"summary_{protocol}.json").write_text(
             json.dumps(_summary(10, by_reason)), encoding="utf-8"
         )
-    (run / "storyboard" / "storyboard_run_mcp.json").write_text(json.dumps(_record()), encoding="utf-8")
+    (run / "storyboard" / "storyboard_run_mcp.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    _fixed_roadmap(monkeypatch)
+    _bundle(tmp_path)
+    _write_run(tmp_path, _record())
     return tmp_path
 
 
@@ -326,14 +354,16 @@ def test_status_comes_from_the_run_and_the_ledger_is_published_beside_it(repo: P
         board_mod.STATUS_NOT_RUN,
         None,
     )
-    # Ungradable, and the run only skipped it: no count, so nothing reads as "0 failed",
-    # and nothing to disagree with although the ledger has an entry.
+    # Needs the controller, but the run has a record of it: the run's skip reason says
+    # why it was not graded. No count, so nothing reads as "0 failed", and nothing to
+    # disagree with although the ledger has an entry.
     controller = items["universal/controller.yaml"]
-    assert (controller["status"], controller["run_failed"], controller["ledger_disagrees"]) == (
-        storyboard_roadmap.STATUS_UNGRADABLE,
-        None,
-        None,
-    )
+    assert (
+        controller["status"],
+        controller["run_failed"],
+        controller["skip_reasons"],
+        controller["ledger_disagrees"],
+    ) == (board_mod.STATUS_NOT_RUN, None, {"missing_test_controller": 1}, None)
     assert items["universal/untracked.yaml"]["run_failed"] is None  # not run
     graded = items["media-buy/invalid-transitions.yaml"]
     assert graded["measured_by"] == "steps"
@@ -359,26 +389,58 @@ def test_status_comes_from_the_run_and_the_ledger_is_published_beside_it(repo: P
         "universal/capability-discovery.yaml",
         "media-buy/invalid-transitions.yaml",
     ]
-    # The roadmap's ledger count is kept, under its own name; "failing" is this run's.
-    assert (board["roadmap"]["totals"]["failing"], board["roadmap"]["totals"]["ledgered_failing"]) == (1, 1)
+    # A storyboard off the roadmap's path has an item from the run alone.
+    oauth = next(i for i in board["roadmap"]["items"] if i["storyboard_id"] == "oauth_setup")
+    assert (oauth["storyboard"], oauth["on_path"], oauth["status"], oauth["run_failed"], oauth["message"]) == (
+        None,
+        False,
+        storyboard_roadmap.STATUS_FAILING,
+        1,
+        "expected 401, got 200",
+    )
+    assert (oauth["checks"], oauth["ledgered_failures"], oauth["ledger_disagrees"], oauth["gap"]) == (
+        None,
+        None,
+        None,
+        None,
+    )
+    # The roadmap's ledger count is kept, under its own name; "failing" is this run's,
+    # off-path storyboards included.
+    assert (board["roadmap"]["totals"]["failing"], board["roadmap"]["totals"]["ledgered_failing"]) == (2, 1)
     # Counted from the storyboards' controller gate, whatever the run did with them.
     assert board["roadmap"]["totals"]["ungradable"] == 1
 
 
-def test_build_next_orders_run_failures_then_each_gap_kind_and_drops_ungradable(repo: Path) -> None:
+def test_build_next_lists_run_failures_then_undeclared_capabilities(repo: Path) -> None:
     board = _build(repo)
-    assert [(i["storyboard"], i["reason"]) for i in board["build_next"]] == [
+    assert [(i["storyboard_id"], i["reason"], i["message"]) for i in board["build_next"]] == [
         # Failing in the run though the ledger has nothing; the ledgered row that passes
-        # in the run, with a live scenario, is not listed at all.
-        ("media-buy/invalid-transitions.yaml", storyboard_roadmap.STATUS_FAILING),
-        ("universal/tracked.yaml", storyboard_roadmap.GAP_TRACKED),
-        ("universal/untracked.yaml", storyboard_roadmap.GAP_UNTRACKED),
-        ("universal/claimed.yaml", storyboard_roadmap.GAP_NOT_LIVE),
-        ("universal/unmeasured.yaml", storyboard_roadmap.GAP_NOT_MEASURED),
+        # in the run is not listed at all, and neither is any BDD gap.
+        ("media_buy_seller/invalid_transitions", storyboard_roadmap.STATUS_FAILING, None),
+        ("oauth_setup", storyboard_roadmap.STATUS_FAILING, "expected 401, got 200"),
+        (
+            "account_change_feed",
+            board_mod.SKIP_CAPABILITY_UNSUPPORTED,
+            "Capability predicate `account.change_feed` not satisfied.",
+        ),
     ]
     items = {i["storyboard"]: i for i in board["roadmap"]["items"]}
     assert items["universal/tracked.yaml"]["note"] == "covers part of it"
     assert items["universal/tracked.yaml"]["checks"] == 3
+
+
+def test_bdd_gaps_list_every_row_no_live_scenario_grades(repo: Path) -> None:
+    gaps = _build(repo)["bdd_gaps"]
+    assert [(g["storyboard"], g["gap"]) for g in gaps] == [
+        ("universal/tracked.yaml", storyboard_roadmap.GAP_TRACKED),
+        ("universal/untracked.yaml", storyboard_roadmap.GAP_UNTRACKED),
+        # Ungradable, and still a BDD gap.
+        ("universal/controller.yaml", storyboard_roadmap.GAP_UNTRACKED),
+        ("universal/claimed.yaml", storyboard_roadmap.GAP_NOT_LIVE),
+        ("universal/unmeasured.yaml", storyboard_roadmap.GAP_NOT_MEASURED),
+    ]
+    assert gaps[2]["requires_controller"] is True
+    assert gaps[0]["tracking_issues"] == [1512]
 
 
 def test_only_a_live_scenario_closes_a_gap() -> None:
@@ -402,7 +464,9 @@ def test_a_run_without_runner_output_publishes_as_unmeasured(tmp_path: Path, mon
     # No failing tier: the ledgered row is not reported failing on the ledger's word.
     items = {i["storyboard"]: i for i in board["roadmap"]["items"]}
     assert items["universal/capability-discovery.yaml"]["status"] == board_mod.STATUS_NOT_MEASURED
-    assert storyboard_roadmap.STATUS_FAILING not in {i["reason"] for i in board["build_next"]}
+    # With no record of it, the controller gate decides.
+    assert items["universal/controller.yaml"]["status"] == storyboard_roadmap.STATUS_UNGRADABLE
+    assert board["build_next"] == []
     assert board["ledger_disagreements"] == []
     assert board["roadmap"]["totals"]["failing"] is None
     markdown = board_mod.render_markdown(board)
@@ -418,7 +482,9 @@ def test_cli_writes_json_and_markdown(repo: Path, tmp_path: Path) -> None:
     assert written["run_id"] == "42"
     markdown = (out / "storyboard.md").read_text(encoding="utf-8")
     assert "| Core | — | 2 / 0 / 1 |" in markdown  # a2a left no record
-    assert "`media-buy/invalid-transitions.yaml` (failing, 3 checks) — #1900" in markdown
+    assert "- `media-buy/invalid-transitions.yaml` (failing) — #1900" in markdown
+    assert "- `oauth_setup` (failing) — no issue: expected 401, got 200" in markdown
+    assert "- untested_untracked (2): `universal/untracked.yaml`, `universal/controller.yaml`" in markdown
     assert "disagree on whether these fail" in markdown
     assert f"1 of {len(ROADMAP['rows'])} on-path storyboards need `comply_test_controller`" in markdown
 
@@ -431,3 +497,93 @@ def test_cli_joins_the_runs_bdd_liveness(repo: Path, tmp_path: Path, monkeypatch
     assert board_mod.main([*args, "--bdd-artifacts", str(tmp_path / "bdd")]) == 0
     assert board_mod.main(args) == 0
     assert seen == [records, None]
+
+
+def _scenario(name: str, *steps: dict[str, Any]) -> dict[str, Any]:
+    return {"scenario": name, "steps": list(steps)}
+
+
+@requires_pinned_bundle
+def test_the_board_ranks_the_runs_outcomes_over_the_real_roadmap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The real ``storyboard_roadmap.build`` on the pinned bundle and this repo, with a small runner record.
+
+    The run directory lives under *tmp_path*; the roadmap is built from the repository
+    checkout, so the wrapper only points it there and passes ``liveness`` through.
+    """
+    real_build = storyboard_roadmap.build
+    roadmaps: list[dict[str, Any]] = []
+
+    def build_on_repo(repo: Path, adcp: Path, *, liveness: Any = None) -> dict[str, Any]:
+        roadmaps.append(real_build(REPO_ROOT, adcp, liveness=liveness))
+        return roadmaps[-1]
+
+    monkeypatch.setattr(storyboard_roadmap, "build", build_on_repo)
+    unsupported = "Capability predicate `reporting.core` not satisfied: agent did not declare support."
+    record = {
+        "tracks": [
+            {
+                "track": "core",
+                "label": "Core",
+                "status": "partial",
+                "scenarios": [
+                    # Gated by the classifier (requires_capability oauth.supported), failing here.
+                    _scenario(
+                        "oauth_setup/discovery",
+                        {"step": "Discover", "step_id": "discover", "passed": False, "error": "got 404"},
+                    ),
+                    _scenario(
+                        "reporting_core_declaration/capability_unsupported",
+                        {
+                            "step": "Storyboard skipped: capability not supported by this agent",
+                            "step_id": "capability_unsupported",
+                            "passed": True,
+                            "skipped": True,
+                            "skip_reason": "capability_unsupported",
+                            "error": unsupported,
+                        },
+                    ),
+                    # On the path, no BDD scenario claims it, and it passes.
+                    _scenario(
+                        "notification_config_rejections/reject",
+                        {"step": "Reject", "step_id": "reject", "passed": True},
+                    ),
+                ],
+            }
+        ]
+    }
+    _write_run(tmp_path, record)
+
+    def board(liveness: dict[str, Any] | None) -> dict[str, Any]:
+        return board_mod.build(tmp_path, ADCP_HOME, liveness=liveness, now=NOW)
+
+    unmeasured = board(None)
+    assert "universal/oauth-setup.yaml" in {g["storyboard"] for g in roadmaps[-1]["gated"]}
+    assert [(i["storyboard_id"], i["reason"], i["message"]) for i in unmeasured["build_next"]] == [
+        ("oauth_setup", storyboard_roadmap.STATUS_FAILING, "got 404"),
+        ("reporting_core_declaration", board_mod.SKIP_CAPABILITY_UNSUPPORTED, unsupported),
+    ]
+    items = {i["storyboard_id"]: i for i in unmeasured["roadmap"]["items"]}
+    assert (items["oauth_setup"]["on_path"], items["reporting_core_declaration"]["on_path"]) == (False, True)
+    assert unmeasured["roadmap"]["totals"]["failing"] == 1
+    passing = items["notification_config_rejections"]
+    assert (passing["status"], passing["coverage"]) == (
+        storyboard_roadmap.STATUS_NO_FAILURES,
+        storyboard_coverage_map.COVERAGE_NONE,
+    )
+    gaps = {g["storyboard_id"]: g["gap"] for g in unmeasured["bdd_gaps"]}
+    assert gaps["notification_config_rejections"] == storyboard_roadmap.GAP_TRACKED
+
+    # The run's BDD liveness reaches the roadmap: a claimed storyboard goes from
+    # NOT-MEASURED to LIVE and leaves the BDD gaps.
+    claimed = items["capability_discovery"]
+    assert claimed["coverage"] == storyboard_coverage_map.COVERAGE_NOT_MEASURED
+    assert gaps["capability_discovery"] == storyboard_roadmap.GAP_NOT_MEASURED
+    liveness = {
+        s: {"scenario_id": s, "steps_bound": True, "ledgered": False, "marker_names": [s]} for s in claimed["scenarios"]
+    }
+    live = board(liveness)
+    items = {i["storyboard_id"]: i for i in live["roadmap"]["items"]}
+    assert items["capability_discovery"]["coverage"] == storyboard_coverage_map.COVERAGE_LIVE
+    assert "capability_discovery" not in {g["storyboard_id"] for g in live["bdd_gaps"]}

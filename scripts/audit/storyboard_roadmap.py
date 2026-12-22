@@ -150,15 +150,14 @@ STATUS_UNGRADABLE = "ungradable"
 STATUS_NO_FAILURES = "no_failures"
 
 
-def status(row: dict[str, Any], *, failed: int | None = None) -> str:
-    """One storyboard's measured state: failing, ungradable, or no failures.
+def status(row: dict[str, Any]) -> str:
+    """One storyboard's ledgered state: failing, ungradable, or no failures.
 
-    The rule behind the Status column (see ``_status_cell``), shared with the published
-    storyboard scoreboard so the two cannot classify a storyboard differently. Failures
-    outrank ungradability. They are the ledgered ones by default; the scoreboard passes
-    ``failed``, the failed steps its own run measured for the storyboard.
+    The rule behind the Status column (see ``_status_cell``). Ledgered failures outrank
+    ungradability. The published storyboard scoreboard reuses the three names but takes
+    its status from the run (``storyboard_scoreboard._verdict``).
     """
-    if (len(row["ledgered_failures"]) if failed is None else failed) > 0:
+    if row["ledgered_failures"]:
         return STATUS_FAILING
     if row["requires_controller"]:
         return STATUS_UNGRADABLE

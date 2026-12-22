@@ -73,7 +73,8 @@ class StepRecord:
     (``media_buy_seller/invalid_transitions``), so the storyboard is everything before the
     LAST slash. ``reason`` is the runner's own ``skip_reason`` / ``selection_reason``; for a
     skip marker it is ``requirement_unmet`` when the marker names that reason, else the
-    step's ``skip_reason``, else None.
+    step's ``skip_reason``, else None. ``message`` is the runner's own text for the step
+    (``_message``), or None when it gave none.
     """
 
     track: str
@@ -84,6 +85,7 @@ class StepRecord:
     storyboard_id: str
     kind: str
     reason: str | None = None
+    message: str | None = None
 
     @property
     def key(self) -> str:
@@ -108,6 +110,19 @@ def _kind(scenario: dict[str, Any], step: dict[str, Any]) -> tuple[str, str | No
     if any(marker in named for marker in _SKIP_MARKERS):
         return SKIP_MARKER, "requirement_unmet" if "requirement_unmet" in named else step.get("skip_reason")
     return (PASSED if step.get("passed") else FAILED), None
+
+
+def _message(step: dict[str, Any]) -> str | None:
+    """The runner's text for *step*: its ``error``, else its first failed validation's, else its first warning."""
+    failed = [v for v in step.get("validations") or [] if not v.get("passed", True)]
+    for text in (
+        step.get("error"),
+        *(v.get("error") or v.get("description") for v in failed),
+        *(step.get("warnings") or []),
+    ):
+        if text:
+            return str(text)
+    return None
 
 
 def _load(record: Path) -> dict[str, Any]:
@@ -150,6 +165,7 @@ def _steps_of(data: dict[str, Any]) -> list[StepRecord]:
                         storyboard_id=storyboard_id,
                         kind=kind,
                         reason=reason,
+                        message=_message(step),
                     )
                 )
     return out
