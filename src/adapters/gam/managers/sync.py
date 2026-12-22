@@ -58,14 +58,13 @@ class GAMSyncManager:
         logger.info(f"Initialized GAMSyncManager for tenant {tenant_id}")
 
     # ``InventorySync`` (src/adapters/base.py): each call returns the id of the job it recorded.
-
     # A full or an inventory sync fetches no custom targeting values (a page reads a key's values
-    # from GAM live), so *custom_targeting_limit*, which bounds fetched values, bounds nothing there.
+    # from GAM live), so only the selective sync takes limits.
 
-    def full(self, *, force: bool, custom_targeting_limit: int) -> str:
+    def full(self, *, force: bool) -> str:
         return self._sync_full(force=force)["sync_id"]
 
-    def inventory(self, *, force: bool, custom_targeting_limit: int) -> str:
+    def inventory(self, *, force: bool) -> str:
         return self._sync_inventory(force=force)["sync_id"]
 
     def selective(

@@ -204,18 +204,22 @@ class InventorySync(Protocol):
     inventory models of the products-and-inventory step.
     """
 
-    def full(self, *, force: bool, custom_targeting_limit: int) -> str:
+    def full(self, *, force: bool) -> str:
         """The inventory and the orders; *force* runs it although a sync ran today."""
         ...
 
-    def inventory(self, *, force: bool, custom_targeting_limit: int) -> str:
+    def inventory(self, *, force: bool) -> str:
         """The inventory: ad units, placements, labels, custom targeting keys, audience segments."""
         ...
 
     def selective(
         self, *, kinds: Sequence[str], custom_targeting_limit: int, audience_segment_limit: int | None
     ) -> str:
-        """Only the inventory *kinds* named, each fetched in full up to its limit."""
+        """Only the inventory *kinds* named, each fetched in full up to its limit.
+
+        The only sync that fetches custom targeting values or bounds audience segments, so the only
+        one that takes the limits.
+        """
         ...
 
 

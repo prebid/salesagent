@@ -1266,6 +1266,12 @@ class AdminAccountEnv:
             "post", f"/api/sync/trigger/{tenant_id}", json=body, headers={"X-API-Key": self._stored_api_key("api_key")}
         )
 
+    def sync_history_by_api(self, tenant_id: str) -> AdminResponse:
+        """GET the sync API's history of *tenant_id*: the sync jobs recorded for it, newest first."""
+        return self.client.request(
+            "get", f"/api/sync/history/{tenant_id}", headers={"X-API-Key": self._stored_api_key("api_key")}
+        )
+
     def sync_tenants_by_api(self) -> AdminResponse:
         """GET the sync API's list of the tenants it syncs, as its scripted callers do."""
         return self.client.request("get", "/api/sync/tenants", headers={"X-API-Key": self._stored_api_key("api_key")})

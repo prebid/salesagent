@@ -339,19 +339,39 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | Configured GAM | {"tenant_name": "Configured GAM", "last_sync": null}                                        |
       | Unknown Seller | {"tenant_name": "Unknown Seller", "last_sync": null, "error_code": "AdServerNotAvailable"}  |
 
-  # The sync API's inventory sync asks the tenant's adapter for it (adapter.inventory_sync) with
-  # keyword-only arguments, so each value reaches the parameter its name says. An inventory sync
-  # stores the custom targeting keys and fetches no values: a page reads a key's values from GAM
-  # live when it asks for them, as the full sync and the inventory page's sync already do. The
-  # limit bounds the values a sync fetches, so here it bounds nothing. On main the route passed
-  # the limit by position into the flag that fetches values, so any limit fetched every key's
-  # values, up to 1000 each.
+  # The sync API's inventory sync asks the tenant's adapter for it (adapter.inventory_sync). An
+  # inventory sync stores the custom targeting keys and fetches no values: a page reads a key's
+  # values from GAM live when it asks for them, as the full sync and the inventory page's sync
+  # already do. On main the route passed its limit by position into the flag that fetches values,
+  # so every inventory sync fetched every key's values, up to 1000 each.
   @T-ADMIN-ADSETTINGS-018 @json @sync-api @gam
   Scenario: The sync API's inventory sync stores the custom targeting keys and fetches none of their values
     Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
-    When the sync API syncs that tenant's inventory with a custom targeting limit of 5
+    When the sync API syncs that tenant's inventory
     Then the page returns status 200
     And the sync job's summary loads the custom targeting values on demand, having fetched none
+
+  # A limit bounds what a sync fetches, and only a selective sync fetches values or bounds audience
+  # segments. A full or inventory sync fetches neither, so a limit posted for one would be taken and
+  # not applied. It is refused for its field, and no sync runs.
+  @T-ADMIN-ADSETTINGS-021 @json @sync-api @gam
+  Scenario Outline: The sync API refuses a limit posted for a sync that applies none - <sync_type>, <field>
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the sync API runs a "<sync_type>" sync of that tenant with "<field>" set to 5
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text                                     |
+      | <field> | <field> applies to a selective sync only |
+    And the sync API's history of that tenant lists no sync job
+
+    Examples:
+      | sync_type | field                  |
+      | full      | custom_targeting_limit |
+      | inventory | custom_targeting_limit |
+      | targeting | custom_targeting_limit |
+      | full      | audience_segment_limit |
+      | inventory | audience_segment_limit |
 
   # Test Connection lists the advertisers of the network the tested credentials reach, through
   # the adapter built for those credentials before they are saved (AdServerAccount.unsaved, then

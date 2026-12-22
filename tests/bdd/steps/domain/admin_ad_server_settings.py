@@ -323,10 +323,24 @@ def given_another_tenant_on_a_reached_gam_network(ctx: dict) -> None:
     env.onboard_gam_on_a_network_it_reaches(tenant_id=ctx["admin_other_tenant_id"])
 
 
-@when(parsers.parse("the sync API syncs that tenant's inventory with a custom targeting limit of {limit:d}"))
-def when_sync_api_syncs_inventory_with_limit(ctx: dict, limit: int) -> None:
-    body = {"sync_type": "inventory", "force": True, "custom_targeting_limit": limit}
+@when("the sync API syncs that tenant's inventory")
+def when_sync_api_syncs_inventory(ctx: dict) -> None:
+    body = {"sync_type": "inventory", "force": True}
     ctx["admin_page"] = _env(ctx).trigger_sync_by_api(ctx["admin_other_tenant_id"], body)
+
+
+@when(parsers.parse('the sync API runs a "{sync_type}" sync of that tenant with "{field}" set to {limit:d}'))
+def when_sync_api_runs_a_sync_with_a_limit(ctx: dict, sync_type: str, field: str, limit: int) -> None:
+    body = {"sync_type": sync_type, "force": True, field: limit}
+    ctx["admin_page"] = _env(ctx).trigger_sync_by_api(ctx["admin_other_tenant_id"], body)
+
+
+@then("the sync API's history of that tenant lists no sync job")
+def then_sync_history_lists_no_job(ctx: dict) -> None:
+    history = _env(ctx).sync_history_by_api(ctx["admin_other_tenant_id"])
+    assert history.status_code == 200, f"Expected the history to answer 200, got {history.status_code}"
+    answer = history.get_json()
+    assert answer["total"] == 0 and answer["results"] == [], f"Expected no sync job, got {answer}"
 
 
 @then("the sync job's summary loads the custom targeting values on demand, having fetched none")

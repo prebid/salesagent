@@ -80,9 +80,12 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         "sync_type": "full" | "inventory" | "targeting" | "selective",
         "force": true/false,  # Force sync even if recent sync exists
         "sync_types": ["ad_units", "placements", "labels", "custom_targeting", "audience_segments"],  # For selective sync
-        "custom_targeting_limit": 1000,  # Max values per custom targeting key (default 1000)
-        "audience_segment_limit": null  # Max audience segments (null = unlimited)
+        "custom_targeting_limit": 1000,  # Selective sync only: max values per key (default 1000)
+        "audience_segment_limit": null  # Selective sync only: max audience segments (null = unlimited)
     }
+
+    A full or inventory sync fetches no custom targeting values and bounds no audience segments, so
+    a limit posted for one is refused for its field rather than taken and not applied.
     """
     try:
         # Validate tenant exists and has GAM configured
@@ -110,6 +113,10 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
             raise InvalidFormInput(FormIssue("sync_type", f"sync_type must be one of {', '.join(SYNC_TYPES)}"))
         if sync_type == "selective" and not sync_types:
             raise InvalidFormInput(FormIssue("sync_types", "sync_types is required for a selective sync"))
+        if sync_type != "selective":
+            for limit in ("custom_targeting_limit", "audience_segment_limit"):
+                if data.get(limit) is not None:
+                    raise InvalidFormInput(FormIssue(limit, f"{limit} applies to a selective sync only"))
 
         # Check for recent sync if not forcing
         if not force:
@@ -134,7 +141,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         # The sync records its job; a failed sync raises SyncFailed, which the admin error handler
         # answers with the text the job stores. The answer is the job as it was recorded.
         if sync_type == "full":
-            sync_id = inventory_sync.full(force=force, custom_targeting_limit=custom_targeting_limit)
+            sync_id = inventory_sync.full(force=force)
         elif sync_type == "selective":
             sync_id = inventory_sync.selective(
                 kinds=sync_types,
@@ -143,7 +150,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
             )
         else:
             # "inventory", and "targeting", which maps to an inventory sync for now
-            sync_id = inventory_sync.inventory(force=force, custom_targeting_limit=custom_targeting_limit)
+            sync_id = inventory_sync.inventory(force=force)
 
         db_session.remove()  # the sync wrote the job in units of its own
         jobs = SyncJobRepository(db_session(), tenant_id)

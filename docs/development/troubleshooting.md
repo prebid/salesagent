@@ -757,10 +757,11 @@ docker compose exec postgres psql -U adcp_user adcp -c \
 account (hundreds of custom targeting keys with thousands of values each)
 takes more than 30 minutes.
 
-A sync from the Admin UI, and a `full` sync through the Inventory Sync API, fetch
-custom targeting **keys** only. The Admin UI reads a key's **values** live from GAM
-each time you browse the key, and stores none of them. Other Inventory Sync API syncs
-also store values, subject to `custom_targeting_limit`.
+A sync from the Admin UI, and a `full` or `inventory` sync through the Inventory Sync
+API, fetch custom targeting **keys** only. The Admin UI reads a key's **values** live
+from GAM each time you browse the key, and stores none of them. A `selective` sync
+through the Inventory Sync API with `custom_targeting` also stores values, subject to
+`custom_targeting_limit`; the API refuses a limit posted for any other sync.
 
 ```bash
 # Trigger an inventory sync (authenticated with the SYNC_API_KEY value)
