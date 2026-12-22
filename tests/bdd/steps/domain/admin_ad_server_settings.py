@@ -335,6 +335,12 @@ def when_sync_api_runs_a_sync_with_a_limit(ctx: dict, sync_type: str, field: str
     ctx["admin_page"] = _env(ctx).trigger_sync_by_api(ctx["admin_other_tenant_id"], body)
 
 
+@when(parsers.parse('the inventory page\'s sync of that tenant is asked for with "{field}" set to {limit:d}'))
+def when_inventory_page_sync_asked_with_a_limit(ctx: dict, field: str, limit: int) -> None:
+    body = {"mode": "incremental", "types": ["custom_targeting"], field: limit}
+    ctx["admin_page"] = _env(ctx).start_inventory_sync_of(ctx["admin_other_tenant_id"], body)
+
+
 @then("the sync API's history of that tenant lists no sync job")
 def then_sync_history_lists_no_job(ctx: dict) -> None:
     history = _env(ctx).sync_history_by_api(ctx["admin_other_tenant_id"])

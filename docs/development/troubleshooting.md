@@ -761,7 +761,8 @@ A sync from the Admin UI, and a `full` or `inventory` sync through the Inventory
 API, fetch custom targeting **keys** only. The Admin UI reads a key's **values** live
 from GAM each time you browse the key, and stores none of them. A `selective` sync
 through the Inventory Sync API with `custom_targeting` also stores values, subject to
-`custom_targeting_limit`; the API refuses a limit posted for any other sync.
+`custom_targeting_limit`; the API refuses a limit posted for any other sync, and the
+Admin UI's sync refuses both limits.
 
 ```bash
 # Trigger an inventory sync (authenticated with the SYNC_API_KEY value)

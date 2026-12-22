@@ -7,7 +7,7 @@ from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import String, func, or_, select
 
 from src.adapters import gam
-from src.admin.form_validation import json_object_body
+from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.adapter_factory import configured_ad_server, seller_ad_server, seller_inventory_sync, settings_of
@@ -508,15 +508,17 @@ def sync_inventory(tenant_id):
 
     Request body (optional):
     {
-        "types": ["ad_units", "placements", "labels", "custom_targeting", "audience_segments"],
-        "custom_targeting_limit": 1000,  // Optional: limit number of custom targeting values
-        "audience_segment_limit": 500    // Optional: limit number of audience segments
+        "mode": "incremental" | "full",
+        "types": ["ad_units", "placements", "labels", "custom_targeting", "audience_segments"]
     }
 
-    If no body provided, syncs everything (backwards compatible).
+    If no body provided, syncs everything (backwards compatible). The sync fetches no custom
+    targeting values and bounds no audience segments, so a posted ``custom_targeting_limit`` or
+    ``audience_segment_limit`` is refused rather than taken and not applied.
 
     Returns:
         202 Accepted with sync_id for tracking
+        400 Bad Request if a limit is posted
         404 Not Found if tenant doesn't exist
         409 Conflict if the tenant has no ad server, an unknown one, one not configured, or one
             that syncs no inventory, or if a sync is already running
@@ -537,8 +539,7 @@ def sync_inventory(tenant_id):
     data = json_object_body()
     sync_mode = data.get("mode", "incremental")  # Default to incremental (safer)
     sync_types = data.get("types", None)
-    custom_targeting_limit = data.get("custom_targeting_limit")
-    audience_segment_limit = data.get("audience_segment_limit")
+    refuse_unapplied_sync_limits(data)
 
     # Start background sync. A sync already running raises SyncAlreadyRunning, which the
     # admin error handler answers with its MESSAGE and sync_id.
@@ -546,8 +547,6 @@ def sync_inventory(tenant_id):
         tenant_id=tenant_id,
         sync_mode=sync_mode,
         sync_types=sync_types,
-        custom_targeting_limit=custom_targeting_limit,
-        audience_segment_limit=audience_segment_limit,
     )
 
     # Return 202 Accepted with sync_id

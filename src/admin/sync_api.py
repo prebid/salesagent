@@ -17,7 +17,7 @@ from sqlalchemy import func, select
 
 from src.adapters import gam
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
-from src.admin.form_validation import json_object_body
+from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
 from src.core.adapter_factory import Sellers, configured_ad_server, seller_ad_servers_doing, seller_inventory_sync
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.sync_job import SyncJobRepository
@@ -69,19 +69,6 @@ def _job_answer(job: SyncJob) -> dict[str, Any]:
     return answer
 
 
-def _refuse_unapplied_limits(sync_type: str, data: dict[str, Any]) -> None:
-    """Refuse a limit posted for a sync that applies none: only a selective sync fetches values.
-
-    Raises:
-        InvalidFormInput: A full or inventory sync names a limit, for that field.
-    """
-    if sync_type == "selective":
-        return
-    for limit in ("custom_targeting_limit", "audience_segment_limit"):
-        if data.get(limit) is not None:
-            raise InvalidFormInput(FormIssue(limit, f"{limit} applies to a selective sync only"))
-
-
 @sync_api.route("/trigger/<tenant_id>", methods=["POST"])
 @require_sync_api_key
 def trigger_sync(tenant_id: str) -> tuple[Response, int]:
@@ -126,7 +113,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
             raise InvalidFormInput(FormIssue("sync_type", f"sync_type must be one of {', '.join(SYNC_TYPES)}"))
         if sync_type == "selective" and not sync_types:
             raise InvalidFormInput(FormIssue("sync_types", "sync_types is required for a selective sync"))
-        _refuse_unapplied_limits(sync_type, data)
+        refuse_unapplied_sync_limits(data, applied=sync_type == "selective")
 
         # Check for recent sync if not forcing
         if not force:

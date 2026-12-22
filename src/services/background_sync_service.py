@@ -55,8 +55,6 @@ def start_inventory_sync_background(
     tenant_id: str,
     sync_mode: str = "incremental",
     sync_types: list[str] | None = None,
-    custom_targeting_limit: int | None = None,
-    audience_segment_limit: int | None = None,
 ) -> str:
     """
     Start Google Ad Manager's inventory sync in the background, for a tenant the caller has
@@ -66,8 +64,6 @@ def start_inventory_sync_background(
         tenant_id: Tenant ID to sync
         sync_mode: "full" (delete all and resync) or "incremental" (only sync changed items since last successful sync)
         sync_types: Optional list of inventory types to sync
-        custom_targeting_limit: Optional limit on custom targeting values
-        audience_segment_limit: Optional limit on audience segments
 
     Returns:
         sync_id: The sync job ID for tracking progress
@@ -123,15 +119,13 @@ def start_inventory_sync_background(
             progress={
                 "phase": "Starting",
                 "sync_types": sync_types,
-                "custom_targeting_limit": custom_targeting_limit,
-                "audience_segment_limit": audience_segment_limit,
             },
         )
 
     # Start background thread
     thread = threading.Thread(
         target=_run_sync_thread,
-        args=(tenant_id, sync_id, sync_mode, sync_types, custom_targeting_limit, audience_segment_limit),
+        args=(tenant_id, sync_id, sync_mode, sync_types),
         daemon=True,
         name=f"sync-{sync_id}",
     )
@@ -149,8 +143,6 @@ def _run_sync_thread(
     sync_id: str,
     sync_mode: str,
     sync_types: list[str] | None,
-    custom_targeting_limit: int | None,
-    audience_segment_limit: int | None,
 ):
     """
     Run the actual sync in a background thread with detailed phase-by-phase progress.

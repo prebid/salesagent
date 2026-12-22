@@ -403,9 +403,11 @@ class AdminAccountEnv:
 
     def start_inventory_sync(self) -> AdminResponse:
         """POST an inventory sync, as the settings page's sync button does with fetch()."""
-        return self.client.request(
-            "post", f"/api/tenant/{self._tenant_id}/inventory/sync", json={"mode": "incremental"}
-        )
+        return self.start_inventory_sync_of(self._tenant_id, {"mode": "incremental"})
+
+    def start_inventory_sync_of(self, tenant_id: str, body: dict[str, Any]) -> AdminResponse:
+        """POST *body* to the inventory page's sync of *tenant_id*, as its scripts do with fetch()."""
+        return self.client.request("post", f"/api/tenant/{tenant_id}/inventory/sync", json=body)
 
     def start_inventory_sync_as_script(self, tenant_id: str, accept: str | None) -> AdminResponse:
         """POST an inventory sync of *tenant_id* as a script does: no body, and *accept* (``None``: no ``Accept``)."""

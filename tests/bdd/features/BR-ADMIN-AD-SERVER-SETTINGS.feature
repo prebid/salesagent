@@ -373,6 +373,25 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | full      | audience_segment_limit |
       | inventory | audience_segment_limit |
 
+  # The inventory page's sync applies no limit in any mode: its background sync fetches no
+  # custom targeting values and bounds no audience segments. A limit posted to it is refused the
+  # same way, and no sync runs. The page's selective-sync dialog no longer offers the two fields.
+  @T-ADMIN-ADSETTINGS-022 @json @gam
+  Scenario Outline: The inventory page's sync refuses a limit it would not apply - <field>
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the inventory page's sync of that tenant is asked for with "<field>" set to 5
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text                                     |
+      | <field> | <field> applies to a selective sync only |
+    And the sync API's history of that tenant lists no sync job
+
+    Examples:
+      | field                  |
+      | custom_targeting_limit |
+      | audience_segment_limit |
+
   # Test Connection lists the advertisers of the network the tested credentials reach, through
   # the adapter built for those credentials before they are saved (AdServerAccount.unsaved, then
   # list_advertisers), as the advertiser list does for saved ones. In-process GAM is the stand-in
