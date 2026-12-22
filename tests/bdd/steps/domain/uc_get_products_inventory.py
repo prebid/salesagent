@@ -102,11 +102,11 @@ def given_tenant(ctx: dict) -> None:
         {"tenant_id": "test_tenant"},
         lambda: TenantFactory(tenant_id="test_tenant", ad_server="mock"),
     )
-    get_or_create(
+    ctx["principal"] = get_or_create(
         ctx["env"],
         Principal,
-        {"principal_id": "test_principal", "tenant_id": "test_tenant"},
-        lambda: PrincipalFactory(tenant=tenant, principal_id="test_principal"),
+        {"principal_id": ctx["env"].principal_id, "tenant_id": "test_tenant"},
+        lambda: PrincipalFactory(tenant=tenant, principal_id=ctx["env"].principal_id),
     )
     ctx["tenant"] = tenant
 
