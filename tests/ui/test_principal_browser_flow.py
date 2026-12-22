@@ -18,7 +18,7 @@ def test_create_principal_browser_flow(member_page, base_url, server_seeding, se
     principal_name = f"Browser Principal {uuid.uuid4().hex[:6]}"
     email = f"principal-{uuid.uuid4().hex}@example.com"
     with server_seeding():
-        tenant = server_tenant("principal", ad_server="mock")
+        tenant = server_tenant("principal")  # a tenant runs the mock adapter unless told otherwise
         tenant_id = tenant.tenant_id
         UserFactory(tenant=tenant, role="admin", email=email)
 

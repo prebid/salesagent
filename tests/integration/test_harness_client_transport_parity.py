@@ -531,6 +531,10 @@ class TestMcpOwnerHookMigration:
                 from src.core.schemas._base import GetMediaBuysRequest, GetMediaBuysResponse
 
                 media_buy_id = result.require_wire()["media_buy_id"]
+                # The env stands in for the ad server at the factory's constructor, for every
+                # verb; the readback needs an ad server that reports delivery, so the real mock
+                # adapter the tenant's record names answers from here on.
+                env.run_the_real_ad_server()
                 for request_cls, response_cls, field_name in (
                     (GetMediaBuysRequest, GetMediaBuysResponse, "media_buys"),
                     (GetMediaBuyDeliveryRequest, GetMediaBuyDeliveryResponse, "media_buy_deliveries"),
