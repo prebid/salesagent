@@ -58,3 +58,20 @@ Feature: get_media_buy_delivery reports a Google Ad Manager buy while GAM has no
     Then the response is compliant with the get_media_buy_delivery spec
     And the response errors include code "SERVICE_UNAVAILABLE" for media buy "mb-001"
     # Whether the buy is also returned in media_buy_deliveries with zero metrics (line 19) is #2404.
+
+  # A buy on a sandbox account is read from the simulating adapter, never from Google Ad Manager,
+  # whatever account the request names. docs/media-buy/advanced-topics/sandbox.mdx (AdCP 3.2.7)
+  # :11 "Sandbox is account-level, not per-request" and :232 "MUST NOT make real ad platform API
+  # calls". get_media_buy_delivery takes an optional account ("When omitted, returns data across
+  # all accessible accounts"), so a read naming none reaches buys on every account, and each buy's
+  # own account decides. GAM has reported figures for the buyer's advertiser, so a read that
+  # reached GAM would ask its report service. GAM keeps no record of the requests it served, so
+  # this runs in-process, as the other "GAM was asked nothing" scenarios do.
+  @T-UC-004-local-gam-sandbox-buy-read-naming-no-account @extension
+  Scenario: A delivery read naming no account reads a buy on a sandbox account from the simulator, and asks Google Ad Manager nothing
+    Given the seller reports delivery from Google Ad Manager, which has reported 1200 impressions and 4.80 spend so far for the buyer's advertiser "3000001"
+    And a media buy "mb-001" owned by "buyer-001" with status "active"
+    And the media buy "mb-001" is on a sandbox account of its buyer's
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001"]
+    Then the response should not include an error for "mb-001"
+    And Google Ad Manager was asked nothing after the seller sold through it
