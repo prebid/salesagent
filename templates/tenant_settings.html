@@ -1738,6 +1738,7 @@ Exclude any products that don't match the brand's tone.</pre>
                                             {% for platform, config in mappings.items() %}
                                                 {% if platform == 'gam_advertiser_id' %}
                                                     <small class="badge bg-primary me-1" title="Google Ad Manager Advertiser ID">GAM: {{ config }}</small>
+                                                {# FIXME(#2933): this page asks which ad server the record names; the adapter answers instead. #}
                                                 {% elif platform == 'google_ad_manager' %}
                                                     {% if config is mapping and (config.advertiser_id or config.company_id) %}
                                                         <small class="badge bg-primary me-1" title="Google Ad Manager Advertiser">GAM: {{ config.advertiser_id or config.company_id }}</small>
