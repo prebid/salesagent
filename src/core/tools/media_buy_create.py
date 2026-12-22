@@ -1868,7 +1868,7 @@ def hold_creative_at_ad_server(*, identity: ResolvedIdentity, creative_id: str, 
         with AdminCreativeUoW(identity.tenant_id) as buys_uow:
             assert buys_uow.media_buys is not None
             in_sandbox = [
-                buy.account is not None and bool(buy.account.sandbox)
+                bool(buy.account.sandbox)
                 for buy, _package in buys_uow.media_buys.buy_packages_of_creative(creative_id, identity.principal_id)
             ]
         if in_sandbox and all(in_sandbox):
