@@ -14,11 +14,10 @@ from typing import Any
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.core.adapter_factory import configured_ad_server, seller_refusal
+from src.core.adapter_factory import SELLER_REFUSALS, configured_ad_server, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
-from src.core.database.repositories.adapter_config import TenantNotConfiguredError
-from src.core.operator_errors import OperatorRefusal, safe_error_message
+from src.core.operator_errors import safe_error_message
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.security.webhook_egress import deliver_webhook
 from src.core.signing.outbound import delivery_signer_for_tenant
@@ -201,7 +200,7 @@ def _run_approval_thread(
         # booking passes its connection here, and this reads that account rather than the seller's.
         try:
             adapter = configured_ad_server(tenant_id).adapter(identity)
-        except (TenantNotConfiguredError, OperatorRefusal) as error:
+        except SELLER_REFUSALS as error:
             message = seller_refusal(error).MESSAGE
             _mark_approval_failed(approval_id, message, webhook_url, tenant_id, principal_id, media_buy_id)
             return

@@ -24,23 +24,6 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.core.database.models import AdapterConfig, Tenant
-from src.core.errors.details import ConfigurationDetails
-from src.core.exceptions import AdCPConfigurationError
-
-
-class TenantNotConfiguredError(AdCPConfigurationError):
-    """A tenant has no ad server: no AdapterConfig row, or one naming no registered adapter.
-
-    In the AdCP hierarchy because we define it and we raise it. CONFIGURATION_ERROR
-    is what it always meant -- seller-side setup the buyer cannot supply, which the
-    pinned enum classifies terminal. The tenant id travels in ``details.tenant_id``
-    rather than an interpolated message: AdCPSalesAgentError has no message parameter, so the
-    sentence comes from CODE_TABLE.
-    """
-
-    def __init__(self, tenant_id: str) -> None:
-        self.tenant_id = tenant_id
-        super().__init__(details=ConfigurationDetails(tenant_id=tenant_id))
 
 
 class AdapterConfigRepository:

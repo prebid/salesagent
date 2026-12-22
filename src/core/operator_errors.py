@@ -148,10 +148,10 @@ class AnotherAdServerChosen(StateConflict):
     )
 
 
-class NoAdapterConfigured(StateConflict):
+class AdServerNotChosen(StateConflict):
     """A request needs the tenant's ad server, and the tenant has no ``adapter_config`` record.
 
-    The operator's name for the factory's refusal (``adapter_factory.seller_refusal``).
+    The operator's face of the factory's ``TenantNotConfiguredError`` (``adapter_factory.seller_refusal``).
     """
 
     MESSAGE = "No adapter configured. Choose an ad server adapter first."
@@ -160,10 +160,19 @@ class NoAdapterConfigured(StateConflict):
 class AdServerNotAvailable(StateConflict):
     """A request needs the tenant's ad server, and its record names one this seller doesn't run.
 
-    The operator's name for the factory's refusal (``adapter_factory.seller_refusal``).
+    The operator's face of the factory's ``UnknownAdServerError`` (``adapter_factory.seller_refusal``).
     """
 
     MESSAGE = "The ad server this tenant names is not available. Choose an ad server in Ad Server settings."
+
+
+class AdServerSettingsInvalid(StateConflict):
+    """A request needs the tenant's ad server, and its stored settings do not validate.
+
+    The operator's face of the factory's ``StoredSettingsInvalid`` (``adapter_factory.seller_refusal``).
+    """
+
+    MESSAGE = "Your ad server's stored settings can't be read. Open Ad Server settings and save them again."
 
 
 # One RecordNotFound per kind of record. The repository for that kind names it as its

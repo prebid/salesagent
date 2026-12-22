@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from scripts.setup.seed_products import seed_verified_website
-from src.core.adapter_factory import seller_ad_server
+from src.core.adapter_factory import TenantNotConfiguredError, seller_ad_server
 from src.core.database.models import (
     AdapterConfig,
     CurrencyLimit,
@@ -19,7 +19,6 @@ from src.core.database.models import (
     Tenant,
     TenantAuthConfig,
 )
-from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.uow import SigningKeyUoW
 from src.core.signing.keys import provision_signing_key
 from src.services.setup_checklist_service import (

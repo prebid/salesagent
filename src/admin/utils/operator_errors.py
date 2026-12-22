@@ -4,7 +4,7 @@
 route lets escape, so routes do not catch exceptions to build error responses.
 An expected :class:`~src.core.operator_errors.OperatorRefusal` is answered with
 its class's ``MESSAGE`` (the factory's refusal of a seller with no ad server is answered as
-``NoAdapterConfigured``, and of one naming an unknown ad server as ``AdServerNotAvailable``); a :class:`~src.core.operator_errors.RecordedFailure`
+``AdServerNotChosen``, and of one naming an unknown ad server as ``AdServerNotAvailable``); a :class:`~src.core.operator_errors.RecordedFailure`
 with the text it already carries; anything else with the fixed text and log
 reference of :func:`src.core.operator_errors.safe_error_message`.
 """
@@ -18,7 +18,7 @@ from werkzeug.exceptions import HTTPException
 
 from src.admin.csrf import request_origin
 from src.admin.utils.helpers import caller_reads_json, json_failure, local_path
-from src.core.database.repositories.adapter_config import TenantNotConfiguredError
+from src.core.adapter_factory import TenantNotConfiguredError
 from src.core.operator_errors import OperatorRefusal, RecordedFailure, safe_error_message
 
 __all__ = ["flash_refusal", "register_error_handler"]
@@ -92,7 +92,7 @@ def _no_ad_server_refusal(e: TenantNotConfiguredError) -> OperatorRefusal:
     """A page that needs the seller's ad server, for a seller with none or an unknown one.
 
     The factory's refusal, as the operator's, one per record state (``seller_refusal``): no
-    record, ``NoAdapterConfigured``; a record naming an ad server this seller doesn't run,
+    record, ``AdServerNotChosen``; a record naming an ad server this seller doesn't run,
     ``AdServerNotAvailable``. The error page links back to the tenant's ad-server settings,
     where the record can be repaired.
     """

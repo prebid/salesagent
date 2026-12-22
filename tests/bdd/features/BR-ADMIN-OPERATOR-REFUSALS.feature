@@ -170,7 +170,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     When the settings page creates a GAM service account
     Then the page returns status 409
     And the JSON response has "success" as false
-    And the JSON error is the "NoAdapterConfigured" refusal
+    And the JSON error is the "AdServerNotChosen" refusal
 
   @T-ADMIN-REFUSAL-011 @json @service-account
   Scenario: A second service account for a tenant is refused
@@ -212,7 +212,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
 
     Examples:
       | record               | record_state                                                                            | refusal              |
-      | no ad-server record  | another tenant of this seller, with no ad server chosen                                 | NoAdapterConfigured  |
+      | no ad-server record  | another tenant of this seller, with no ad server chosen                                 | AdServerNotChosen  |
       | an unknown ad server | another tenant of this seller, whose record names the "__no_such_ad_server__" ad server | AdServerNotAvailable |
 
   # The connection test runs the tenant's real Gemini model against the scripted model origin
@@ -687,7 +687,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | an orders sync    |
 
   # Each state of the tenant's record has one refusal on GAM's own routes, raised by the adapter
-  # factory: no record, NoAdapterConfigured, and an unknown ad server, AdServerNotAvailable
+  # factory: no record, AdServerNotChosen, and an unknown ad server, AdServerNotAvailable
   # (T-ADMIN-REFUSAL-072, -073); GAM not configured, AdServerNotConfigured (T-ADMIN-REFUSAL-053,
   # -054); another ad server, AnotherAdServerChosen, a conflict, as T-ADMIN-REFUSAL-069 refuses
   # GAM's settings for it. On main the sync and reporting routes answered a tenant on another ad
@@ -740,7 +740,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | sync API       | the sync API is asked for an inventory sync of that tenant |
 
   # A tenant with no ad-server record has no ad server to sync. Both inventory-sync entry points
-  # refuse it the same way: the factory's gate, answered NoAdapterConfigured, a conflict, as
+  # refuse it the same way: the factory's gate, answered AdServerNotChosen, a conflict, as
   # T-ADMIN-REFUSAL-019 refuses an adapter update for that tenant.
   @T-ADMIN-REFUSAL-068 @json @adapter @sync-api
   Scenario Outline: An inventory sync of a tenant with no ad server chosen is refused as a conflict - <entry>
@@ -748,7 +748,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     When <request>
     Then the page returns status 409
     And the JSON response has "success" as false
-    And the JSON error is the "NoAdapterConfigured" refusal
+    And the JSON error is the "AdServerNotChosen" refusal
 
     Examples:
       | entry          | request                                                    |
@@ -757,7 +757,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
 
   # A route that needs the tenant's ad server names a tenant it cannot build one for by the same
   # refusal per record state as every operator page (seller_refusal): no record,
-  # NoAdapterConfigured; a record naming an ad server this seller doesn't run,
+  # AdServerNotChosen; a record naming an ad server this seller doesn't run,
   # AdServerNotAvailable. GAM not configured is T-ADMIN-REFUSAL-053. The ad-server analysis
   # answered a tenant with no record with invented audiences.
   @T-ADMIN-REFUSAL-072 @json @adapter
@@ -766,7 +766,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     When a page's script asks for <request> of that tenant
     Then the page returns status 409
     And the JSON response has "success" as false
-    And the JSON error is the "NoAdapterConfigured" refusal
+    And the JSON error is the "AdServerNotChosen" refusal
 
     Examples:
       | request                       |
@@ -814,7 +814,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
 
     Examples:
       | sync              | record               | record_state                                                                            | refusal              |
-      | an orders sync    | no ad-server record  | another tenant of this seller, with no ad server chosen                                 | NoAdapterConfigured  |
+      | an orders sync    | no ad-server record  | another tenant of this seller, with no ad server chosen                                 | AdServerNotChosen  |
       | an inventory sync | an unknown ad server | another tenant of this seller, whose record names the "__no_such_ad_server__" ad server | AdServerNotAvailable |
       | an orders sync    | an unknown ad server | another tenant of this seller, whose record names the "__no_such_ad_server__" ad server | AdServerNotAvailable |
 
@@ -1098,4 +1098,4 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     Given another tenant of this seller, with no ad server chosen
     When the tenant management API updates that tenant's ad server with {"gam_network_code": "12345678"}
     Then the page returns status 409
-    And the JSON error is the "NoAdapterConfigured" refusal
+    And the JSON error is the "AdServerNotChosen" refusal

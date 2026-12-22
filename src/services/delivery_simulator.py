@@ -36,8 +36,7 @@ def _simulating_sellers() -> set[str]:
     from src.core.adapter_factory import seller_ad_servers_doing
 
     sellers = seller_ad_servers_doing(lambda capabilities: capabilities.simulates_delivery)
-    for refused in sellers.refused:
-        logger.warning(f"Not restarting simulations for tenant {refused.tenant_id}: {refused.code}")
+    sellers.log_refused("Simulation restart")
     return {seller.tenant_id for seller in sellers.serving}
 
 

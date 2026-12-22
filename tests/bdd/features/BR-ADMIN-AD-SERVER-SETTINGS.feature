@@ -114,7 +114,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | axe_macro_key   | axe_macro_key: This field is not accepted here.   |
 
   # A page that needs the seller's ad server refuses a seller with none, or with an unknown one,
-  # with one refusal per record state (owner ruling 2026-12-20): no record, NoAdapterConfigured; a
+  # with one refusal per record state (owner ruling 2026-12-20): no record, AdServerNotChosen; a
   # record naming an ad server this seller doesn't run, AdServerNotAvailable. The error page links
   # back to the ad-server settings, where the record is repaired. Every page asks the one gate
   # (AdServerAccount.of) and the admin error handler answers, so the rows differ by record state
@@ -131,13 +131,13 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
 
     Examples:
       | page               | record               | record_state                                          | refusal              |
-      | dashboard          | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | dashboard          | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
       | dashboard          | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
-      | add product form   | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | add product form   | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
       | add product form   | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
-      | product edit form  | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | product edit form  | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
       | product edit form  | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
-      | GAM reporting page | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | GAM reporting page | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
       | GAM reporting page | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
 
   # The reporting page is Google Ad Manager's, so a seller running another ad server is refused as
@@ -167,7 +167,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
 
     Examples:
       | record               | record_state                                          | refusal              |
-      | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
       | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
 
   # A tenant gets its ad server the way an existing tenant changes it: every route that creates one

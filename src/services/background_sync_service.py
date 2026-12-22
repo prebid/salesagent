@@ -14,13 +14,12 @@ from typing import Any
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.core.adapter_factory import configured_ad_server, seller_refusal
+from src.core.adapter_factory import SELLER_REFUSALS, configured_ad_server, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
-from src.core.database.repositories.adapter_config import TenantNotConfiguredError
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.uow import SyncJobUoW
-from src.core.operator_errors import OperatorRefusal, StateConflict
+from src.core.operator_errors import StateConflict
 from src.core.thread_registry import ThreadRegistry
 from src.services.sync_jobs import SyncFailed, recording_job_failure
 
@@ -183,7 +182,7 @@ def _run_sync_thread(
 
         try:
             settings = configured_ad_server(tenant_id).settings_of(gam)
-        except (TenantNotConfiguredError, OperatorRefusal) as e:
+        except SELLER_REFUSALS as e:
             raise SyncFailed(sync_id, seller_refusal(e).MESSAGE) from e
 
         client = GAMClientManager(settings).get_client()

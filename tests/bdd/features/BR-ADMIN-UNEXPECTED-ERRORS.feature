@@ -224,7 +224,7 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
 
     Examples:
       | record               | record_state                                          | refusal              |
-      | no ad-server record  | the tenant has no ad server configuration             | NoAdapterConfigured  |
+      | no ad-server record  | the tenant has no ad server configuration             | AdServerNotChosen  |
       | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server | AdServerNotAvailable |
 
   # An operator resets a sync that hangs: the running job is recorded as failed with the

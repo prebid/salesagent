@@ -485,7 +485,7 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         Raises:
             AdServerOperationUnsupported: The adapter holds no advertisers.
         """
-        raise AdServerOperationUnsupported(f"{type(self).__module__} lists no advertisers")
+        raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} lists no advertisers")
 
     def approve_order(self, order_id: str) -> bool:
         """Ask the ad server once to approve the booked order *order_id*; whether it did.
@@ -493,7 +493,7 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         Raises:
             AdServerOperationUnsupported: The adapter approves no orders.
         """
-        raise AdServerOperationUnsupported(f"{type(self).__module__} approves no orders")
+        raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} approves no orders")
 
     def format_delivery(self, start: datetime, end: datetime) -> list[FormatDelivery]:
         """Delivery by country and creative size from *start* to *end* (``reports_format_delivery``).
@@ -501,7 +501,9 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         Raises:
             AdServerOperationUnsupported: The adapter does not report it.
         """
-        raise AdServerOperationUnsupported(f"{type(self).__module__} reports no format delivery")
+        raise AdServerOperationUnsupported(
+            f"Tenant {self.tenant_id}: {type(self).__module__} reports no format delivery"
+        )
 
     @property
     def inventory_sync(self) -> InventorySync:
@@ -510,7 +512,7 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         Raises:
             AdServerOperationUnsupported: The adapter syncs no inventory.
         """
-        raise AdServerOperationUnsupported(f"{type(self).__module__} syncs no inventory")
+        raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} syncs no inventory")
 
     @property
     def buyer(self) -> Principal:

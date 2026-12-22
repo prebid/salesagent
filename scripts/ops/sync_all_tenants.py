@@ -35,8 +35,7 @@ def sync_all_gam_tenants():
     sellers = seller_ad_servers_doing(lambda capabilities: capabilities.supports_inventory_sync)
 
     # A refused tenant is recorded with its code, and the others still sync
-    for refused in sellers.refused:
-        logger.error(f"Refused to sync {refused.tenant_name} ({refused.tenant_id}): {refused.code}")
+    sellers.log_refused("Scheduled inventory sync")
 
     if not sellers.serving:
         logger.info("No tenants found to sync")

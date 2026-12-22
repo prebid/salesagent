@@ -152,7 +152,7 @@ class TestSetupChecklistMockAdapter:
 
     def test_no_adapter_selected_is_refused(self, tenant_row, scalars_by_entity):
         """A tenant with no ad server has no checklist: it is refused (owner ruling 2026-12-20)."""
-        from src.core.database.repositories.adapter_config import TenantNotConfiguredError
+        from src.core.adapter_factory import TenantNotConfiguredError
         from src.services.setup_checklist_service import SetupChecklistService
 
         tenant_id = "test_tenant"

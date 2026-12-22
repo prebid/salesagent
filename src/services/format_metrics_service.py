@@ -229,8 +229,8 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
         "details": [],
     }
 
+    sellers.log_refused("Format metrics")
     for refused in sellers.refused:
-        logger.warning("Format metrics for tenant %s refused: %s", refused.tenant_id, refused.code)
         summary["details"].append(
             {
                 "tenant_id": refused.tenant_id,

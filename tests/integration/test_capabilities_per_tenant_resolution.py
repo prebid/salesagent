@@ -87,7 +87,7 @@ class TestUnknownAdapterTypeIsRefused:
         2026-12-20). The wire answer is graded on every transport by
         @T-UC-010-local-no-ad-server-refused and @T-ADAPTER-FACTORY-no-ad-server-capabilities.
         """
-        from src.core.database.repositories.adapter_config import TenantNotConfiguredError
+        from src.core.adapter_factory import TenantNotConfiguredError
 
         with IntegrationEnv(tenant_id="t_bad_adapter", principal_id="p_bad_adapter") as env:
             tenant, _principal = _tenant_with_a_portfolio(env)
