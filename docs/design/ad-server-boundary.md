@@ -311,8 +311,9 @@ src/adapters/
 - **The schema.** One migration folds every per-adapter column of `adapter_config` into the
   settings document and drops the columns. It copies ciphertext as it is. It keeps the values of
   the removed adapters in the document, so they are there when those adapters return, and
-  encrypts their plain-text API keys on the way. No record fails to convert: every value has a
-  place in the document. Its downgrade restores the columns.
+  encrypts their plain-text API keys on the way. From a mock record it keeps `test_behavior`
+  alone: the mock's settings don't declare `dry_run`, and a value the model doesn't declare would
+  make the record unreadable. Its downgrade restores the columns.
 
 ## Generic, one concern at a time
 
