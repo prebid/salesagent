@@ -31,6 +31,7 @@ from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.core.posted_settings import (
+    OAUTH_TOKEN,
     POSTED_SETTINGS,
     chosen_defaults,
     posted_settings,
@@ -107,7 +108,7 @@ _SETTINGS_FIELDS = ("gam_network_code", "gam_trafficker_id", "gam_manual_approva
 
 def _posted_settings(data: dict) -> dict[str, object]:
     """The ad-server settings *data* sends; one it leaves out keeps its value."""
-    return {name: data[name] for name in (*_SETTINGS_FIELDS, "gam_refresh_token") if name in data}
+    return {name: data[name] for name in (*_SETTINGS_FIELDS, OAUTH_TOKEN) if name in data}
 
 
 @tenant_management_api.route("/health", methods=["GET"])
@@ -427,9 +428,9 @@ def update_tenant(tenant_id):
         if "adapter_config" in data:
             posted = _posted_settings(json_object("adapter_config", data["adapter_config"]))
             # An empty token removes the stored one, and no other credential.
-            clear_oauth = "gam_refresh_token" in posted and posted["gam_refresh_token"] in (None, "")
+            clear_oauth = OAUTH_TOKEN in posted and posted[OAUTH_TOKEN] in (None, "")
             if clear_oauth:
-                del posted["gam_refresh_token"]
+                del posted[OAUTH_TOKEN]
             save_posted_settings(
                 AdapterConfigRepository(db_session, tenant_id), posted, field="adapter_config", clear_oauth=clear_oauth
             )

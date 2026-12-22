@@ -230,17 +230,6 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | a service account | auth.method | service_account |
       | an OAuth token    | auth        | None            |
 
-  # An empty refresh token removes an OAuth token, and a tenant running the mock holds none: the
-  # update has nothing to change, is answered 200, and stores nothing.
-  @T-ADMIN-ADSETTINGS-023 @json
-  Scenario: An empty refresh token sent for a tenant running the mock changes nothing
-    Given another tenant of this seller
-    When the tenant management API updates that tenant's ad server with {"gam_refresh_token": ""}
-    Then the page returns status 200
-    And that tenant's ad server is built as "mock" with:
-      | field                    | value |
-      | manual_approval_required | false |
-
   # Google takes seconds to create the account and its key. What another operator saves in that
   # time is stored when the key arrives, so storing the key changes the credential alone. Google's
   # IAM service has no stand-in the live server could be pointed at, so this runs in process.

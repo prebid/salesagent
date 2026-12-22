@@ -30,6 +30,9 @@ POSTED_SETTINGS = {
     "mock_manual_approval": "manual_approval_required",
 }
 
+#: The name an OAuth token is posted under. Posted empty, it removes the stored token alone.
+OAUTH_TOKEN = "gam_refresh_token"
+
 
 def validated_form_document[M: BaseModel](
     model: type[M], field: str | None, document: object, *, posted_as: Mapping[str, str] | None = None
@@ -120,6 +123,8 @@ def save_posted_settings(
         current = settings_for_edit(adapter_configs)
     settings = posted_settings(current, posted, field=field)
     if clear_oauth:
+        # An ad server with no OAuth token has no such setting, and refuses its name as any other.
+        posted_settings(current, {OAUTH_TOKEN: None}, field=field)
         settings = settings.without_oauth()
     store_settings(adapter_configs, settings)
     return settings
