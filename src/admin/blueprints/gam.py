@@ -9,7 +9,7 @@ from googleads import ad_manager, oauth2
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.adapters.gam.auth import GAMAuthManager
+from src.adapters.gam.auth import sign_in
 from src.adapters.gam.client import (
     GAMCallFailed,
     GAMClientManager,
@@ -181,7 +181,7 @@ def detect_gam_network(tenant_id):
     if not get_settings().auth.gam_oauth_configured:
         raise GAMOAuthNotConfigured(f"GAM network detection for tenant {tenant_id}")
     # GAM's one sign-in, with this deployment's OAuth client
-    oauth2_client = GAMAuthManager(OAuth.for_token(refresh_token)).get_credentials()
+    oauth2_client = sign_in(OAuth.for_token(refresh_token))
 
     # Test if credentials are valid
     _refresh_or_refuse(oauth2_client)
@@ -606,7 +606,7 @@ def test_gam_connection(tenant_id):
 
         tested_auth: OAuth | ServiceAccount = OAuth.for_token(refresh_token)
         # GAM's one sign-in, then a token refresh, which tells a token GAM refuses
-        oauth2_client = GAMAuthManager(tested_auth).get_credentials()
+        oauth2_client = sign_in(tested_auth)
         _refresh_or_refuse(oauth2_client)
 
     elif auth_method == "service_account":
@@ -634,7 +634,7 @@ def test_gam_connection(tenant_id):
 
         tested_auth = stored.auth
         # GAM's one sign-in, as the adapter signs in with the stored key
-        oauth2_client = GAMAuthManager(tested_auth).get_credentials()
+        oauth2_client = sign_in(tested_auth)
 
     else:
         raise InvalidFormInput(FormIssue("auth_method", "auth_method must be one of oauth, service_account"))

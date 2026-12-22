@@ -79,3 +79,12 @@ class GAMAuthManager:
     def get_auth_method(self) -> str:
         """The credential's method: ``oauth`` or ``service_account``."""
         return self.auth.method
+
+
+def sign_in(auth: Auth | None) -> oauth2.GoogleRefreshableOAuth2Client:
+    """GAM's one sign-in: the credentials googleads' client takes for *auth* (:class:`GAMAuthManager`).
+
+    For a caller outside this package that holds a credential and no adapter, such as the admin
+    app's network detection and connection test.
+    """
+    return GAMAuthManager(auth).get_credentials()
