@@ -458,6 +458,23 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     And the JSON response has "success" as true
     And the connection test lists the advertiser that network holds
 
+  # A service account key saved on the GAM configuration page is the credential the seller's GAM
+  # adapter signs in with (gam/auth.py _get_service_account_credentials). The record read back
+  # builds gam.Adapter with the factory's real builders, not a stand-in, and that adapter reads the
+  # network: it lists the network's advertisers. The tenant starts on GAM signed in by OAuth, so a
+  # save that changed nothing would build an adapter that signs in by refresh token. No OAuth client
+  # takes part. In-process GAM is the stand-in network; on e2e it is the configured network
+  # (ToolingSettings.gam_suite_network), and Google answers the configured key.
+  @T-ADMIN-ADSETTINGS-031 @json @gam
+  Scenario: A GAM service account saved on the configuration page builds the GAM adapter, which reads the network
+    Given another tenant of this seller, on Google Ad Manager signed in by OAuth
+    When the GAM configuration page saves that tenant's service account key for a network it reaches
+    Then the page returns status 200
+    And that tenant's ad server is built as "google_ad_manager" with:
+      | field       | value           |
+      | auth.method | service_account |
+    And that tenant's GAM adapter, built from its saved settings, lists the advertiser that network holds
+
   # A new tenant's principal is the advertiser of the ad server the tenant runs: its platform
   # mapping names that ad server's id, the key the adapter reads, with the advertiser chosen per
   # principal in the Admin UI (default_platform_mappings, the one writer of it). Signup's form

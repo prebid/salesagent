@@ -427,6 +427,32 @@ def then_sync_summary_loads_values_on_demand(ctx: dict) -> None:
     assert targeting["total_values"] == 0, f"Expected no values fetched, got {targeting}"
 
 
+@given("another tenant of this seller, on Google Ad Manager signed in by OAuth")
+def given_another_tenant_on_gam_by_oauth(ctx: dict) -> None:
+    env = _env(ctx)
+    ctx["admin_other_tenant_id"] = env.seed_tenant()
+    env.onboard_gam(tenant_id=ctx["admin_other_tenant_id"])
+
+
+@when("the GAM configuration page saves that tenant's service account key for a network it reaches")
+def when_gam_configuration_saves_service_account(ctx: dict) -> None:
+    env = _env(ctx)
+    ctx["admin_page"] = env.save_gam_service_account_for_a_network_it_reaches(tenant_id=ctx["admin_other_tenant_id"])
+
+
+@then("that tenant's GAM adapter, built from its saved settings, lists the advertiser that network holds")
+def then_built_gam_adapter_lists_the_networks_advertiser(ctx: dict) -> None:
+    """The real gam.Adapter the factory builds from the tenant's record, asked for the network's advertisers."""
+    from src.adapters import gam
+
+    env = _env(ctx)
+    adapter = env.seller_adapter(ctx["admin_other_tenant_id"])
+    assert type(adapter) is gam.Adapter, f"built {type(adapter).__name__}, not GAM's adapter"
+    advertiser_id = env.advertiser_on_the_reached_network()
+    listed = [advertiser.id for advertiser in adapter.list_advertisers(search_query=None)]
+    assert advertiser_id in listed, f"Expected the advertiser {advertiser_id} among {listed}"
+
+
 @then("the connection test lists the advertiser that network holds")
 def then_connection_test_lists_the_networks_advertiser(ctx: dict) -> None:
     companies = _require_admin_page(ctx).get_json()["companies"]

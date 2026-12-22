@@ -974,13 +974,42 @@ class AdminAccountEnv(AdServerRecordMixin):
         (``ToolingSettings.gam_suite_network``): its key and its network code, so the live server
         calls Google for a network Google lets the key reach.
         """
-        from tests.helpers.gam_client import SoapObject
         from tests.helpers.gam_credentials import service_account_json
 
         self.onboard_gam(tenant_id=tenant_id, service_account_json=service_account_json())
+        self._serve_the_stand_in_network()
+
+    def _serve_the_stand_in_network(self) -> None:
+        """GAM is the stand-in network, holding the one advertiser :data:`STAND_IN_ADVERTISER_ID`."""
+        from tests.helpers.gam_client import SoapObject
+
         self.serve_gam_network(
             companies=(SoapObject(id=int(STAND_IN_ADVERTISER_ID), name="Stand-in advertiser", type="ADVERTISER"),)
         )
+
+    def _save_gam_service_account_for_the_configured_network(self, *, tenant_id: str) -> AdminResponse:
+        from tests.harness.gam_network import configured_network
+
+        network = configured_network()
+        return self._save_gam_service_account(tenant_id, network.service_account_json, network.network_code)
+
+    @realize_e2e(_save_gam_service_account_for_the_configured_network)
+    def save_gam_service_account_for_a_network_it_reaches(self, *, tenant_id: str) -> AdminResponse:
+        """POST a service account key and a network it reaches to *tenant_id*'s GAM configuration, as the page does.
+
+        In-process the key is a throwaway one and GAM is the stand-in network, which answers any
+        key and network code (:meth:`onboard_gam_on_a_network_it_reaches`). On e2e they are the
+        configured network's key and code (``ToolingSettings.gam_suite_network``), which Google
+        answers.
+        """
+        from tests.helpers.gam_credentials import service_account_json
+
+        self._serve_the_stand_in_network()
+        return self._save_gam_service_account(tenant_id, service_account_json(), "12345678")
+
+    def _save_gam_service_account(self, tenant_id: str, key: str, network_code: str) -> AdminResponse:
+        body = {"auth_method": "service_account", "service_account_json": key, "network_code": network_code}
+        return self.fetch_tenant_route(tenant_id, "gam/configure", body)
 
     def _configured_network_advertiser_id(self) -> str:
         from tests.harness.gam_network import configured_network
@@ -1012,6 +1041,19 @@ class AdminAccountEnv(AdServerRecordMixin):
         """The record mixin's restore runs as the env exits, in either mode."""
         self._in_process_cleanups.callback(cleanup)
 
+    def seller_adapter(self, tenant_id: str | None = None) -> Any:
+        """*tenant_id*'s ad server (this env's tenant by default), built as production builds it, from its record.
+
+        Production's factory reads the record and its settings (``seller_ad_server``) and builds the
+        adapter for the seller (``seller_identity``) with its real builders: a GAM adapter signs in
+        to the network its settings name.
+        """
+        from src.core.adapter_factory import seller_ad_server
+        from src.core.resolved_identity import seller_identity
+
+        tenant_id = tenant_id or self._tenant_id
+        return seller_ad_server(tenant_id).adapter(seller_identity(tenant_id))
+
     def build_seller_ad_server(self, tenant_id: str | None = None) -> tuple[type, Any]:
         """Build *tenant_id*'s ad server (this env's tenant by default) as production does; answer the class built and its settings.
 
@@ -1020,12 +1062,10 @@ class AdminAccountEnv(AdServerRecordMixin):
         the factory's one constructor call, so no build reaches Google; the class and the settings
         are the ones that call was handed, which the stand-in records (``built_adapters``).
         """
-        from src.core.adapter_factory import seller_ad_server
-        from src.core.resolved_identity import seller_identity
         from tests.harness._mixins import ad_server_stand_in
 
         with ad_server_stand_in() as builder:
-            seller_ad_server(tenant_id or self._tenant_id).adapter(seller_identity(tenant_id or self._tenant_id))
+            self.seller_adapter(tenant_id)
         ((adapter_class, settings),) = builder.built_adapters
         return adapter_class, settings
 
