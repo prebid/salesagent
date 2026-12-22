@@ -448,6 +448,37 @@ def then_sync_summary_loads_values_on_demand(ctx: dict) -> None:
     assert targeting["total_values"] == 0, f"Expected no values fetched, got {targeting}"
 
 
+@when(parsers.re(r"(?P<route>the sync API|the orders browser) runs that tenant's orders sync to completion$"))
+def when_orders_sync_runs_to_completion(ctx: dict, route: str) -> None:
+    ctx["admin_page"] = _env(ctx).complete_orders_sync(
+        ctx["admin_other_tenant_id"], by_sync_api=route == "the sync API"
+    )
+
+
+@then(
+    parsers.parse(
+        "the JSON answer is that tenant's completed orders sync job, "
+        'triggered by "{triggered_by}", as the status route answers it'
+    )
+)
+def then_answer_is_completed_orders_job(ctx: dict, triggered_by: str) -> None:
+    """The answer is the recorded orders job, completed, with the sync's order and line item counts.
+
+    It equals what the sync API's status route answers for the same ``sync_id``, the one job shape.
+    """
+    env = _env(ctx)
+    answer = _require_admin_page(ctx).get_json()
+    tenant_id = ctx["admin_other_tenant_id"]
+    expected = {"tenant_id": tenant_id, "sync_type": "orders", "status": "completed", "triggered_by": triggered_by}
+    assert {key: answer.get(key) for key in expected} == expected, f"the answer is {answer}"
+    summary = answer.get("summary") or {}
+    counts = (summary.get("orders", {}).get("total"), summary.get("line_items", {}).get("total"))
+    assert all(isinstance(count, int) for count in counts), f"the summary counts no orders and line items: {summary}"
+    status = env.sync_status_by_api(answer["sync_id"])
+    assert status.status_code == 200, f"the status route answered {status.status_code}"
+    assert status.get_json() == answer, f"the status route answers {status.get_json()}, the sync answered {answer}"
+
+
 @given("another tenant of this seller, on Google Ad Manager signed in by OAuth")
 def given_another_tenant_on_gam_by_oauth(ctx: dict) -> None:
     env = _env(ctx)

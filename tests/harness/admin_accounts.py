@@ -81,6 +81,15 @@ _NO_GAM_OAUTH_CLIENT_ON_E2E = e2e_unsupported(
     "stand-in can answer that exchange"
 )
 
+#: Why a completed orders sync is graded in process only. The configured network's orders sync reads
+#: every order and line item on the network in one request, which doesn't finish within the admin
+#: client's read timeout; the answer's shape is graded in process, on the stand-in network.
+_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY = e2e_unsupported(
+    "the configured network's orders sync reads every order and line item in one request, which "
+    "doesn't finish within the admin client's read timeout; the answer's shape is graded in process "
+    "on the stand-in network"
+)
+
 _NO_BROADSTREET_STAND_IN_ON_E2E = e2e_unsupported(
     "the live server calls Broadstreet's fixed API host, and nothing in the deployment points it elsewhere"
 )
@@ -1354,6 +1363,14 @@ class AdminAccountEnv(AdServerRecordMixin):
     def sync_stats_by_api(self) -> AdminResponse:
         """GET the sync API's statistics, whose ``stale_tenants`` lists the tenants due a sync."""
         return self.client.request("get", "/api/sync/stats", headers={"X-API-Key": self._stored_api_key("api_key")})
+
+    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
+    def complete_orders_sync(self, tenant_id: str, *, by_sync_api: bool) -> AdminResponse:
+        """*tenant_id*'s orders sync, run to completion on the stand-in network: by the sync API, or by
+        the orders browser's script."""
+        if by_sync_api:
+            return self.sync_orders_by_api(tenant_id)
+        return self.fetch("post", f"/api/tenant/{tenant_id}/sync/orders", {})
 
     def sync_orders_by_api(self, tenant_id: str) -> AdminResponse:
         """POST the sync API's orders sync for *tenant_id*, as its scripted callers do."""

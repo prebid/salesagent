@@ -533,6 +533,26 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     And the settings page does not show the inventory sync status
     And the settings page tells its script the seller does not run Google Ad Manager
 
+  # Both orders sync routes, the sync API's and the orders browser's, answer a sync GAM completed
+  # with the recorded job in the sync API's job shape: the answer the status route gives for the
+  # same job, so its id, its status and the sync's summary beside the job's own fields. The
+  # tenant's network is the stand-in, which holds no orders and no line items. Graded in process
+  # only: the configured network's orders sync reads every order and line item in one request,
+  # which doesn't finish within the admin client's read timeout (complete_orders_sync).
+  @T-ADMIN-ADSETTINGS-035 @json @sync-api @gam
+  Scenario: The sync API answers an orders sync GAM completed with its recorded job
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the sync API runs that tenant's orders sync to completion
+    Then the page returns status 200
+    And the JSON answer is that tenant's completed orders sync job, triggered by "api", as the status route answers it
+
+  @T-ADMIN-ADSETTINGS-036 @json @gam
+  Scenario: The orders browser answers an orders sync GAM completed with its recorded job
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the orders browser runs that tenant's orders sync to completion
+    Then the page returns status 200
+    And the JSON answer is that tenant's completed orders sync job, triggered by "admin_ui", as the status route answers it
+
   # The chooser shows each ad server this seller runs as that ad server's own card
   # (adapters/<id>/chooser_card.html), and marks the one the seller's record names.
   @T-ADMIN-ADSETTINGS-033
