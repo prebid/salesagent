@@ -33,7 +33,7 @@ def is_tenant_ad_server_configured(tenant_id: str) -> bool:
     if not active:
         logger.warning("Tenant %s not found or inactive", tenant_id)
         return False
-    configured = seller_ad_server(tenant_id).settings.is_configured()
+    configured = seller_ad_server(tenant_id).configured
     if not configured:
         logger.info("Tenant %s has no configured ad server", tenant_id)
     return configured

@@ -18,7 +18,7 @@ from sqlalchemy import func, select
 from src.adapters import gam
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import form_number, json_object_body, refuse_unapplied_sync_limits
-from src.core.adapter_factory import Sellers, configured_ad_server, seller_ad_servers_doing
+from src.core.adapter_factory import configured_ad_server, inventory_syncing_sellers
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
@@ -241,15 +241,6 @@ def get_sync_history(tenant_id: str) -> tuple[Response, int]:
         db_session.remove()
 
 
-def _inventory_syncing_sellers() -> Sellers:
-    """Every active seller whose configured ad server syncs inventory, and every one refused.
-
-    The factory's one cross-tenant selection (``seller_ad_servers_doing``); a refused seller is
-    listed with its code where the lists show it, under the names its list gives every row.
-    """
-    return seller_ad_servers_doing(lambda capabilities: capabilities.supports_inventory_sync)
-
-
 @sync_api.route("/tenants", methods=["GET"])
 @require_sync_api_key
 def list_tenants() -> tuple[Response, int]:
@@ -257,7 +248,7 @@ def list_tenants() -> tuple[Response, int]:
     try:
         db_session.remove()  # Start fresh
 
-        sellers = _inventory_syncing_sellers()
+        sellers = inventory_syncing_sellers()
         tenants = TenantLookupRepository(db_session()).find_by_ids(seller.tenant_id for seller in sellers.serving)
         results: list[dict[str, Any]] = []
         for seller in sellers.serving:
@@ -335,7 +326,7 @@ def get_sync_stats() -> tuple[Response, int]:
             )
 
         # Get tenants that haven't synced recently
-        sellers = _inventory_syncing_sellers()
+        sellers = inventory_syncing_sellers()
         stale_tenants: list[dict[str, Any]] = []
         for seller in sellers.serving:
             last_sync = SyncJobRepository(db_session(), seller.tenant_id).last_completed()

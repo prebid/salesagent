@@ -174,6 +174,15 @@ class AdServerAccount:
         """
         return stored_settings(self._config)
 
+    @property
+    def configured(self) -> bool:
+        """Whether the account's ad server is configured: its settings' own answer (``is_configured``).
+
+        Raises:
+            StoredSettingsInvalid: The settings do not validate.
+        """
+        return self.settings.is_configured()
+
     def settings_of[S: AdapterSettings](self, module: AdapterModule[S]) -> S:
         """The account's settings as *module*'s, for that ad server's own operator work.
 
@@ -297,7 +306,7 @@ def seller_ad_servers(records: Iterable[tuple[str, str, AdapterConfig | None]]) 
     for tenant_id, tenant_name, config in records:
         try:
             account = AdServerAccount.of(tenant_id, config)
-            configured = account.settings.is_configured()
+            configured = account.configured
         except (TenantNotConfiguredError, StoredSettingsInvalid) as error:
             refused.append(RefusedSeller.of(tenant_id, tenant_name, error))
         else:
@@ -326,6 +335,12 @@ def seller_ad_servers_doing(work: Callable[[AdapterCapabilities], bool]) -> Sell
     )
 
 
+def inventory_syncing_sellers() -> Sellers:
+    """Every active seller whose configured ad server syncs inventory, and every one refused: the
+    sellers the sync API lists and the scheduled sync runs, named once."""
+    return seller_ad_servers_doing(lambda capabilities: capabilities.supports_inventory_sync)
+
+
 def configured_ad_server(tenant_id: str) -> AdServerAccount:
     """The seller's ad-server account, configured: for operator work that reaches the ad server.
 
@@ -338,7 +353,7 @@ def configured_ad_server(tenant_id: str) -> AdServerAccount:
         StoredSettingsInvalid: The stored settings do not validate.
     """
     account = seller_ad_server(tenant_id)
-    if not account.settings.is_configured():
+    if not account.configured:
         raise AdServerNotConfigured(f"Tenant {tenant_id}'s ad server is not configured")
     return account
 

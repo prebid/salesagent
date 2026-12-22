@@ -13,7 +13,7 @@ import requests
 # Add parent directory to path to import modules
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from src.core.adapter_factory import seller_ad_servers_doing
+from src.core.adapter_factory import inventory_syncing_sellers
 from src.core.config import get_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
@@ -32,7 +32,7 @@ def sync_all_gam_tenants():
         sys.exit(1)
 
     # Every active seller whose configured ad server syncs inventory, and every one refused
-    sellers = seller_ad_servers_doing(lambda capabilities: capabilities.supports_inventory_sync)
+    sellers = inventory_syncing_sellers()
 
     # A refused tenant is recorded with its code, and the others still sync
     sellers.log_refused("Scheduled inventory sync")

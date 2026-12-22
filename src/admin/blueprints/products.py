@@ -40,10 +40,12 @@ from src.core.database.models import (
     Tenant,
 )
 from src.core.database.product_pricing import get_product_pricing_options
+from src.core.database.repositories.currency_limit import CurrencyLimitRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.product import offer_refusal
 from src.core.database.repositories.publisher import PublisherRepository
+from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.format_resolver import linked_format_contract
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
 from src.core.helpers.publisher_property_helpers import (
@@ -869,30 +871,33 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
             )
 
 
+def _product_form_context(tenant_id: str) -> tuple[Tenant, str, list[str]] | None:
+    """The tenant, its ad server's id and the currencies its products may price in (USD when it has
+    none), for the product forms; None when no tenant has this id.
+
+    The forms are the ad server's, so a seller with none, or with an unknown one, is refused.
+    """
+    with get_db_session() as db_session:
+        tenant = TenantLookupRepository(db_session).find_by_id(tenant_id)
+        if tenant is None:
+            return None
+        config = tenant.adapter_config
+        AdServerAccount.of(tenant_id, config)
+        assert config is not None  # the gate refused a missing record
+        currencies = CurrencyLimitRepository(db_session, tenant_id).currency_codes() or ["USD"]
+        return tenant, config.adapter_type, currencies
+
+
 @products_bp.route("/add", methods=["GET", "POST"])
 @log_admin_action("add_product")
 @require_tenant_access()
 def add_product(tenant_id):
     """Add a new product - adapter-specific form."""
-    # Get tenant's adapter type and currencies
-    with get_db_session() as db_session:
-        tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-        if not tenant:
-            flash("Tenant not found", "error")
-            return redirect(url_for("products.list_products", tenant_id=tenant_id))
-
-        # The forms are the ad server's, so a seller with none, or with an unknown one, is refused.
-        AdServerAccount.of(tenant_id, tenant.adapter_config)
-        adapter_type = tenant.adapter_type
-
-        # Get tenant's supported currencies from currency_limits
-        from src.core.database.models import CurrencyLimit
-
-        currency_limits = db_session.scalars(select(CurrencyLimit).filter_by(tenant_id=tenant_id)).all()
-        currencies = [limit.currency_code for limit in currency_limits]
-        # Default to USD if no currencies configured
-        if not currencies:
-            currencies = ["USD"]
+    context = _product_form_context(tenant_id)
+    if context is None:
+        flash("Tenant not found", "error")
+        return redirect(url_for("products.list_products", tenant_id=tenant_id))
+    tenant, adapter_type, currencies = context
 
     if request.method == "POST":
         # Sanitize form data
@@ -1322,25 +1327,11 @@ def edit_product(tenant_id, product_id):
     """Edit an existing product."""
     from sqlalchemy import select
 
-    # Get tenant's adapter type and currencies
-    with get_db_session() as db_session:
-        tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-        if not tenant:
-            flash("Tenant not found", "error")
-            return redirect(url_for("products.list_products", tenant_id=tenant_id))
-
-        # The forms are the ad server's, so a seller with none, or with an unknown one, is refused.
-        AdServerAccount.of(tenant_id, tenant.adapter_config)
-        adapter_type = tenant.adapter_type
-
-        # Get tenant's supported currencies from currency_limits
-        from src.core.database.models import CurrencyLimit
-
-        currency_limits = db_session.scalars(select(CurrencyLimit).filter_by(tenant_id=tenant_id)).all()
-        currencies = [limit.currency_code for limit in currency_limits]
-        # Default to USD if no currencies configured
-        if not currencies:
-            currencies = ["USD"]
+    context = _product_form_context(tenant_id)
+    if context is None:
+        flash("Tenant not found", "error")
+        return redirect(url_for("products.list_products", tenant_id=tenant_id))
+    tenant, adapter_type, currencies = context
 
     # The canonical arm, parsed in the same pre-session window and for the same reason.
     # Presence of the KEY is the operator's intent: the editor is always submitted, so a

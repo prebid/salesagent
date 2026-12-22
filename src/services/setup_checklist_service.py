@@ -332,7 +332,7 @@ class SetupChecklistService:
             AdCPConfigurationError: The ad server's stored settings do not validate.
         """
         # Read before the checklist opens its session: the factory opens its own (#1644).
-        configured = {self.tenant_id: seller_ad_server(self.tenant_id).settings.is_configured()}
+        configured = {self.tenant_id: seller_ad_server(self.tenant_id).configured}
         with get_db_session() as session:
             status = self._statuses(session, [self.tenant_id], configured).get(self.tenant_id)
         if status is None:
