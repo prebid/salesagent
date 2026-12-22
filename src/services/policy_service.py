@@ -332,7 +332,10 @@ class PolicyService:
             if "measurement_providers" in updates:
                 try:
                     PolicyService.validate_measurement_providers(
-                        updates["measurement_providers"], is_gam_tenant=tenant.adapter_type == gam.ID
+                        updates["measurement_providers"],
+                        # FIXME(#2934): the policy settings ask which ad server the record names; the adapter answers instead.
+                        # ast-grep-ignore: no-ad-server-id-branch
+                        is_gam_tenant=tenant.adapter_type == gam.ID,
                     )
                 except ValidationError as e:
                     validation_errors.update(e.errors)

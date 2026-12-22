@@ -162,6 +162,8 @@ def tenant_settings(tenant_id, section=None):
 
         active_adapter = tenant.adapter_type
         # Whether the record names GAM: the template branches on this, never on the stored string.
+        # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         is_gam = tenant.adapter_type == gam.ID
 
         # The adapter's typed settings, which the adapter's own template renders. A seller with no

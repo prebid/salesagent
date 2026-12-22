@@ -39,6 +39,8 @@ class DashboardService:
                 self._tenant = TenantLookupRepository(db_session).find_by_id(self.tenant_id)
                 # Read while the row is attached: the property loads adapter_config lazily,
                 # and the row this method returns outlives its session.
+                # FIXME(#2932): setup and readiness ask which ad server the record names; the adapter answers instead.
+                # ast-grep-ignore: no-ad-server-id-branch
                 self._uses_gam = self._tenant is not None and self._tenant.adapter_type == gam.ID
         return self._tenant
 

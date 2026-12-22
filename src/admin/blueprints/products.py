@@ -822,6 +822,8 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
         principals = PrincipalRepository(db_session, tenant_id).list_all()
         principals_list = [{"principal_id": p.principal_id, "name": p.name} for p in principals]
 
+        # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         if adapter_type == gam.ID:
             # Check if inventory has been synced
             inventory_count = db_session.scalar(
@@ -987,6 +989,8 @@ def add_product(tenant_id):
 
                 # Build implementation config based on adapter type
                 implementation_config = {}
+                # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+                # ast-grep-ignore: no-ad-server-id-branch
                 if adapter_type == gam.ID:
                     # Parse GAM-specific fields from unified form
                     gam_config_service = GAMProductConfigService()
@@ -1103,6 +1107,8 @@ def add_product(tenant_id):
                 custom_targeting = CustomTargeting()
                 if targeting_template.get("key_value_pairs"):
                     implementation_config["custom_targeting_keys"] = targeting_template["key_value_pairs"]
+                    # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+                    # ast-grep-ignore: no-ad-server-id-branch
                     if adapter_type == gam.ID:
                         read = _read_gam_custom_targeting(implementation_config["custom_targeting_keys"])
                         if read is None:
@@ -1264,6 +1270,8 @@ def add_product(tenant_id):
                         db_session.add(pricing_option)
 
                 # Create inventory mappings for GAM ad units and placements
+                # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+                # ast-grep-ignore: no-ad-server-id-branch
                 if adapter_type == gam.ID:
                     # Save ad unit mappings
                     if validated_ad_unit_ids:
@@ -1482,6 +1490,8 @@ def edit_product(tenant_id, product_id):
             # pricing options it replaces below, and an edit that changes the product's
             # format declarations leaves the seeded ``creative_placeholders`` stale. A
             # reseed must key on the declarations having changed, never on a GAM form field.
+            # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+            # ast-grep-ignore: no-ad-server-id-branch
             if adapter_type == gam.ID:
                 # Start with existing config to preserve fields not in the form
                 base_config = product.implementation_config.copy() if product.implementation_config else {}
@@ -1779,6 +1789,8 @@ def edit_product(tenant_id, product_id):
 
         # The widget edits only the groups format, written by the model, so it never decides
         # for itself whether a stored value is an ID or a name
+        # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         if adapter_type == gam.ID and targeting_template.get("key_value_pairs"):
             shown = _read_gam_custom_targeting(targeting_template["key_value_pairs"])
             if shown is None:
@@ -1850,6 +1862,8 @@ def edit_product(tenant_id, product_id):
         }
 
         # Show adapter-specific form
+        # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         if adapter_type == gam.ID:
             from src.core.database.models import GAMInventory
 

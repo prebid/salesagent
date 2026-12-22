@@ -186,6 +186,8 @@ def create_principal_form(tenant_id):
             flash("Tenant not found", "error")
             return redirect(url_for("core.index"))
 
+        # FIXME(#2933): principal registration ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         has_gam = tenant.adapter_type == gam.ID
 
         return render_template(
@@ -263,6 +265,8 @@ def edit_principal_form(tenant_id, principal_id):
             flash("Advertiser not found", "error")
             return redirect(url_for("tenants.dashboard", tenant_id=tenant_id))
 
+        # FIXME(#2933): principal registration ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         has_gam = tenant.adapter_type == gam.ID
 
         # Extract existing GAM advertiser ID if present

@@ -358,6 +358,8 @@ def get_tenant(tenant_id):
                 "created_at": adapter.created_at.isoformat() if adapter.created_at else None,
             }
 
+            # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
+            # ast-grep-ignore: no-ad-server-id-branch
             if adapter.adapter_type == gam.ID:
                 settings = AdServerAccount.of(tenant_id, adapter).settings_of(gam)
                 adapter_data |= {name: getattr(settings, POSTED_SETTINGS[name]) for name in _SETTINGS_FIELDS}

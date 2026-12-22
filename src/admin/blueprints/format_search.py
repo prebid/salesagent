@@ -235,6 +235,8 @@ def get_format_templates():
     }
 
     # Filter for GAM adapter (no audio support)
+    # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+    # ast-grep-ignore: no-ad-server-id-branch
     if adapter_type == gam.ID:
         templates = {k: v for k, v in templates.items() if v.get("gam_supported", True)}
 

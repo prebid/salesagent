@@ -184,6 +184,8 @@ def render_super_admin_index():
                     "is_active": tenant.is_active,
                     "created_at": tenant.created_at,
                     "adapter_type": tenant.adapter_type,
+                    # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
+                    # ast-grep-ignore: no-ad-server-id-branch
                     "is_gam": tenant.adapter_type == gam.ID,
                     "is_configured": configured.get(tenant.tenant_id, False),
                     "ad_server_refusal": refusal,

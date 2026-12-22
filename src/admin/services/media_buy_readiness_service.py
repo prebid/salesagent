@@ -162,6 +162,8 @@ class MediaBuyReadinessService:
             # Determine if tenant uses GAM
             tenant_stmt = select(Tenant).filter_by(tenant_id=tenant_id)
             tenant = session.scalars(tenant_stmt).first()
+            # FIXME(#2932): setup and readiness ask which ad server the record names; the adapter answers instead.
+            # ast-grep-ignore: no-ad-server-id-branch
             if tenant and tenant.adapter_type == gam.ID:
                 # Check if we have GAM order data for this media buy
                 order_stmt = select(GAMOrder).filter_by(tenant_id=tenant_id, order_id=media_buy_id)

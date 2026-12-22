@@ -36,6 +36,8 @@ def targeting_browser(tenant_id):
 
         # The AXE keys are GAM's settings; another ad server has none.
         adapter_config_dict = {}
+        # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         if tenant_obj.adapter_config and tenant_obj.adapter_config.adapter_type == gam.ID:
             gam_settings = AdServerAccount.of(tenant_id, tenant_obj.adapter_config).settings_of(gam)
             adapter_config_dict = {
@@ -243,6 +245,8 @@ def inventory_browser(tenant_id):
 
         # Check adapter type - GAM inventory features (ad units, placements) only for GAM
         # But Publishers & Properties tab is available for all adapters
+        # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         is_gam = tenant.adapter_type == gam.ID
 
         # Note: We allow non-GAM tenants to access this page for the Publishers & Properties tab

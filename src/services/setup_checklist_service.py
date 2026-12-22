@@ -50,6 +50,8 @@ def _axe_keys_task(tenant_id: str, adapter_config: AdapterConfig | None) -> "Set
     settings (``gam.Settings.axe_*_key``), so a tenant on another ad server has none.
     """
     keys: dict[str, str | None] = {"Include": None, "Exclude": None, "Macro": None}
+    # FIXME(#2932): setup and readiness ask which ad server the record names; the adapter answers instead.
+    # ast-grep-ignore: no-ad-server-id-branch
     if adapter_config is not None and adapter_config.adapter_type == gam.ID:
         settings = AdServerAccount.of(tenant_id, adapter_config).settings_of(gam)
         keys = {
@@ -427,6 +429,8 @@ class SetupChecklistService:
 
         GAM inventory is synced from Google Ad Manager; any other is shown complete with a note.
         """
+        # FIXME(#2932): setup and readiness ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         if tenant.adapter_type == gam.ID:
             inventory_synced = gam_inventory_count > 0
             return SetupTask(
