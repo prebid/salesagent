@@ -4538,8 +4538,9 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # The snapshot stand-in is declared on MediaBuyListEnv.stand_in_snapshot_adapter: on
             # e2e_rest the live server's own ad server realizes an ad server that exists, and one
             # with realtime reporting and no data, and every other stand-in raises
-            # E2EUnsupportedSetup with its reason. The partition and boundary snapshot outlines,
-            # main-snapshot and inv-153-3/4/5 therefore need no ledger entry here.
+            # E2EUnsupportedSetup with its reason. The partition and boundary snapshot outlines
+            # and inv-153-3/4/5 therefore need no ledger entry here. main-snapshot runs on
+            # MediaBuyCreateListEnv (route uc019-booked-snapshot), which books its package.
             if marker_names & _UC019_E2E_SUITE_DB_SEED_TAGS:
                 item.add_marker(
                     pytest.mark.xfail(
@@ -7709,6 +7710,17 @@ ENV_ROUTES: list[EnvRoute] = [
         seed=_seed_tenant_and_principal,
     ),
     # ── UC-019 ──────────────────────────────────────────────────────────────
+    # The snapshot read of a buy the seller's own ad server booked: on e2e only the live
+    # server's Mock adapter can answer a snapshot, and only for a buy it booked, so the
+    # package the scenario names is booked through create_media_buy, on every transport alike
+    # (MediaBuyCreateListEnv.stand_in_snapshot_adapter). Its Thens read presence, the required
+    # fields and the response's schema, which the Mock adapter's own values satisfy.
+    EnvRoute(
+        tag="uc019-booked-snapshot",
+        when=_uc("UC-019", lambda m: "T-UC-019-main-snapshot" in m),
+        env_builder=_build_media_buy_create_list_env,
+        seed=_seed_buy_readback,
+    ),
     EnvRoute(
         tag="uc019-post-create-poll",
         when=_uc("UC-019", lambda m: "post-create-poll" in m),

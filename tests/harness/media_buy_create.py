@@ -244,6 +244,9 @@ class MediaBuyCreateEnv(
         # ``report_creative_deadline``.
         self._reported_creative_deadline: datetime | None = None
 
+    #: The product and pricing option :meth:`setup_media_buy_data` seeded for sale.
+    product_for_sale: tuple[Any, Any]
+
     def setup_media_buy_data(self) -> tuple:
         """Create the full dependency chain needed for create_media_buy.
 
@@ -275,6 +278,7 @@ class MediaBuyCreateEnv(
         # UC-011's account-listing scenarios wrong ("0 accounts visible" saw one).
         self.setup_default_account()
         product, pricing_option = self.setup_product_chain(tenant)
+        self.product_for_sale = (product, pricing_option)
         return tenant, principal, product, pricing_option
 
     def setup_default_data(self, **tenant_kwargs: Any) -> tuple[Any, Any]:

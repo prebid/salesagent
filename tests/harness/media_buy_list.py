@@ -84,6 +84,10 @@ class MediaBuyListDispatchMixin:
     #: ``AccountListDispatchMixin.LIST_REST_ENDPOINT`` precedent, for the same reason.
     LIST_REST_ENDPOINT = "/api/v1/media-buys/query"
 
+    def package_id(self, label: str) -> str:
+        """The id of the package a scenario calls *label*: the label itself, for a package seeded under it."""
+        return label
+
     @staticmethod
     def is_list_request(kwargs: dict[str, Any]) -> bool:
         """Whether this dispatch is get_media_buys rather than the env's primary verb.
@@ -148,9 +152,18 @@ def _snapshot_adapter_on_the_live_stack(
             "the live server's ad server is the tenant's mock adapter, which reports realtime delivery; "
             "an ad server without it stands in only in the test process"
         )
+    # In process the stand-in answers the snapshot the test set up (_make_test_snapshot: spend
+    # 75.50, impressions 1500), and the Thens compare the wire to it: that is what shows the seller
+    # passes the ad server's numbers through unchanged (@T-UC-019-inv-153-5). On e2e only the live
+    # server's mock adapter can answer, and it draws spend at random, so there is no value to compare.
     raise E2EUnsupportedSetup(
-        "the live server's mock adapter holds no delivery for a seeded buy, so its snapshots carry none; "
-        "snapshot data stands in only in the test process"
+        "the Thens compare the snapshot's spend and impressions with the values the test set up "
+        "(_make_test_snapshot), which shows the seller passes the ad server's numbers through unchanged; "
+        "on e2e the live server's mock adapter answers instead and draws spend as "
+        "total_budget * progress * random.uniform(0.85, 1.05) (mock Adapter.get_packages_snapshot), so "
+        "there is no expected value and two reads differ. e2e still grades a snapshot's presence, its "
+        "required fields and the whole response's schema (@T-UC-019-main-snapshot, on "
+        "MediaBuyCreateListEnv) and its field types (@T-ADAPTER-FACTORY-snapshot)"
     )
 
 

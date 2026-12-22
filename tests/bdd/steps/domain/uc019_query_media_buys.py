@@ -1080,8 +1080,16 @@ def _dispatch_query(ctx: dict, **extra_kwargs: Any) -> None:
 
 @when("the Buyer Agent sends a get_media_buys request with include_snapshot true")
 def when_query_with_snapshot(ctx: dict) -> None:
-    """Send get_media_buys with include_snapshot=True."""
-    _dispatch_query(ctx, include_snapshot=True)
+    """Send get_media_buys with include_snapshot=True, as a typed request.
+
+    Typed, so an env that dispatches more than one tool sends it to get_media_buys
+    (``MediaBuyListDispatchMixin.is_list_request``).
+    """
+    from src.core.schemas import GetMediaBuysRequest
+
+    if ctx.get("error") is not None:
+        return
+    dispatch_request(ctx, req=GetMediaBuysRequest(**{**ctx.get("query_kwargs", {}), "include_snapshot": True}))
 
 
 @when("the Buyer Agent sends a get_media_buys request with no filters")
@@ -2311,9 +2319,10 @@ def then_package_snapshot_with_fields(ctx: dict, pkg_id: str) -> None:
 def then_package_includes_snapshot(ctx: dict, pkg_id: str) -> None:
     """Assert package includes a snapshot.
 
-    Step text: 'should include a snapshot'. Missing snapshot is a spec gap.
+    Step text: 'should include a snapshot'. Missing snapshot is a spec gap. *pkg_id* is the
+    scenario's label, which the env maps to the package it stands for (``package_id``).
     """
-
+    pkg_id = ctx["env"].package_id(pkg_id)
     buys = _get_media_buys(ctx)
     for buy in buys:
         for pkg in getattr(buy, "packages", []) or []:
