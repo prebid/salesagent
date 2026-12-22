@@ -310,37 +310,35 @@ class GAMInventoryService:
         """Write GAM's custom-targeting key-id cache (``gam.Settings.custom_targeting_key_ids``) from gam_inventory.
 
         This ensures GAMTargetingManager.resolve_custom_targeting_key_id()
-        can find the key name → GAM ID mapping needed for Media Buy approval.
+        can find the key name → GAM ID mapping needed for Media Buy approval. A failure is the sync's:
+        it raises, and the sync job records it, rather than the sync reporting success over a stale
+        cache.
 
         Args:
             tenant_id: Tenant ID to update
         """
-        try:
-            # Build mapping from gam_inventory table
-            stmt = select(GAMInventory.name, GAMInventory.inventory_id).where(
-                and_(
-                    GAMInventory.tenant_id == tenant_id,
-                    GAMInventory.inventory_type == "custom_targeting_key",
-                )
+        # Build mapping from gam_inventory table
+        stmt = select(GAMInventory.name, GAMInventory.inventory_id).where(
+            and_(
+                GAMInventory.tenant_id == tenant_id,
+                GAMInventory.inventory_type == "custom_targeting_key",
             )
-            results = self.db.execute(stmt).all()
-            key_mapping = {row.name: row.inventory_id for row in results}
+        )
+        results = self.db.execute(stmt).all()
+        key_mapping = {row.name: row.inventory_id for row in results}
 
-            if key_mapping:
-                from src.adapters import gam
-                from src.core.adapter_factory import edited_settings
-                from src.core.database.repositories.adapter_config import AdapterConfigRepository
+        if not key_mapping:
+            logger.info("No custom targeting keys found in gam_inventory for tenant %s", tenant_id)
+            return
 
-                with edited_settings(AdapterConfigRepository(self.db, tenant_id), gam) as settings:
-                    settings.custom_targeting_key_ids = key_mapping
-                self.db.commit()
-                logger.info(
-                    f"Updated GAM's custom targeting key ids with {len(key_mapping)} keys for tenant {tenant_id}"
-                )
-            else:
-                logger.info(f"No custom targeting keys found in gam_inventory for tenant {tenant_id}")
-        except Exception as e:
-            logger.error(f"Failed to update GAM's custom targeting key ids: {e}", exc_info=True)
+        from src.adapters import gam
+        from src.core.adapter_factory import edited_settings
+        from src.core.database.repositories.adapter_config import AdapterConfigRepository
+
+        with edited_settings(AdapterConfigRepository(self.db, tenant_id), gam) as settings:
+            settings.custom_targeting_key_ids = key_mapping
+        self.db.commit()
+        logger.info("Updated GAM's custom targeting key ids with %d keys for tenant %s", len(key_mapping), tenant_id)
 
     def _flush_batch(self, to_insert: list, to_update: list):
         """Flush a batch of inserts and updates to database with timeout and connection recovery.
