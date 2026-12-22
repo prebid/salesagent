@@ -1910,12 +1910,12 @@ def edit_product(tenant_id, product_id):
             )
         else:
             # For non-GAM adapters - use unified edit template
-            # Reload tenant for template context (measurement_providers, etc.)
-            tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
+            # The tenant again, on this session, for the template's lazy reads (measurement_providers, etc.)
+            current_tenant = TenantLookupRepository(db_session).find_by_id(tenant_id)
             return render_template(
                 "edit_product.html",
                 tenant_id=tenant_id,
-                tenant=tenant,
+                tenant=current_tenant,
                 adapter_type=adapter_type,
                 product=product_dict,
                 currencies=currencies,
