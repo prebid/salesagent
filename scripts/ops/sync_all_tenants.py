@@ -41,7 +41,7 @@ def sync_all_gam_tenants():
         logger.info("No tenants found to sync")
         return
 
-    logger.info(f"Found {len(sellers.serving)} tenants to sync")
+    logger.info("Found %d tenants to sync", len(sellers.serving))
 
     for seller in sellers.serving:
         tenant_id = seller.tenant_id

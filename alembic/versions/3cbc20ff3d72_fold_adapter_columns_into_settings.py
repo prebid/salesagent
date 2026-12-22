@@ -204,15 +204,31 @@ def _mock_document(row: dict[str, Any]) -> dict[str, Any]:
     return document
 
 
-def _other_document(row: dict[str, Any]) -> dict[str, Any]:
-    from src.core.utils.encryption import encrypt_api_key
+def _fernet() -> Any:
+    """Fernet over ENCRYPTION_KEY, read here: a revision depends on no application code that can change.
 
+    Called only when a plain-text key is there to encrypt or decrypt, so a database with none needs
+    no key, as with the application's own helper this replaces.
+    """
+    import os
+
+    from cryptography.fernet import Fernet
+
+    key = os.environ.get("ENCRYPTION_KEY")
+    if not key:
+        raise RuntimeError(
+            "ENCRYPTION_KEY is not set: this revision encrypts the removed adapters' plain-text API keys"
+        )
+    return Fernet(key.encode())
+
+
+def _other_document(row: dict[str, Any]) -> dict[str, Any]:
     document = dict(row["config_json"] or {})
     for column in (*_GAM_FIELDS, *_GAM_AUTH_COLUMNS, *_KEVEL_TRITON):
         value = row[column]
         if value is None or value in ({}, [], False) or (column == "gam_auth_method" and value == "oauth"):
             continue
-        document[column] = encrypt_api_key(value) if column in _PLAINTEXT_KEYS else value
+        document[column] = _fernet().encrypt(value.encode()).decode() if column in _PLAINTEXT_KEYS else value
     return document
 
 
@@ -261,8 +277,6 @@ def _mock_columns(document: dict[str, Any]) -> dict[str, Any]:
 
 
 def _other_columns(document: dict[str, Any]) -> dict[str, Any]:
-    from src.core.utils.encryption import decrypt_api_key
-
     values = {
         column: document.pop(column)
         for column in (*_GAM_FIELDS, *_GAM_AUTH_COLUMNS, *_KEVEL_TRITON)
@@ -270,7 +284,7 @@ def _other_columns(document: dict[str, Any]) -> dict[str, Any]:
     }
     for column in _PLAINTEXT_KEYS:
         if values.get(column):
-            values[column] = decrypt_api_key(values[column])
+            values[column] = _fernet().decrypt(values[column].encode()).decode()
     return values
 
 

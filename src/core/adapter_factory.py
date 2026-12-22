@@ -592,7 +592,6 @@ def _build(identity: PublicIdentity, config: AdapterConfig, *, sandbox: bool) ->
             config.adapter_type,
         )
         simulated = _settings_of(mock, config) if module is mock else mock.Settings()
-        # A copy: _settings_of may answer the record's own instance.
         traffics = module.Adapter.capabilities.supports_creative_trafficking
         return _instantiate(mock.Adapter, simulated.model_copy(update={"traffics_creatives": traffics}), identity)
     return _instantiate(module.Adapter, _settings_of(module, config), identity)
@@ -653,9 +652,21 @@ def default_settings(tenant_id: str, adapter_id: str) -> AdapterSettings:
     return _module_named(tenant_id, adapter_id).Settings()
 
 
+#: Each registered adapter's id, by its ``Settings`` class.
+_ID_BY_SETTINGS: dict[type[AdapterSettings], str] = {module.Settings: module.ID for module in ADAPTERS.values()}
+
+
 def adapter_id_of(settings: AdapterSettings) -> str:
-    """The id of the adapter whose ``Settings`` *settings* are."""
-    return {module.Settings: module.ID for module in ADAPTERS.values()}[type(settings)]
+    """The id of the adapter whose ``Settings`` *settings* are.
+
+    Raises:
+        AdCPInternalError: *settings* are no registered adapter's ``Settings``: a caller built them
+            from another class.
+    """
+    try:
+        return _ID_BY_SETTINGS[type(settings)]
+    except KeyError as exc:
+        raise AdCPInternalError(internal_detail=exc) from exc
 
 
 def store_settings(adapter_configs: AdapterConfigRepository, settings: AdapterSettings) -> None:

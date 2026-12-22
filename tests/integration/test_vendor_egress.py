@@ -204,7 +204,7 @@ def test_gam_report_download_does_not_retry_a_failing_origin(local_origin_tls, m
 
     service = _gam_reporting_service(local_origin_tls)
 
-    # The TYPED error reaches the caller. `_run_report` used to catch it and
+    # The TYPED error reaches the caller. `run_report` used to catch it and
     # rewrap it as `Exception("Error running GAM report: ...")`, so the only thing
     # to assert on was that relabelled string -- and the download branch's
     # migration onto `raise_mapped_outbound_error` bought nothing observable,
@@ -213,7 +213,7 @@ def test_gam_report_download_does_not_retry_a_failing_origin(local_origin_tls, m
     # this is where it shows: the seam's own class, its attempt count, and its
     # fixed message survive to the caller.
     with pytest.raises(OutboundDeliveryFailed) as raised:
-        service._run_report({"reportQuery": {}})
+        service.run_report({"reportQuery": {}})
 
     assert raised.value.attempts == 1, (
         f"a report download must not retry a failing origin; the error records {raised.value.attempts} attempts"
@@ -399,7 +399,7 @@ def test_gam_report_download_parses_the_gzipped_csv(local_origin_tls, monkeypatc
     local_origin_tls.respond_with(200, body=body, content_type="application/octet-stream")
 
     service = _gam_reporting_service(local_origin_tls)
-    rows = service._run_report({"reportQuery": {}})
+    rows = service.run_report({"reportQuery": {}})
 
     assert rows == [{"Dimension.DATE": "2026-07-29", "Column.AD_SERVER_IMPRESSIONS": "100"}]
     assert local_origin_tls.hits == 1

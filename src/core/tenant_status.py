@@ -31,9 +31,9 @@ def is_tenant_ad_server_configured(tenant_id: str) -> bool:
     with get_db_session() as session:
         active = TenantLookupRepository(session).find_active_by_id(tenant_id) is not None
     if not active:
-        logger.warning(f"Tenant {tenant_id} not found or inactive")
+        logger.warning("Tenant %s not found or inactive", tenant_id)
         return False
     configured = seller_ad_server(tenant_id).settings.is_configured()
     if not configured:
-        logger.info(f"Tenant {tenant_id} has no configured ad server")
+        logger.info("Tenant %s has no configured ad server", tenant_id)
     return configured

@@ -252,7 +252,7 @@ def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any]
                 owner = owner_of(buy)
             adapter = BuyAdapters.stored(identity_of(owner), media_buy_id).adapter
         except AdCPSalesAgentError as refusal:
-            logger.warning(f"Delivery metrics for media buy {media_buy_id} refused: {refusal!r}")
+            logger.warning("Delivery metrics for media buy %s refused: %r", media_buy_id, refusal)
             return None, RefusalLine.of(refusal)
 
         # The last 7 days, or the flight so far when it started less than 7 days ago, in UTC.

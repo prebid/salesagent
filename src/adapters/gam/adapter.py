@@ -851,7 +851,7 @@ class Adapter(AdServerAdapter[Settings]):
             }
         }
         rows = []
-        for row in GAMReportingService(self.client)._run_report(report_job):
+        for row in GAMReportingService(self.client).run_report(report_job):
             # GAM returns data with dimension/column prefixes
             impressions = int(row.get("Column.AD_SERVER_IMPRESSIONS", 0) or 0)
             # Skip rows with no impressions

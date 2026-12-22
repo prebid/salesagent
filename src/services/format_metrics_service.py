@@ -52,7 +52,7 @@ class FormatMetricsAggregationService:
         # Calculate date range
         end_date = datetime.now(UTC)
         start_date = end_date - timedelta(days=period_days)
-        logger.info(f"Querying the ad server for date range: {start_date.date()} to {end_date.date()}")
+        logger.info("Querying the ad server for date range: %s to %s", start_date.date(), end_date.date())
 
         try:
             report_data = adapter.format_delivery(start_date, end_date)
@@ -243,7 +243,7 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
     for seller in sellers.serving:
         tenant_id = seller.tenant_id
         detail: dict[str, Any] = {"tenant_id": tenant_id, "tenant_name": seller.tenant_name}
-        logger.info(f"Processing tenant: {seller.tenant_name} ({tenant_id})")
+        logger.info("Processing tenant: %s (%s)", seller.tenant_name, tenant_id)
         try:
             adapter = seller.account.adapter(seller_identity(tenant_id))
             with get_db_session() as db_session:

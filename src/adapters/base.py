@@ -233,7 +233,9 @@ class AdapterSettings(BaseModel):
     """
 
     # validate_assignment: a writer changes a field by assigning it, and the value is checked.
-    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+    # A validated instance is a fresh copy: the record may hold the caller's object, so the settings
+    # read back from it, and the adapter built from them, never share it with the caller.
+    model_config = ConfigDict(extra="forbid", validate_assignment=True, revalidate_instances="always")
 
     manual_approval_required: bool = Field(
         default=False,
@@ -900,11 +902,7 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         return []
 
 
-#: The settings type an adapter module declares, as the registry's type parameter reads it.
-ModuleSettingsT = TypeVar("ModuleSettingsT", bound=AdapterSettings)
-
-
-class AdapterModule(Protocol[ModuleSettingsT]):
+class AdapterModule[ModuleSettingsT: AdapterSettings](Protocol):
     """What an adapter module exposes: the interface every package under ``src/adapters/`` satisfies.
 
     An adapter is a module (``src.adapters.gam``, ``src.adapters.mock``), not a class. ``ID`` is

@@ -119,7 +119,7 @@ class GAMReportingService:
         report_job = self._build_report_query(dimensions, start_date, end_date, advertiser_id, order_id, line_item_id)
 
         # Run the report
-        report_data = self._run_report(report_job)
+        report_data = self.run_report(report_job)
 
         # Calculate data freshness
         data_valid_until = self._calculate_data_validity(date_range, requested_timezone)
@@ -307,7 +307,7 @@ class GAMReportingService:
 
         return report_job
 
-    def _run_report(self, report_job: dict[str, Any]) -> list[dict[str, Any]]:
+    def run_report(self, report_job: dict[str, Any]) -> list[dict[str, Any]]:
         """Run the report and return the data"""
         try:
             # Start the report job - returns a ReportJob object with an 'id' field
@@ -701,7 +701,7 @@ class GAMReportingService:
             line_item_id=line_item_id,
         )
 
-        raw_data = self._run_report(report_query)
+        raw_data = self.run_report(report_query)
 
         logger.info(f"Country breakdown report returned {len(raw_data)} rows (aggregated, no DATE dimension)")
 
@@ -819,7 +819,7 @@ class GAMReportingService:
             else:
                 report_query["reportQuery"]["statement"] = {"query": f"WHERE COUNTRY_NAME = '{country}'"}
 
-        raw_data = self._run_report(report_query)
+        raw_data = self.run_report(report_query)
 
         logger.info(f"Ad unit breakdown report returned {len(raw_data)} rows (aggregated, no DATE dimension)")
 
