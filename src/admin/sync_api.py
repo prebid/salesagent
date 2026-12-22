@@ -17,13 +17,13 @@ from sqlalchemy import func, select
 
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import form_number, json_object_body, refuse_unapplied_sync_limits
-from src.core.adapter_factory import configured_ad_server, inventory_syncing_sellers
+from src.core.adapter_factory import inventory_syncing_sellers, seller_inventory_sync
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.operator_errors import FormIssue, InvalidFormInput
-from src.core.resolved_identity import seller_identity
 from src.services.gam_inventory_service import db_session as gam_db_session
+from src.services.sync_jobs import job_answer
 
 logger = logging.getLogger(__name__)
 
@@ -48,28 +48,6 @@ require_sync_api_key = require_api_key_auth(
     config_key=SYNC_API_CONFIG_KEY,
     header="X-API-Key",
 )
-
-
-def _job_answer(job: SyncJob) -> dict[str, Any]:
-    """The sync job *job* as this API answers it: the one shape the trigger, status and history routes share."""
-    answer: dict[str, Any] = {
-        "sync_id": job.sync_id,
-        "tenant_id": job.tenant_id,
-        "adapter_type": job.adapter_type,
-        "sync_type": job.sync_type,
-        "status": job.status,
-        "started_at": job.started_at.isoformat() if job.started_at else None,
-        "triggered_by": job.triggered_by,
-        "triggered_by_id": job.triggered_by_id,
-    }
-    if job.completed_at:
-        answer["completed_at"] = job.completed_at.isoformat()
-        answer["duration_seconds"] = (job.completed_at - job.started_at).total_seconds()
-    if job.summary:
-        answer["summary"] = json.loads(job.summary)
-    if job.error_message:
-        answer["error"] = job.error_message
-    return answer
 
 
 def _sync_request(data: dict[str, Any], sync_type: str) -> tuple[bool, list[str], int, int | None]:
@@ -128,9 +106,8 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
             return jsonify({"error": "Tenant not found"}), 404
 
         # The tenant's ad server, configured, and its inventory sync: each state of the record is
-        # refused as a conflict, and an ad server that syncs no inventory refuses the sync. The
-        # sync acts for no buyer, the seller itself, resolved here where the work starts.
-        inventory_sync = configured_ad_server(tenant_id).adapter(seller_identity(tenant_id)).inventory_sync
+        # refused as a conflict, and an ad server that syncs no inventory refuses the sync.
+        inventory_sync = seller_inventory_sync(tenant_id)
 
         # Get request parameters
         data = json_object_body()
@@ -176,7 +153,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
 
         db_session.remove()  # the sync wrote the job in units of its own
         jobs = SyncJobRepository(db_session(), tenant_id)
-        return jsonify(_job_answer(jobs.require(jobs.get, sync_id))), 200
+        return jsonify(job_answer(jobs.require(jobs.get, sync_id))), 200
 
     finally:
         db_session.remove()
@@ -194,7 +171,7 @@ def get_sync_status(sync_id: str) -> tuple[Response, int]:
         if not sync_job:
             return jsonify({"error": "Sync job not found"}), 404
 
-        return jsonify(_job_answer(sync_job)), 200
+        return jsonify(job_answer(sync_job)), 200
 
     finally:
         db_session.remove()
@@ -233,7 +210,7 @@ def get_sync_history(tenant_id: str) -> tuple[Response, int]:
         stmt = stmt.order_by(SyncJob.started_at.desc()).limit(limit).offset(offset)
         sync_jobs = db_session.scalars(stmt).all()
 
-        results = [_job_answer(job) for job in sync_jobs]
+        results = [job_answer(job) for job in sync_jobs]
         return jsonify({"total": total, "limit": limit, "offset": offset, "results": results}), 200
 
     finally:
@@ -388,17 +365,13 @@ def sync_tenant_orders(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        from src.adapters.gam.client import GAMClientManager
-        from src.services.gam_orders_service import GAMOrdersService
-
-        client_manager = GAMClientManager.for_seller(tenant_id)
-
-        # A failure marks the job failed and raises SyncFailed, which the admin error
-        # handler answers with the text the job stores.
-        answer = GAMOrdersService(db_session()).sync_tenant_orders_as_job(
-            tenant_id, client_manager, triggered_by="api", triggered_by_id="tenant_management_api"
-        )
-        return jsonify(answer), 200
+        # The tenant's ad server, configured, syncs its orders: each state of the record is refused
+        # as a conflict, and an ad server that syncs no orders refuses the sync. A failure marks the
+        # job failed and raises SyncFailed, which the admin error handler answers with the text the
+        # job stores.
+        sync_id = seller_inventory_sync(tenant_id).orders(triggered_by="api", triggered_by_id="tenant_management_api")
+        jobs = SyncJobRepository(db_session(), tenant_id)
+        return jsonify(job_answer(jobs.require(jobs.get, sync_id))), 200
 
     finally:
         db_session.remove()

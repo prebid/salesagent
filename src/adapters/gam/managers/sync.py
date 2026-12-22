@@ -74,6 +74,18 @@ class GAMSyncManager:
             kinds=kinds, custom_targeting_limit=custom_targeting_limit, audience_segment_limit=audience_segment_limit
         )["sync_id"]
 
+    def orders(self, *, triggered_by: str, triggered_by_id: str) -> str:
+        """GAM's orders and line items, on this sync's client, as one recorded orders job (``GAMOrdersService``)."""
+        # Imported here: the services package imports the adapters while this module is importing.
+        from src.core.database.database_session import get_db_session
+        from src.services.gam_orders_service import GAMOrdersService
+
+        with get_db_session() as session:
+            answer = GAMOrdersService(session).sync_tenant_orders_as_job(
+                self.tenant_id, self.client_manager, triggered_by=triggered_by, triggered_by_id=triggered_by_id
+            )
+        return answer["sync_id"]
+
     def _sync_inventory(self, *, force: bool) -> dict[str, Any]:
         """Synchronize inventory data from GAM to database, custom targeting values not fetched.
 

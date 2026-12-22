@@ -198,7 +198,7 @@ class CreativeTrafficker(Protocol):
 
 
 class InventorySync(Protocol):
-    """Reads the ad server's inventory into the seller's store, each call as one recorded sync job.
+    """Reads the ad server's inventory and orders into the seller's store, each call as one recorded sync job.
 
     Each method returns the id of the sync job it recorded, which the caller reads back for the
     job's status and summary. The arguments are keyword-only, so a limit cannot reach another
@@ -222,6 +222,10 @@ class InventorySync(Protocol):
         The only sync that fetches custom targeting values or bounds audience segments, so the only
         one that takes the limits.
         """
+        ...
+
+    def orders(self, *, triggered_by: str, triggered_by_id: str) -> str:
+        """The orders and their line items; the job records who asked (*triggered_by*, *triggered_by_id*)."""
         ...
 
 
