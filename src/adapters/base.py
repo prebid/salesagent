@@ -156,6 +156,8 @@ class AdapterCapabilities:
     # Targeting
     supports_custom_targeting: bool = False  # Supports custom key-value targeting
     supports_geo_targeting: bool = True  # Supports geographic targeting
+    # Compiles ``targeting_overlay.property_list`` into its own targeting (``property_list_filtering``)
+    supports_property_list_filtering: bool = False
 
     # Product configuration
     supports_dynamic_products: bool = False  # Supports AI-driven product configuration
