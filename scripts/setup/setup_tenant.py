@@ -19,9 +19,8 @@ import sys
 
 from src.adapters import mock
 from src.adapters.base import AdapterSettings
-from src.core.adapter_factory import UnknownAdServerError, default_settings
 from src.core.operator_errors import InvalidFormInput
-from src.core.posted_settings import validated_form_document
+from src.core.posted_settings import chosen_defaults, validated_form_document
 from src.services.tenant_provisioning import (
     DEFAULT_CURRENCIES,
     CreatedTenant,
@@ -117,11 +116,10 @@ def _adapter_settings(args: argparse.Namespace, tenant_id: str) -> AdapterSettin
     """The chosen ad server's settings from the command line, read as that ad server's ``Settings``.
 
     Raises:
-        UnknownAdServerError: ``--adapter`` names no ad server this seller runs.
-        InvalidFormInput: The ad server has no setting a flag gives, or refuses its value; each
-            issue names the flag.
+        InvalidFormInput: ``--adapter`` names no ad server this seller runs, or the ad server has
+            no setting a flag gives, or refuses its value; each issue names the flag.
     """
-    defaults = default_settings(tenant_id, args.adapter)
+    defaults = chosen_defaults(tenant_id, args.adapter, chosen_field="--adapter")
     given = {"network_code": args.gam_network_code, "auth": args.gam_refresh_token}
     document = {
         "manual_approval_required": args.manual_approval,
@@ -144,8 +142,6 @@ def main(argv: list[str] | None = None) -> int:
     )
     try:
         settings = _adapter_settings(args, setup.resolved_tenant_id)
-    except UnknownAdServerError:
-        parser.error(f"--adapter {args.adapter}: names no ad server this seller runs")
     except InvalidFormInput as refusal:
         parser.error(f"--adapter {args.adapter}: " + "; ".join(issue.text for issue in refusal.issues))
     if not settings.is_configured():
