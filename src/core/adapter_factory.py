@@ -29,6 +29,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, NewType, overload
 
 from src.adapters import ADAPTERS, mock
@@ -286,6 +287,27 @@ class Sellers:
 
     serving: tuple[ServingSeller, ...]
     refused: tuple[RefusedSeller, ...]
+
+    @cached_property
+    def _serving_by_tenant(self) -> dict[str, ServingSeller]:
+        return {seller.tenant_id: seller for seller in self.serving}
+
+    @cached_property
+    def _refused_by_tenant(self) -> dict[str, RefusedSeller]:
+        return {seller.tenant_id: seller for seller in self.refused}
+
+    @cached_property
+    def configured(self) -> dict[str, bool]:
+        """Whether each serving seller's ad server is configured, by tenant id: what the setup checklist takes."""
+        return {seller.tenant_id: seller.configured for seller in self.serving}
+
+    def serving_of(self, tenant_id: str) -> ServingSeller | None:
+        """*tenant_id*'s serving seller, or None when it is refused or not listed."""
+        return self._serving_by_tenant.get(tenant_id)
+
+    def refusal_of(self, tenant_id: str) -> RefusedSeller | None:
+        """*tenant_id*'s refusal, or None when it serves or is not listed."""
+        return self._refused_by_tenant.get(tenant_id)
 
     def log_refused(self, job: str) -> None:
         """Log each refused seller for *job*, which goes on with the others: one line, at WARNING."""

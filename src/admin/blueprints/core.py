@@ -153,8 +153,6 @@ def render_super_admin_index():
 
         tenant_ids = [t.tenant_id for t in tenants]
         sellers, setup_statuses = _ad_servers_and_setup(tenants)
-        refused = {seller.tenant_id: seller for seller in sellers.refused}
-        configured = {seller.tenant_id: seller.configured for seller in sellers.serving}
 
         # Bulk fetch media buy counts (total and recent) for all tenants on this page
         thirty_days_ago = datetime.now(UTC) - timedelta(days=30)
@@ -166,7 +164,7 @@ def render_super_admin_index():
 
         tenant_list = []
         for tenant in tenants:
-            refusal = refused.get(tenant.tenant_id)
+            refusal = sellers.refusal_of(tenant.tenant_id)
 
             # Get counts from bulk queries (default to 0 if tenant has no buys)
             total_buys_count = total_buys_counts.get(tenant.tenant_id, 0)
@@ -187,7 +185,7 @@ def render_super_admin_index():
                     # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
                     # ast-grep-ignore: no-ad-server-id-branch
                     "is_gam": tenant.adapter_type == gam.ID,
-                    "is_configured": configured.get(tenant.tenant_id, False),
+                    "is_configured": sellers.configured.get(tenant.tenant_id, False),
                     "ad_server_refusal": refusal,
                     "recent_buys_count": recent_buys_count,
                     "total_buys_count": total_buys_count,
@@ -224,8 +222,7 @@ def _ad_servers_and_setup(tenants: Sequence[Tenant]) -> tuple[Sellers, dict[str,
     from src.services.setup_checklist_service import SetupChecklistService
 
     sellers = seller_ad_servers((t.tenant_id, t.name, t.adapter_config) for t in tenants)
-    configured = {seller.tenant_id: seller.configured for seller in sellers.serving}
-    return sellers, SetupChecklistService.get_bulk_setup_status(configured)
+    return sellers, SetupChecklistService.get_bulk_setup_status(sellers.configured)
 
 
 @core_bp.route("/")
