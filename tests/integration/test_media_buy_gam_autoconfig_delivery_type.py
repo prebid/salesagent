@@ -27,6 +27,7 @@ from src.adapters.gam.product_config import GAMProductConfigService
 from src.core.schemas import CreateMediaBuyRequest
 from tests.factories import PricingOptionFactory, ProductFactory
 from tests.factories.core import PropertyTagFactory
+from tests.harness._mixins import answer_product_config_as
 from tests.harness.media_buy_create import MediaBuyCreateEnv
 
 _TENANT_ID = "gam-autocfg-tenant"
@@ -89,9 +90,7 @@ def _auto_configure(product_id: str, **product_columns: Any) -> dict[str, Any]:
 
         # The stand-in answers the product configuration as GAM's adapter does: it seeds a
         # product with none (``default_product_config``) and checks it before booking.
-        stand_in = env.mock["adapter"].return_value
-        stand_in.default_product_config.side_effect = gam.Adapter.default_product_config
-        stand_in.validate_product_config.side_effect = gam.Adapter.validate_product_config
+        answer_product_config_as(env.mock["adapter"].return_value, gam)
 
         with patch.object(GAMProductConfigService, "generate_default_config", side_effect=_spy):
             env.call_impl(req=_make_request(product_id))

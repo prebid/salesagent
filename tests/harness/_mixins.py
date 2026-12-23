@@ -840,6 +840,16 @@ def ad_server_patcher(adapter: Any = None, *, is_real: Callable[[], bool] = lamb
     return patcher
 
 
+def answer_product_config_as(stand_in: MagicMock, module: Any) -> None:
+    """The stand-in answers a product's configuration as the adapter *module*'s ``Adapter`` does.
+
+    The create path asks every ad server for it (``default_product_config``, then
+    ``validate_product_config``, src/adapters/base.py); a bare ``MagicMock`` answers neither.
+    """
+    stand_in.default_product_config.side_effect = module.Adapter.default_product_config
+    stand_in.validate_product_config.side_effect = module.Adapter.validate_product_config
+
+
 @contextmanager
 def ad_server_stand_in(adapter: Any = None) -> Iterator[MagicMock]:
     """For a test with no env: the ad server is *adapter* (a fresh ``MagicMock`` by default).

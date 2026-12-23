@@ -30,7 +30,7 @@ from src.core.schemas._base import CreateMediaBuyResult
 from tests.factories.mint import mint, mint_id
 from tests.factories.principal import PrincipalFactory
 from tests.harness._base import IntegrationEnv, json_safe
-from tests.harness._mixins import AdServerRecordMixin, AdServerStandInMixin
+from tests.harness._mixins import AdServerRecordMixin, AdServerStandInMixin, answer_product_config_as
 from tests.harness._realize import realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
@@ -547,8 +547,7 @@ class MediaBuyCreateEnv(
             ),
         ).validate_media_buy_request
         # The product configuration is the mock ad server's too: it seeds none and checks none.
-        mock_adapter.default_product_config.side_effect = mock.Adapter.default_product_config
-        mock_adapter.validate_product_config.side_effect = mock.Adapter.validate_product_config
+        answer_product_config_as(mock_adapter, mock)
         mock_adapter.add_creative_assets.return_value = None
 
         # The approval replay and the retroactive push upload through the creative trafficker
