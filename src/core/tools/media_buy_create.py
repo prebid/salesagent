@@ -133,7 +133,6 @@ from src.core.helpers.creative_helpers import (
 )
 from src.core.helpers.pricing_helpers import package_volume, pricing_info_for
 from src.core.logging_config import log_safe
-from src.core.operator_errors import AdServerOperationUnsupported
 from src.core.resolved_identity import AccountIdentity, ResolvedIdentity, identity_of
 from src.core.schemas import (
     AssetStatus,
@@ -1477,11 +1476,17 @@ def execute_approved_media_buy(
         # This is necessary because:
         # 1. GAM may still be processing inventory forecasts (NO_FORECAST_YET error)
         # 2. Creatives may have been uploaded after the initial approval attempt
-        logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} on the ad server"))
-        try:
-            if adapter.approve_order(order_id, wait=True):
-                logger.info(log_safe(f"[APPROVAL] Successfully approved order {order_id}"))
-            else:
+        if not adapter.capabilities.supports_order_approval:
+            logger.info("[APPROVAL] Adapter does not support order approval, skipping")
+        else:
+            logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} on the ad server"))
+            try:
+                approved = adapter.approve_order(order_id, wait=True)
+            except Exception as approval_error:
+                # Approval exception - return failure
+                logger.error(f"[APPROVAL] Failed to approve order {order_id}: {approval_error}", exc_info=True)
+                return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(approval_error))
+            if not approved:
                 # Approval failed - return failure so status can be updated
                 logger.warning(
                     f"[APPROVAL] Failed to approve order {order_id}, "
@@ -1493,12 +1498,7 @@ def execute_approved_media_buy(
                     media_buy_id,
                     AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id)),
                 )
-        except AdServerOperationUnsupported:
-            logger.info("[APPROVAL] Adapter does not support order approval, skipping")
-        except Exception as approval_error:
-            # Approval exception - return failure
-            logger.error(f"[APPROVAL] Failed to approve order {order_id}: {approval_error}", exc_info=True)
-            return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(approval_error))
+            logger.info(log_safe(f"[APPROVAL] Successfully approved order {order_id}"))
 
         # THE post-adapter write. One writer, one write, one revision bump.
         #

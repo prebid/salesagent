@@ -30,7 +30,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
-from src.adapters.base import AdapterCreateResult
+from src.adapters.base import AdapterCapabilities, AdapterCreateResult
 from src.core.database.database_session import get_db_session, get_engine
 from src.core.database.models import MediaPackage as DBMediaPackage
 from tests.harness._mixins import ad_server_stand_in
@@ -227,6 +227,8 @@ def pending_media_buy_with_two_packages(integration_db):
 
 class _ApprovingAdServer:
     """An ad server that approves every order and takes no creatives onto them."""
+
+    capabilities = AdapterCapabilities(supports_order_approval=True)
 
     def approve_order(self, order_id: str, *, wait: bool = False) -> bool:
         return True

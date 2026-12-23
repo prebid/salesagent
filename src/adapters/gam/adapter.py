@@ -107,6 +107,7 @@ class Adapter(AdServerAdapter[Settings]):
         supports_inventory_sync=True,  # Ad units, placements and targeting, synced from the network
         supports_format_delivery_reporting=True,  # Delivery by country and creative size (format_delivery)
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats
+        supports_order_approval=True,
         supports_creative_trafficking=True,
         uploads_html5_bundles=True,  # Html5Creative.html5Asset.assetByteArray
     )

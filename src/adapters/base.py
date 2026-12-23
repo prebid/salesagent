@@ -169,6 +169,8 @@ class AdapterCapabilities:
     supports_webhooks: bool = False  # Supports webhook notifications
     supports_realtime_reporting: bool = False  # Supports real-time delivery reporting
 
+    # Orders: the ad server approves a booked order (``approve_order``)
+    supports_order_approval: bool = False
     # Creatives: sync_creatives pushes an approved creative assigned to a booked package
     supports_creative_trafficking: bool = False
     # Creatives: its ad server takes an html5 creative's zip bytes, which core fetches before booking
@@ -545,8 +547,9 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
     # Operator work: what the seller asks its ad server for, acting for no buyer. An adapter
     # that does not do one refuses it (``AdServerOperationUnsupported``). A job across tenants
     # selects its sellers by the operation's capability first: ``supports_inventory_sync`` for
-    # ``inventory_sync``, ``supports_format_delivery_reporting`` for ``format_delivery``. A page asks
-    # for ``list_advertisers`` or ``approve_order`` directly, and answers the refusal.
+    # ``inventory_sync``, ``supports_format_delivery_reporting`` for ``format_delivery``; the buy's
+    # approval asks ``supports_order_approval`` before ``approve_order``. A page asks for
+    # ``list_advertisers`` or ``approve_order`` directly, and answers the refusal.
     # ------------------------------------------------------------------
 
     def list_advertisers(
@@ -560,7 +563,7 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} lists no advertisers")
 
     def approve_order(self, order_id: str, *, wait: bool = False) -> bool:
-        """Ask the ad server to approve the booked order *order_id*; whether it did.
+        """Ask the ad server to approve the booked order *order_id*; whether it did (``supports_order_approval``).
 
         Once, or with *wait* again while the ad server is not ready to approve it yet (GAM is
         still forecasting its line items), up to the ad server's own limit.

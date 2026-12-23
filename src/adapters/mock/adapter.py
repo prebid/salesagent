@@ -176,6 +176,7 @@ class Adapter(AdServerAdapter[Settings]):
         supported_pricing_models=["cpm", "vcpm", "cpcv", "cpp", "cpc", "cpv", "flat_rate"],
         supports_webhooks=False,
         supports_realtime_reporting=True,
+        supports_order_approval=True,  # The simulated ad server approves every order
         supports_delivery_simulation=True,
     )
 
