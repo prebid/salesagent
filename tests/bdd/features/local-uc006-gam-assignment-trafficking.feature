@@ -276,28 +276,54 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
     And Google Ad Manager holds that creative on line items "5000018, 5000019" as not serving
 
-  # The same obligation when no buy of the creative reaches an ad server, or it has no buy left:
-  # its only buy lost its product, its only buy's account is suspended, or the buyer removed it
-  # from its last package. GAM keeps a creative's associations until it is told otherwise, so in
-  # each state the prior revision would go on serving. "The prior revision is not kept serving
-  # during review" (sync_creatives.mdx v3.2.7) names no state that ends the obligation. The buyer
-  # sends the change alone, on an account it can use, and assigns it nowhere.
-  @T-UC-006-local-gam-change-under-review-held-with-no-reachable-buy
-  Scenario Outline: A changed creative under review stops serving at GAM when no buy of it reaches an ad server - <state>
+  # The same obligation when the creative's only buy reaches no ad server, or it has no buy left.
+  # GAM keeps a creative's associations until it is told otherwise, so in each state below the
+  # prior revision goes on serving. "The prior revision is not kept serving during review"
+  # (sync_creatives.mdx v3.2.7 :275) names no state that ends the obligation. The hold acts on the
+  # request's account, through its buys' products (owner ruling 2026-12-23), so each of these
+  # reaches nothing until the defect its comment names is fixed; each is a strict expected failure
+  # against that issue (tests/bdd/conftest.py _XFAIL_TAGS). The buyer sends the change alone and
+  # assigns it nowhere.
+
+  # The buy's product was deleted, so the buy reaches no adapter. #2483 archives products instead
+  # of deleting them, and the buy keeps reaching its adapter.
+  @T-UC-006-local-gam-change-under-review-held-product-deleted
+  Scenario: A changed creative under review stops serving at GAM when its only buy's product was deleted
     Given the buyer holds a buy booked in Google Ad Manager as order "6000031" in status "pending_start" whose package "pkg-only" is line item "5000031" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
     And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-only"
-    And <what happened>
+    And the seller deletes the product of package "pkg-only"
     And the tenant has approval_mode "require-human"
     And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
     When the Buyer Agent syncs the creative with assignments
     Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
     And Google Ad Manager holds that creative on line items "5000031" as not serving
 
-    Examples:
-      | state              | what happened                                                       |
-      | product deleted    | the seller deletes the product of package "pkg-only"                |
-      | account suspended  | the account of the buyer's buy with package "pkg-only" is suspended |
-      | assignment removed | the buyer removed creative "cr-banner" from package "pkg-only"      |
+  # The buy's account is suspended, so the buyer sends the change on another of its accounts, which
+  # holds no buy of the creative. #2924 binds a creative to the account that synced it, so the
+  # change is sent on the account whose buy serves the creative.
+  @T-UC-006-local-gam-change-under-review-held-change-on-another-account
+  Scenario: A changed creative under review stops serving at GAM when the change is sent on another account
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000031" in status "pending_start" whose package "pkg-only" is line item "5000031" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-only"
+    And the account of the buyer's buy with package "pkg-only" is suspended
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000031" as not serving
+
+  # The buyer removed the creative from its last package, so the creative has no buy. #2944 stops
+  # the creative on that line item at the ad server when the assignment is removed.
+  @T-UC-006-local-gam-change-under-review-held-assignment-removed
+  Scenario: A changed creative under review stops serving at GAM after it was removed from its last package
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000031" in status "pending_start" whose package "pkg-only" is line item "5000031" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-only"
+    And the buyer removed creative "cr-banner" from package "pkg-only"
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000031" as not serving
 
   # The hold acts for the sync's caller on the account the request names: the creative's buys on
   # that account, through their products' adapters (owner ruling 2026-12-23). Every piece of state

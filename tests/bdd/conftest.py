@@ -520,6 +520,26 @@ _XFAIL_TAGS: dict[str, str] = {
     # given_tenant_human_review_flag), so the scenario grades the tenant column; before, the
     # Given also raised the adapter's flag and the pass rode the adapter arm.
     "T-UC-003-approval-tenant": _UPDATE_TENANT_REVIEW_DIVERGENCE,
+    # ── The hold of a changed creative under review reaches nothing (owner ruling 2026-12-23) ──
+    # The hold acts on the request's account, through its buys' products. Each scenario grades
+    # sync_creatives.mdx v3.2.7 :275 ("The prior revision is not kept serving during review") in
+    # a state where that reaches no ad server; each graduates (XPASS strict on all four
+    # transports) when its issue lands. No sibling entry in e2e_rest_known_failures.txt: this
+    # strict marker covers e2e_rest too.
+    "T-UC-006-local-gam-change-under-review-held-product-deleted": (
+        "the creative's only buy lost its product, so the hold reaches no adapter and GAM keeps "
+        "serving the prior revision; products are archived, never deleted — prebid/salesagent#2483"
+    ),
+    "T-UC-006-local-gam-change-under-review-held-change-on-another-account": (
+        "the change is sent on another account of the buyer, which holds no buy of the creative, so "
+        "the hold reaches no adapter and GAM keeps serving the prior revision; a creative is bound to "
+        "the account that synced it — prebid/salesagent#2924"
+    ),
+    "T-UC-006-local-gam-change-under-review-held-assignment-removed": (
+        "the creative was removed from its last package, so the hold reaches no buy and GAM keeps "
+        "serving the prior revision; removing an assignment stops the creative on that line item at "
+        "the ad server — prebid/salesagent#2944"
+    ),
     # Graduated: T-UC-003-ext-u (new_packages refused UNSUPPORTED_FEATURE). XPASS(strict) on
     # a2a, mcp, rest and e2e_rest in box run innet_291026_0131. Inspected per
     # .claude/rules/workflows/xpass-graduation.md: the scenario states the full obligation
