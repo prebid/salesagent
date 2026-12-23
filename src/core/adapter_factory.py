@@ -870,16 +870,16 @@ def _settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], c
     another adapter's record is the settings write's (:func:`settings_for_edit`).
 
     Raises:
+        UnknownAdServerError: *config* names no registered adapter, refused before it is compared.
         AnotherAdServerChosen: *config* names another adapter.
         UnreadableSettingsError: The settings do not validate with the module's ``Settings``; for
             that tenant alone.
     """
     from pydantic import ValidationError
 
+    recorded = _module(config)
     if not _names(config, module):
-        raise AnotherAdServerChosen(
-            f"Tenant {config.tenant_id}'s ad server is {config.adapter_type!r}, not {module.ID!r}"
-        )
+        raise AnotherAdServerChosen(f"Tenant {config.tenant_id}'s ad server is {recorded.ID!r}, not {module.ID!r}")
     try:
         return module.Settings.model_validate(config.config_json)
     except ValidationError as exc:
