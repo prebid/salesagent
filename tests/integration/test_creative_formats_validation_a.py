@@ -23,20 +23,16 @@ class TestAdapterFormatsViaA2A:
 
     Covers: UC-005-MAIN-REST-02
 
-    Given the tenant uses an adapter (e.g., Broadstreet) that provides
-    additional format templates, when the Buyer sends list_creative_formats
-    via A2A, adapter-specific formats are merged into the response alongside
+    Given the tenant's adapter serves formats of its own
+    (``AdServerAdapter.creative_formats``), when the Buyer sends
+    list_creative_formats via A2A, they are merged into the response alongside
     creative agent formats.
 
     Business Rule: BR-3 (adapter format merging)
     """
 
-    def test_non_broadstreet_adapter_no_extra_formats(self, integration_db):
-        """UC-005-MAIN-REST-02 (negative): Non-broadstreet adapters don't add formats.
-
-        When the adapter_type is not 'broadstreet', no adapter-specific
-        formats should be merged into the response.
-        """
+    def test_adapter_serving_no_formats_adds_none(self, integration_db):
+        """UC-005-MAIN-REST-02 (negative): an adapter that serves no formats of its own adds none."""
         with CreativeFormatsEnv() as env:
             # The factory tenant's adapter_config record names the mock adapter.
             TenantFactory(tenant_id="test_tenant")

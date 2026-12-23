@@ -562,18 +562,14 @@ def test_google_token_url_is_injectable():
 # 4. Construction is the proof — a dial exists only where credentials do.
 #
 # The cases above grade what a vendor call COSTS the origin. These grade
-# whether the call is reachable at all. ``AdServerAdapter._api`` type-checks on
-# every subclass — GAM, mock, Broadstreet — off two bare annotations no
-# ``__init__`` outside Kevel and Triton ever assigns, and on Kevel and Triton
-# it type-checks in the dry-run branch too, where the credentials were never
-# supplied. A frozen ``VendorHttpClient`` built where the credentials are
-# proven turns "can dial the vendor" into a value the type system can see, and
-# the un-credentialed case into ``None`` that ``require_vendor`` refuses by
-# name rather than an ``AttributeError`` mid-flight.
+# whether the call is reachable at all. A frozen ``VendorHttpClient`` built where
+# the credentials are proven turns "can dial the vendor" into a value the type
+# system can see, and the un-credentialed case into ``None`` that
+# ``require_vendor`` refuses by name rather than an ``AttributeError`` mid-flight.
 # ---------------------------------------------------------------------------
 
 
-#: Every vendor that holds a ``VendorHttpClient | None``. Named once so the
+#: The vendor names ``require_vendor`` is graded with. Named once so the
 #: parametrization and the "no other vendor is blamed" check below cannot drift:
 #: the second read is what turns "the name appears" into "the name was
 #: interpolated from THIS call's argument".

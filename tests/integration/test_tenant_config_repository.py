@@ -8,8 +8,9 @@ models with tenant scoping against real PostgreSQL.
 import pytest
 from cryptography.fernet import Fernet
 
+from src.adapters import mock
 from src.core.database.repositories.tenant_config import TenantConfigRepository
-from tests.factories import AdapterConfigFactory, TenantFactory
+from tests.factories import TenantFactory
 from tests.harness._base import IntegrationEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -31,15 +32,14 @@ class TestGetAdapterConfig:
 
     def test_returns_config(self, integration_db):
         with _RepoEnv() as env:
-            tenant = TenantFactory(tenant_id="tcr_ac")
-            AdapterConfigFactory(tenant=tenant, adapter_type="broadstreet")
+            TenantFactory(tenant_id="tcr_ac")
 
             session = env.get_session()
             repo = TenantConfigRepository(session, "tcr_ac")
             config = repo.get_adapter_config()
 
         assert config is not None
-        assert config.adapter_type == "broadstreet"
+        assert config.adapter_type == mock.ID
 
     def test_returns_none_when_missing(self, integration_db):
         with _RepoEnv() as env:
