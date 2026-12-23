@@ -30,7 +30,7 @@ from src.core.tenant_context import TenantContext
 if TYPE_CHECKING:
     from adcp.types import AccountReference as LibraryAccountReference
 
-    from src.core.resolved_identity import ResolvedIdentity
+    from src.core.resolved_identity import AccountIdentity
     from src.core.schemas import PackageRequest
 
 from src.core.errors.details import CreativeRejectionDetails
@@ -157,7 +157,7 @@ def _detect_snippet_type(snippet: str) -> str:
 def process_and_upload_package_creatives(
     packages: list["PackageRequest"],
     *,
-    identity: "ResolvedIdentity",
+    identity: "AccountIdentity",
     # The OUTER create_media_buy's account, because the nested sync is built as a real
     # SyncCreativesRequest and these creatives belong to that account. No idempotency_key:
     # this calls the creative-sync SERVICE, and idempotency is the controller's job.
