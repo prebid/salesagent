@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from scripts.setup.seed_products import seed_verified_website
-from src.core.adapter_factory import TenantNotConfiguredError, seller_ad_server
+from src.core.adapter_factory import TenantNotConfiguredError, seller_configured
 from src.core.database.models import (
     AdapterConfig,
     CurrencyLimit,
@@ -511,7 +511,7 @@ class TestSetupChecklistService:
 
         # Call bulk setup status method
         statuses = SetupChecklistService.get_bulk_setup_status(
-            {tenant_id: seller_ad_server(tenant_id).settings.is_configured() for tenant_id in tenant_ids}
+            {tenant_id: seller_configured(tenant_id) for tenant_id in tenant_ids}
         )
 
         # Verify all tenants returned
@@ -684,7 +684,7 @@ class TestTaskDetails:
     def test_an_ad_server_the_factory_refuses_has_no_checklist(self, integration_db):
         """A seller whose record names an ad server the registry doesn't hold is refused, not graded.
 
-        The checklist reads the seller's ad server (``seller_ad_server``); with no adapter there
+        The checklist reads the seller's ad server (``seller_configured``); with no adapter there
         is no readiness to report, so nothing answers "not configured" in its place (owner
         ruling 2026-12-20). The admin pages show the refusal (BR-ADMIN-AD-SERVER-SETTINGS).
         """

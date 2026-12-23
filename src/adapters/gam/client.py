@@ -16,7 +16,7 @@ from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import UpstreamFailure, safe_error_message
 
 from .auth import GAMAuthManager
-from .settings import Settings
+from .settings import Settings, seller_settings
 from .utils.error_handler import GAM_CALL_ERRORS as _GAM_CALL_ERRORS
 from .utils.error_handler import map_gam_exception, quota_retrying_client
 from .utils.health_check import GAMHealthChecker, HealthCheckResult, HealthStatus
@@ -167,16 +167,10 @@ class GAMClientManager:
         them (the network's time zone) reads it here, not in a second read.
 
         Raises:
-            TenantNotConfiguredError: The tenant has no ad server, an unknown one, or stored
-                settings that do not validate.
-            AdServerNotConfigured: Its ad server is not configured.
-            AdServerOperationUnsupported: Its ad server is not GAM.
+            TenantNotConfiguredError, AdServerNotConfigured, AdServerOperationUnsupported: As
+                :func:`~src.adapters.gam.settings.seller_settings`.
         """
-        # Call time: the factory imports the adapters, this module among them.
-        from src.adapters import gam
-        from src.core.adapter_factory import configured_ad_server
-
-        return cls(configured_ad_server(tenant_id).settings_of(gam))
+        return cls(seller_settings(tenant_id, configured=True))
 
     @classmethod
     def for_settings(cls, settings: Settings) -> "GAMClientManager":

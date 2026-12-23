@@ -39,7 +39,7 @@ def mock_all_external_dependencies():
     # ``NOT NULL``, and a MagicMock one names no adapter in ``ADAPTERS``, so the
     # record names the mock adapter, as a factory tenant's does (#2523). It serves the tool
     # unit tests (get_products, list_creative_formats, sync_creatives) that reach
-    # ``seller_ad_server`` through this mocked session, until #2902 retires them. The setup
+    # ``seller_connections`` through this mocked session, until #2902 retires them. The setup
     # checklist's reading of the record is graded in integration
     # (test_setup_checklist_service.py), not here.
     mock_first_result.adapter_type = "mock"

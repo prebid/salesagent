@@ -1062,21 +1062,20 @@ class AdminAccountEnv(AdServerRecordMixin):
     def seller_adapter(self, tenant_id: str | None = None) -> Any:
         """*tenant_id*'s ad server (this env's tenant by default), built as production builds it, from its record.
 
-        Production's factory reads the record and its settings (``seller_ad_server``) and builds the
-        adapter for the seller (``seller_identity``) with its real builders: a GAM adapter signs in
-        to the network its settings name.
+        Production's factory reads the record and its settings (``seller_connections``) and builds
+        the adapter for the seller (``AdServerConnection.seller_adapter``) with its real builders: a
+        GAM adapter signs in to the network its settings name. The tenant has one connection.
         """
-        from src.core.adapter_factory import seller_ad_server
-        from src.core.resolved_identity import seller_identity
+        from src.core.adapter_factory import seller_connections
 
-        tenant_id = tenant_id or self._tenant_id
-        return seller_ad_server(tenant_id).adapter(seller_identity(tenant_id))
+        (connection,) = seller_connections(tenant_id or self._tenant_id)
+        return connection.seller_adapter()
 
     def build_seller_ad_server(self, tenant_id: str | None = None) -> tuple[type, Any]:
         """Build *tenant_id*'s ad server (this env's tenant by default) as production does; answer the class built and its settings.
 
-        Production's factory reads the record and its settings (``seller_ad_server``) and builds
-        the adapter for the seller (``seller_identity``). The ad server itself is stood in for at
+        Production's factory reads the record and its settings (``seller_connections``) and builds
+        the adapter for the seller (``AdServerConnection.seller_adapter``). The ad server itself is stood in for at
         the factory's one constructor call, so no build reaches Google; the class and the settings
         are the ones that call was handed, which the stand-in records (``built_adapters``).
         """

@@ -134,7 +134,7 @@ def read_adapter_config(tenant_id: str) -> AdapterConfig | None:
     for use after the session closes.
 
     The ONE session-owning read for AdapterConfig outside the UoW/impl layer:
-    ``adapter_factory.seller_ad_server`` and the GAM admin blueprint route through it
+    ``adapter_factory.seller_connections`` and the GAM admin blueprint route through it
     instead of each opening its own ``get_db_session()`` -- the guard's legitimate
     session home is the repository layer (#1721 M2). ``AdapterConfig`` has no
     relationships and every column is eagerly loaded by the plain SELECT below,

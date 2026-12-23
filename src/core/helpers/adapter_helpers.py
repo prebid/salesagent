@@ -160,15 +160,17 @@ def adapter_served_creative_formats(tenant_id: str) -> list[Format]:
 
     ``AdServerAdapter.creative_formats`` is a classmethod, so this needs no Principal and
     no configured connection: a format catalogue is a property of the adapter and the
-    seller, read off the seller's ad server (``seller_ad_server``). A seller with no ad
-    server, or an unknown one, is refused CONFIGURATION_ERROR (``TenantNotConfiguredError``):
-    there is no adapter to take formats from (owner ruling 2026-12-20).
+    seller, the union over the seller's connections (``seller_connections``), each adapter
+    class asked once. A seller with no ad server, or an unknown one, is refused
+    CONFIGURATION_ERROR (``TenantNotConfiguredError``): there is no adapter to take formats
+    from (owner ruling 2026-12-20).
 
     NOT PUT ON THE REGISTRY, though that would be one insertion point instead of two.
     ``CreativeFormatsEnv`` replaces ``list_all_formats_with_errors`` with an ``AsyncMock``
     (``tests/harness/creative_formats.py``), so a production step added inside that method
     does not run for the integration modules and BDD step modules that use the env.
     """
-    from src.core.adapter_factory import seller_ad_server
+    from src.core.adapter_factory import seller_connections
 
-    return seller_ad_server(tenant_id).adapter_class.creative_formats(tenant_id)
+    adapter_classes = dict.fromkeys(connection.adapter_class for connection in seller_connections(tenant_id))
+    return [fmt for adapter_class in adapter_classes for fmt in adapter_class.creative_formats(tenant_id)]

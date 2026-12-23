@@ -9,7 +9,7 @@
 #     tuple, or compared with type(x): `gam.Adapter`, `mock.Settings`, or a name the file imports
 #     from src.adapters.gam or src.adapters.mock (`from src.adapters.gam.settings import OAuth`);
 #   - hasattr / getattr on an adapter (`adapter`, `self.adapter`, `adapter_class`,
-#     `seller_ad_server`, `type(adapter)`, `gam.Adapter`), or for a member only an ad server's
+#     `seller_connections`, `type(adapter)`, `gam.Adapter`), or for a member only an ad server's
 #     own code has (GAM's managers, a `supports_*` capability). A capability is declared on the
 #     contract (src/adapters/base.py), and every adapter answers it.
 #

@@ -155,3 +155,23 @@ class Settings(AdapterSettings):
         if not self.network_currency:
             return None
         return frozenset({self.network_currency, *self.secondary_currencies})
+
+
+def seller_settings(tenant_id: str, *, configured: bool = False) -> Settings:
+    """The seller's GAM settings, for the GAM pages and jobs that work on the seller's GAM network.
+
+    CEILING(#2890): a seller has one ad-server connection, so a GAM page works on that one; with
+    connections the page names the connection it works on, and this goes.
+
+    Raises:
+        TenantNotConfiguredError: The seller has no ad server, an unknown one, or settings that do
+            not validate.
+        AdServerNotConfigured: *configured* is asked and the ad server is not configured.
+        AdServerOperationUnsupported: The seller's ad server is not GAM.
+    """
+    # Call time: the factory imports the adapters, this package among them.
+    from src.adapters import gam
+    from src.core.adapter_factory import configured_connections, seller_connections
+
+    (connection,) = configured_connections(tenant_id) if configured else seller_connections(tenant_id)
+    return connection.settings_of(gam)

@@ -236,7 +236,6 @@ def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any]
 
     from src.core.database.repositories.uow import MediaBuyUoW
     from src.core.exceptions import AdCPSalesAgentError
-    from src.core.resolved_identity import identity_of
     from src.core.schemas import ReportingPeriod
 
     with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
@@ -249,7 +248,7 @@ def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any]
                 # A date at runtime; the model annotates the column with SQLAlchemy's ``Date`` type.
                 buy_start: Any = buy.start_date
                 owner = owner_of(buy)
-            adapter = BuyAdapters.stored(identity_of(owner), media_buy_id).adapter
+            adapter = BuyAdapters.as_owner(owner).adapter
         except AdCPSalesAgentError as refusal:
             logger.warning("Delivery metrics for media buy %s refused: %r", media_buy_id, refusal)
             return None, RefusalLine.of(refusal)

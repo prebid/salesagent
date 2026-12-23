@@ -35,10 +35,7 @@ from src.admin.form_validation import json_object_body
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import (
-    AdServerConnection,
-    seller_ad_server,
-)
+from src.core.adapter_factory import AdServerConnection
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -57,7 +54,6 @@ from src.core.operator_errors import (
     TenantNotFound,
 )
 from src.core.posted_settings import save_posted_settings
-from src.core.resolved_identity import seller_identity
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +72,7 @@ def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str
     """
     if isinstance(presented, str) and presented.strip():
         return presented.strip()
-    return seller_ad_server(tenant_id).settings_of(gam).stored_refresh_token()
+    return gam.seller_settings(tenant_id).stored_refresh_token()
 
 
 def _refresh_or_refuse(oauth2_client: oauth2.GoogleRefreshTokenClient) -> None:
@@ -623,7 +619,7 @@ def test_gam_connection(tenant_id):
 
     elif auth_method == "service_account":
         # Service account flow: the key stored in GAM's settings
-        stored = seller_ad_server(tenant_id).settings_of(gam)
+        stored = gam.seller_settings(tenant_id)
         if stored.connection_summary().sign_in_method != "service_account":
             raise AdServerNotConfigured(
                 f"GAM connection test for tenant {tenant_id}: no service account",
@@ -704,7 +700,7 @@ def test_gam_connection(tenant_id):
             # Every advertiser of the network, asked of the adapter built for the credentials just
             # tested, before they are saved, acting for no buyer.
             tested = gam.Settings(network_code=network_code, auth=tested_auth)
-            adapter = AdServerConnection.unsaved(tenant_id, tested).adapter(seller_identity(tenant_id))
+            adapter = AdServerConnection.unsaved(tenant_id, tested).seller_adapter()
             result["companies"] = [advertiser.model_dump() for advertiser in adapter.list_advertisers(fetch_all=True)]
 
             # Get current user info

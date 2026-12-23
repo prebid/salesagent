@@ -118,7 +118,7 @@ class ConnectionTestFailed(UpstreamFailure):
 class AdServerNotConfigured(StateConflict):
     """A request needs the tenant's ad server configured, and it is not.
 
-    Raised by ``configured_ad_server`` (``src.core.adapter_factory``) when the tenant's adapter
+    Raised by ``configured_connections`` (``src.core.adapter_factory``) when the tenant's adapter
     settings lack a value its operations need (``is_configured``), and by GAM's connection test
     for the value it tests with, which *details* name. The operator's face of the factory's
     ``UnreadableSettingsError`` too: stored settings that do not validate are not a configuration.

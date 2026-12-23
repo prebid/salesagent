@@ -284,7 +284,7 @@ class AdapterSettings(BaseModel):
         """Whether these settings hold every value the adapter's operations need.
 
         The one readiness answer: the landing page, the setup checklist and every operator path
-        that reaches the ad server ask it (``configured_ad_server``). An adapter that needs no
+        that reaches the ad server ask it (``configured_connections``). An adapter that needs no
         value is configured.
         """
         return True
@@ -999,7 +999,7 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
 
         A CLASSMETHOD because the catalogue is a property of the adapter and the tenant,
         not of a configured connection: the discovery paths read the adapter CLASS off the
-        seller's ad server (``adapter_factory.seller_ad_server``) and have no Principal to
+        seller's connections (``adapter_factory.seller_connections``) and have no Principal to
         construct one with.
 
         Args:
