@@ -167,10 +167,10 @@ class GAMClientManager:
         them (the network's time zone) reads it here, not in a second read.
 
         Raises:
-            TenantNotConfiguredError: The tenant has no ad server, or an unknown one.
+            TenantNotConfiguredError: The tenant has no ad server, an unknown one, or stored
+                settings that do not validate.
             AdServerNotConfigured: Its ad server is not configured.
             AdServerOperationUnsupported: Its ad server is not GAM.
-            StoredSettingsInvalid: Its stored settings do not validate.
         """
         # Call time: the factory imports the adapters, this module among them.
         from src.adapters import gam

@@ -11,9 +11,10 @@ Core reaches an ad server two ways, and both end in :func:`_build`:
 The ``adapter_config`` record is the one source for which ad server a tenant uses; the legacy
 ``ad_server`` column of ``tenants`` is not mapped. :meth:`AdServerConnection.of` is the one gate every
 read of the record goes through. It answers the seller's connection or raises
-``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``): for a tenant with no record and, as
-:class:`UnknownAdServerError`, for a record naming no registered adapter. Nothing catches the refusal
-to answer in the seller's place: a tool's boundary answers it, an operator page or a job names it
+``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``): for a tenant with no record, as
+:class:`UnknownAdServerError` for a record naming no registered adapter, and as
+:class:`UnreadableSettingsError` for settings that do not validate. Nothing catches the refusal to
+answer in the seller's place: a tool's boundary answers it, an operator page or a job names it
 with :func:`seller_refusal`, and there is no fallback to the mock adapter.
 
 Each adapter sits on one connection, named by a :data:`ConnectionKey`. The key is the tenant until
@@ -49,7 +50,6 @@ from src.core.operator_errors import (
     AdServerNotChosen,
     AdServerNotConfigured,
     AdServerOperationUnsupported,
-    AdServerSettingsInvalid,
     AnotherAdServerChosen,
     OperatorRefusal,
 )
@@ -79,9 +79,9 @@ class TenantNotConfiguredError(AdCPConfigurationError):
 
     OPERATOR: ClassVar[type[OperatorRefusal]] = AdServerNotChosen
 
-    def __init__(self, tenant_id: str) -> None:
+    def __init__(self, tenant_id: str, *, internal_detail: BaseException | None = None) -> None:
         self.tenant_id = tenant_id
-        super().__init__(details=ConfigurationDetails(tenant_id=tenant_id))
+        super().__init__(details=ConfigurationDetails(tenant_id=tenant_id), internal_detail=internal_detail)
 
 
 class UnknownAdServerError(TenantNotConfiguredError):
@@ -94,19 +94,19 @@ class UnknownAdServerError(TenantNotConfiguredError):
     OPERATOR = AdServerNotAvailable
 
 
-class StoredSettingsInvalid(AdCPConfigurationError):
-    """A tenant's stored settings do not validate with its adapter's ``Settings``: for that tenant alone."""
+class UnreadableSettingsError(TenantNotConfiguredError):
+    """A tenant's stored settings do not validate with its adapter's ``Settings``: an ad server not configured.
 
-    OPERATOR: ClassVar[type[OperatorRefusal]] = AdServerSettingsInvalid
+    The validation error travels as ``internal_detail``; the operator is told to configure the ad
+    server (``AdServerNotConfigured``).
+    """
 
-    def __init__(self, tenant_id: str, *, internal_detail: BaseException) -> None:
-        self.tenant_id = tenant_id
-        super().__init__(details=ConfigurationDetails(tenant_id=tenant_id), internal_detail=internal_detail)
+    OPERATOR = AdServerNotConfigured
 
 
 #: What an operator page or a job catches to name a refused seller (:func:`seller_refusal`): the
 #: factory's refusals of the seller's connection, and a refusal that is an operator's already.
-SELLER_REFUSALS = (TenantNotConfiguredError, StoredSettingsInvalid, OperatorRefusal)
+SELLER_REFUSALS = (TenantNotConfiguredError, OperatorRefusal)
 
 
 def get_adapter(identity: ResolvedIdentity, product: Product) -> Adapter:
@@ -170,7 +170,7 @@ class AdServerConnection:
         """The connection's settings, read with its adapter's ``Settings``: what readiness asks.
 
         Raises:
-            StoredSettingsInvalid: The settings do not validate.
+            UnreadableSettingsError: The settings do not validate.
         """
         return stored_settings(self._config)
 
@@ -179,7 +179,7 @@ class AdServerConnection:
         """Whether the connection's ad server is configured: its settings' own answer (``is_configured``).
 
         Raises:
-            StoredSettingsInvalid: The settings do not validate.
+            UnreadableSettingsError: The settings do not validate.
         """
         return self.settings.is_configured()
 
@@ -193,7 +193,7 @@ class AdServerConnection:
 
         Raises:
             AdServerOperationUnsupported: The connection is another adapter's.
-            StoredSettingsInvalid: The settings do not validate.
+            UnreadableSettingsError: The settings do not validate.
         """
         if _module(self._config).ID != module.ID:
             raise AdServerOperationUnsupported(
@@ -229,14 +229,15 @@ def registered_adapter_ids() -> frozenset[str]:
     return frozenset(ADAPTERS)
 
 
-def seller_refusal(error: TenantNotConfiguredError | StoredSettingsInvalid | OperatorRefusal) -> OperatorRefusal:
+def seller_refusal(error: TenantNotConfiguredError | OperatorRefusal) -> OperatorRefusal:
     """How an operator page or a job names a seller the factory refuses: the refusal's operator face.
 
     One per state: no record, ``AdServerNotChosen``; a record naming an ad server the registry
-    doesn't hold, ``AdServerNotAvailable``; stored settings that do not validate,
-    ``AdServerSettingsInvalid``. A refusal that is an operator's already (``AdServerNotConfigured``,
-    ``AnotherAdServerChosen``) stays itself, so an edge catches :data:`SELLER_REFUSALS` and maps
-    them all here. A tool answers the factory's refusals as CONFIGURATION_ERROR, through *error*.
+    doesn't hold, ``AdServerNotAvailable``; stored settings that do not validate, an ad server
+    not configured, ``AdServerNotConfigured``. A refusal that is an operator's already
+    (``AdServerNotConfigured``, ``AnotherAdServerChosen``) stays itself, so an edge catches
+    :data:`SELLER_REFUSALS` and maps them all here. A tool answers the factory's refusals as
+    CONFIGURATION_ERROR, through *error*.
     """
     if isinstance(error, OperatorRefusal):
         return error
@@ -270,9 +271,7 @@ class RefusedSeller:
     message: str
 
     @classmethod
-    def of(
-        cls, tenant_id: str, tenant_name: str, error: TenantNotConfiguredError | StoredSettingsInvalid
-    ) -> RefusedSeller:
+    def of(cls, tenant_id: str, tenant_name: str, error: TenantNotConfiguredError) -> RefusedSeller:
         refusal = seller_refusal(error)
         return cls(tenant_id, tenant_name, type(refusal).__name__, refusal.MESSAGE)
 
@@ -308,7 +307,7 @@ def seller_ad_servers(records: Iterable[tuple[str, str, AdapterConfig | None]]) 
         try:
             connection = AdServerConnection.of(tenant_id, config)
             configured = connection.configured
-        except (TenantNotConfiguredError, StoredSettingsInvalid) as error:
+        except TenantNotConfiguredError as error:
             refused.append(RefusedSeller.of(tenant_id, tenant_name, error))
         else:
             serving.append(ServingSeller(tenant_id, tenant_name, connection, configured))
@@ -348,10 +347,10 @@ def configured_ad_server(tenant_id: str) -> AdServerConnection:
     The adapter's own answer decides it (``settings.is_configured``), whichever adapter it is.
 
     Raises:
-        TenantNotConfiguredError: The tenant has no ad-server record, or its record names an ad
-            server the registry doesn't hold (:func:`seller_ad_server`).
+        TenantNotConfiguredError: The tenant has no ad-server record, its record names an ad
+            server the registry doesn't hold (:func:`seller_ad_server`), or its stored settings do
+            not validate.
         AdServerNotConfigured: Its ad server is not configured.
-        StoredSettingsInvalid: The stored settings do not validate.
     """
     connection = seller_ad_server(tenant_id)
     if not connection.configured:
@@ -365,8 +364,7 @@ def seller_inventory_sync(tenant_id: str) -> InventorySync:
     The sync acts for no buyer, the seller itself, resolved here where the work starts.
 
     Raises:
-        TenantNotConfiguredError, AdServerNotConfigured, StoredSettingsInvalid: As
-            :func:`configured_ad_server`.
+        TenantNotConfiguredError, AdServerNotConfigured: As :func:`configured_ad_server`.
         AdServerOperationUnsupported: The seller's ad server syncs no inventory.
     """
     from src.core.resolved_identity import seller_identity
@@ -786,7 +784,7 @@ def _settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], c
     Raises:
         UnknownAdServerError: *config* names no registered adapter.
         AnotherAdServerChosen: *config* names another adapter.
-        StoredSettingsInvalid: The settings do not validate with the module's ``Settings``; for
+        UnreadableSettingsError: The settings do not validate with the module's ``Settings``; for
             that tenant alone.
     """
     from pydantic import ValidationError
@@ -798,4 +796,4 @@ def _settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], c
     try:
         return module.Settings.model_validate(config.config_json)
     except ValidationError as exc:
-        raise StoredSettingsInvalid(config.tenant_id, internal_detail=exc) from exc
+        raise UnreadableSettingsError(config.tenant_id, internal_detail=exc) from exc
