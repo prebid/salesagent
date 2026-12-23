@@ -721,6 +721,23 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | a GAM service account         |
       | a GAM connection test         |
 
+  # A principal's reports are its GAM advertiser's. On a tenant whose GAM can report, the two
+  # principal routes read the principal next, after GAMReportingService.for_seller, which reads
+  # the seller's settings and asks GAM nothing. A principal registered with no GAM advertiser is
+  # the operator's to fix, and both routes refuse it before any report runs.
+  @T-ADMIN-REFUSAL-084 @json @gam
+  Scenario Outline: A request for <request> of an advertiser with no GAM advertiser is refused
+    Given another tenant of this seller, onboarded to Google Ad Manager
+    And that tenant has an advertiser "bdd_unmapped_principal" registered with no Google Ad Manager advertiser
+    When a page's script asks for <request> of that tenant's advertiser "bdd_unmapped_principal"
+    Then the page returns status 400
+    And the JSON response has "error" as "Principal does not have a GAM advertiser ID configured"
+
+    Examples:
+      | request                     |
+      | a principal's GAM reporting |
+      | a principal's GAM summary   |
+
   # The orders sync is the tenant's adapter's to offer (adapter.inventory_sync.orders), as the
   # inventory sync is. It answers another ad server's tenant as the inventory sync does
   # (T-ADMIN-REFUSAL-083): the tenant's ad server doesn't do this work. On main, and before this

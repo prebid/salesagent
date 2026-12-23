@@ -790,11 +790,13 @@ class AdminAccountEnv(AdServerRecordMixin):
         self.seed_product(product_id, tenant_id=self._tenant_id)
         return product_id
 
-    def seed_principal(self, principal_id: str, *, platform_mappings: dict[str, Any]) -> None:
-        """Store an advertiser *principal_id* of this tenant, registered with *platform_mappings*."""
+    def seed_principal(
+        self, principal_id: str, *, platform_mappings: dict[str, Any], tenant_id: str | None = None
+    ) -> None:
+        """Store an advertiser *principal_id* of *tenant_id* (this env's by default), registered with *platform_mappings*."""
         from tests.factories import PrincipalFactory
 
-        with self._seeding() as (_, tenant):
+        with self._seeding(tenant_id) as (_, tenant):
             PrincipalFactory(tenant=tenant, principal_id=principal_id, platform_mappings=platform_mappings)
 
     def seed_media_buy_package(

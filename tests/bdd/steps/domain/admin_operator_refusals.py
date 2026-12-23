@@ -521,15 +521,16 @@ _AD_SERVER_REQUESTS: dict[str, tuple[str, str, dict[str, str] | None]] = {
     ),
     "the GAM country breakdown": ("get", "/api/tenant/{tenant}/gam/reporting/countries?date_range=today", None),
     "the GAM ad unit breakdown": ("get", "/api/tenant/{tenant}/gam/reporting/ad-units?date_range=today", None),
-    # A principal the tenant does not have: the ad-server refusal comes before the principal is read.
+    # {principal} is the principal the request names; a request naming none names one the tenant
+    # does not have (_ABSENT_PRINCIPAL).
     "a principal's GAM reporting": (
         "get",
-        "/api/tenant/{tenant}/principals/bdd_absent_principal/gam/reporting?date_range=today",
+        "/api/tenant/{tenant}/principals/{principal}/gam/reporting?date_range=today",
         None,
     ),
     "a principal's GAM summary": (
         "get",
-        "/api/tenant/{tenant}/principals/bdd_absent_principal/gam/reporting/summary?date_range=today",
+        "/api/tenant/{tenant}/principals/{principal}/gam/reporting/summary?date_range=today",
         None,
     ),
     "a GAM service account": ("post", "/tenant/{tenant}/gam/create-service-account", {}),
@@ -538,10 +539,32 @@ _AD_SERVER_REQUESTS: dict[str, tuple[str, str, dict[str, str] | None]] = {
 }
 
 
+#: The principal a request about a principal names when its scenario names none: one no tenant has,
+#: so a refusal that comes before the principal is read is the only answer it can get.
+_ABSENT_PRINCIPAL = "bdd_absent_principal"
+
+
+def _ask_for_ad_server_request(ctx: dict, request: str, principal_id: str) -> None:
+    method, path, body = _AD_SERVER_REQUESTS[request]
+    ctx["admin_page"] = _env(ctx).fetch(method, path.format(tenant=_other_tenant_id(ctx), principal=principal_id), body)
+
+
 @when(parsers.parse("a page's script asks for {request} of that tenant"))
 def when_script_asks_for_gam_request(ctx: dict, request: str) -> None:
-    method, path, body = _AD_SERVER_REQUESTS[request]
-    ctx["admin_page"] = _env(ctx).fetch(method, path.format(tenant=_other_tenant_id(ctx)), body)
+    _ask_for_ad_server_request(ctx, request, _ABSENT_PRINCIPAL)
+
+
+@when(parsers.parse("a page's script asks for {request} of that tenant's advertiser \"{principal_id}\""))
+def when_script_asks_for_principal_gam_request(ctx: dict, request: str, principal_id: str) -> None:
+    _ask_for_ad_server_request(ctx, request, principal_id)
+
+
+@given(parsers.parse('that tenant has an advertiser "{principal_id}" registered with no Google Ad Manager advertiser'))
+def given_other_tenant_advertiser_without_gam(ctx: dict, principal_id: str) -> None:
+    """An advertiser of that tenant whose platform mappings name the mock's advertiser alone."""
+    _env(ctx).seed_principal(
+        principal_id, platform_mappings={"mock": {"advertiser_id": principal_id}}, tenant_id=_other_tenant_id(ctx)
+    )
 
 
 @when("the settings page starts an orders sync of this tenant")
