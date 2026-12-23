@@ -655,7 +655,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | manual_approval_required | false |
 
   # A request that needs the tenant's GAM connection is refused by one class, AdServerNotConfigured,
-  # wherever it is asked: configured_ad_server (src.core.adapter_factory) is the one readiness check.
+  # wherever it is asked: configured_connections (src.core.adapter_factory) is the one readiness check.
   # The tenant chose GAM and stores its network code, but no credentials (OAuth or service account).
   @T-ADMIN-REFUSAL-053 @json @gam-not-connected
   Scenario Outline: A request for <request> of a tenant whose GAM is not connected is refused as a conflict

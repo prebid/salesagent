@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.core.adapter_factory import SELLER_REFUSALS, configured_ad_server, seller_refusal
+from src.core.adapter_factory import SELLER_REFUSALS, BuyAdapters, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.operator_errors import safe_error_message
@@ -194,12 +194,10 @@ def _run_approval_thread(
     try:
         logger.info(f"[{approval_id}] Starting order approval polling for order {order_id}")
 
-        # The buyer's adapter on the seller's connection, built in this thread: the adapter that
-        # booked the order does not cross into it. CEILING(#2890): one connection per seller, so the
-        # seller's configured connection is the one the order was booked on. With connections, the
-        # booking passes its connection here, and this reads that connection rather than the seller's.
+        # The buyer's adapter for the buy's products, built in this thread: the adapter that
+        # booked the order does not cross into it.
         try:
-            adapter = configured_ad_server(tenant_id).adapter(identity)
+            adapter = BuyAdapters.stored(identity, media_buy_id).adapter
         except SELLER_REFUSALS as error:
             message = seller_refusal(error).MESSAGE
             _mark_approval_failed(approval_id, message, webhook_url, tenant_id, principal_id, media_buy_id)

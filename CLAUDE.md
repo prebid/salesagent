@@ -461,13 +461,17 @@ every variable — read it before touching credentials or auth configuration.
 ## Adapter support
 
 Adapters are registered in `src/adapters/__init__.py`. `src/core/adapter_factory.py` builds every
-adapter from the tenant's `adapter_config` record, the one source for which ad server a tenant uses:
-`BuyAdapters` for work on a buy, which groups buys by the connection key of their products'
-adapters (`BuyAdapters(identity, uow).of(buys)`, the rows the caller read on that unit, and `.for_products(products)` for a
+adapter from the tenant's `adapter_config` record, the one source for which ad server a tenant uses.
+`get_adapter(identity, product)` is the one way to one adapter. A buy has no adapter: its packages
+book products, and `BuyAdapters` asks `get_adapter` for each product and groups the buys by the adapter
+they got (`BuyAdapters(identity, uow).of(buys)`, the rows the caller read on that unit, and `.for_products(products)` for a
 buy being created, each answering the groups and the buys no adapter reaches). The identity is resolved once
-and passed: a request has its own, work on a stored buy with no request resolves the buy's owner where it
-starts (`identity_of`), and work with no buyer uses `seller_identity(tenant_id)`. `get_adapter(identity, product)` is
-for work on a product, and `seller_ad_server(tenant_id)` is for work with no product: it returns the seller's connection or raises `TenantNotConfiguredError`. A single buy has
+and passed: a request has its own, and work on a stored buy with no request acts as the buy's owner
+(`BuyAdapters.as_owner(owner)`). A tenant id gives ALL its connections, never one:
+`seller_connections(tenant_id)` for a seller-wide answer (a union over them), `configured_connections(tenant_id)`
+for seller work, each connection's `seller_adapter()` acting for no buyer, and `route_connection(tenant_id)` for an
+operator route that works on one connection (it raises rather than pick one of several); each raises `TenantNotConfiguredError`
+for a seller with no ad server, an unknown one, or settings that do not validate. A single buy has
 one group until #2483 books one buy across keys: `.one()` on the answer returns it, and
 refuses a stored buy that reaches no ad server. There is no fallback to the mock adapter.
 Tests stand in for the ad server where the factory constructs an adapter only (`_instantiate`; `AdServerStandInMixin`,

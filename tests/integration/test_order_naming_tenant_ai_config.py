@@ -32,7 +32,7 @@ import pytest
 
 from src.adapters import mock
 from src.adapters.base import AdapterCreateRequest
-from src.core.adapter_factory import seller_ad_server
+from src.core.adapter_factory import seller_connections
 from src.core.schemas import FormatId, MediaPackage
 from src.core.schemas.account import Account
 from src.core.tenant_context import TenantContext
@@ -86,8 +86,8 @@ def _adapter_for(tenant, principal, account: Account | None = None):
     )
     if account is not None:
         identity = PrincipalFactory.make_account_identity(identity, account)
-    ad_server_connection = seller_ad_server(tenant.tenant_id)
-    return ad_server_connection.adapter(identity)
+    (connection,) = seller_connections(tenant.tenant_id)
+    return connection.adapter(identity)
 
 
 def _package() -> MediaPackage:

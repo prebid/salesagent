@@ -53,7 +53,7 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.adapters.base import TargetingCapabilities
-from src.core.adapter_factory import AdServerConnection, seller_ad_server
+from src.core.adapter_factory import AdServerConnection, seller_connections
 from src.core.agent_identity import AGENT_ENDPOINT_PATHS, brand_json_url, canonical_agent_url, jwks_origin
 from src.core.billing_policy import BillingParty, resolve_account_sandbox, resolve_supported_billing
 from src.core.database.repositories.uow import TrustRootUoW
@@ -494,7 +494,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # Get the adapter CLASSES to determine channels and capabilities. Tenant-only,
     # principal-free: capabilities describe the SELLER (tenant), not the
     # caller — INV-4 (AdCP). Resolved via get_adcp_capabilities.mdx
-    # L23 + the seller's ad-server connection (adapter_factory.seller_ad_server), whose
+    # L23 + the seller's ad-server connections (adapter_factory.seller_connections), whose
     # adapter CLASS answers without constructing an adapter — Kevel would crash __init__
     # for a synthetic/tenant-only Principal (salesagent-dn2s).
     primary_channels: list[MediaChannel] = []
@@ -507,9 +507,8 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # (``TenantNotConfiguredError``), with nothing to take channels, pricing models or targeting
     # from (owner ruling 2026-12-20). The classes also gate supported_pricing_models and the
     # targeting capabilities below, so a failure while MAPPING channels does not discard them.
-    # CEILING(#2890): one connection per seller; with connections the seller answers with the
-    # union of its connections' classes (owner ruling 2026-12-10).
-    connections: list[AdServerConnection] = [seller_ad_server(tenant_id)]
+    # The seller answers with the union of its connections' classes (owner ruling 2026-12-10).
+    connections = seller_connections(tenant_id)
 
     def _map_portfolio_channels() -> None:
         # portfolio.primary_channels is the "Complete list of AdCP media channels for which
@@ -522,9 +521,9 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # constant cannot answer this: it is per-adapter-type and does not vary by
         # tenant, so it describes a catalog it has never read.
         #
-        # Each product's fallback channels are those of the seller's ad server, as get_products
-        # answers them (the base class's, none, without one). A tenant with NO catalog falls back
-        # to its ad server's defaults: an empty catalog is not a claim of "no channels", and the ad
+        # Each product's fallback channels are those of its own connection's ad server, as
+        # get_products answers them. A tenant with NO catalog falls back to its ad servers'
+        # defaults: an empty catalog is not a claim of "no channels", and the ad
         # servers are the next-best answer -- the same reasoning channel_helpers applies to a
         # product that declares none.
         from src.core.database.repositories.uow import ProductUoW
@@ -534,7 +533,8 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         with ProductUoW(tenant_id) as uow:
             assert uow.products is not None
             per_product = [
-                product_channel_names(product, connections[0].adapter_class) for product in uow.products.list_all()
+                product_channel_names(product, AdServerConnection.of_product(product).adapter_class)
+                for product in uow.products.list_all()
             ]
         defaults = list(
             dict.fromkeys(name for connection in connections for name in connection.adapter_class.default_channels)

@@ -167,16 +167,15 @@ class GAMClientManager:
         them (the network's time zone) reads it here, not in a second read.
 
         Raises:
-            TenantNotConfiguredError: The tenant has no ad server, or an unknown one.
-            AdServerNotConfigured: Its ad server is not configured.
+            TenantNotConfiguredError, AdServerNotConfigured, AdCPInternalError: As
+                ``adapter_factory.route_connection``.
             AdServerOperationUnsupported: Its ad server is not GAM.
-            StoredSettingsInvalid: Its stored settings do not validate.
         """
         # Call time: the factory imports the adapters, this module among them.
         from src.adapters import gam
-        from src.core.adapter_factory import configured_ad_server
+        from src.core.adapter_factory import route_connection
 
-        return cls(configured_ad_server(tenant_id).settings_of(gam))
+        return cls(route_connection(tenant_id, configured=True).settings_of(gam))
 
     @classmethod
     def for_settings(cls, settings: Settings) -> "GAMClientManager":

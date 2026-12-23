@@ -10,7 +10,7 @@ from src.adapters import gam
 from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import seller_ad_server, seller_inventory_sync
+from src.core.adapter_factory import seller_connections, seller_inventory_sync
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.gam_order import GAMOrderRepository
@@ -438,7 +438,7 @@ def analyze_ad_server_inventory(tenant_id):
         return jsonify({"error": "Tenant not found"}), 404
 
     # A seller with no ad server, or an unknown one, has none to analyze.
-    seller_ad_server(tenant_id)
+    seller_connections(tenant_id)
 
     # Get a principal for API calls
     with get_db_session() as db_session:

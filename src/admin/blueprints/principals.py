@@ -16,7 +16,7 @@ from src.admin.form_validation import form_number, json_object_body
 from src.admin.services import DashboardService
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action, record_admin_action_failure
-from src.core.adapter_factory import configured_ad_server
+from src.core.adapter_factory import configured_connections
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AuditLog, MediaBuy, PushNotificationConfig, Tenant, UserRole
 from src.core.database.repositories.principal import PrincipalRepository
@@ -25,7 +25,6 @@ from src.core.database.repositories.uow import PushNotificationConfigUoW
 from src.core.exceptions import AdCPValidationError
 from src.core.platform_mappings import MOCK_ADVERTISER_PREFIX, mock_platform_mapping
 from src.core.principal_ids import PRINCIPAL_ID_CHARACTERS
-from src.core.resolved_identity import seller_identity
 from src.core.webhook_validator import webhook_url_for_log
 from src.core.webhooks.registration import accept_push_notification_primitives
 
@@ -450,11 +449,14 @@ def get_gam_advertisers(tenant_id):
         f"Fetching ad server advertisers for tenant {tenant_id}: "
         f"search={search_query}, limit={limit}, fetch_all={fetch_all}"
     )
-    # The seller's own ad server, acting for no buyer: the advertisers are for a buyer's registration.
-    adapter = configured_ad_server(tenant_id).adapter(seller_identity(tenant_id))
+    # The seller's own ad servers, acting for no buyer: the advertisers are for a buyer's
+    # registration, from each of its configured connections.
     advertisers = [
         advertiser.model_dump()
-        for advertiser in adapter.list_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)
+        for connection in configured_connections(tenant_id)
+        for advertiser in connection.seller_adapter().list_advertisers(
+            search_query=search_query, limit=limit, fetch_all=fetch_all
+        )
     ]
 
     return jsonify(

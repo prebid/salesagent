@@ -60,7 +60,7 @@ def product_channel_names(product: HasChannels, adapter_class: type[AdServerAdap
     """The lowercase channel names *product* offers: those it declares, else its own connection's defaults.
 
     *adapter_class* is the adapter class of the product's own ad-server connection
-    (``adapter_factory.seller_ad_server``). *product* is the ORM row or the Pydantic model: each carries
+    (``AdServerConnection.of_product``). *product* is the ORM row or the Pydantic model: each carries
     ``channels``. The rule is :func:`effective_channel_names`.
     """
     return effective_channel_names(product.channels, adapter_defaults=adapter_class.default_channels)

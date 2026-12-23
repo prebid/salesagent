@@ -23,7 +23,7 @@ from sqlalchemy import delete
 
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth, ServiceAccount
-from src.core.adapter_factory import seller_ad_server, stored_settings
+from src.core.adapter_factory import seller_connections, stored_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
 from src.core.database.models import Principal as ModelPrincipal
@@ -169,7 +169,7 @@ def _identity_for(tenant_id: str, principal_id: str) -> ResolvedIdentity:
 
 def _adapter_for(tenant_id: str, principal_id: str):
     """The adapter the factory builds for the tenant's one ad-server connection, acting for the principal."""
-    connection = seller_ad_server(tenant_id)
+    (connection,) = seller_connections(tenant_id)
     return connection.adapter(_identity_for(tenant_id, principal_id))
 
 

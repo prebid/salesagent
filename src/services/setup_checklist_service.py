@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from src.adapters import gam
 from src.adapters.base import AxeKeys
-from src.core.adapter_factory import AdServerConnection, seller_ad_server
+from src.core.adapter_factory import AdServerConnection, seller_configured
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
@@ -337,7 +337,7 @@ class SetupChecklistService:
             AdCPConfigurationError: The ad server's stored settings do not validate.
         """
         # Read before the checklist opens its session: the factory opens its own (#1644).
-        configured = {self.tenant_id: seller_ad_server(self.tenant_id).configured}
+        configured = {self.tenant_id: seller_configured(self.tenant_id)}
         with get_db_session() as session:
             status = self._statuses(session, [self.tenant_id], configured).get(self.tenant_id)
         if status is None:

@@ -74,7 +74,7 @@ tenant later adds keys, not a contract change.
 Work on a buy goes through one entry, `BuyAdapters`, opened on the request's unit of work. For
 a buy being created, it answers from the products the request names. For stored buys, it loads
 each buy's products, calls `get_adapter` for each with the identity its caller passes, and groups
-the buys by connection key. A request passes its own identity; work with no request passes the
+the buys by the adapter they got: its connection key, and whether the work is on a sandbox account. A request passes its own identity; work with no request passes the
 identity of the buy's owner, resolved where that work starts (see
 [Work outside a request](#work-outside-a-request)). A buy sits on one ad-server connection, the tenant's, until #2483 books one buy
 across keys (plan on each, then execute); a buy across keys is booked, never refused.
@@ -98,12 +98,13 @@ Some work reaches an ad server without a product, so "adapter per product" doesn
 - **Operator work:** inventory and orders sync, Test Connection, the operator's reporting pages, and the
   scheduled sync jobs behind them.
 
-A seller-wide answer asks `seller_ad_server(tenant_id)`, which returns the seller's ad-server
-connection or raises `TenantNotConfiguredError`. There is no third answer, and no caller catches the
-error to substitute an answer of its own: with no adapter there is nothing to take defaults,
-formats, capabilities or readiness from. A seller with no ad-server record, or a record naming an
-id the registry doesn't hold, is answered with `CONFIGURATION_ERROR` on every tool and refused on
-every operator page.
+A tenant id gives all of the seller's ad-server connections, never one: `seller_connections(tenant_id)`
+returns them or raises `TenantNotConfiguredError`. A seller-wide answer is a union over them, and
+operator work runs on each configured one (`configured_connections(tenant_id)`). There is no third
+answer, and no caller catches the error to substitute an answer of its own: with no adapter there
+is nothing to take defaults, formats, capabilities or readiness from. A seller with no ad-server
+record, a record naming an id the registry doesn't hold, or stored settings that don't validate is
+answered with `CONFIGURATION_ERROR` on every tool and refused on every operator page.
 Operator work builds the ad server's client from the adapter's typed settings
 ([Adapters and their settings](#adapters-and-their-settings)), never from the record's columns.
 
@@ -128,8 +129,8 @@ completed buy whose product was deleted could no longer reach its adapter.
 Until #2483 lands that rule, the admin console deletes the product's row, and a stored buy whose
 products were all deleted reaches no adapter: an update refuses it, a delivery read reports it
 with zero metrics and the advisory, a snapshot read answers `SNAPSHOT_UNSUPPORTED` for its
-packages, and a creative push to it is refused. The hold of a changed creative under review
-doesn't go through the creative's buys, so such a buy doesn't stop it. The operations page shows
+packages, and a creative push to it is refused, as is the hold of a changed creative under review
+through it. The operations page shows
 the buy without delivery metrics, as [Work outside a request](#work-outside-a-request) describes.
 The delivery read follows `get_media_buy_delivery.mdx:19` at v3.2.7:
 
@@ -210,12 +211,9 @@ resolve when the buy's principal is gone, or when its account is in a status tha
 the ad server is asked nothing. The order-approval poller runs as the buyer the order was booked
 for.
 
-**The hold of a changed creative under review** is work on the seller's connection for the sync's
-caller, `seller_ad_server(tenant_id).adapter(identity)`. The ad server holds the creative itself,
-on every line item it is on, so no state of the creative's buys stops the hold. The hold is
-skipped only when every buy of the creative is on a sandbox account, because a sandbox buy makes
-no live call (`sandbox.mdx` :232). A creative records no account of its own (#2924), so a sandbox
-request that changes a creative a production buy serves doesn't hold it at the live ad server.
+**The hold of a changed creative under review** acts for the sync's caller on the account the
+request names: the creative's buys on that account, through their products' adapters. A request on
+a sandbox account reaches the simulator, so it makes no live call (`sandbox.mdx` :232).
 
 Two parts of this are interim:
 
@@ -228,8 +226,9 @@ Two parts of this are interim:
   moves ahead of the write when the run re-checks the buy per task (#2903, #2904).
 
 **Work with no buyer** that builds an adapter (the sync API's inventory sync, Test Connection, the
-advertiser list, the format metrics job) acts for the seller, `seller_identity(tenant_id)`, called
-once where the page or job starts. It reaches the ad server by connection key, as
+advertiser list, the format metrics job) acts for the seller: each connection's `seller_adapter()`
+builds it with the seller's identity, `seller_identity(tenant_id)`. It reaches the ad server through
+the seller's connections, as
 [Work that has no product](#work-that-has-no-product) describes, and never through `get_adapter`.
 Work that has a buyer never uses the seller's identity.
 
@@ -392,7 +391,7 @@ key:
 | Module | May | May not |
 |---|---|---|
 | Core (tools, services) | Call the factory and the contract; group packages by connection key; ask the adapter for readiness | Ask which adapter a record names, reach an adapter's internals, construct an adapter, read a settings document, read a vendor id outside the placement |
-| The factory (`get_adapter`, `BuyAdapters`, `seller_ad_server`) | Look up a stored id in the registry; read settings through a module's `Settings`; construct every adapter | Be bypassed: ast-grep rules (`adapters-constructed-by-their-owners`) keep adapter constructors in `_instantiate` here, and GAM's client and sign-in managers in `src/adapters/gam`, across `src/` and `scripts/` |
+| The factory (`get_adapter`, `BuyAdapters`, `seller_connections`) | Look up a stored id in the registry; read settings through a module's `Settings`; construct every adapter | Be bypassed: ast-grep rules (`adapters-constructed-by-their-owners`) keep adapter constructors in `_instantiate` here, and GAM's client and sign-in managers in `src/adapters/gam`, across `src/` and `scripts/` |
 | An adapter module (`src/adapters/<name>/`) | Expose `ID`, `Adapter` and `Settings` (and each later member of the interface); implement the contract; decide readiness from its settings | Read a row, from step 3 on: until then the GAM managers and the mock read and write their own rows, and step 3 moves that storage behind repositories and bans the database layer under the adapters. |
 | Repositories and models | Store and read placements, product configuration and the settings document as a string and a document | Know which adapter a record names, or check a stored id |
 | Admin views | Act on the connection their route names | Branch on the ad server: per-ad-server pages belong to that ad server's own views |
@@ -458,7 +457,7 @@ the reference to port from.
 
 - **The factory (#2523),** before step 3. The configuration schema changes once, as
   [Adapters and their settings](#adapters-and-their-settings) describes.
-  1. `get_adapter(identity, product)`, `BuyAdapters` and `seller_ad_server`, all resolving per
+  1. `get_adapter(identity, product)`, `BuyAdapters` and `seller_connections`, all resolving per
      tenant from the `adapter_config` record, the one source for the ad server. No mock
      fallback. Every adapter acquisition on main goes through them, and nothing reads
      `tenants.ad_server`.
@@ -556,9 +555,9 @@ Amendments approved by the owner on 2026-12-21:
 - A request reaches only the buys on the account it names: `sync_creatives`, `update_media_buy`
   and `get_media_buy_delivery` answer a buy on another account as not found, in
   [Work outside a request](#work-outside-a-request).
-- The hold of a changed creative under review is work on the seller's connection for the sync's
-  caller, skipped only when every buy of the creative is on a sandbox account, in
-  [Work outside a request](#work-outside-a-request).
+- The hold of a changed creative under review acts for the sync's caller on the account the
+  request names: the creative's buys on that account, through their products' adapters. A request
+  on a sandbox account reaches the simulator, so it makes no live call (`sandbox.mdx` :232).
 
 A change to this page is an owner-approved amendment, in its own commit, listed in the pull
 request's description. When code and this page disagree, the code is wrong.

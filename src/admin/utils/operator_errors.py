@@ -3,8 +3,8 @@
 :func:`register_error_handler` installs the app-wide answer for any exception a
 route lets escape, so routes do not catch exceptions to build error responses.
 An expected :class:`~src.core.operator_errors.OperatorRefusal` is answered with
-its class's ``MESSAGE`` (the factory's refusal of a seller with no ad server is answered as
-``AdServerNotChosen``, and of one naming an unknown ad server as ``AdServerNotAvailable``); a :class:`~src.core.operator_errors.RecordedFailure`
+its class's ``MESSAGE`` (the factory's refusals of a seller's ad server are answered by their
+operator faces, ``seller_refusal``); a :class:`~src.core.operator_errors.RecordedFailure`
 with the text it already carries; anything else with the fixed text and log
 reference of :func:`src.core.operator_errors.safe_error_message`.
 """
@@ -18,7 +18,7 @@ from werkzeug.exceptions import HTTPException
 
 from src.admin.csrf import request_origin
 from src.admin.utils.helpers import caller_reads_json, json_failure, local_path
-from src.core.adapter_factory import StoredSettingsInvalid, TenantNotConfiguredError
+from src.core.adapter_factory import TenantNotConfiguredError
 from src.core.operator_errors import OperatorRefusal, RecordedFailure, safe_error_message
 
 __all__ = ["flash_refusal", "register_error_handler"]
@@ -88,14 +88,11 @@ def _answer(
     return redirect(back)
 
 
-def _seller_account_refusal(e: TenantNotConfiguredError | StoredSettingsInvalid) -> OperatorRefusal:
+def _seller_connection_refusal(e: TenantNotConfiguredError) -> OperatorRefusal:
     """A page that needs the seller's ad server, for a seller whose record the factory refuses.
 
-    The factory's refusal, as the operator's, one per record state (``seller_refusal``): no
-    record, ``AdServerNotChosen``; a record naming an ad server this seller doesn't run,
-    ``AdServerNotAvailable``; stored settings its ad server's ``Settings`` refuse,
-    ``AdServerSettingsInvalid``. The error page links back to the tenant's ad-server settings,
-    where the record can be repaired.
+    The factory's refusal, as the operator's, one per record state (``seller_refusal``). The error
+    page links back to the tenant's ad-server settings, where the record can be repaired.
     """
     from src.core.adapter_factory import seller_refusal
 
@@ -120,8 +117,8 @@ def handle_unexpected_error(e: Exception) -> ResponseReturnValue:
         if e.response is None and e.code is not None and e.code >= 400 and caller_reads_json():
             return json_failure(e.name, e.code)
         return e
-    if isinstance(e, TenantNotConfiguredError | StoredSettingsInvalid):
-        e = _seller_account_refusal(e)
+    if isinstance(e, TenantNotConfiguredError):
+        e = _seller_connection_refusal(e)
     if isinstance(e, OperatorRefusal):
         logger.info("Operator refusal: %s", e)
         return _answer(e.MESSAGE, type(e).STATUS, e.response_fields(), e.details())

@@ -121,7 +121,7 @@ from enum import StrEnum
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
-from src.core.adapter_factory import Adapter, BuyAdapters, seller_ad_server
+from src.core.adapter_factory import Adapter, AdServerConnection, BuyAdapters
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import Creative as DBCreative
@@ -133,7 +133,7 @@ from src.core.helpers.creative_helpers import (
 )
 from src.core.helpers.pricing_helpers import package_volume, pricing_info_for
 from src.core.logging_config import log_safe
-from src.core.resolved_identity import AccountIdentity, ResolvedIdentity, identity_of
+from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
 from src.core.schemas import (
     AssetStatus,
     CreateMediaBuyRequest,
@@ -1305,12 +1305,11 @@ def execute_approved_media_buy(
                 stored={db_pkg.package_id: db_pkg for db_pkg in db_packages},
             )
 
-        # This job acts as the buy's owner, on the buy's account (``owner_of`` refused above a row
-        # with none): there is no request, so the owner is resolved here, once, with nothing open
-        # (GH #1644). A buy whose products the seller no longer holds is refused by
-        # ``StoredBuys.one`` with AdCPPersistedStateError, which the handler below answers as a
-        # store defect.
-        adapter = BuyAdapters.stored(identity_of(owner), media_buy_id).adapter
+        # This job acts as the buy's owner, on the buy's account: there is no request, so the owner
+        # is resolved once, with nothing open (GH #1644). A buy whose products the seller no longer
+        # holds is refused by ``StoredBuys.one`` with AdCPPersistedStateError, which the handler
+        # below answers as a store defect.
+        adapter = BuyAdapters.as_owner(owner).adapter
         # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
         # pending_approval, because nothing was booked.
         carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, gate_packages))
@@ -1644,6 +1643,7 @@ def push_creative_to_existing_buy(
         # SEQUENTIAL UNITS, NEVER NESTED (GH #1644, graded by
         # tests/integration/test_push_creative_to_existing_buy.py): the buy's owner is read in a
         # unit that closes and resolved with none open, before the work block opens.
+        # A buy whose products are gone is refused by ``StoredBuys.one``: the failure below reports it.
         if identity is None:
             with AdminCreativeUoW(tenant_id) as buy_uow:
                 assert buy_uow.media_buys is not None
@@ -1651,10 +1651,11 @@ def push_creative_to_existing_buy(
                 if buy is None:
                     return CreativePushFailure(f"Media buy {media_buy_id} not found")
                 owner = owner_of(buy)
-            identity = identity_of(owner)
-        buy_principal_id = identity.principal_id
-        # A buy whose products are gone is refused by ``StoredBuys.one``: the failure below reports it.
-        adapter = BuyAdapters.stored(identity, media_buy_id).adapter
+            group = BuyAdapters.as_owner(owner)
+        else:
+            group = BuyAdapters.stored(identity, media_buy_id)
+        buy_principal_id = group.identity.principal_id
+        adapter = group.adapter
         # Raises when the ad server takes creatives but its adapter cannot upload them: the
         # failure below reports it.
         trafficker = _creative_trafficker(adapter)
@@ -1840,7 +1841,7 @@ def _upload_to_live_order(
         return CreativePushFailure(f"Adapter did not report status for creative {creative_id}")
 
 
-def hold_creative_at_ad_server(*, identity: ResolvedIdentity, creative_id: str, ad_server_creative_id: str) -> None:
+def hold_creative_at_ad_server(*, identity: AccountIdentity, creative_id: str, ad_server_creative_id: str) -> None:
     """Stop the ad server serving a creative whose changed content awaits the seller's review.
 
     docs/creative/task-reference/sync_creatives.mdx (v3.2.7), Creative revisions: "The prior
@@ -1850,30 +1851,34 @@ def hold_creative_at_ad_server(*, identity: ResolvedIdentity, creative_id: str, 
     once the sync has committed and nothing of it is open; a failure is logged, because the
     sync has already been answered.
 
-    The ad server holds the creative itself, on every line item it is on, so the hold is work on
-    the seller's connection for the sync's caller, *identity*, and no state of the creative's buys
-    stops it: not a deleted product, a suspended account, or a removed assignment. The buys
-    answer one question: a creative whose every buy is on a sandbox account has nothing to hold
-    at a live ad server (sandbox.mdx 3.2.7 :232), and a request on a sandbox account reaches the
-    simulating adapter. Trafficking is decided by :func:`_creative_trafficker`, as for the push.
+    The hold acts for the sync's caller, *identity*, on the account the request names: the
+    creative's buys on that account, through their products' adapters (:class:`BuyAdapters`). A
+    request on a sandbox account reaches the simulator, so it makes no live call (sandbox.mdx
+    3.2.7 :232). A buy whose products are gone reaches no adapter, and is logged. Trafficking is
+    decided by :func:`_creative_trafficker`, as for the push.
     """
     from src.core.database.repositories.uow import AdminCreativeUoW
 
     try:
-        with AdminCreativeUoW(identity.tenant_id) as buys_uow:
-            assert buys_uow.media_buys is not None
-            in_sandbox = [
-                bool(buy.account.sandbox)
-                for buy, _package in buys_uow.media_buys.buy_packages_of_creative(creative_id, identity.principal_id)
-            ]
-        if in_sandbox and all(in_sandbox):
-            return
-        trafficker = _creative_trafficker(
-            seller_ad_server(identity.tenant_id).adapter(identity),
-            skip_unavailable_as=f"[HOLD] Ad server creative {ad_server_creative_id} not held",
-        )
-        if trafficker is not None:
-            trafficker.set_creative_serving(ad_server_creative_id, serving=False)
+        with AdminCreativeUoW(identity.tenant_id) as uow:
+            assert uow.media_buys is not None
+            assigned = uow.media_buys.buy_packages_of_creative(
+                creative_id, identity.principal_id, account_id=identity.account.account_id
+            )
+            stored = BuyAdapters(identity, uow).of(list(dict.fromkeys(buy for buy, _package in assigned)))
+        for unreached in stored.unreached:
+            logger.warning(
+                log_safe(
+                    f"[HOLD] Ad server creative {ad_server_creative_id} not held through media buy "
+                    f"{unreached.media_buy_id}: {unreached.cause}"
+                )
+            )
+        for group in stored.groups:
+            trafficker = _creative_trafficker(
+                group.adapter, skip_unavailable_as=f"[HOLD] Ad server creative {ad_server_creative_id} not held"
+            )
+            if trafficker is not None:
+                trafficker.set_creative_serving(ad_server_creative_id, serving=False)
     except Exception as e:
         logger.error(
             log_safe(f"[HOLD] Ad server creative {ad_server_creative_id} not held from serving during review: {e}"),
@@ -2837,15 +2842,16 @@ async def _create_media_buy_impl(
                     details=CapabilityRefusalDetails(capability="currency", rejected_value=request_currency),
                 )
 
-            # The ad-server connection the requested products sit on answers which currencies a buy
-            # on it may be in (GAM: the network's primary and secondary currencies); ``None``
+            # The ad-server connection each requested product sits on answers which currencies a
+            # buy on it may be in (GAM: the network's primary and secondary currencies); ``None``
             # accepts any currency. A tenant with no ad server is refused here, as everywhere. The
             # group's adapter is the one the buy is booked through, below.
             group = BuyAdapters(identity, validation_uow).for_products(products).one()
-            supported_currencies = group.connection.settings.supported_currencies()
-            if supported_currencies is not None and request_currency not in supported_currencies:
-                # Same seller-capability gap as above, scoped to the ad server.
-                raise AdCPCapabilityNotSupportedError()
+            for product in products:
+                supported_currencies = AdServerConnection.of_product(product).settings.supported_currencies()
+                if supported_currencies is not None and request_currency not in supported_currencies:
+                    # Same seller-capability gap as above, scoped to the ad server.
+                    raise AdCPCapabilityNotSupportedError()
 
             # NEW: Validate pricing_model selections (AdCP PR #88)
             # Store validated pricing info for later use in adapter

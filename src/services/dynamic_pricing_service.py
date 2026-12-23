@@ -18,6 +18,8 @@ from src.core.database.models import FormatPerformanceMetrics
 from src.core.schemas import CpmPricingOption, PriceGuidance, Product
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from src.core.adapter_factory import Adapter
 
 logger = logging.getLogger(__name__)
@@ -36,7 +38,7 @@ class DynamicPricingService:
         country_code: str | None = None,
         min_exposures: int | None = None,
         *,
-        adapter_class: "type[Adapter]",
+        adapter_classes: "Mapping[str, type[Adapter]]",
     ) -> list[Product]:
         """
         Enrich products with dynamically calculated pricing from performance metrics.
@@ -47,8 +49,8 @@ class DynamicPricingService:
         Args:
             products: List of products to enrich
             tenant_id: Tenant ID for looking up metrics
-            adapter_class: The seller's ad server, whose delivery reporting names the creative
-                sizes the metrics are keyed on (``creative_slot_sizes``)
+            adapter_classes: Each product's ad server, by product id, whose delivery reporting
+                names the creative sizes the metrics are keyed on (``creative_slot_sizes``)
             country_code: ISO country code for filtering (None = all countries)
             min_exposures: Minimum impressions needed (affects recommended price)
 
@@ -69,7 +71,7 @@ class DynamicPricingService:
         for product in products:
             try:
                 pricing = self._calculate_product_pricing(
-                    product, tenant_id, country_code, min_exposures, cutoff_date, adapter_class
+                    product, tenant_id, country_code, min_exposures, cutoff_date, adapter_classes[product.product_id]
                 )
 
                 # Update or add pricing option with dynamic price_guidance
@@ -98,7 +100,7 @@ class DynamicPricingService:
     ) -> dict:
         """Calculate pricing for a single product based on its formats."""
         # The sizes this product's format declarations STATE, as the "<w>x<h>" strings the
-        # metrics rows are keyed on. Asked of the seller's ad server, whose delivery reporting
+        # metrics rows are keyed on. Asked of the product's ad server, whose delivery reporting
         # names them (``creative_slot_sizes``), which consults the canonical ``format_options[]``
         # arm first and the deprecated one only when the canonical declarations state no slot.
         #

@@ -19,7 +19,7 @@ language: Python
 severity: error
 message: >-
   An adapter is constructed only by the factory (`_instantiate` in src/core/adapter_factory.py).
-  Ask the factory for the adapter (get_adapter, seller_ad_server, BuyAdapters).
+  Ask the factory for the adapter (get_adapter, BuyAdapters, AdServerConnection.seller_adapter).
 files:
   - "src/**/*.py"
   - "scripts/**/*.py"

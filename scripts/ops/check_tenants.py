@@ -24,17 +24,16 @@ def check_all_tenants():
     # Each tenant's ad server or its refusal, read once: a tenant the factory refuses is printed
     # with its code, and the others are still checked.
     sellers = seller_ad_servers(rows)
-    serving = {seller.tenant_id: seller for seller in sellers.serving}
-    refused = {seller.tenant_id: seller for seller in sellers.refused}
 
     for tenant_id, name, adapter_config in rows:
         print(f"\nTenant: {name}")
         print(f"  ID: {tenant_id}")
         print(f"  Ad Server: {adapter_config.adapter_type if adapter_config else 'None configured'}")
-        if tenant_id in refused:
-            print(f"  Refused: {refused[tenant_id].code}")
+        serving = sellers.serving_of(tenant_id)
+        if serving is None:
+            print(f"  Refused: {sellers.refusal_of(tenant_id).code}")
             continue
-        network_id = serving[tenant_id].connection.settings.connection_summary().network_id
+        network_id = serving.connection.settings.connection_summary().network_id
         if network_id:
             print(f"  Network: {network_id}")
 

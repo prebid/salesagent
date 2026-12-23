@@ -57,7 +57,7 @@ def start_inventory_sync_background(
 ) -> str:
     """
     Start Google Ad Manager's inventory sync in the background, for a tenant the caller has
-    gated (``configured_ad_server``).
+    gated (``configured_connections``).
 
     Args:
         tenant_id: Tenant ID to sync

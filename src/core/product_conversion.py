@@ -369,7 +369,7 @@ def convert_product_model_to_schema(
     Args:
         product_model: Product database model
         adapter_class: The adapter class of the connection that serves the product
-            (``adapter_factory.seller_ad_server``). Its ``default_delivery_measurement``
+            (``AdServerConnection.of_product``). Its ``default_delivery_measurement``
             answers for a product that configures none.
         publisher_properties: The selectors the product names, resolved once by the read that
             decided it is offered (``OfferedProduct.publisher_properties``, from
