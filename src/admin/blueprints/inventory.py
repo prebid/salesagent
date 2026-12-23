@@ -10,14 +10,13 @@ from src.adapters import gam
 from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import seller_connections, seller_inventory_sync
+from src.core.adapter_factory import route_connection, seller_connections, seller_inventory_sync
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.gam_order import GAMOrderRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.services.background_sync_service import start_inventory_sync_background
-from src.services.setup_checklist_service import seller_axe_keys
 from src.services.sync_jobs import recorded_job_answer
 
 logger = logging.getLogger(__name__)
@@ -36,7 +35,9 @@ def targeting_browser(tenant_id):
         if not tenant_obj:
             return "Tenant not found", 404
 
-        axe_keys = seller_axe_keys(tenant_id, tenant_obj.adapter_config)
+    # Read with nothing open: the factory opens its own session (#1644). A seller with no ad
+    # server, or one the factory refuses, is refused here as on every page.
+    axe_keys = route_connection(tenant_id).settings.axe_keys()
 
     # Pass tenant data including the adapter type (needed for AXE key save)
     tenant = {

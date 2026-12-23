@@ -165,6 +165,7 @@ def render_super_admin_index():
         tenant_list = []
         for tenant in tenants:
             refusal = sellers.refusal_of(tenant.tenant_id)
+            serving = sellers.serving_of(tenant.tenant_id)
 
             # Get counts from bulk queries (default to 0 if tenant has no buys)
             total_buys_count = total_buys_counts.get(tenant.tenant_id, 0)
@@ -185,7 +186,7 @@ def render_super_admin_index():
                     # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
                     # ast-grep-ignore: no-ad-server-id-branch
                     "is_gam": tenant.adapter_type == gam.ID,
-                    "is_configured": sellers.configured.get(tenant.tenant_id, False),
+                    "is_configured": serving is not None and serving.configured,
                     "ad_server_refusal": refusal,
                     "recent_buys_count": recent_buys_count,
                     "total_buys_count": total_buys_count,
@@ -222,7 +223,7 @@ def _ad_servers_and_setup(tenants: Sequence[Tenant]) -> tuple[Sellers, dict[str,
     from src.services.setup_checklist_service import SetupChecklistService
 
     sellers = seller_ad_servers((t.tenant_id, t.name, t.adapter_config) for t in tenants)
-    return sellers, SetupChecklistService.get_bulk_setup_status(sellers.configured)
+    return sellers, SetupChecklistService.get_bulk_setup_status(sellers.connections)
 
 
 @core_bp.route("/")

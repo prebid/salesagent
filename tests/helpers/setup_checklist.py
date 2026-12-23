@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-from src.core.adapter_factory import seller_configured
+from src.core.adapter_factory import seller_connections
 from src.core.database.repositories.publisher import NO_PUBLISHERS, AuthorizedCounts
 from src.services.setup_checklist_service import SetupChecklistService
 
@@ -57,7 +57,7 @@ def checklist_counts(
 @contextmanager
 def checklist_session() -> Iterator[MagicMock]:
     """One mocked session for both of the checklist's reads, for a unit test: its own, and the
-    factory's read of the tenant's ad-server record and settings (``seller_configured``),
+    factory's read of the tenant's ad-server record and settings (``seller_connections``),
     so the two agree on the record."""
     with (
         patch("src.services.setup_checklist_service.get_db_session") as mock_db,
@@ -73,8 +73,7 @@ def checklist_on_both_paths(tenant_id: str) -> tuple[dict[str, Any], dict[str, A
     """
     SetupChecklistService.clear_cache()
     single = SetupChecklistService(tenant_id).get_setup_status()
-    configured = seller_configured(tenant_id)
-    bulk = SetupChecklistService.get_bulk_setup_status({tenant_id: configured})[tenant_id]
+    bulk = SetupChecklistService.get_bulk_setup_status({tenant_id: seller_connections(tenant_id)})[tenant_id]
     return single, bulk
 
 

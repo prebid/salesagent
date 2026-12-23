@@ -121,7 +121,8 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
   # links back to the ad-server settings, where the record is repaired. Every page asks the one gate
   # (AdServerConnection.of) and the admin error handler answers, so the rows differ by record state
   # alone. The product forms are chosen by the ad server, and a product saved for an ad server the
-  # seller doesn't run is one every tool refuses.
+  # seller doesn't run is one every tool refuses. The targeting browser shows the AXE keys of the
+  # connection its route names; it showed no keys for a seller with no record.
   @T-ADMIN-ADSETTINGS-006
   Scenario Outline: The seller's <page> refuses a seller with <record>, linking to the ad-server settings
     Given the seller has a product
@@ -143,6 +144,9 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | GAM reporting page | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable    |
       | dashboard          | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerNotConfigured   |
       | GAM reporting page | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerNotConfigured   |
+      | targeting browser  | no ad-server record  | the tenant has no ad server configuration              | AdServerNotChosen       |
+      | targeting browser  | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable    |
+      | targeting browser  | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerNotConfigured   |
 
   # The reporting page is Google Ad Manager's, so a seller running another ad server is refused as
   # GAM's other routes refuse it (T-ADMIN-REFUSAL-070): its ad server doesn't report this way. Its

@@ -301,6 +301,7 @@ _AD_SERVER_PAGES = {
     "add product form": "/products/add",
     "product edit form": "/products/{product_id}/edit",
     "GAM reporting page": "/reporting",
+    "targeting browser": "/targeting",
 }
 
 

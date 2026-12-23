@@ -362,9 +362,9 @@ class Sellers:
         return {seller.tenant_id: seller for seller in self.refused}
 
     @cached_property
-    def configured(self) -> dict[str, bool]:
-        """Whether each serving seller's ad server is configured, by tenant id: what the setup checklist takes."""
-        return {seller.tenant_id: seller.configured for seller in self.serving}
+    def connections(self) -> dict[str, tuple[AdServerConnection, ...]]:
+        """Each serving seller's connections, from the records listed, by tenant id: what the setup checklist takes."""
+        return {seller.tenant_id: (seller.connection,) for seller in self.serving}
 
     def serving_of(self, tenant_id: str) -> ServingSeller | None:
         """*tenant_id*'s serving seller, or None when it is refused or not listed."""

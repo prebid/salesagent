@@ -14,11 +14,10 @@ from sqlalchemy.orm import Session
 
 from src.adapters import gam
 from src.adapters.base import AxeKeys
-from src.core.adapter_factory import AdServerConnection, seller_configured
+from src.core.adapter_factory import AdServerConnection, seller_connections
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
-    AdapterConfig,
     CurrencyLimit,
     GAMInventory,
     Product,
@@ -43,37 +42,31 @@ from src.services.ai.factory import seller_ai_enabled, tenant_ai_enabled
 logger = logging.getLogger(__name__)
 
 
-def seller_axe_keys(tenant_id: str, adapter_config: AdapterConfig | None) -> AxeKeys:
-    """The AXE segment keys *tenant_id*'s connection settings hold; none set when it has no record.
-
-    Raises:
-        AdCPConfigurationError: The record's settings do not validate.
-    """
-    if adapter_config is None:
-        return AxeKeys()
-    return AdServerConnection.of(tenant_id, adapter_config).settings.axe_keys()
+def _axe_key_lines(axe: AxeKeys) -> list[str]:
+    """The AXE keys *axe* sets, one ``"<label>: <key>"`` line each."""
+    keys = {"Include": axe.include, "Exclude": axe.exclude, "Macro": axe.macro}
+    return [f"{label}: {key}" for label, key in keys.items() if key]
 
 
-def _axe_keys_task(tenant_id: str, adapter_config: AdapterConfig | None) -> "SetupTask":
-    """The AXE segment keys task: whether all three custom-targeting keys are configured.
+def _axe_keys_task(tenant_id: str, connections: tuple[AdServerConnection, ...]) -> "SetupTask":
+    """The AXE segment keys task: complete when each of the seller's connections holds all three keys.
 
     AXE (Audience Exchange) targeting is part of the AdCP protocol specification; it is
     recommended, not required, so media buys can be created without it.
     """
-    axe = seller_axe_keys(tenant_id, adapter_config)
-    keys = {"Include": axe.include, "Exclude": axe.exclude, "Macro": axe.macro}
-    axe_details = [f"{label}: {key}" for label, key in keys.items() if key]
-    axe_keys_configured = len(axe_details) == len(keys)
+    per_connection = [_axe_key_lines(connection.settings.axe_keys()) for connection in connections]
+    axe_keys_configured = all(len(lines) == 3 for lines in per_connection)
     return SetupTask(
         key="axe_segment_keys",
         name="AXE Segment Keys",
         description="Configure custom targeting keys for AXE audience segments (recommended for AdCP compliance)",
         is_complete=axe_keys_configured,
         action_url=f"/tenant/{tenant_id}/targeting",
-        details=(
-            ", ".join(axe_details)
+        details="; ".join(
+            ", ".join(lines)
             if axe_keys_configured
-            else f"Configure all three keys: include, exclude, macro ({len(axe_details)}/3 configured)"
+            else f"Configure all three keys: include, exclude, macro ({len(lines)}/3 configured)"
+            for lines in per_connection
         ),
     )
 
@@ -228,22 +221,24 @@ class SetupChecklistService:
         self.tenant_id = tenant_id
 
     @staticmethod
-    def get_bulk_setup_status(configured: Mapping[str, bool]) -> dict[str, dict[str, Any]]:
+    def get_bulk_setup_status(
+        connections: Mapping[str, tuple[AdServerConnection, ...]],
+    ) -> dict[str, dict[str, Any]]:
         """Get setup status for multiple tenants efficiently with bulk queries.
 
         Uses a simple time-based cache (5 minute TTL) to avoid expensive queries
         for dashboard views. Cache is cleared on tenant updates.
 
         Args:
-            configured: Each tenant to check, with whether its ad server is configured, as the
-                caller read it (``ServingSeller.configured``, from the factory's ``seller_ad_servers``
-                over the records it holds). A tenant whose ad server cannot be resolved is the
-                caller's to report: it has no checklist.
+            connections: Each tenant to check, with its ad-server connections as the caller read
+                them (``Sellers.connections``, from the factory's ``seller_ad_servers`` over the
+                records it holds). A tenant whose ad server cannot be resolved is the caller's to
+                report: it has no checklist.
 
         Returns:
             Dict mapping tenant_id to setup status dict (same format as get_setup_status)
         """
-        tenant_ids = list(configured)
+        tenant_ids = list(connections)
         if not tenant_ids:
             return {}
 
@@ -268,18 +263,20 @@ class SetupChecklistService:
             return results
 
         with get_db_session() as session:
-            fresh = SetupChecklistService._statuses(session, uncached_ids, configured)
+            fresh = SetupChecklistService._statuses(session, uncached_ids, connections)
         for tenant_id, status in fresh.items():
             _setup_status_cache[tenant_id] = (now, status)
             results[tenant_id] = status
         return results
 
     @staticmethod
-    def _statuses(session: Session, tenant_ids: list[str], configured: Mapping[str, bool]) -> dict[str, dict[str, Any]]:
+    def _statuses(
+        session: Session, tenant_ids: list[str], connections: Mapping[str, tuple[AdServerConnection, ...]]
+    ) -> dict[str, dict[str, Any]]:
         """The checklist of each tenant among *tenant_ids*, from one grouped count per metric: the one
         place a checklist is built, for one tenant's page and for many tenants' index alike.
 
-        *configured* says, per tenant, whether its ad server is configured, as the caller read it.
+        *connections* are each tenant's ad-server connections, as the caller read them.
         A tenant id with no tenant is left out.
         """
         now_utc = datetime.now(UTC)
@@ -298,7 +295,7 @@ class SetupChecklistService:
         return {
             tenant_id: SetupChecklistService(tenant_id)._build_status_from_data(
                 tenant=tenant,
-                ad_server_configured=configured[tenant_id],
+                connections=connections[tenant_id],
                 currency_count=currency_counts.get(tenant_id, 0),
                 budget_limit_count=budget_limit_counts.get(tenant_id, 0),
                 authorized=authorized_counts.get(tenant_id, NO_PUBLISHERS),
@@ -337,9 +334,9 @@ class SetupChecklistService:
             AdCPConfigurationError: The ad server's stored settings do not validate.
         """
         # Read before the checklist opens its session: the factory opens its own (#1644).
-        configured = {self.tenant_id: seller_configured(self.tenant_id)}
+        connections = {self.tenant_id: seller_connections(self.tenant_id)}
         with get_db_session() as session:
-            status = self._statuses(session, [self.tenant_id], configured).get(self.tenant_id)
+            status = self._statuses(session, [self.tenant_id], connections).get(self.tenant_id)
         if status is None:
             raise ValueError(f"Tenant {self.tenant_id} not found")
         return status
@@ -347,7 +344,7 @@ class SetupChecklistService:
     def _build_status_from_data(
         self,
         tenant: Tenant,
-        ad_server_configured: bool,
+        connections: tuple[AdServerConnection, ...],
         currency_count: int,
         budget_limit_count: int,
         authorized: AuthorizedCounts,
@@ -360,7 +357,8 @@ class SetupChecklistService:
 
         Args:
             tenant: Tenant object
-            ad_server_configured: Whether the seller's ad server is configured (its settings' ``is_configured``)
+            connections: The seller's ad-server connections; its ad server is configured when each
+                connection's settings are (``is_configured``)
             currency_count: Number of currency limits
             budget_limit_count: Number of currency limits with budget controls
             authorized: What the tenant's publishers' stored files authorize now
@@ -376,14 +374,14 @@ class SetupChecklistService:
         # Build tasks using pre-fetched counts (no session queries)
         critical_tasks = self._build_critical_tasks(
             tenant,
-            ad_server_configured,
+            all(connection.configured for connection in connections),
             currency_count,
             authorized,
             gam_inventory_count,
             product_count,
             principal_count,
         )
-        recommended_tasks = self._build_recommended_tasks(tenant, budget_limit_count, currency_count)
+        recommended_tasks = self._build_recommended_tasks(tenant, connections, budget_limit_count, currency_count)
         optional_tasks = self._build_optional_tasks(tenant, currency_count, key_backing)
 
         # Calculate progress
@@ -581,7 +579,13 @@ class SetupChecklistService:
 
         return tasks
 
-    def _build_recommended_tasks(self, tenant: Tenant, budget_limit_count: int, currency_count: int) -> list[SetupTask]:
+    def _build_recommended_tasks(
+        self,
+        tenant: Tenant,
+        connections: tuple[AdServerConnection, ...],
+        budget_limit_count: int,
+        currency_count: int,
+    ) -> list[SetupTask]:
         """Build recommended tasks from pre-fetched data (no session queries)."""
         tasks = []
 
@@ -651,7 +655,7 @@ class SetupChecklistService:
         )
 
         # 4. AXE Segment Keys Configuration (RECOMMENDED - part of AdCP spec)
-        tasks.append(_axe_keys_task(self.tenant_id, tenant.adapter_config))
+        tasks.append(_axe_keys_task(self.tenant_id, connections))
 
         # 5. Slack Integration
         slack_configured = bool(tenant.slack_webhook_url)
