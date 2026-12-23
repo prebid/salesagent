@@ -62,7 +62,7 @@ from src.adapters import gam
 # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
 # ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.settings import ServiceAccount
-from src.core.adapter_factory import edited_settings
+from src.core.adapter_factory import edited_settings, route_connection
 from src.core.config import get_settings
 from src.core.database.repositories.uow import TenantConfigUoW
 from src.core.operator_errors import ServerNotConfigured, StateConflict, safe_error_message
@@ -401,7 +401,7 @@ class GCPServiceAccountService:
         Returns:
             Service account email or None if not created
         """
-        return gam.seller_settings(tenant_id).service_account_email()
+        return route_connection(tenant_id).settings_of(gam).service_account_email()
 
     def _delete_service_account_from_gcp(self, service_account_email: str) -> None:
         """Delete a service account from GCP (helper method).

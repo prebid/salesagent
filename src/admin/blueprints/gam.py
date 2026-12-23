@@ -35,7 +35,7 @@ from src.admin.form_validation import json_object_body
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import AdServerConnection
+from src.core.adapter_factory import AdServerConnection, route_connection
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -72,7 +72,7 @@ def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str
     """
     if isinstance(presented, str) and presented.strip():
         return presented.strip()
-    return gam.seller_settings(tenant_id).stored_refresh_token()
+    return route_connection(tenant_id).settings_of(gam).stored_refresh_token()
 
 
 def _refresh_or_refuse(oauth2_client: oauth2.GoogleRefreshTokenClient) -> None:
@@ -619,7 +619,7 @@ def test_gam_connection(tenant_id):
 
     elif auth_method == "service_account":
         # Service account flow: the key stored in GAM's settings
-        stored = gam.seller_settings(tenant_id)
+        stored = route_connection(tenant_id).settings_of(gam)
         if stored.connection_summary().sign_in_method != "service_account":
             raise AdServerNotConfigured(
                 f"GAM connection test for tenant {tenant_id}: no service account",

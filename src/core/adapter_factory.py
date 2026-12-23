@@ -8,7 +8,9 @@ Core reaches an ad server two ways, and both end in :func:`_build`:
   groups the buys by the adapter they got (:class:`BuyGroup`).
 * **Through a tenant.** :func:`seller_connections` answers ALL of a seller's ad-server
   connections, never one: a seller-wide answer is a union over them, and seller work runs on
-  each (:func:`configured_connections`, :meth:`AdServerConnection.seller_adapter`).
+  each (:func:`configured_connections`, :meth:`AdServerConnection.seller_adapter`). An operator
+  route that works on one connection (the sync routes, the GAM pages) asks
+  :func:`route_connection`, which never picks one of several.
 
 The ``adapter_config`` record is the one source for which ad server a tenant uses; the legacy
 ``ad_server`` column of ``tenants`` is not mapped. :meth:`AdServerConnection.of` is the one gate every
@@ -233,8 +235,7 @@ def seller_connections(tenant_id: str) -> tuple[AdServerConnection, ...]:
     the records detached, in a session of their own, so call it before opening a unit of work.
     Nothing catches the refusal to answer in the seller's place.
 
-    CEILING(#2890): a seller has one connection, its ``adapter_config`` record; the connections
-    make it many, here.
+    A seller has one connection, its ``adapter_config`` record, until #2890 reads them all here.
 
     Raises:
         TenantNotConfiguredError: The seller has no connection, or one is refused (:meth:`AdServerConnection.of`).
@@ -251,10 +252,37 @@ def configured_connections(tenant_id: str) -> tuple[AdServerConnection, ...]:
         TenantNotConfiguredError: As :func:`seller_connections`, and when settings do not validate.
         AdServerNotConfigured: None of the seller's connections is configured.
     """
-    connections = tuple(connection for connection in seller_connections(tenant_id) if connection.configured)
-    if not connections:
+    return _configured(tenant_id, seller_connections(tenant_id))
+
+
+def _configured(tenant_id: str, connections: tuple[AdServerConnection, ...]) -> tuple[AdServerConnection, ...]:
+    configured = tuple(connection for connection in connections if connection.configured)
+    if not configured:
         raise AdServerNotConfigured(f"Tenant {tenant_id}'s ad server is not configured")
-    return connections
+    return configured
+
+
+def route_connection(tenant_id: str, *, configured: bool = False) -> AdServerConnection:
+    """The connection an operator route acts on: the sync routes and the GAM pages, which work on one.
+
+    It never picks one of several. A seller with more than one connection is an invariant this
+    code does not hold yet, raised as INTERNAL_ERROR, as :meth:`StoredBuys.one` treats a second group.
+
+    CEILING(#2890): a seller has one connection, so the route acts on it; with connections the
+    route names its connection, and this goes.
+
+    Raises:
+        TenantNotConfiguredError: As :func:`seller_connections`.
+        AdServerNotConfigured: *configured* is asked and the connection is not configured.
+        AdCPInternalError: The seller has more than one connection.
+    """
+    connections = seller_connections(tenant_id)
+    if len(connections) > 1:
+        raise AdCPInternalError(
+            internal_detail=RuntimeError(f"tenant {tenant_id} has {len(connections)} connections before #2890")
+        )
+    (connection,) = _configured(tenant_id, connections) if configured else connections
+    return connection
 
 
 def registered_adapter_ids() -> frozenset[str]:
@@ -412,17 +440,14 @@ def seller_configured(tenant_id: str) -> bool:
 def seller_inventory_sync(tenant_id: str) -> InventorySync:
     """The seller's inventory and orders sync (``adapter.inventory_sync``), on its configured connection.
 
-    The sync acts for no buyer (:meth:`AdServerConnection.seller_adapter`).
-
-    CEILING(#2890): a sync route answers the one job it started, so it runs on the seller's one
-    connection; with connections the route names the connection it syncs.
+    A sync route answers the one job it started, on the connection the route acts on
+    (:func:`route_connection`). The sync acts for no buyer (:meth:`AdServerConnection.seller_adapter`).
 
     Raises:
-        TenantNotConfiguredError, AdServerNotConfigured: As :func:`configured_connections`.
+        TenantNotConfiguredError, AdServerNotConfigured, AdCPInternalError: As :func:`route_connection`.
         AdServerOperationUnsupported: The seller's ad server syncs no inventory.
     """
-    (connection,) = configured_connections(tenant_id)
-    return connection.seller_adapter().inventory_sync
+    return route_connection(tenant_id, configured=True).seller_adapter().inventory_sync
 
 
 @dataclass(frozen=True)

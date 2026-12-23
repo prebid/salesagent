@@ -22,13 +22,12 @@ from .managers import (  # noqa: E402
     GAMOrdersManager,
     GAMTargetingManager,
 )
-from .settings import Settings, seller_settings  # noqa: E402
+from .settings import Settings  # noqa: E402
 
 __all__ = [
     "ID",
     "Adapter",
     "Settings",
-    "seller_settings",
     "GAMAuthManager",
     "GAMClientManager",
     "GAMCreativesManager",
