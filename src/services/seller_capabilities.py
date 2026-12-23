@@ -495,8 +495,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # principal-free: capabilities describe the SELLER (tenant), not the
     # caller — INV-4 (AdCP). Resolved via get_adcp_capabilities.mdx
     # L23 + the seller's ad-server connections (adapter_factory.seller_connections), whose
-    # adapter CLASS answers without constructing an adapter — Kevel would crash __init__
-    # for a synthetic/tenant-only Principal (salesagent-dn2s).
+    # adapter CLASS answers without constructing an adapter.
     primary_channels: list[MediaChannel] = []
     # Degradation advisories collected across this build and emitted as the
     # response's top-level errors[] (advisory warnings, not a failed task).
