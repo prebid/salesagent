@@ -168,9 +168,9 @@ def _identity_for(tenant_id: str, principal_id: str) -> ResolvedIdentity:
 
 
 def _adapter_for(tenant_id: str, principal_id: str):
-    """The adapter the factory builds for the tenant's one ad-server account, acting for the principal."""
-    account = seller_ad_server(tenant_id)
-    return account.adapter(_identity_for(tenant_id, principal_id))
+    """The adapter the factory builds for the tenant's one ad-server connection, acting for the principal."""
+    connection = seller_ad_server(tenant_id)
+    return connection.adapter(_identity_for(tenant_id, principal_id))
 
 
 @pytest.mark.integration

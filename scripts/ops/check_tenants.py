@@ -34,7 +34,7 @@ def check_all_tenants():
         if tenant_id in refused:
             print(f"  Refused: {refused[tenant_id].code}")
             continue
-        network_id = serving[tenant_id].account.settings.connection_summary().network_id
+        network_id = serving[tenant_id].connection.settings.connection_summary().network_id
         if network_id:
             print(f"  Network: {network_id}")
 

@@ -1150,7 +1150,7 @@ class TestCreateMediaBuyAdapterInteraction:
 
         # The adapters read an AdapterCreateRequest projected from the buyer's DTO through one
         # of its two constructors — nothing builds one by hand (ecfdd7771) — and the function is
-        # handed the adapter of the buy's products' account (#2523).
+        # handed the adapter of the buy's products' connection (#2523).
         with pytest.raises(RuntimeError, match="GAM API timeout"):
             _execute_adapter_media_buy_creation(
                 request=AdapterCreateRequest.from_buyer_request(_make_request()),

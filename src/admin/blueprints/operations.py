@@ -12,7 +12,7 @@ from src.adapters import gam
 from src.admin.utils import approve_media_buy_through_writer, require_tenant_access
 from src.admin.utils.helpers import RefusalLine
 from src.admin.utils.operator_errors import set_error_page_back_url
-from src.core.adapter_factory import AdServerAccount, BuyAdapters
+from src.core.adapter_factory import AdServerConnection, BuyAdapters
 from src.core.database.models import PersistedMediaBuyStatus, PushNotificationConfig
 from src.core.database.repositories.media_buy import MediaBuyRepository, owner_of
 from src.core.database.repositories.principal import PrincipalRepository
@@ -83,7 +83,7 @@ def reporting(tenant_id):
         # GAM reporting answers only for a tenant on Google Ad Manager. A tenant on another ad
         # server is sent back to its dashboard; one whose record needs repair, to its settings.
         set_error_page_back_url(url_for("tenants.dashboard", tenant_id=tenant_id))
-        AdServerAccount.of(tenant_id, tenant_obj.adapter_config).settings_of(gam)
+        AdServerConnection.of(tenant_id, tenant_obj.adapter_config).settings_of(gam)
 
         return render_template("gam_reporting.html", tenant=tenant)
 
@@ -226,7 +226,7 @@ def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any]
     """The operations page's delivery metrics for an active or completed buy, or the refusal of them.
 
     Read as the buy's owner on the buy's own account, through the adapter of the buy's ad-server
-    account, so a buy on a sandbox account is read from the simulating adapter, never a live ad
+    connection, so a buy on a sandbox account is read from the simulating adapter, never a live ad
     server (sandbox.mdx 3.2.7 :232). The page has no buyer's request, so the owner is resolved here,
     once. A buy that is refused (its owner does not resolve, or its products are gone) answers
     that refusal's code, shown where the metrics would be. Any other failure is logged and the

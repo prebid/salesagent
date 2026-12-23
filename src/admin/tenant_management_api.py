@@ -11,7 +11,7 @@ from src.adapters import gam
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object, json_object_body
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import AdServerAccount
+from src.core.adapter_factory import AdServerConnection
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -360,7 +360,7 @@ def get_tenant(tenant_id):
             # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
             # ast-grep-ignore: no-ad-server-id-branch
             if adapter.adapter_type == gam.ID:
-                settings = AdServerAccount.of(tenant_id, adapter).settings_of(gam)
+                settings = AdServerConnection.of(tenant_id, adapter).settings_of(gam)
                 adapter_data |= {name: getattr(settings, POSTED_SETTINGS[name]) for name in _SETTINGS_FIELDS}
                 adapter_data["has_refresh_token"] = settings.connection_summary().signs_in_with_oauth
                 # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings

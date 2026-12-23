@@ -1057,7 +1057,7 @@ def _update_media_buy_impl(
 
             principal = identity.principal
 
-            # The adapter of the buy's ad-server account, read on this unit's session. A read in a
+            # The adapter of the buy's ad-server connection, read on this unit's session. A read in a
             # session of its own would close the unit's session: the first get_db_session() inside
             # an open unit does, and the revision lock _refuse_stale_revision took would go with
             # it, before any write it guards (#1644, #2647). The step's result is still recorded

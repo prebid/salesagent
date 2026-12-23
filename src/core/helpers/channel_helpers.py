@@ -34,7 +34,7 @@ def effective_channel_names(declared: Iterable[Any] | None, *, adapter_defaults:
             members (the Pydantic model's type) and plain strings (the ORM
             column's), because the two readers hold the product in different
             forms and normalizing here is what lets them share the rule.
-        adapter_defaults: Channel names the adapter class of the product's ad-server account
+        adapter_defaults: Channel names the adapter class of the product's ad-server connection
             reports (its ``default_channels``).
 
     Returns:
@@ -57,9 +57,9 @@ class HasChannels(Protocol):
 
 
 def product_channel_names(product: HasChannels, adapter_class: type[AdServerAdapter]) -> set[str]:
-    """The lowercase channel names *product* offers: those it declares, else its own account's defaults.
+    """The lowercase channel names *product* offers: those it declares, else its own connection's defaults.
 
-    *adapter_class* is the adapter class of the product's own ad-server account
+    *adapter_class* is the adapter class of the product's own ad-server connection
     (``adapter_factory.seller_ad_server``). *product* is the ORM row or the Pydantic model: each carries
     ``channels``. The rule is :func:`effective_channel_names`.
     """

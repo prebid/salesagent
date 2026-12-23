@@ -643,7 +643,7 @@ def _execute_adapter_media_buy_creation(
         start_time: Resolved campaign start datetime
         end_time: Resolved campaign end datetime
         package_pricing_info: Pricing model info per package
-        adapter: The adapter of the ad-server account the buy's products sit on
+        adapter: The adapter of the ad-server connection the buy's products sit on
             (``adapter_factory.BuyAdapters``), acting for the caller.
         carriers: Each creative as the pre-adapter gate read it for each package naming it.
             The adapter's pre-booking check is handed them per package, and refuses a
@@ -1852,7 +1852,7 @@ def hold_creative_at_ad_server(*, identity: ResolvedIdentity, creative_id: str, 
     sync has already been answered.
 
     The ad server holds the creative itself, on every line item it is on, so the hold is work on
-    the seller's account for the sync's caller, *identity*, and no state of the creative's buys
+    the seller's connection for the sync's caller, *identity*, and no state of the creative's buys
     stops it: not a deleted product, a suspended account, or a removed assignment. The buys
     answer one question: a creative whose every buy is on a sandbox account has nothing to hold
     at a live ad server (sandbox.mdx 3.2.7 :232), and a request on a sandbox account reaches the
@@ -2838,12 +2838,12 @@ async def _create_media_buy_impl(
                     details=CapabilityRefusalDetails(capability="currency", rejected_value=request_currency),
                 )
 
-            # The ad-server account the requested products sit on answers which currencies a buy
+            # The ad-server connection the requested products sit on answers which currencies a buy
             # on it may be in (GAM: the network's primary and secondary currencies); ``None``
             # accepts any currency. A tenant with no ad server is refused here, as everywhere. The
             # group's adapter is the one the buy is booked through, below.
             group = BuyAdapters(identity, validation_uow).for_products(products).one()
-            supported_currencies = group.account.settings.supported_currencies()
+            supported_currencies = group.connection.settings.supported_currencies()
             if supported_currencies is not None and request_currency not in supported_currencies:
                 # Same seller-capability gap as above, scoped to the ad server.
                 raise AdCPCapabilityNotSupportedError()
@@ -3026,7 +3026,7 @@ async def _create_media_buy_impl(
                         budget_limit=Decimal(str(currency_limit.max_daily_package_spend)),
                     )
 
-            # The adapter of the ad-server account the requested products sit on (the group above).
+            # The adapter of the ad-server connection the requested products sit on (the group above).
             adapter = group.adapter
 
         # targeting_overlay is at package level per AdCP spec.

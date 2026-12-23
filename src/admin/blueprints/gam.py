@@ -36,7 +36,7 @@ from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.adapter_factory import (
-    AdServerAccount,
+    AdServerConnection,
     seller_ad_server,
 )
 from src.core.config import get_settings
@@ -704,7 +704,7 @@ def test_gam_connection(tenant_id):
             # Every advertiser of the network, asked of the adapter built for the credentials just
             # tested, before they are saved, acting for no buyer.
             tested = gam.Settings(network_code=network_code, auth=tested_auth)
-            adapter = AdServerAccount.unsaved(tenant_id, tested).adapter(seller_identity(tenant_id))
+            adapter = AdServerConnection.unsaved(tenant_id, tested).adapter(seller_identity(tenant_id))
             result["companies"] = [advertiser.model_dump() for advertiser in adapter.list_advertisers(fetch_all=True)]
 
             # Get current user info

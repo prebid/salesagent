@@ -233,12 +233,12 @@ class ConnectionSummary(BaseModel):
     """What an operator sees of a seller's connection to its ad server, whatever the ad server.
 
     Read off the settings (``AdapterSettings.connection_summary``), so a page or a script shows
-    the account and how the seller signs in without asking which ad server it is.
+    the connection and how the seller signs in without asking which ad server it is.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    #: The seller's account on the ad server (GAM: the network code), or ``None`` for none.
+    #: What the seller's connection reaches on the ad server (GAM: the network code), or ``None`` for none.
     network_id: str | None = None
     #: How the seller signs in to it (GAM: ``"oauth"`` or ``"service_account"``), or ``None``
     #: when no credential is stored.
@@ -276,7 +276,7 @@ class AdapterSettings(BaseModel):
     def connection_summary(self) -> ConnectionSummary:
         """What an operator page or script shows of the connection these settings make.
 
-        An adapter that connects to no account answers with nothing set.
+        An adapter that connects to nothing answers with nothing set.
         """
         return ConnectionSummary()
 
@@ -699,7 +699,7 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
 
         Default implementation supports only CPM. Override in subclasses.
         Staticmethod: no per-principal state, so it can be resolved from the
-        adapter CLASS alone, off each of the seller's accounts (salesagent-r9rf,
+        adapter CLASS alone, off each of the seller's connections (salesagent-r9rf,
         same INV-4 pattern as get_targeting_capabilities(), salesagent-dn2s) —
         capability data must not require a resolved Principal to read.
 
@@ -1018,7 +1018,7 @@ class AdapterModule[ModuleSettingsT: AdapterSettings](Protocol):
     the module constant a record stores and the registry keys by; ``Adapter`` and ``Settings``
     carry the same names in every module. The registry (``src.adapters.ADAPTERS``) is typed by
     this protocol, so mypy checks each module against it, and the protocol is generic in the
-    module's ``Settings``, so ``account.settings_of(gam)`` is a ``gam.Settings``. The interface
+    module's ``Settings``, so ``connection.settings_of(gam)`` is a ``gam.Settings``. The interface
     grows one concern at a time (docs/design/ad-server-boundary.md, "An adapter is a module").
     """
 

@@ -119,7 +119,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
   # settings refuses a stored document its ad server's settings don't accept the same way,
   # AdServerSettingsInvalid, where it answered CONFIGURATION_ERROR, a buyer's code. The error page
   # links back to the ad-server settings, where the record is repaired. Every page asks the one gate
-  # (AdServerAccount.of) and the admin error handler answers, so the rows differ by record state
+  # (AdServerConnection.of) and the admin error handler answers, so the rows differ by record state
   # alone. The product forms are chosen by the ad server, and a product saved for an ad server the
   # seller doesn't run is one every tool refuses.
   @T-ADMIN-ADSETTINGS-006
@@ -466,7 +466,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | audience_segment_limit |
 
   # Test Connection lists the advertisers of the network the tested credentials reach, through
-  # the adapter built for those credentials before they are saved (AdServerAccount.unsaved, then
+  # the adapter built for those credentials before they are saved (AdServerConnection.unsaved, then
   # list_advertisers), as the advertiser list does for saved ones. In-process GAM is the stand-in
   # network; on e2e it is the configured network.
   @T-ADMIN-ADSETTINGS-019 @json @connection-test @gam

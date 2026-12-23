@@ -74,7 +74,7 @@ _SANDBOX_ACCOUNT = Account(account_id="acc_sandbox_naming", name="Sandbox Accoun
 
 
 def _adapter_for(tenant, principal, account: Account | None = None):
-    """The adapter production builds for this caller: the tenant's account's, on the loaded identity.
+    """The adapter production builds for this caller: the tenant's connection's, on the loaded identity.
 
     ``account`` is the account the request named, carried on the identity as the resolver
     builds it.
@@ -86,8 +86,8 @@ def _adapter_for(tenant, principal, account: Account | None = None):
     )
     if account is not None:
         identity = PrincipalFactory.make_account_identity(identity, account)
-    ad_server_account = seller_ad_server(tenant.tenant_id)
-    return ad_server_account.adapter(identity)
+    ad_server_connection = seller_ad_server(tenant.tenant_id)
+    return ad_server_connection.adapter(identity)
 
 
 def _package() -> MediaPackage:

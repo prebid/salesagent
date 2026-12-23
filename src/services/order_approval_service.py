@@ -194,10 +194,10 @@ def _run_approval_thread(
     try:
         logger.info(f"[{approval_id}] Starting order approval polling for order {order_id}")
 
-        # The buyer's adapter on the seller's account, built in this thread: the adapter that
-        # booked the order does not cross into it. CEILING(#2890): one account per seller, so the
-        # seller's configured account is the one the order was booked on. With connections, the
-        # booking passes its connection here, and this reads that account rather than the seller's.
+        # The buyer's adapter on the seller's connection, built in this thread: the adapter that
+        # booked the order does not cross into it. CEILING(#2890): one connection per seller, so the
+        # seller's configured connection is the one the order was booked on. With connections, the
+        # booking passes its connection here, and this reads that connection rather than the seller's.
         try:
             adapter = configured_ad_server(tenant_id).adapter(identity)
         except SELLER_REFUSALS as error:

@@ -245,7 +245,7 @@ def aggregate_all_tenants(period_days: int = 30) -> dict[str, Any]:
         detail: dict[str, Any] = {"tenant_id": tenant_id, "tenant_name": seller.tenant_name}
         logger.info("Processing tenant: %s (%s)", seller.tenant_name, tenant_id)
         try:
-            adapter = seller.account.adapter(seller_identity(tenant_id))
+            adapter = seller.connection.adapter(seller_identity(tenant_id))
             with get_db_session() as db_session:
                 tenant_summary = FormatMetricsAggregationService(db_session).aggregate_metrics_for_tenant(
                     tenant_id, adapter, period_days

@@ -10,7 +10,7 @@ from src.adapters import gam
 from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import AdServerAccount, seller_ad_server, seller_inventory_sync
+from src.core.adapter_factory import AdServerConnection, seller_ad_server, seller_inventory_sync
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.gam_order import GAMOrderRepository
@@ -41,7 +41,7 @@ def targeting_browser(tenant_id):
         # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
         # ast-grep-ignore: no-ad-server-id-branch
         if tenant_obj.adapter_config and tenant_obj.adapter_config.adapter_type == gam.ID:
-            gam_settings = AdServerAccount.of(tenant_id, tenant_obj.adapter_config).settings_of(gam)
+            gam_settings = AdServerConnection.of(tenant_id, tenant_obj.adapter_config).settings_of(gam)
             adapter_config_dict = {
                 "axe_include_key": gam_settings.axe_include_key or "",
                 "axe_exclude_key": gam_settings.axe_exclude_key or "",

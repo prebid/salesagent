@@ -18,7 +18,7 @@ import pytest
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.core.adapter_factory import AdServerAccount
+from src.core.adapter_factory import AdServerConnection
 from src.core.credentials import hash_token
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig, CurrencyLimit, Tenant, User
@@ -239,7 +239,7 @@ class TestSelfServiceSignupFlow:
             assert adapter_config is not None
             assert adapter_config.adapter_type == "google_ad_manager"
             # No credential yet (to be configured later)
-            assert AdServerAccount.of(tenant_id, adapter_config).settings_of(gam).auth is None
+            assert AdServerConnection.of(tenant_id, adapter_config).settings_of(gam).auth is None
 
             # Cleanup
             user = db_session.scalars(select(User).filter_by(tenant_id=tenant.tenant_id)).first()

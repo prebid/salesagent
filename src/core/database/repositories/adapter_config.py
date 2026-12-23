@@ -11,7 +11,7 @@ Core invariant: every query includes tenant_id in the WHERE clause.
 
 Design rules:
   1. A missing record is ``None``. What it means is the adapter factory's to say
-     (``adapter_factory.AdServerAccount.of``); this module refuses nothing.
+     (``adapter_factory.AdServerConnection.of``); this module refuses nothing.
   2. No bare except: callers handle specific exceptions.
 
 Introduced in PR #1163, redesigned in PR #1171.

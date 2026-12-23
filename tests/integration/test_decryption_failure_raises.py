@@ -11,7 +11,7 @@ import pytest
 
 from src.adapters import gam
 from src.adapters.gam.settings import ServiceAccount
-from src.core.adapter_factory import AdServerAccount
+from src.core.adapter_factory import AdServerConnection
 from src.core.database.models import TenantAuthConfig
 from src.core.exceptions import AdCPConfigurationError
 from src.core.utils.encryption import Secret
@@ -52,7 +52,7 @@ class TestDecryptionFailureRaises:
                 settings=gam.Settings(auth=ServiceAccount(key_json=Secret(encrypted_with_another_key("{}")))),
             )
 
-            auth = AdServerAccount.of(config.tenant_id, config).settings_of(gam).auth
+            auth = AdServerConnection.of(config.tenant_id, config).settings_of(gam).auth
             assert isinstance(auth, ServiceAccount)
             with pytest.raises(AdCPConfigurationError):
                 auth.key_json.reveal()

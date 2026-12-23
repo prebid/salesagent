@@ -169,7 +169,7 @@ def tenant_settings(tenant_id, section=None):
         # ad server, an unknown one, or settings that do not validate has none: the page shows its
         # refusal above the ad-server chooser instead, so the record can be repaired here.
         sellers = seller_ad_servers([(tenant_id, tenant.name, adapter_config_obj)])
-        settings = sellers.serving[0].account.settings if sellers.serving else None
+        settings = sellers.serving[0].connection.settings if sellers.serving else None
         ad_server_refusal = sellers.refused[0] if sellers.refused else None
         ad_server_currencies = settings.supported_currencies() if settings is not None else None
 

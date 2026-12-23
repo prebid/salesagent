@@ -26,7 +26,7 @@ Feature: BR-ADMIN-MEDIA-BUY-PAGE The operator's media buy page shows what the se
     Then the page shows the package "pkg_001" with the budget "$7000.00"
 
   # The page's delivery metrics are read as the buy's owner on the buy's own account, through
-  # the adapter of the buy's ad-server account (docs/design/ad-server-boundary.md, "Work outside
+  # the adapter of the buy's ad-server connection (docs/design/ad-server-boundary.md, "Work outside
   # a request"). The seller's mock ad server answers with the figures the Given seeds.
   @T-ADMIN-MBPAGE-002 @main-flow
   Scenario: The page shows an active buy's delivery figures

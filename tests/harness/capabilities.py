@@ -1,6 +1,6 @@
 """CapabilitiesEnv — integration test environment for _get_adcp_capabilities_impl.
 
-Patches: the seller's accounts (their adapter CLASS) + audit logger ONLY.
+Patches: the seller's connections (their adapter CLASS) + audit logger ONLY.
 Real: TrustRootUoW (authorizing publishers AND signing-key backing, in one
 session), the full response builder (all hit real DB).
 

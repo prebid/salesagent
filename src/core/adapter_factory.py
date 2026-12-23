@@ -5,18 +5,18 @@ Core reaches an ad server two ways, and both end in :func:`_build`:
 * **Through a product.** :func:`get_adapter` builds the adapter that serves a product, acting for
   a buyer. :class:`BuyAdapters` groups buys, stored or being created, by the connection key of
   their products' adapters (:class:`BuyGroup`).
-* **Through an account.** :func:`seller_ad_server` answers the seller's ad-server account for work
-  that has no product: a seller-wide answer reads the account's adapter class.
+* **Through a connection.** :func:`seller_ad_server` answers the seller's ad-server connection for work
+  that has no product: a seller-wide answer reads the connection's adapter class.
 
 The ``adapter_config`` record is the one source for which ad server a tenant uses; the legacy
-``ad_server`` column of ``tenants`` is not mapped. :meth:`AdServerAccount.of` is the one gate every
-read of the record goes through. It answers the seller's account or raises
+``ad_server`` column of ``tenants`` is not mapped. :meth:`AdServerConnection.of` is the one gate every
+read of the record goes through. It answers the seller's connection or raises
 ``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``): for a tenant with no record and, as
 :class:`UnknownAdServerError`, for a record naming no registered adapter. Nothing catches the refusal
 to answer in the seller's place: a tool's boundary answers it, an operator page or a job names it
 with :func:`seller_refusal`, and there is no fallback to the mock adapter.
 
-Each adapter sits on one account, named by a :data:`ConnectionKey`. The key is the tenant until
+Each adapter sits on one connection, named by a :data:`ConnectionKey`. The key is the tenant until
 the connections land (#2890); then it is the product's connection, and only :func:`_key` and the
 relationship :func:`get_adapter` reads change.
 """
@@ -62,13 +62,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 ConnectionKey = NewType("ConnectionKey", str)
-"""Names the ad-server account an adapter talks to: the tenant id until #2890, then the connection."""
+"""Names the ad-server connection an adapter talks to: the tenant id until #2890, then the connection."""
 
 Adapter = AdServerAdapter[Any]
 """An adapter the factory built; which one is the record's business, never the caller's."""
 
 
-# THE SELLER-ACCOUNT REFUSALS. The factory is their one raiser. Each declares both faces: the
+# THE SELLER-CONNECTION REFUSALS. The factory is their one raiser. Each declares both faces: the
 # buyer's, CONFIGURATION_ERROR through its ``AdCPConfigurationError`` base (seller-side setup the
 # buyer cannot supply, terminal in the pinned enum); and the operator's, ``OPERATOR``, the refusal
 # a page or a job names it by (:func:`seller_refusal`). The tenant id travels in ``details``.
@@ -105,7 +105,7 @@ class StoredSettingsInvalid(AdCPConfigurationError):
 
 
 #: What an operator page or a job catches to name a refused seller (:func:`seller_refusal`): the
-#: factory's refusals of the seller's account, and a refusal that is an operator's already.
+#: factory's refusals of the seller's connection, and a refusal that is an operator's already.
 SELLER_REFUSALS = (TenantNotConfiguredError, StoredSettingsInvalid, OperatorRefusal)
 
 
@@ -120,12 +120,12 @@ def get_adapter(identity: ResolvedIdentity, product: Product) -> Adapter:
         TenantNotConfiguredError: The tenant has no ``adapter_config`` record, or the record names
             no adapter id.
     """
-    return AdServerAccount.of(product.tenant_id, product.tenant.adapter_config).adapter(identity)
+    return AdServerConnection.of(product.tenant_id, product.tenant.adapter_config).adapter(identity)
 
 
 @dataclass(frozen=True)
-class AdServerAccount:
-    """One ad-server account of the seller: what a tenant's record is, once the gate accepts it.
+class AdServerConnection:
+    """One ad-server connection of the seller: what a tenant's record is, once the gate accepts it.
 
     ``adapter_class`` answers the class-level facts (capabilities, creative formats, default
     channels and delivery measurement); :meth:`adapter` builds the adapter for a caller.
@@ -136,8 +136,8 @@ class AdServerAccount:
     _config: AdapterConfig
 
     @classmethod
-    def of(cls, tenant_id: str, config: AdapterConfig | None) -> AdServerAccount:
-        """*tenant_id*'s account, from the record *config* a caller already read: THE gate.
+    def of(cls, tenant_id: str, config: AdapterConfig | None) -> AdServerConnection:
+        """*tenant_id*'s connection, from the record *config* a caller already read: THE gate.
 
         Raises:
             TenantNotConfiguredError: *config* is ``None``, or names no registered adapter
@@ -148,15 +148,15 @@ class AdServerAccount:
         return cls(key=ConnectionKey(tenant_id), adapter_class=_module(config).Adapter, _config=config)
 
     @classmethod
-    def unsaved(cls, tenant_id: str, settings: AdapterSettings) -> AdServerAccount:
-        """*tenant_id*'s account for *settings* that are not saved, such as those a connection test tries.
+    def unsaved(cls, tenant_id: str, settings: AdapterSettings) -> AdServerConnection:
+        """*tenant_id*'s connection for *settings* that are not saved, such as those a connection test tries.
 
         The settings ride an in-memory record, never added to a session, through :meth:`of`.
         """
         return cls.of(tenant_id, unsaved_record(tenant_id, adapter_id_of(settings), settings))
 
     def adapter(self, identity: PublicIdentity, *, sandbox: bool | None = None) -> Adapter:
-        """The adapter of this account, acting for *identity*: a buyer, or the seller itself.
+        """The adapter of this connection, acting for *identity*: a buyer, or the seller itself.
 
         Work that acts for no buyer (inventory and orders sync, the advertiser list, the
         reporting jobs) passes ``seller_identity(tenant_id)``; its adapter refuses an
@@ -167,7 +167,7 @@ class AdServerAccount:
 
     @property
     def settings(self) -> AdapterSettings:
-        """The account's settings, read with its adapter's ``Settings``: what readiness asks.
+        """The connection's settings, read with its adapter's ``Settings``: what readiness asks.
 
         Raises:
             StoredSettingsInvalid: The settings do not validate.
@@ -176,7 +176,7 @@ class AdServerAccount:
 
     @property
     def configured(self) -> bool:
-        """Whether the account's ad server is configured: its settings' own answer (``is_configured``).
+        """Whether the connection's ad server is configured: its settings' own answer (``is_configured``).
 
         Raises:
             StoredSettingsInvalid: The settings do not validate.
@@ -184,7 +184,7 @@ class AdServerAccount:
         return self.settings.is_configured()
 
     def settings_of[S: AdapterSettings](self, module: AdapterModule[S]) -> S:
-        """The account's settings as *module*'s, for that ad server's own operator work.
+        """The connection's settings as *module*'s, for that ad server's own operator work.
 
         The work an adapter does not yet offer as an operation (GAM's orders sync, reporting,
         targeting values, connection test) reads its settings here. A tenant on another ad server is
@@ -192,7 +192,7 @@ class AdServerAccount:
         settings to another's record says to choose it first (:func:`settings_for_edit`).
 
         Raises:
-            AdServerOperationUnsupported: The account is another adapter's.
+            AdServerOperationUnsupported: The connection is another adapter's.
             StoredSettingsInvalid: The settings do not validate.
         """
         if _module(self._config).ID != module.ID:
@@ -202,21 +202,21 @@ class AdServerAccount:
         return _settings_of(module, self._config)
 
 
-def seller_ad_server(tenant_id: str) -> AdServerAccount:
-    """The seller's ad-server account, for work that has no product.
+def seller_ad_server(tenant_id: str) -> AdServerConnection:
+    """The seller's ad-server connection, for work that has no product.
 
     Reads the record detached, in a session of its own, so call it before opening a unit of work.
     Nothing catches the refusal to answer in the seller's place.
 
-    CEILING(#2890): one account per seller. Until connections land every product of the tenant
-    sits on this account (:func:`_key` is the tenant), so its class answers for each of them;
-    with connections a seller-wide answer reads each connection's account.
+    CEILING(#2890): one connection per seller. Until connections land every product of the tenant
+    sits on this connection (:func:`_key` is the tenant), so its class answers for each of them;
+    with connections a seller-wide answer reads each connection.
 
     Raises:
         TenantNotConfiguredError: The tenant has no ``adapter_config`` record, or the record names
             no adapter id.
     """
-    return AdServerAccount.of(tenant_id, read_adapter_config(tenant_id))
+    return AdServerConnection.of(tenant_id, read_adapter_config(tenant_id))
 
 
 def registered_adapter_ids() -> frozenset[str]:
@@ -247,11 +247,11 @@ def seller_refusal(error: TenantNotConfiguredError | StoredSettingsInvalid | Ope
 
 @dataclass(frozen=True)
 class ServingSeller:
-    """An active seller whose ad server resolved, with its account and whether it is configured."""
+    """An active seller whose ad server resolved, with its connection and whether it is configured."""
 
     tenant_id: str
     tenant_name: str
-    account: AdServerAccount
+    connection: AdServerConnection
     configured: bool
 
 
@@ -281,7 +281,7 @@ class RefusedSeller:
 class Sellers:
     """Many sellers' ad servers: those a job or page works with, and those it reports as refused.
 
-    A refused seller has no account, so nothing can build an adapter for it, and no caller tests
+    A refused seller has no connection, so nothing can build an adapter for it, and no caller tests
     what kind of answer it holds.
     """
 
@@ -295,7 +295,7 @@ class Sellers:
 
 
 def seller_ad_servers(records: Iterable[tuple[str, str, AdapterConfig | None]]) -> Sellers:
-    """Each seller's ad-server account, or its refusal: the one read of many sellers' records.
+    """Each seller's ad-server connection, or its refusal: the one read of many sellers' records.
 
     *records* are each tenant's id and name with the record the caller already read (``None`` when
     the tenant has none). A seller with no record, a record naming an ad server the registry doesn't
@@ -306,12 +306,12 @@ def seller_ad_servers(records: Iterable[tuple[str, str, AdapterConfig | None]]) 
     refused: list[RefusedSeller] = []
     for tenant_id, tenant_name, config in records:
         try:
-            account = AdServerAccount.of(tenant_id, config)
-            configured = account.configured
+            connection = AdServerConnection.of(tenant_id, config)
+            configured = connection.configured
         except (TenantNotConfiguredError, StoredSettingsInvalid) as error:
             refused.append(RefusedSeller.of(tenant_id, tenant_name, error))
         else:
-            serving.append(ServingSeller(tenant_id, tenant_name, account, configured))
+            serving.append(ServingSeller(tenant_id, tenant_name, connection, configured))
     return Sellers(serving=tuple(serving), refused=tuple(refused))
 
 
@@ -322,7 +322,7 @@ def seller_ad_servers_doing(work: Callable[[AdapterCapabilities], bool]) -> Sell
     format metrics, the simulator restart, the sync API's tenant lists): an active seller whose
     adapter's capabilities answer *work*, and whose settings are configured (``is_configured``). A
     seller whose ad server cannot be resolved is in ``refused``, so the job reports it and goes on.
-    Each account is built from the record listed, read in one short session that closes before
+    Each connection is built from the record listed, read in one short session that closes before
     the job writes anything.
     """
     sellers = seller_ad_servers(read_active_sellers())
@@ -330,7 +330,7 @@ def seller_ad_servers_doing(work: Callable[[AdapterCapabilities], bool]) -> Sell
         serving=tuple(
             seller
             for seller in sellers.serving
-            if seller.configured and work(seller.account.adapter_class.capabilities)
+            if seller.configured and work(seller.connection.adapter_class.capabilities)
         ),
         refused=sellers.refused,
     )
@@ -342,8 +342,8 @@ def inventory_syncing_sellers() -> Sellers:
     return seller_ad_servers_doing(lambda capabilities: capabilities.supports_inventory_sync)
 
 
-def configured_ad_server(tenant_id: str) -> AdServerAccount:
-    """The seller's ad-server account, configured: for operator work that reaches the ad server.
+def configured_ad_server(tenant_id: str) -> AdServerConnection:
+    """The seller's ad-server connection, configured: for operator work that reaches the ad server.
 
     The adapter's own answer decides it (``settings.is_configured``), whichever adapter it is.
 
@@ -353,10 +353,10 @@ def configured_ad_server(tenant_id: str) -> AdServerAccount:
         AdServerNotConfigured: Its ad server is not configured.
         StoredSettingsInvalid: The stored settings do not validate.
     """
-    account = seller_ad_server(tenant_id)
-    if not account.configured:
+    connection = seller_ad_server(tenant_id)
+    if not connection.configured:
         raise AdServerNotConfigured(f"Tenant {tenant_id}'s ad server is not configured")
-    return account
+    return connection
 
 
 def seller_inventory_sync(tenant_id: str) -> InventorySync:
@@ -376,15 +376,15 @@ def seller_inventory_sync(tenant_id: str) -> InventorySync:
 
 @dataclass(frozen=True)
 class BuyGroup:
-    """Stored buys on one ad-server account, for one caller: the work on them shares one adapter.
+    """Stored buys on one ad-server connection, for one caller: the work on them shares one adapter.
 
-    ``key`` names the account (:func:`_key`) and ``account`` is it, for its settings' answers
+    ``key`` names the connection (:func:`_key`) and ``connection`` is it, for its settings' answers
     (the currencies a buy on it may be in). ``identity`` is the caller the adapter acts for, and
     ``media_buy_ids`` the buys, in the order they were asked for.
     """
 
     key: ConnectionKey
-    account: AdServerAccount
+    connection: AdServerConnection
     identity: ResolvedIdentity
     adapter: Adapter
     media_buy_ids: tuple[str, ...]
@@ -431,7 +431,7 @@ class StoredBuys:
 
         Raises:
             AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server.
-            AdCPInternalError: The buy reached more than one ad-server account (the ceiling below).
+            AdCPInternalError: The buy reached more than one ad-server connection (the ceiling below).
 
         CEILING: one group per buy. RFC #2529 §6 fixes the order: "Step 3 (#2483) groups a buy's
         packages by the connection key of their products' adapters" and lands before the
@@ -439,7 +439,7 @@ class StoredBuys:
         load has the tenant's key, and #2483 rewrites update, approval and create to plan and
         execute per connection before #2890 can make a second key. So a second group is an
         invariant violated in this code, not a request to refuse: the owner replaced the
-        cross-account refusal with booking, so a second group is this seller's own fault, never
+        cross-connection refusal with booking, so a second group is this seller's own fault, never
         a buyer's: it is raised as INTERNAL_ERROR, and the first group is never taken silently.
         """
         media_buy_id = self.requested[0] if self.requested else None
@@ -448,7 +448,7 @@ class StoredBuys:
             raise AdCPInternalError(
                 details=EntityRefDetails(media_buy_id=media_buy_id),
                 internal_detail=RuntimeError(
-                    f"a single buy reached {len(groups)} ad-server accounts before #2483 books across them"
+                    f"a single buy reached {len(groups)} ad-server connections before #2483 books across them"
                 ),
             )
         if not groups:
@@ -457,9 +457,9 @@ class StoredBuys:
 
 
 class BuyAdapters:
-    """The adapters of buys' ad-server accounts: the one entry point for work on a buy.
+    """The adapters of buys' ad-server connections: the one entry point for work on a buy.
 
-    One identity per call, and one grouping (:func:`_grouped`), which reads the account of each
+    One identity per call, and one grouping (:func:`_grouped`), which reads the connection of each
     product a buy books and groups the buys by the product's connection key and by whether the
     work is on a sandbox account, building one adapter per group:
 
@@ -492,8 +492,8 @@ class BuyAdapters:
         Raises:
             AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server
                 (:meth:`StoredBuys.one`).
-            AdCPInternalError: The buy reached more than one ad-server account.
-            AdCPConfigurationError: Its account's adapter cannot be built.
+            AdCPInternalError: The buy reached more than one ad-server connection.
+            AdCPConfigurationError: Its connection's adapter cannot be built.
         """
         # Call-time import: tests patch src.core.database.repositories.MediaBuyUoW.
         from src.core.database.repositories import MediaBuyUoW
@@ -512,7 +512,7 @@ class BuyAdapters:
         build refuses the whole work; #2895 answers a snapshot read per package instead.
 
         Raises:
-            AdCPConfigurationError: An account's adapter cannot be built.
+            AdCPConfigurationError: A connection's adapter cannot be built.
         """
         from src.core.database.repositories.media_buy import stored_package_of
 
@@ -549,7 +549,7 @@ class BuyAdapters:
         """The groups of the products a buy being created names, acting for the request's caller.
 
         Raises:
-            AdCPConfigurationError: An account's adapter cannot be built.
+            AdCPConfigurationError: A connection's adapter cannot be built.
         """
         sandbox = self._identity.in_sandbox
         return StoredBuys(groups=_grouped(self._identity, ((None, product, sandbox) for product in products)))
@@ -559,29 +559,31 @@ def _grouped(identity: ResolvedIdentity, rows: Iterable[tuple[str | None, Produc
     """Group (media_buy_id, product, sandbox) rows by the product's connection key and sandbox, acting for *identity*.
 
     One adapter is built for the first product of each group, so a read over many buys on one
-    account builds one ad-server client. Buys on a sandbox account and on a live one under one key
+    connection builds one ad-server client. Buys on a sandbox account and on a live one under one key
     are two groups: the simulator answers the first, the ad server the second. A buy whose
     products span keys lands in each key's group (#2483 books it across them). A row with no buy
     id (a buy being created) adds no id.
     """
-    accounts: dict[tuple[ConnectionKey, bool], tuple[AdServerAccount, Adapter]] = {}
+    connections: dict[tuple[ConnectionKey, bool], tuple[AdServerConnection, Adapter]] = {}
     buys: dict[tuple[ConnectionKey, bool], dict[str, None]] = {}
     for media_buy_id, product, sandbox in rows:
         group = (_key(product), sandbox)
-        if group not in accounts:
-            account = AdServerAccount.of(product.tenant_id, product.tenant.adapter_config)
-            accounts[group] = account, account.adapter(identity, sandbox=sandbox)
+        if group not in connections:
+            connection = AdServerConnection.of(product.tenant_id, product.tenant.adapter_config)
+            connections[group] = connection, connection.adapter(identity, sandbox=sandbox)
             buys[group] = {}
         if media_buy_id is not None:
             buys[group][media_buy_id] = None
     return tuple(
-        BuyGroup(key=key, account=account, identity=identity, adapter=adapter, media_buy_ids=tuple(buys[key, sandbox]))
-        for (key, sandbox), (account, adapter) in accounts.items()
+        BuyGroup(
+            key=key, connection=connection, identity=identity, adapter=adapter, media_buy_ids=tuple(buys[key, sandbox])
+        )
+        for (key, sandbox), (connection, adapter) in connections.items()
     )
 
 
 def _key(product: Product) -> ConnectionKey:
-    """The account *product* sits on: its tenant until #2890 gives products a connection."""
+    """The connection *product* sits on: its tenant until #2890 gives products a connection."""
     return ConnectionKey(product.tenant_id)
 
 
@@ -592,7 +594,7 @@ def _build(identity: PublicIdentity, config: AdapterConfig, *, sandbox: bool) ->
     adapter whatever ad server the record names, and the short-circuit sits above every
     adapter's construction, so a sandbox account cannot reach a live ad server by construction.
     The account is a stored buy's own for work on it, and the request's for a buy being created
-    and for seller-wide work (:meth:`AdServerAccount.adapter`).
+    and for seller-wide work (:meth:`AdServerConnection.adapter`).
     Pinned AdCP ``docs/media-buy/advanced-topics/sandbox.mdx`` (3.2.7):
 
     * :11 "Sandbox is account-level, not per-request. Once a request references a sandbox
@@ -742,7 +744,7 @@ def settings_for_edit(
         module = _module_named(tenant_id, chosen)
     record = adapter_configs.find_for_update()
     if module is None:
-        return AdServerAccount.of(tenant_id, record).settings
+        return AdServerConnection.of(tenant_id, record).settings
     if record is None or (chosen is not None and record.adapter_type != module.ID):
         return module.Settings()
     return _settings_of(module, record)
@@ -777,8 +779,8 @@ def _settings_of[SettingsT: AdapterSettings](module: AdapterModule[SettingsT], c
     """The settings *config* holds for *module*: the one read of an adapter's settings.
 
     Private to the factory: it reads a record's settings with the module's ``Settings`` before it
-    builds the adapter and for a settings edit, and code outside reads an account's settings
-    through :meth:`AdServerAccount.settings_of` or :attr:`AdServerAccount.settings`. Its refusal of
+    builds the adapter and for a settings edit, and code outside reads a connection's settings
+    through :meth:`AdServerConnection.settings_of` or :attr:`AdServerConnection.settings`. Its refusal of
     another adapter's record is the settings write's (:func:`settings_for_edit`).
 
     Raises:

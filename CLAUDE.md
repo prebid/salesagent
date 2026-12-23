@@ -467,7 +467,7 @@ adapters (`BuyAdapters(identity, uow).of(buys)`, the rows the caller read on tha
 buy being created, each answering the groups and the buys no adapter reaches). The identity is resolved once
 and passed: a request has its own, work on a stored buy with no request resolves the buy's owner where it
 starts (`identity_of`), and work with no buyer uses `seller_identity(tenant_id)`. `get_adapter(identity, product)` is
-for work on a product, and `seller_ad_server(tenant_id)` is for work with no product: it returns the seller's account or raises `TenantNotConfiguredError`. A single buy has
+for work on a product, and `seller_ad_server(tenant_id)` is for work with no product: it returns the seller's connection or raises `TenantNotConfiguredError`. A single buy has
 one group until #2483 books one buy across keys: `.one()` on the answer returns it, and
 refuses a stored buy that reaches no ad server. There is no fallback to the mock adapter.
 Tests stand in for the ad server where the factory constructs an adapter only (`_instantiate`; `AdServerStandInMixin`,

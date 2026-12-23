@@ -228,7 +228,7 @@ def list_tenants() -> tuple[Response, int]:
         tenants = TenantLookupRepository(db_session()).find_by_ids(seller.tenant_id for seller in sellers.serving)
         results: list[dict[str, Any]] = []
         for seller in sellers.serving:
-            settings = seller.account.settings
+            settings = seller.connection.settings
             last_sync = SyncJobRepository(db_session(), seller.tenant_id).last_completed()
             results.append(
                 {
@@ -246,7 +246,7 @@ def list_tenants() -> tuple[Response, int]:
                         if last_sync
                         else None
                     ),
-                    # This API's field, for the tenant's account on its ad server
+                    # This API's field, for the tenant's connection to its ad server
                     "gam_network_code": settings.connection_summary().network_id,
                 }
             )

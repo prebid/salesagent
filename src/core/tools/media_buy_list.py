@@ -195,7 +195,7 @@ def _get_media_buys_impl(
             all_media_buy_ids, tenant_id, principal_id, uow.session
         )
 
-        # The buys grouped by their ad-server account, each group with its adapter, read on this
+        # The buys grouped by their ad-server connection, each group with its adapter, read on this
         # unit's session, and only when the buyer asked for snapshots. A buy the seller can no
         # longer reach is reported in errors[] with the advisory for seller-owned stored state,
         # and its packages answer SNAPSHOT_UNSUPPORTED: AdCP 3.2

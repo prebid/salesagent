@@ -142,7 +142,7 @@ class GAMClientManager:
         """The client for the network *settings* name, signed in with their credential.
 
         Built only from GAM's typed settings: stored settings the factory read
-        (``account.settings_of(gam)``), or posted values validated by the same model (the
+        (``connection.settings_of(gam)``), or posted values validated by the same model (the
         connection test).
 
         Raises:
@@ -159,7 +159,7 @@ class GAMClientManager:
 
     @classmethod
     def for_seller(cls, tenant_id: str) -> "GAMClientManager":
-        """The client manager of the seller *tenant_id*: its configured account's GAM settings, signed in on use.
+        """The client manager of the seller *tenant_id*: its configured connection's GAM settings, signed in on use.
 
         The one way host code reaches a seller's GAM network for work GAM doesn't yet offer as an
         adapter operation (the orders sync, the inventory page's sync, reporting, targeting keys

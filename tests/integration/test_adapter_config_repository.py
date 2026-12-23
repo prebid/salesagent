@@ -17,7 +17,7 @@ from sqlalchemy import delete
 
 from src.adapters import gam, mock
 from src.adapters.gam.settings import OAuth, ServiceAccount
-from src.core.adapter_factory import AdServerAccount, edited_settings, settings_for_edit, store_settings
+from src.core.adapter_factory import AdServerConnection, edited_settings, settings_for_edit, store_settings
 from src.core.database.database_session import get_db_session, get_separate_session
 from src.core.database.models import AdapterConfig
 from src.core.database.models import Tenant as ModelTenant
@@ -129,7 +129,7 @@ class TestAdapterConfigRepositoryRead:
             config = repo.find_by_tenant()
         assert config is not None
         assert config.adapter_type == "google_ad_manager"
-        assert AdServerAccount.of(config.tenant_id, config).settings_of(gam).network_code == "111222333"
+        assert AdServerConnection.of(config.tenant_id, config).settings_of(gam).network_code == "111222333"
 
     def test_find_by_tenant_returns_none_for_unconfigured(self, _tenants):
         """find_by_tenant returns None when row missing (normal-absence case)."""
@@ -151,7 +151,7 @@ class TestSettingsStore:
             with IntegrationEnv() as env:
                 store_settings(AdapterConfigRepository(env.get_session(), tenant_id), stored)
                 env.get_session().commit()
-            assert AdServerAccount.of(tenant_id, read_adapter_config(tenant_id)).settings_of(mock) == stored
+            assert AdServerConnection.of(tenant_id, read_adapter_config(tenant_id)).settings_of(mock) == stored
 
     def test_choosing_another_adapter_starts_from_its_defaults(self, _tenants, _encryption_key):
         with IntegrationEnv() as env:
@@ -200,5 +200,5 @@ class TestSettingsStore:
         second.join(timeout=10)
 
         assert not failures, failures
-        stored = AdServerAccount.of("repo_test_oauth", read_adapter_config("repo_test_oauth")).settings_of(gam)
+        stored = AdServerConnection.of("repo_test_oauth", read_adapter_config("repo_test_oauth")).settings_of(gam)
         assert (stored.network_code, stored.trafficker_id) == ("888", "999")

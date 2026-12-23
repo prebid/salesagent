@@ -53,7 +53,7 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.adapters.base import TargetingCapabilities
-from src.core.adapter_factory import AdServerAccount, seller_ad_server
+from src.core.adapter_factory import AdServerConnection, seller_ad_server
 from src.core.agent_identity import AGENT_ENDPOINT_PATHS, brand_json_url, canonical_agent_url, jwks_origin
 from src.core.billing_policy import BillingParty, resolve_account_sandbox, resolve_supported_billing
 from src.core.database.repositories.uow import TrustRootUoW
@@ -494,7 +494,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # Get the adapter CLASSES to determine channels and capabilities. Tenant-only,
     # principal-free: capabilities describe the SELLER (tenant), not the
     # caller — INV-4 (AdCP). Resolved via get_adcp_capabilities.mdx
-    # L23 + the seller's ad-server account (adapter_factory.seller_ad_server), whose
+    # L23 + the seller's ad-server connection (adapter_factory.seller_ad_server), whose
     # adapter CLASS answers without constructing an adapter — Kevel would crash __init__
     # for a synthetic/tenant-only Principal (salesagent-dn2s).
     primary_channels: list[MediaChannel] = []
@@ -507,9 +507,9 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # (``TenantNotConfiguredError``), with nothing to take channels, pricing models or targeting
     # from (owner ruling 2026-12-20). The classes also gate supported_pricing_models and the
     # targeting capabilities below, so a failure while MAPPING channels does not discard them.
-    # CEILING(#2890): one account per seller; with connections the seller answers with the
-    # union of its accounts' classes (owner ruling 2026-12-10).
-    accounts: list[AdServerAccount] = [seller_ad_server(tenant_id)]
+    # CEILING(#2890): one connection per seller; with connections the seller answers with the
+    # union of its connections' classes (owner ruling 2026-12-10).
+    connections: list[AdServerConnection] = [seller_ad_server(tenant_id)]
 
     def _map_portfolio_channels() -> None:
         # portfolio.primary_channels is the "Complete list of AdCP media channels for which
@@ -534,9 +534,11 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         with ProductUoW(tenant_id) as uow:
             assert uow.products is not None
             per_product = [
-                product_channel_names(product, accounts[0].adapter_class) for product in uow.products.list_all()
+                product_channel_names(product, connections[0].adapter_class) for product in uow.products.list_all()
             ]
-        defaults = list(dict.fromkeys(name for account in accounts for name in account.adapter_class.default_channels))
+        defaults = list(
+            dict.fromkeys(name for connection in connections for name in connection.adapter_class.default_channels)
+        )
         names = set().union(*per_product) if per_product else effective_channel_names(None, adapter_defaults=defaults)
         # Emitted in the pinned enum's own order (channels.json#/enum), not the
         # catalog's or a set's. A union has no order, and the wire list must be
@@ -559,7 +561,11 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # invent a default set).
     def _resolve_pricing_models() -> list[PricingModel] | None:
         resolved_models = sorted(
-            {PricingModel(m) for account in accounts for m in account.adapter_class.get_supported_pricing_models()},
+            {
+                PricingModel(m)
+                for connection in connections
+                for m in connection.adapter_class.get_supported_pricing_models()
+            },
             key=lambda m: m.value,
         )
         # minItems 1 -- an empty result means "nothing determined", the same
@@ -652,11 +658,13 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # parameter in get_products to filter results to buyer-approved properties"; and :5, "If
         # a seller declares a feature as true, they MUST honor requests using that feature". It
         # follows the union rule its sibling fields follow (owner rulings 2026-12-10 and
-        # 2026-12-16): True when any account's adapter supports it
-        # (`supports_property_list_filtering()`), False with no account. With one account per
-        # tenant until #2890 that is that account's answer; whether a union can keep the
-        # commitment across several accounts is #2892's to answer. Today no adapter sets it.
-        property_list_filtering=any(supports_property_list_filtering(account.adapter_class) for account in accounts),
+        # 2026-12-16): True when any connection's adapter supports it
+        # (`supports_property_list_filtering()`), False with no connection. With one connection per
+        # tenant until #2890 that is that connection's answer; whether a union can keep the
+        # commitment across several connections is #2892's to answer. Today no adapter sets it.
+        property_list_filtering=any(
+            supports_property_list_filtering(connection.adapter_class) for connection in connections
+        ),
         # catalog_management: declared False until a sync_catalogs tool ships.
         # AdCP spec binds this flag to the buyer-driven sync_catalogs task
         # (SyncCatalogsRequest with account + catalogs[] + delete_missing) —
@@ -679,11 +687,11 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     def _resolve_targeting_caps() -> TargetingCapabilities | None:
         # INSIDE the degradation boundary: an adapter raising here is recorded as an
         # advisory, not surfaced as a 500.
-        # A dimension the seller supports is one any account's adapter supports.
-        per_account = [account.adapter_class.get_targeting_capabilities() for account in accounts]
+        # A dimension the seller supports is one any connection's adapter supports.
+        per_connection = [connection.adapter_class.get_targeting_capabilities() for connection in connections]
         return TargetingCapabilities(
             **{
-                field.name: any(getattr(caps, field.name) for caps in per_account)
+                field.name: any(getattr(caps, field.name) for caps in per_connection)
                 for field in dataclasses.fields(TargetingCapabilities)
             }
         )

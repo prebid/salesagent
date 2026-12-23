@@ -13,7 +13,7 @@ from typing import Any, NoReturn
 from sqlalchemy.orm import Session
 
 from src.adapters import gam
-from src.core.adapter_factory import AdServerAccount, seller_ad_server
+from src.core.adapter_factory import AdServerConnection, seller_ad_server
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
@@ -53,7 +53,7 @@ def _axe_keys_task(tenant_id: str, adapter_config: AdapterConfig | None) -> "Set
     # FIXME(#2932): setup and readiness ask which ad server the record names; the adapter answers instead.
     # ast-grep-ignore: no-ad-server-id-branch
     if adapter_config is not None and adapter_config.adapter_type == gam.ID:
-        settings = AdServerAccount.of(tenant_id, adapter_config).settings_of(gam)
+        settings = AdServerConnection.of(tenant_id, adapter_config).settings_of(gam)
         keys = {
             "Include": settings.axe_include_key,
             "Exclude": settings.axe_exclude_key,
