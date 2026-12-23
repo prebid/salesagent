@@ -10,7 +10,7 @@ from src.adapters import gam
 from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import AdServerConnection, seller_ad_server, seller_inventory_sync
+from src.core.adapter_factory import seller_ad_server, seller_inventory_sync
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.gam_order import GAMOrderRepository
@@ -18,6 +18,7 @@ from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.services.background_sync_service import start_inventory_sync_background
+from src.services.setup_checklist_service import seller_axe_keys
 from src.services.sync_jobs import job_answer
 
 logger = logging.getLogger(__name__)
@@ -36,17 +37,7 @@ def targeting_browser(tenant_id):
         if not tenant_obj:
             return "Tenant not found", 404
 
-        # The AXE keys are GAM's settings; another ad server has none.
-        adapter_config_dict = {}
-        # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
-        # ast-grep-ignore: no-ad-server-id-branch
-        if tenant_obj.adapter_config and tenant_obj.adapter_config.adapter_type == gam.ID:
-            gam_settings = AdServerConnection.of(tenant_id, tenant_obj.adapter_config).settings_of(gam)
-            adapter_config_dict = {
-                "axe_include_key": gam_settings.axe_include_key or "",
-                "axe_exclude_key": gam_settings.axe_exclude_key or "",
-                "axe_macro_key": gam_settings.axe_macro_key or "",
-            }
+        axe_keys = seller_axe_keys(tenant_id, tenant_obj.adapter_config)
 
     # Pass tenant data including the adapter type (needed for AXE key save)
     tenant = {
@@ -60,7 +51,7 @@ def targeting_browser(tenant_id):
         tenant=tenant,
         tenant_id=tenant_id,
         tenant_name=tenant_obj.name,
-        adapter_config=adapter_config_dict,
+        axe_keys=axe_keys,
     )
 
 

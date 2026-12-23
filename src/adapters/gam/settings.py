@@ -12,7 +12,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-from src.adapters.base import AdapterSettings, ConnectionSummary
+from src.adapters.base import AdapterSettings, AxeKeys, ConnectionSummary
 from src.core.utils.encryption import Secret
 
 
@@ -131,6 +131,10 @@ class Settings(AdapterSettings):
     def connection_summary(self) -> ConnectionSummary:
         """The network code, and how the credential signs in."""
         return ConnectionSummary(network_id=self.network_code, sign_in_method=self.auth.method if self.auth else None)
+
+    def axe_keys(self) -> AxeKeys:
+        """The custom-targeting keys the seller set for AXE segments."""
+        return AxeKeys(include=self.axe_include_key, exclude=self.axe_exclude_key, macro=self.axe_macro_key)
 
     def stored_refresh_token(self) -> str:
         """The OAuth refresh token on file, revealed; ``""`` when the seller signs in otherwise."""

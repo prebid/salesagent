@@ -250,6 +250,20 @@ class ConnectionSummary(BaseModel):
         return self.sign_in_method == "oauth"
 
 
+class AxeKeys(BaseModel):
+    """The custom-targeting keys that carry AXE audience segments on the seller's ad server.
+
+    AXE segment targeting is AdCP's (``targeting_overlay.axe_include_segment`` and its siblings);
+    each key is ``None`` until the seller sets it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    include: str | None = None
+    exclude: str | None = None
+    macro: str | None = None
+
+
 class AdapterSettings(BaseModel):
     """What every adapter's settings hold: the base of each module's ``Settings``.
 
@@ -279,6 +293,10 @@ class AdapterSettings(BaseModel):
         An adapter that connects to nothing answers with nothing set.
         """
         return ConnectionSummary()
+
+    def axe_keys(self) -> AxeKeys:
+        """The AXE segment keys these settings hold; an adapter that holds none answers none set."""
+        return AxeKeys()
 
     def is_configured(self) -> bool:
         """Whether these settings hold every value the adapter's operations need.
