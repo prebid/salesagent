@@ -44,7 +44,7 @@ the seller. Every step on this page keeps the buyer's requests and responses as 
   that ad server delivers it: inventory, targeting, line-item type.
 - **A media buy** joins a buyer and an advertiser to products, through packages. A buy has no
   ad server of its own; each package reaches one through its product.
-- **An adapter** speaks to one ad server account. Core reaches an adapter only through a
+- **An adapter** speaks to one ad server connection. Core reaches an adapter only through a
   product, and only through the contract RFC #2529 §3 defines: `plan` and `execute` for
   booking, `plan_update` and `execute_update` for changes, `plan_creatives` and
   `execute_creatives` for creatives, `report` and `snapshot` for delivery.
@@ -65,9 +65,9 @@ The interface is per product. Until connections land, the implementation resolve
 product's tenant to the tenant's one configured ad server; connections later change the body of
 this function and nothing that calls it.
 
-Each adapter carries a **connection key**, an opaque value naming the ad server account it talks
+Each adapter carries a **connection key**, an opaque value naming the ad server connection it talks
 to. Today the key is the tenant; with connections it becomes the `connection_id`. Core groups a
-buy's packages by the key of their products' adapters, so packages on one account share one
+buy's packages by the key of their products' adapters, so packages on one connection share one
 adapter and one placement. Because the key is in the contract now, a second connection per
 tenant later adds keys, not a contract change.
 
@@ -76,7 +76,7 @@ a buy being created, it answers from the products the request names. For stored 
 each buy's products, calls `get_adapter` for each with the identity its caller passes, and groups
 the buys by connection key. A request passes its own identity; work with no request passes the
 identity of the buy's owner, resolved where that work starts (see
-[Work outside a request](#work-outside-a-request)). A buy sits on one ad-server account, the tenant's, until #2483 books one buy
+[Work outside a request](#work-outside-a-request)). A buy sits on one ad-server connection, the tenant's, until #2483 books one buy
 across keys (plan on each, then execute); a buy across keys is booked, never refused.
 
 A request that names a sandbox account gets the simulating adapter, decided inside the factory
@@ -99,7 +99,7 @@ Some work reaches an ad server without a product, so "adapter per product" doesn
   scheduled sync jobs behind them.
 
 A seller-wide answer asks `seller_ad_server(tenant_id)`, which returns the seller's ad-server
-account or raises `TenantNotConfiguredError`. There is no third answer, and no caller catches the
+connection or raises `TenantNotConfiguredError`. There is no third answer, and no caller catches the
 error to substitute an answer of its own: with no adapter there is nothing to take defaults,
 formats, capabilities or readiness from. A seller with no ad-server record, or a record naming an
 id the registry doesn't hold, is answered with `CONFIGURATION_ERROR` on every tool and refused on
@@ -210,7 +210,7 @@ resolve when the buy's principal is gone, or when its account is in a status tha
 the ad server is asked nothing. The order-approval poller runs as the buyer the order was booked
 for.
 
-**The hold of a changed creative under review** is work on the seller's account for the sync's
+**The hold of a changed creative under review** is work on the seller's connection for the sync's
 caller, `seller_ad_server(tenant_id).adapter(identity)`. The ad server holds the creative itself,
 on every line item it is on, so no state of the creative's buys stops the hold. The hold is
 skipped only when every buy of the creative is on a sandbox account, because a sandbox buy makes
@@ -395,7 +395,7 @@ key:
 | The factory (`get_adapter`, `BuyAdapters`, `seller_ad_server`) | Look up a stored id in the registry; read settings through a module's `Settings`; construct every adapter | Be bypassed: ast-grep rules (`adapters-constructed-by-their-owners`) keep adapter constructors in `_instantiate` here, and GAM's client and sign-in managers in `src/adapters/gam`, across `src/` and `scripts/` |
 | An adapter module (`src/adapters/<name>/`) | Expose `ID`, `Adapter` and `Settings` (and each later member of the interface); implement the contract; decide readiness from its settings | Read a row, from step 3 on: until then the GAM managers and the mock read and write their own rows, and step 3 moves that storage behind repositories and bans the database layer under the adapters. |
 | Repositories and models | Store and read placements, product configuration and the settings document as a string and a document | Know which adapter a record names, or check a stored id |
-| Admin views | Act on the account their route names | Branch on the ad server: per-ad-server pages belong to that ad server's own views |
+| Admin views | Act on the connection their route names | Branch on the ad server: per-ad-server pages belong to that ad server's own views |
 
 ## Invariants and their enforcement
 
@@ -498,7 +498,7 @@ follows them.
 1. "convert ALL buy-level call sites now: core loads the buy's products, calls
    get_adapter(identity, product) for each, and groups by connection key"
 2. "the only entry point for work with no product is seller_accounts(tenant_id) ->
-   list[AdServerAccount], each account carrying its connection key, its adapter class and
+   list[AdServerConnection], each connection carrying its connection key, its adapter class and
    adapter(identity); no other helpers (konst rejected seller_adapter_classes,
    operator_connection, seller_uses_gam, adapters_of_buys, catalog_adapter)"
 3. "no schema change"
@@ -556,7 +556,7 @@ Amendments approved by the owner on 2026-12-21:
 - A request reaches only the buys on the account it names: `sync_creatives`, `update_media_buy`
   and `get_media_buy_delivery` answer a buy on another account as not found, in
   [Work outside a request](#work-outside-a-request).
-- The hold of a changed creative under review is work on the seller's account for the sync's
+- The hold of a changed creative under review is work on the seller's connection for the sync's
   caller, skipped only when every buy of the creative is on a sandbox account, in
   [Work outside a request](#work-outside-a-request).
 
