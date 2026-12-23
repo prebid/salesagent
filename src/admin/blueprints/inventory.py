@@ -5,6 +5,7 @@ import logging
 
 from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import String, func, or_, select
+from sqlalchemy.orm import joinedload
 
 from src.adapters import gam
 from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
@@ -31,7 +32,10 @@ def targeting_browser(tenant_id):
     """Display targeting browser page."""
 
     with get_db_session() as db_session:
-        tenant_obj = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
+        # The record is loaded with the tenant: its adapter type is read after the session closes.
+        tenant_obj = db_session.scalars(
+            select(Tenant).options(joinedload(Tenant.adapter_config)).filter_by(tenant_id=tenant_id)
+        ).first()
         if not tenant_obj:
             return "Tenant not found", 404
 
