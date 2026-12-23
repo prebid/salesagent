@@ -98,8 +98,8 @@ Some work reaches an ad server without a product, so "adapter per product" doesn
 - **Operator work:** inventory and orders sync, Test Connection, the operator's reporting pages, and the
   scheduled sync jobs behind them.
 
-A tenant id gives all of the seller's ad-server connections, never one: `seller_connections(tenant_id)`
-returns them or raises `TenantNotConfiguredError`. A seller-wide answer is a union over them, and
+`seller_connections(tenant_id)` returns all of the tenant's ad-server connections, or raises
+`TenantNotConfiguredError`. A seller-wide answer is a union over them, and
 operator work runs on each configured one (`configured_connections(tenant_id)`). There is no third
 answer, and no caller catches the error to substitute an answer of its own: with no adapter there
 is nothing to take defaults, formats, capabilities or readiness from. A seller with no ad-server
@@ -374,9 +374,9 @@ Connection answers that when asked.
 Connections come after step 3 and change only what sits behind the factory and the connection
 key:
 
-- **A connection** is one configured account on one ad server. A seller can hold several on the
-  same ad server, and each product names one (`products.connection_id`, a foreign key on
-  `(tenant_id, connection_id)`). The connection key becomes the `connection_id`.
+- **A connection** is one configured sign-in to one ad server, such as one GAM network. A seller
+  can hold several on the same ad server, and each product names one (`products.connection_id`, a
+  foreign key on `(tenant_id, connection_id)`). The connection key becomes the `connection_id`.
 - **Settings stay one document per connection.** The factory (#2523) already stores each
   adapter's settings as one document read by the module's `Settings`; connections hold one such
   document per connection, and the stored adapter id stays a plain string with no check.
