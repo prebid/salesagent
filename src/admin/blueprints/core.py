@@ -29,7 +29,7 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
-from src.core.posted_settings import chosen_defaults, posted_settings
+from src.core.posted_settings import new_tenant_settings
 from src.services.tenant_provisioning import TenantSetup, add_tenant, build_tenant
 
 logger = logging.getLogger(__name__)
@@ -475,17 +475,12 @@ def create_tenant():
         # A taken id answers before a refused ad-server setting does.
         if (taken := _tenant_already_exists(db_session, tenant_id, subdomain)) is not None:
             return taken
-        # A tenant that chose no ad server configures one in its settings.
-        settings = None
-        if ad_server:
-            posted = {
-                name: value
-                for name in ("gam_network_code", "gam_refresh_token")
-                if (value := request.form.get(name, "").strip())
-            }
-            settings = posted_settings(
-                chosen_defaults(tenant_id, ad_server, chosen_field="ad_server"), posted, field=None
-            )
+        posted = {
+            name: value
+            for name in ("gam_network_code", "gam_refresh_token")
+            if (value := request.form.get(name, "").strip())
+        }
+        settings = new_tenant_settings(tenant_id, ad_server, posted)
 
         conflict = resolve_or_write(
             db_session,
@@ -498,7 +493,7 @@ def create_tenant():
         db_session.commit()
 
         # Note: No default principal created - principals must be added manually
-        # to map to real advertiser accounts in the ad server (GAM, Kevel, etc.)
+        # to map to real advertiser accounts in the ad server.
 
         flash(f"Tenant '{tenant_name}' created successfully!", "success")
         return redirect(url_for("tenants.dashboard", tenant_id=tenant_id))

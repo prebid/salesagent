@@ -9,7 +9,7 @@ core's open unit of work, the first ``get_db_session()`` closes that unit's sess
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from src.core.errors.details import EntityRefDetails
 
@@ -34,8 +34,6 @@ class StoredPackage:
     product_id: str | None
     #: The budget the seller recorded: the ``budget`` column.
     budget: float | None
-    #: The Broadstreet advertisements trafficked for the package.
-    broadstreet_advertisement_ids: tuple[str, ...] = field(default=())
 
 
 def stored_package(packages: Sequence[StoredPackage], media_buy_id: str, package_id: str) -> StoredPackage:

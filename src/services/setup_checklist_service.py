@@ -839,8 +839,8 @@ def get_incomplete_critical_tasks(tenant_id: str) -> list[dict[str, Any]]:
 #:
 #: ``ad_server_connected`` is whether the tenant's live ad server is configured, and
 #: ``inventory_synced`` is whether inventory has been pulled from it -- measured, the
-#: latter is incomplete only for a GAM tenant with zero ``GAMInventory`` rows; kevel,
-#: triton and every other adapter report it complete unconditionally. Neither is a fact
+#: latter is incomplete only for a GAM tenant with zero ``GAMInventory`` rows; every other
+#: adapter reports it complete unconditionally. Neither is a fact
 #: about the buyer's request, and neither is reachable by one: AdCP 3.2.3
 #: ``docs/media-buy/advanced-topics/sandbox.mdx`` says a sandbox request "MUST NOT make
 #: real ad platform API calls (no real orders, line items, etc.)" and "MUST return

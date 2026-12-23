@@ -96,7 +96,6 @@ def stored_package_of(package: MediaPackage) -> StoredPackage:
         paused=bool(config.get("paused", False)),
         product_id=config.get("product_id"),
         budget=float(package.budget) if package.budget is not None else None,
-        broadstreet_advertisement_ids=tuple(config.get("broadstreet_advertisement_ids") or ()),
     )
 
 

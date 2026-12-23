@@ -2,8 +2,8 @@
 
 Every user of the tenant, viewers included, reads ``audit_logs.details`` on the Workflows page
 and the dashboard. ``log_admin_action`` used to copy every POST body into
-``details.request_data`` minus the top-level keys its name list recognised, so the Broadstreet
-form's ``config.api_key`` reached the row inside a dict repr. Now a row carries only the fields
+``details.request_data`` minus the top-level keys its name list recognised, so a form's
+nested ``config.api_key`` reached the row inside a dict repr. Now a row carries only the fields
 its route declares (``audit_fields``), and the assembled details are redacted once before the
 write. The agent credentials and the Slack webhook URLs are write-only secret fields.
 """

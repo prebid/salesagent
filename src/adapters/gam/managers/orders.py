@@ -254,7 +254,7 @@ def _refuse_legacy_format_type(
             f"Audio format '{format_display}' is not supported. "
             f"GAM does not support standalone audio line items. "
             f"Audio can only be used as companion creatives to video ads. "
-            f"To deliver audio ads, use a different ad server (e.g., Triton, Kevel) that supports audio."
+            f"To deliver audio ads, use a different ad server that supports audio."
         )
         log(f"[red]Error: {error_msg}[/red]")
         raise AdCPCapabilityNotSupportedError(

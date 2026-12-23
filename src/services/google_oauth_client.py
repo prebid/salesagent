@@ -1,8 +1,7 @@
 """Google OAuth token-exchange client.
 
-Every other operator-configured vendor this repo talks to (Kevel, Triton,
-Xandr, GAM, Approximated) routes through ``src/adapters/`` or a service, never
-a Flask blueprint. The Google OAuth token exchange was the one remaining
+Every other operator-configured vendor this repo talks to (GAM, Approximated)
+routes through ``src/adapters/`` or a service, never a Flask blueprint. The Google OAuth token exchange was the one remaining
 exception: a hardcoded endpoint, a hand-built form body, and an untyped
 response dict lived inside ``src/admin/blueprints/auth.py``'s ``gam_callback``
 view. Moved here so the layer choice matches every other vendor, following the

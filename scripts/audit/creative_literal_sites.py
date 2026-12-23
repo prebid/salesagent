@@ -201,8 +201,7 @@ IDENTIFYING_KEY = {"creative": "creative_id", "pricing": "pricing_option_id"}
 #: ``snippet``, ``url`` are in CREATIVE_KEYS and are not fields of CreativeAssetRequest),
 #: so it selects dicts for carrying keys the pinned model forbids and the model then
 #: rejects them for carrying them. That circle would manufacture rejections out of
-#: ad-server unit dicts in the broadstreet and GAM tests, which are not creative requests
-#: at all.
+#: ad-server unit dicts in the GAM tests, which are not creative requests at all.
 #:
 #: MEASURED creative model_fit over scope tests (230 sites, at eb4779efe), rounded to a
 #: tenth:  0.0:2  0.2:22  0.3:15  0.4:4  0.5:16  0.6:3  0.7:35  0.8:11  1.0:122.

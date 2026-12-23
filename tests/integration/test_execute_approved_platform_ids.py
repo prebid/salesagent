@@ -260,7 +260,7 @@ class TestExecuteApprovedPlatformIds:
         tenant_id = pending_media_buy_with_package["tenant_id"]
         package_id = pending_media_buy_with_package["package_id"]
 
-        # This is how GAM/Broadstreet adapters return the mapping.
+        # This is how the GAM adapter returns the mapping.
         adapter_response = AdapterCreateResult(
             media_buy_id=media_buy_id,
             packages=[],

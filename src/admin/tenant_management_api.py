@@ -32,8 +32,7 @@ from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.core.posted_settings import (
     OAUTH_TOKEN,
     POSTED_SETTINGS,
-    chosen_defaults,
-    posted_settings,
+    new_tenant_settings,
     save_posted_settings,
     validated_form_document,
 )
@@ -254,16 +253,7 @@ def create_tenant():
         # A taken host answers 409 before a refused ad-server setting answers 400.
         if (taken := host_or_subdomain_taken()) is not None:
             return taken
-        # ``null`` is a tenant with no ad server yet.
-        settings = (
-            None
-            if data["ad_server"] is None
-            else posted_settings(
-                chosen_defaults(tenant_id, data["ad_server"], chosen_field="ad_server"),
-                _posted_settings(data),
-                field=None,
-            )
-        )
+        settings = new_tenant_settings(tenant_id, data["ad_server"], _posted_settings(data))
 
         # Only the tenant INSERT is contested. The default principal is added after, so a
         # conflict returns 409 before it is staged.
