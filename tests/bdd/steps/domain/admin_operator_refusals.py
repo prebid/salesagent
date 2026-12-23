@@ -616,7 +616,7 @@ def then_token_requested_as_service_account(ctx: dict) -> None:
 
 @then("the JSON error is that tenant's orders sync failure with a reference")
 def then_json_error_is_orders_sync_failure(ctx: dict) -> None:
-    # The context GAM's orders sync (GAMOrdersService.sync_tenant_orders_as_job) gives recording_failure.
+    # The context GAM's orders sync (GAMSyncManager._sync_orders) gives recording_job_failure.
     _assert_json_error_is_logged_failure(ctx, f"Orders sync failed for tenant {_other_tenant_id(ctx)}")
 
 

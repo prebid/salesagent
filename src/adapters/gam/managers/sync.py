@@ -22,9 +22,16 @@ from src.adapters.gam.client import GAMClientManager
 from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 from src.adapters.gam.managers.inventory import GAMInventoryManager
 from src.adapters.gam.managers.orders import GAMOrdersManager
+from src.adapters.gam.orders_discovery import GAMOrdersDiscovery
 from src.services.sync_jobs import recording_job_failure
 
 logger = logging.getLogger(__name__)
+
+#: Who triggered a recorded job, as (``triggered_by``, ``triggered_by_id``).
+type Trigger = tuple[str, str]
+
+#: The trigger the full, inventory and selective syncs record: the sync API is their one caller.
+_SYNC_API: Trigger = ("api", "api_sync")
 
 
 class GAMSyncManager:
@@ -75,16 +82,7 @@ class GAMSyncManager:
         )["sync_id"]
 
     def orders(self, *, triggered_by: str, triggered_by_id: str) -> str:
-        """GAM's orders and line items, on this sync's client, as one recorded orders job (``GAMOrdersService``)."""
-        # Imported here: the services package imports the adapters while this module is importing.
-        from src.core.database.database_session import get_db_session
-        from src.services.gam_orders_service import GAMOrdersService
-
-        with get_db_session() as session:
-            answer = GAMOrdersService(session).sync_tenant_orders_as_job(
-                self.tenant_id, self.client_manager, triggered_by=triggered_by, triggered_by_id=triggered_by_id
-            )
-        return answer["sync_id"]
+        return self._sync_orders(trigger=(triggered_by, triggered_by_id))["sync_id"]
 
     def _sync_inventory(self, *, force: bool) -> dict[str, Any]:
         """Synchronize inventory data from GAM to database, custom targeting values not fetched.
@@ -110,40 +108,26 @@ class GAMSyncManager:
             self._save_inventory(self.inventory_manager._get_discovery())
             return summary
 
-        return self._run_job(sync_type, "Inventory", work)
+        return self._run_job(sync_type, "Inventory", work, _SYNC_API)
 
-    def _sync_orders(self, *, force: bool) -> dict[str, Any]:
-        """Synchronize orders and line items from GAM to database.
+    def _sync_orders(self, *, trigger: Trigger) -> dict[str, Any]:
+        """GAM's orders and line items, read on this sync's client and stored, as one recorded orders job.
 
         Args:
-            force: Force sync even if recent sync exists
+            trigger: Who triggered the sync, recorded on its job
 
         Returns:
             Sync summary with timing and results
         """
-        sync_type = "orders"
-        logger.info(f"Starting orders sync for tenant {self.tenant_id} (force: {force})")
-
-        # Check for recent sync if not forcing
-        if not force:
-            recent_sync = self._get_recent_sync(sync_type)
-            if recent_sync:
-                logger.info(f"Recent orders sync found: {recent_sync['sync_id']}")
-                return recent_sync
+        logger.info(f"Starting orders sync for tenant {self.tenant_id}")
 
         def work() -> dict[str, Any]:
-            # Perform actual orders sync
-            # This would be implemented when orders sync is needed
-            return {
-                "tenant_id": self.tenant_id,
-                "sync_time": datetime.now(UTC).isoformat(),
-                "duration_seconds": 0,
-                "orders": {"total": 0, "active": 0},
-                "line_items": {"total": 0, "active": 0},
-                "message": "Orders sync not yet implemented in sync manager",
-            }
+            discovery = GAMOrdersDiscovery(self.client_manager.get_client(), self.tenant_id)
+            summary = discovery.sync_all()
+            self._save_orders(discovery)
+            return summary
 
-        return self._run_job(sync_type, "Orders", work)
+        return self._run_job("orders", "Orders", work, trigger)
 
     def _sync_full(self, *, force: bool) -> dict[str, Any]:
         """Perform full synchronization of both inventory and orders.
@@ -170,7 +154,7 @@ class GAMSyncManager:
             combined_summary["inventory"] = inventory_result.get("summary", {})
 
             # Then sync orders
-            orders_result = self._sync_orders(force=True)
+            orders_result = self._sync_orders(trigger=_SYNC_API)
             combined_summary["orders"] = orders_result.get("summary", {})
 
             # Calculate total duration
@@ -178,7 +162,7 @@ class GAMSyncManager:
             combined_summary["duration_seconds"] = (end_time - start_time).total_seconds()
             return combined_summary
 
-        return self._run_job("full", "Full", work)
+        return self._run_job("full", "Full", work, _SYNC_API)
 
     def _sync_selective(
         self, *, kinds: Sequence[str], custom_targeting_limit: int, audience_segment_limit: int | None
@@ -208,10 +192,12 @@ class GAMSyncManager:
             self._save_inventory(discovery)
             return summary
 
-        return self._run_job("selective", "Selective", work)
+        return self._run_job("selective", "Selective", work, _SYNC_API)
 
-    def _run_job(self, sync_type: str, label: str, work: Callable[[], dict[str, Any]]) -> dict[str, Any]:
-        """Run *work* as a new job of *sync_type*, and record its summary, or its failure, on the job.
+    def _run_job(
+        self, sync_type: str, label: str, work: Callable[[], dict[str, Any]], trigger: Trigger
+    ) -> dict[str, Any]:
+        """Run *work* as a new job of *sync_type* that *trigger* asked for, and record its summary, or its failure, on the job.
 
         Each step is a unit of work of its own, and none is open while *work* runs: every
         unit shares the thread's scoped session, so one opened inside another (a nested
@@ -223,7 +209,7 @@ class GAMSyncManager:
         # -> core.helpers), and so this module, while it is still importing.
         from src.core.database.repositories.uow import SyncJobUoW
 
-        sync_id = self._create_sync_job(sync_type, "api")
+        sync_id = self._create_sync_job(sync_type, trigger)
 
         with recording_job_failure(self.tenant_id, sync_id, f"{label} sync failed for tenant {self.tenant_id}"):
             with SyncJobUoW(self.tenant_id) as uow:
@@ -250,6 +236,17 @@ class GAMSyncManager:
         with GAMInventoryUoW(self.tenant_id) as uow:
             assert uow.inventory is not None
             uow.inventory.save_discovery(discovery)
+
+    def _save_orders(self, discovery: GAMOrdersDiscovery) -> None:
+        """Write the orders and line items *discovery* read, in a unit of work of its own that closes before the job's next unit."""
+        from src.core.database.repositories.uow import GAMOrdersUoW
+
+        synced_at = datetime.now(UTC)
+        with GAMOrdersUoW(self.tenant_id) as uow:
+            assert uow.orders is not None and uow.line_items is not None
+            uow.orders.save_synced((order.row() for order in discovery.orders.values()), synced_at)
+            uow.line_items.save_synced((line_item.row() for line_item in discovery.line_items.values()), synced_at)
+        logger.info(f"Saved {len(discovery.orders)} orders and {len(discovery.line_items)} line items to database")
 
     def _get_recent_sync(self, sync_type: str) -> dict[str, Any] | None:
         """Get recent sync if it exists (today).
@@ -287,12 +284,12 @@ class GAMSyncManager:
                     "message": "Recent sync exists",
                 }
 
-    def _create_sync_job(self, sync_type: str, triggered_by: str) -> str:
+    def _create_sync_job(self, sync_type: str, trigger: Trigger) -> str:
         """Create a new sync job record, pending, in a unit of work of its own.
 
         Args:
             sync_type: Type of sync (inventory, orders, full)
-            triggered_by: Who/what triggered the sync
+            trigger: Who/what triggered the sync
 
         Returns:
             The created job's sync id
@@ -302,6 +299,7 @@ class GAMSyncManager:
         from src.core.database.repositories.uow import SyncJobUoW
 
         sync_id = f"sync_{self.tenant_id}_{sync_type}_{int(datetime.now(UTC).timestamp())}"
+        triggered_by, triggered_by_id = trigger
 
         with SyncJobUoW(self.tenant_id) as uow:
             assert uow.sync_jobs is not None
@@ -311,7 +309,7 @@ class GAMSyncManager:
                 adapter_type=gam.ID,
                 status="pending",
                 triggered_by=triggered_by,
-                triggered_by_id=f"{triggered_by}_sync",
+                triggered_by_id=triggered_by_id,
             )
 
         logger.info(f"Created sync job {sync_id} for tenant {self.tenant_id}")
