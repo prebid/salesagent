@@ -22,7 +22,6 @@ import dataclasses
 import functools
 import os
 import re
-import ssl
 from collections.abc import Callable, Generator, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
@@ -62,6 +61,7 @@ if TYPE_CHECKING:
 # fixture lookup. Simple ``import`` is not enough — pytest only discovers
 # fixtures from conftest files and registered plugins.
 pytest_plugins = [
+    "tests.bdd.steps.domain.a2a_task_ownership",
     "tests.bdd.payload_capture",
     "tests.bdd.scenario_liveness",
     "tests.bdd.steps.generic.given_auth",
@@ -103,6 +103,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc010_capabilities",
     "tests.bdd.steps.domain.uc011_accounts",
     "tests.bdd.steps.domain.admin_accounts",
+    "tests.bdd.steps.domain.admin_principals",
     "tests.bdd.steps.domain.admin_operator_refusals",
     "tests.bdd.steps.domain.admin_super_admin",
     "tests.bdd.steps.domain.admin_unexpected_errors",
@@ -2354,8 +2355,7 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         #   status "submitted" asserted on the typed payload parsed from the live wire.
         #   That pass rode the adapter flag its Given also raised; with the Given setting the
         #   tenant flag alone it is xfailed in _XFAIL_TAGS against #2483 on every transport.
-        # - T-UC-003-approval-adapter → GRADUATE — BR-RULE-017 INV-3: same real-wire path;
-        #   the last_a2a_task guard is Transport.A2A-gated and inert on e2e_rest.
+        # - T-UC-003-approval-adapter → GRADUATE — BR-RULE-017 INV-3: same real-wire path.
         # No UC-003 entries remain in e2e_rest_known_failures.txt — no sibling conflict.
 
         # Graduated: eleven of the twelve scenarios of the _UC005_E2E_FIXTURE_INJECTION_TAGS
@@ -5249,15 +5249,16 @@ _TRANSPORT_SPECIFIC_TAGS = {"rest", "mcp", "a2a"}
 # escape-hatch detectors (GH #1892), whereas this keeps a real ``[a2a]`` test id
 # that ``--collect-only`` shows.
 _SINGLE_TRANSPORT_TAGS = {
-    "a2a_untyped_ingest": "A2A",
+    "a2a_untyped_ingest": (["A2A"], []),
     # local-pre-dispatch-refusals.feature: the refused shape is the transport's own frame,
     # so each scenario names the one transport whose frame it sends.
-    "predispatch-rest": "REST",
-    "predispatch-a2a": "A2A",
-    "predispatch-mcp": "MCP",
+    "predispatch-rest": (["REST"], []),
+    "predispatch-a2a": (["A2A"], []),
+    "predispatch-mcp": (["MCP"], []),
     # local-mcp-tool-discovery.feature: tools/list is MCP's own discovery frame and exists on
     # no other transport.
-    "mcptools": "MCP",
+    "mcptools": (["MCP"], []),
+    "a2a-task-ownership": (["A2A"], ["E2E_A2A"]),
 }
 
 # UC + tag combinations that should run IMPL-only (no 4-way parametrization).
@@ -5329,8 +5330,9 @@ def _parametrize_ctx(
     only shrink.
 
     A SEQUENCE of e2e members, not one. The single-member signature is why the suite
-    graded four transports rather than six: ``McpE2EDispatcher`` and ``A2AE2EDispatcher``
-    have been built and registered in ``DISPATCHERS`` since #1858, and nothing here could
+    graded four transports rather than six: MCP and A2A E2E dispatchers
+    have been registered in ``DISPATCHERS`` since #1858 (now sharing ``E2EToolDispatcher``),
+    and nothing here could
     name them, so ``E2E_MCP`` and ``E2E_A2A`` appeared nowhere under ``tests/bdd/``. The
     limit was the parameter, not the harness. The admin branch passes a one-element
     sequence and is unchanged in behaviour.
@@ -5636,8 +5638,8 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     # _SINGLE_TRANSPORT_TAGS.
     single = marker_names & _SINGLE_TRANSPORT_TAGS.keys()
     if single:
-        transport = Transport[_SINGLE_TRANSPORT_TAGS[next(iter(single))]]
-        metafunc.parametrize("ctx", [transport], ids=[transport.value], indirect=True)
+        in_process, e2e = _SINGLE_TRANSPORT_TAGS[next(iter(single))]
+        _parametrize_ctx(metafunc, [Transport[name] for name in in_process], [Transport[name] for name in e2e])
         return
 
     # Admin scenarios are not AdCP tool surfaces (no a2a/mcp/rest/e2e_rest), but
@@ -5699,123 +5701,14 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     _parametrize_ctx(metafunc, transports, e2e_members)
 
 
-def _ssl_failure(exc: BaseException | None, depth: int = 0) -> ssl.SSLError | None:
-    """The ``ssl.SSLError`` reachable from *exc*, walking the exception chain.
-
-    httpx does not surface a certificate failure as an ``ssl`` exception: it
-    raises ``httpx.ConnectError`` **wrapping** one, which is indistinguishable
-    from "connection refused" by type alone. The chain is where the difference
-    lives, so that is where the probe looks. Depth-bounded — a malformed chain
-    must not hang the probe.
-    """
-    if exc is None or depth > 20:
-        return None
-    if isinstance(exc, ssl.SSLError):
-        return exc
-    return _ssl_failure(exc.__cause__ or exc.__context__, depth + 1)
-
-
-def _probe_verify(base_url: str, ca_bundle: str | None) -> dict[str, object]:
-    """``verify=`` kwargs for the health probe: the generated CA, when there is one.
-
-    Only for an https base URL, and only when the bundle is really on disk — a
-    missing file must reach the handshake and be reported as the TLS failure it
-    is, not raise a ``FileNotFoundError`` from context construction that would
-    read as a probe bug.
-    """
-    if not base_url.startswith("https://") or not ca_bundle or not Path(ca_bundle).is_file():
-        return {}
-    return {"verify": ssl.create_default_context(cafile=ca_bundle)}
-
-
 @pytest.fixture(scope="session")
 def e2e_stack():
-    """Detect the live E2E stack; return an E2EConfig or None (never skips here).
-
-    Reads E2E_BASE_URL / E2E_POSTGRES_URL (set by the in-network runner /
-    run_all_tests via tox pass_env). Health-checks base_url so non-e2e transports
-    still run when the stack is absent (returns None). For an e2e_* transport a
-    None here is a hard ERROR (the ctx fixture raises) — never a skip, because
-    e2e_* is only parametrized when BDD_E2E_ENABLED=true, so a missing stack means
-    an explicitly-requested transport could not run. The RestE2EDispatcher reads
-    config off the env, never the environment.
-    """
-    import httpx
-
+    """Read and health-check the configured stack through the shared reader."""
     from tests.harness.transport import E2EConfig
 
-    base_url = os.environ.get("E2E_BASE_URL")
-    postgres_url = os.environ.get("E2E_POSTGRES_URL")
-
-    # Phase B: per-worker e2e stacks. With E2E_PER_WORKER=1 under xdist, each
-    # worker (PYTEST_XDIST_WORKER="gwN") targets its OWN server container
-    # (network alias "server-gwN", port 8080) and its OWN database (adcp_gwN),
-    # provisioned by run_all_tests.sh — so e2e_rest runs in parallel with no
-    # shared-server/shared-DB contention. Falls back to the shared stack when off.
-    ca_bundle = os.environ.get("E2E_CA_BUNDLE")
-    tls_base_url = os.environ.get("E2E_TLS_BASE_URL")
-    server_host = os.environ.get("E2E_SERVER_HOST")
-    worker = os.environ.get("PYTEST_XDIST_WORKER")  # e.g. "gw3"
-    if os.environ.get("E2E_PER_WORKER") == "1" and worker and worker.startswith("gw"):
-        # Server containers are named "<project>-server-gwN" (globally-unique so
-        # parallel worktrees don't collide) and reachable by that name on the
-        # compose network. Hit the server directly on :8080 (SKIP_NGINX).
-        proj = os.environ.get("COMPOSE_PROJECT_NAME", "")
-        prefix = f"{proj}-" if proj else ""
-        server_host = f"{prefix}server-{worker}"
-        base_url = f"http://{server_host}:8080"
-        # Each worker's TLS sidecar carries its own DOTTED CONTAINER NAME for the
-        # same reason — `docker compose run` cannot give it a network alias.
-        if tls_base_url:
-            tls_base_url = f"https://{prefix}tls-{worker}.adcp.test:8443"
-        if postgres_url:
-            # swap the database name in the URL path -> adcp_<worker>
-            postgres_url = re.sub(r"/[^/?]+(\?|$)", rf"/adcp_{worker}\1", postgres_url, count=1)
-
-    if not base_url:
-        return None
-
-    probe_url = f"{base_url}/health"
-    try:
-        resp = httpx.get(probe_url, timeout=5, **_probe_verify(base_url, ca_bundle))
-        resp.raise_for_status()
-    except Exception as exc:
-        # THREE outcomes, and collapsing any two of them is a defect:
-        #   * a TLS/certificate failure is a BROKEN RIG -> raise. Reporting it as
-        #     "absent" would hand back the plaintext config below and let an https
-        #     scenario grade the http branch while reporting green — the exact
-        #     vacuity #1291's TLS front exists to remove.
-        #   * a transport/HTTP failure means nothing is listening -> None, so the
-        #     in-process transports still run on a machine with no Docker stack.
-        #   * anything else is a bug in this probe or in httpx -> propagate. A
-        #     bare `except Exception: return None` classified those as "no stack".
-        if _ssl_failure(exc) is not None:
-            raise RuntimeError(
-                f"TLS verification FAILED probing the e2e stack at {probe_url} "
-                f"(E2E_CA_BUNDLE={ca_bundle!r}). A certificate failure is a broken test rig, not an "
-                f"absent stack: reporting it as absent would silently fall back to the plaintext "
-                f"config and grade an https scenario on the http branch."
-            ) from exc
-        if isinstance(exc, httpx.TransportError | httpx.HTTPStatusError):
-            return None
-        raise
-
-    if not postgres_url:
-        postgres_url = (
-            f"postgresql://adcp_user:secure_password_change_me@localhost:{os.environ.get('POSTGRES_PORT', '5435')}/adcp"
-        )
-    return E2EConfig(
-        base_url=base_url,
-        postgres_url=postgres_url,
-        tls_base_url=tls_base_url,
-        ca_bundle=ca_bundle,
-        server_host=server_host,
-    )
+    return E2EConfig.from_environment(per_worker=True)
 
 
-# Every sequence OWNED BY a column of a public table, i.e. exactly the set
-# ``TRUNCATE ... RESTART IDENTITY`` would have restarted. ``setval(seq, 1, false)``
-# leaves is_called false, so the next ``nextval`` returns 1 -- identical end state.
 _E2E_RESTART_IDENTITY_SQL = (
     "SELECT setval(s.oid::regclass, 1, false) "
     "FROM pg_class s "
@@ -5912,7 +5805,7 @@ def _reset_e2e_db(e2e_config) -> None:
 
 
 @pytest.fixture()
-def ctx(request: pytest.FixtureRequest, e2e_stack) -> Generator[dict, None, None]:
+def ctx(request: pytest.FixtureRequest) -> Generator[dict, None, None]:
     """Per-scenario mutable context shared across Given/When/Then steps.
 
     When parametrized by pytest_generate_tests, ``request.param`` is a
@@ -5929,6 +5822,7 @@ def ctx(request: pytest.FixtureRequest, e2e_stack) -> Generator[dict, None, None
         d["transport"] = request.param
         t = request.param
         if hasattr(t, "value") and str(t.value).startswith("e2e_"):
+            e2e_stack = request.getfixturevalue("e2e_stack")
             if e2e_stack is None:
                 # e2e_* transports are only parametrized when BDD_E2E_ENABLED=true
                 # (see pytest_generate_tests), so reaching here means e2e was
@@ -6774,9 +6668,19 @@ _UC006_WIRED_SCENARIOS = frozenset(
 
 ENV_ROUTES: list[EnvRoute] = [
     EnvRoute(
+        tag="admin-principals",
+        when=lambda markers: "admin-principals" in markers,
+        env_builder=_env("tests.harness.admin_principal.AdminPrincipalEnv"),
+    ),
+    EnvRoute(
         tag="first-run-setup",
         when=lambda m: "first_run_setup" in m,
         env_builder=_env("tests.harness.first_run.FirstRunEnv"),
+    ),
+    EnvRoute(
+        tag="a2a-task-ownership",
+        when=lambda m: "a2a-task-ownership" in m,
+        env_builder=_env("tests.harness.a2a_task_ownership.A2ATaskOwnershipEnv"),
     ),
     # ── ADMIN (hand-authored admin UI features) ─────────────────────────────
     # T-ADMIN-* detects as the ADMIN bucket (storyboard_spec.detect_uc); the

@@ -569,6 +569,8 @@ for req_ids, attr in (
         ]
 ```
 
+Both examples state one rule, so they are single-sourced from the second copy. Other logic MUST be extracted at its third occurrence; a second copy is discouraged, and coincidental similarity and repetition in tests and glue code can stay. The full tiers and limits are in [CLAUDE.md § DRY](../../CLAUDE.md#dry-dont-repeat-yourself-one-source-of-truth-for-each-rule).
+
 The same reasoning applies one level up. When a fact otherwise appears in two places, derive the second statement from the first, or refuse the disagreement at load. `ToolSpec.requires_credential()` derives the credential policy from the implementation's identity annotation instead of repeating it as an `auth=` literal, and `ToolSpec.__post_init__` refuses a row whose annotation and DTO disagree about the account.
 
 **Enforced by:** `check_code_duplication.py` in `make quality` (pylint R0801 against the shrink-only `.duplication-baseline`)

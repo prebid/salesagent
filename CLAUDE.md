@@ -11,7 +11,7 @@ This guide surfaces the repository-specific rules for the Prebid Sales Agent cod
 ### Contents
 
 - [Keep pull requests small](#keep-pull-requests-small) — a pointer to the scope rules, the self-check, and notes for coding agents
-- [Common task patterns](#common-task-patterns), [Key files](#key-files-to-know), [DRY](#dry-dont-repeat-yourself--a-non-negotiable-invariant), [Structural guards](#structural-guards-automated-architecture-enforcement)
+- [Common task patterns](#common-task-patterns), [Key files](#key-files-to-know), [DRY](#dry-dont-repeat-yourself-one-source-of-truth-for-each-rule), [Structural guards](#structural-guards-automated-architecture-enforcement)
 - [AdCP spec version](#adcp-spec-version) and the spec-grounding gate
 - [Critical architecture patterns](#-critical-architecture-patterns) 1–11
 - [Project overview](#project-overview), [Common operations](#common-operations), [Testing guidelines](#testing-guidelines)
@@ -56,21 +56,26 @@ Over-scoped pull requests are the most common and most expensive problem in revi
 - `src/adapters/gam/` — GAM implementation
 - `tests/unit/test_adcp_contract.py` — schema compliance tests
 
-### DRY (Don't Repeat Yourself) — a non-negotiable invariant
+### DRY (Don't Repeat Yourself): one source of truth for each rule
 
-**DRY is a correctness requirement, equivalent to type safety or test integrity — not "premature optimization," and not "refactoring beyond what was asked."**
+DRY means each rule, fact or calculation is stated in one place, so a fix applies everywhere at once. It applies in three tiers:
 
-- If you write a block of logic that is structurally similar to a block already in the codebase (same pattern, different variables), you **MUST** extract a shared helper function in the same change ([engineering-standards.md § Say each piece of logic once](docs/development/engineering-standards.md#say-each-piece-of-logic-once)). Pre-existing duplicates elsewhere are paid down through `.duplication-baseline`, not folded into an unrelated change.
-- If you are asked to refactor duplicated code, that is a **bug fix**, not an "improvement"
-- **NEVER** cite "avoid over-engineering" or "keep it simple" to justify leaving duplicated logic in place
-- Duplicated code is a defect. It means the next person who fixes a bug in one copy misses the other copy, and it has caused real bugs in this codebase
-- **Enforced by:** `check_code_duplication.py` in `make quality` (pylint R0801, ratcheting baseline in `.duplication-baseline`)
+1. **Single-source-of-truth logic MUST stay single-sourced from the second copy.** This covers business rules and the constants and thresholds they use, protocol and AdCP spec mappings, security and validation logic, and core domain calculations (budgets, pricing, delivery). Reuse the existing function or extract one.
+2. **A second copy of other logic is discouraged.** Prefer reusing what exists, and a reviewer may ask for extraction. It is not a hard failure, and coincidental similarity can stay.
+3. **A third occurrence of the same logical operation is a non-negotiable invariant.** It MUST be extracted into a shared helper. This is a correctness requirement, equivalent to type safety or test integrity, and the third copy is a defect: the next person who fixes a bug in one copy misses the others, which has caused real bugs in this codebase. Refactoring it is a bug fix.
+
+Pre-existing duplicates elsewhere are paid down through `.duplication-baseline`, not folded into an unrelated change.
+
+Prefer explicit code to clever deduplication. Don't remove repetition with `**kwargs` plumbing, `setattr`, metaclasses or decorator tricks that defeat mypy, IDE navigation or readability; dataclasses and Pydantic models are the normal tools for structural boilerplate.
 
 **What DRY is NOT:**
-- It is not an excuse to create deep abstraction hierarchies for one-time code
-- It is not about collapsing two genuinely different operations that happen to look similar today
-- It applies when the same **logical operation** is repeated with only parameter substitution
-- A worked example of extracting the shared pattern: [patterns-reference.md §8](docs/development/patterns-reference.md)
+- **Merging code that looks alike.** Blocks with the same shape that encode different rules stay separate. Merging them couples unrelated features, and the shared helper then grows flags and branches to tell its callers apart.
+- **A reason to add layers.** Repeating a few lines is cheaper than a deep class hierarchy, an abstract base class or a dependency-injection layer built to avoid them.
+- **A ban on repetition in tests and glue code.** Test setup, payload builders and wiring may repeat when that keeps each test or call site readable on its own. Tier 3 still counts repeated logic in tests, such as an assertion routine, and test data still comes from factories ([pattern #8](#8-test-fixtures-factory-based-not-inline)).
+
+A worked example of extracting a shared rule: [patterns-reference.md §8](docs/development/patterns-reference.md).
+
+**Enforced by:** `check_code_duplication.py` in `make quality` (pylint R0801 over blocks of 6 or more similar lines, counted per scope against `.duplication-baseline`). The check finds candidates; it cannot tell a shared rule from a coincidental match. The baseline only shrinks: a run below it lowers it, a run above it fails, and the committed file cannot be raised above its value on the merge base or `origin/main`, even with `--update-baseline`. When a new match is single-source-of-truth logic or a third copy, extract it. When it is an acceptable second copy, a coincidental match, or test or glue code that reads better repeated, keep it and wrap the block in `# pylint: disable=duplicate-code` / `# pylint: enable=duplicate-code` with a one-line comment saying why the copies differ.
 
 ### Structural guards (automated architecture enforcement)
 AST-scanning tests enforce architecture invariants on every `make quality` run. New violations fail the build immediately.

@@ -13,15 +13,152 @@ Usage::
 
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+import copy
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel
 
 from src.core.resolved_identity import TransportProtocol
+
+
+class WireError(Exception):
+    """A transport failure carrying the envelope the buyer received, VERBATIM.
+
+    Deliberately NOT an ``AdCPSalesAgentError`` subclass. The harness used to rebuild the
+    matching production exception from wire bytes so a test could write
+    ``pytest.raises(AdCPNotFoundError)`` through a transport; that map covered 20 of
+    43 classes, was silent about the other 23, and its own docstring conceded the
+    reconstruction was lossy. Grading OUR class hierarchy through a lossy copy of
+    production's constructor is not the same as grading the buyer's contract.
+
+    This type carries no code-to-class knowledge at all. It exists so a failed wire
+    dispatch can still raise -- callers up the stack expect an exception -- while the
+    thing being asserted stays the envelope, reachable as ``.envelope`` and published
+    by the dispatchers as ``TransportResult.wire_error_envelope``.
+
+    *response* is the raw HTTP response this envelope arrived on, when it arrived on
+    one. An envelope is not always the whole refusal: ``WWW-Authenticate: Signature
+    error="<code>"`` lives in the HEADERS, so a leg that raised the envelope alone
+    left ``assert_signature_challenge`` with nothing to read and it refused to grade
+    (correctly -- tests/CLAUDE.md, assert on the wire, never on a reconstruction).
+    ``None`` on the in-process legs, which have no response to carry.
+    """
+
+    def __init__(self, envelope: dict, response: Any = None) -> None:
+        self.envelope = envelope
+        self.response = response
+        errors = envelope.get("errors")
+        first_error = errors[0] if isinstance(errors, list) and errors else None
+        code = first_error.get("code") if isinstance(first_error, dict) else None
+        super().__init__(f"wire error {code or '(no code)'}")
+
+
+class WireRefusal(AssertionError):
+    """An HTTP refusal that arrived with NO body to read an envelope out of.
+
+    Carries the response, because the evidence of WHICH refusal happened can live
+    outside the body: a signature refusal's sole extra signal is
+    ``WWW-Authenticate: Signature error="<code>"``. Raising a bare
+    ``AssertionError`` here discarded that header, so an unsigned refusal on the
+    ``/a2a`` and ``/mcp`` legs could be observed only as "some 4xx" — the exact
+    status-shaped vacuity ``assert_signature_challenge`` exists to remove
+    (salesagent-n78j0.1.2), and the reason the REST leg already had
+    ``_non_json_error_result``.
+
+    A 4XX IS NOT ITSELF A REASON TO RAISE THIS, and used to be: ``_jsonrpc_body``
+    raised on ``status_code >= 400`` outright, on the rationale that a signature
+    refusal is bodyless. That was true of #1291's ASGI verifier, which sent its own
+    401 from above the application. It is false on #1721's design, where the refusal
+    is raised inside the resolver and rendered by ``AuthChallengeResponder``, which
+    DERIVES the 401 by reading an AdCP code out of a finished JSON body — so the
+    body always exists, and discarding it left the ``code``, the ``message`` and
+    above all the ``recovery`` of the whole 28-code request-signature family
+    ungraded on both JSON-RPC legs (salesagent-hmq0l).
+    """
+
+    def __init__(self, message: str, response: Any) -> None:
+        super().__init__(message)
+        self.response = response
+
+
+def _wire_envelope(envelope: Any, *, transport_only: bool = False) -> dict | None:
+    """Recognize either error layer permitted by AdCP 3.2.7 L3, unchanged.
+
+    Reader recognition accepts an envelope-only peer as well as payload errors;
+    *transport_only* restricts it to the ``adcp_error`` transport layer. A layer
+    counts only when its error carries a code of 1-64 characters and the error
+    is at most 4096 compact UTF-8 bytes. Seller emission assertions separately
+    require both mirrored layers; this function fills neither and never
+    reconstructs a body from an exception.
+    """
+    import json
+
+    if not isinstance(envelope, dict):
+        return None
+    payload_errors = envelope.get("errors")
+    errors = [envelope.get("adcp_error")]
+    if not transport_only and isinstance(payload_errors, list) and payload_errors:
+        errors.append(payload_errors[0])
+    for error in errors:
+        if isinstance(error, dict):
+            code = error.get("code")
+            if (
+                isinstance(code, str)
+                and 0 < len(code) <= 64
+                and len(json.dumps(error, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) <= 4096
+            ):
+                return envelope
+    return None
+
+
+def _jsonrpc_body(response: Any, *, surface: str) -> dict[str, Any]:
+    """One JSON-RPC envelope out of an HTTP response, SSE-framed or not.
+
+    MCP's streamable HTTP answers a POST with ``text/event-stream`` (FastMCP's
+    ``http_app`` does not enable JSON responses), so the envelope arrives as an
+    SSE ``data:`` line; ``/a2a`` answers with plain JSON. One reader for both,
+    because the CALLER only ever wants the envelope and a per-leg copy of this
+    framing would be two ways to mis-read the same wire.
+
+    THE STATUS IS NOT CONSULTED. A refused request answers with an envelope like any
+    other outcome — that is what ``AuthChallengeResponder`` reads to decide the 401 in
+    the first place — so reading the body is what the status says to do, not something
+    the status can forbid. Only an EMPTY body is a refusal this function cannot parse,
+    and that is the one case it raises on. The same order REST has had all along
+    (``unwrap_rest_response`` parses, then classifies) and the one the E2E A2A leg was
+    corrected to (``tests/harness/test_client.py`` §
+    ``test_http_error_status_still_surfaces_the_wire_error_envelope``): parse first,
+    classify second. Classifying first throws away the only evidence of what was
+    classified.
+
+    A body that is not JSON at all is still a ``WireRefusal`` — a Starlette 404 page
+    or a proxy's error HTML carries no envelope to read, and letting a decode error
+    escape would report a real refusal as a harness crash.
+    """
+    import json as _json
+
+    if not response.content:
+        raise WireRefusal(f"{surface} returned HTTP {response.status_code} with no body", response)
+
+    if "text/event-stream" not in response.headers.get("content-type", ""):
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise WireRefusal(
+                f"{surface} returned HTTP {response.status_code} with a non-JSON body: {response.text[:800]!r}",
+                response,
+            ) from exc
+
+    for line in response.text.splitlines():
+        if not line.startswith("data:"):
+            continue
+        envelope = _json.loads(line[len("data:") :].strip())
+        if isinstance(envelope, dict) and ("result" in envelope or "error" in envelope):
+            return envelope
+    raise AssertionError(f"{surface} SSE response carried no JSON-RPC envelope: {response.text[:800]!r}")
 
 
 def is_pinned_error_code(code: str | None) -> bool:
@@ -97,21 +234,6 @@ def _wire_envelope_from_exception(exc: Exception) -> dict[str, Any] | None:
     """
     real_wire = getattr(exc, "envelope", None)
     return real_wire if isinstance(real_wire, dict) else None
-
-
-def _envelope_from_mcp_error(exc: Exception) -> dict[str, Any] | None:
-    """Extract the wire envelope from an MCP ToolError's JSON string."""
-    from fastmcp.exceptions import ToolError
-
-    if not isinstance(exc, ToolError):
-        return None
-    try:
-        envelope = json.loads(str(exc))
-        if isinstance(envelope, dict) and "errors" in envelope:
-            return envelope
-    except (json.JSONDecodeError, TypeError):
-        pass
-    return None
 
 
 class Transport(StrEnum):
@@ -206,6 +328,47 @@ class E2EConfig:
     ca_bundle: str | None = None
     server_host: str | None = None
 
+    @classmethod
+    def from_environment(cls, *, per_worker: bool = False) -> E2EConfig | None:
+        """Read one stack configuration, refusing a configured stack that fails health."""
+        import os
+        import re
+        import ssl
+        from pathlib import Path
+
+        import httpx
+
+        base_url = os.environ.get("E2E_BASE_URL")
+        postgres_url = os.environ.get("E2E_POSTGRES_URL")
+        if not base_url:
+            return None
+        if not postgres_url:
+            raise RuntimeError("The configured E2E stack requires E2E_POSTGRES_URL")
+        ca_bundle = os.environ.get("E2E_CA_BUNDLE")
+        tls_base_url = os.environ.get("E2E_TLS_BASE_URL")
+        server_host = os.environ.get("E2E_SERVER_HOST")
+        worker = os.environ.get("PYTEST_XDIST_WORKER", "")
+        if per_worker and os.environ.get("E2E_PER_WORKER") == "1" and worker.startswith("gw"):
+            project = os.environ.get("COMPOSE_PROJECT_NAME", "")
+            prefix = f"{project}-" if project else ""
+            server_host = f"{prefix}server-{worker}"
+            base_url = f"http://{server_host}:8080"
+            postgres_url = re.sub(r"/[^/?]+(\?|$)", rf"/adcp_{worker}\1", postgres_url, count=1)
+            if tls_base_url:
+                tls_base_url = f"https://{prefix}tls-{worker}.adcp.test:8443"
+        verify = {}
+        if base_url.startswith("https://") and ca_bundle and Path(ca_bundle).is_file():
+            verify["verify"] = ssl.create_default_context(cafile=ca_bundle)
+        try:
+            httpx.get(f"{base_url}/health", timeout=5, **verify).raise_for_status()
+        except (httpx.TransportError, ssl.SSLError) as exc:
+            raise RuntimeError(
+                f"The configured E2E stack is unreachable at {base_url}/health (E2E_CA_BUNDLE={ca_bundle!r})"
+            ) from exc
+        except httpx.HTTPStatusError as exc:
+            raise RuntimeError(f"The configured E2E stack failed health at {base_url}/health") from exc
+        return cls(base_url, postgres_url, tls_base_url, ca_bundle, server_host)
+
 
 # The two values TransportResult.envelope["status"] may take. A DERIVED enum,
 # never a synthesized HTTP status_code: fabricating an integer for MCP/A2A would
@@ -265,15 +428,15 @@ class TransportResult:
         envelope: Transport-specific metadata (HTTP status, ToolResult, etc.).
         error: Exception raised during dispatch, if any.
         raw_response: Unprocessed transport response (httpx.Response, ToolResult, etc.).
-        wire_response: Serialized success-path response body as a dict, captured
-            from the real wire (REST HTTP JSON body, MCP structured_content, A2A
-            artifact DataPart). ``None`` on error and on IMPL (no wire — serialize
-            the typed ``payload`` instead). Lets success-path tests assert the
-            actual serialized shape (e.g. the v3.1 format_id federation contract).
+        wire_response: Captured response body (REST JSON, MCP structured_content,
+            or A2A artifact DataPart). A2A retains this body on domain and typed
+            parser failures too. Direct native delivery retains the converted
+            Task in envelope["task"] with has_wire=False; HTTP delivery additionally
+            retains raw_response and has_wire=True. Parsers receive deep copies.
         wire_error_envelope: Raw two-layer error envelope dict captured from
             the actual wire bytes (REST HTTP body, MCP ToolError content text,
-            A2A failed-Task artifact DataPart). ``None`` on success or on the
-            IMPL transport, which has no wire. This is the canonical field
+            A2A artifact DataPart with adcp_error or native FAILED state).
+            ``None`` on success or when no error envelope was captured. This is the canonical field
             for error verification — see ``tests/CLAUDE.md`` § Error
             Verification Policy.
         has_wire: Whether these bytes crossed a REAL wire, declared by the
@@ -640,6 +803,26 @@ class TransportResult:
                     f"hint at the top level of the error object: {envelope}"
                 )
 
+    def _challenge_response(self, code: str) -> Any:
+        """Require a refused dispatch and the HTTP response that carries its challenge."""
+        assert self.is_error, f"Expected {code}, but the request succeeded"
+        response = self.raw_response
+        assert response is not None and hasattr(response, "status_code") and hasattr(response, "headers"), (
+            f"No raw HTTP response carries the {code} challenge"
+        )
+        return response
+
+    def assert_auth_challenge(self, code: str) -> None:
+        """Grade the real HTTP bearer refusal, including its supported scheme.
+
+        AdCP security storyboard probe_unauth requires a challenge on 401.
+        """
+        assert code == "AUTH_MISSING", f"Unsupported bearer refusal code: {code!r}"
+        response = self._challenge_response(code)
+        assert response.status_code == 401, f"Expected HTTP 401 for {code}, got {response.status_code}"
+        challenge = response.headers.get("WWW-Authenticate")
+        assert challenge == "Bearer", f"Expected 'Bearer', got {challenge!r}"
+
     def assert_signature_challenge(self, code: str, *, recovery: str) -> None:
         """Assert the VERIFIER refused this dispatch with ``WWW-Authenticate: Signature error="<code>"``.
 
@@ -693,30 +876,7 @@ class TransportResult:
             f"{', '.join(sorted(c for c in canonical if code.split('_')[-1] in c)) or 'see tests.helpers.signing.request_signature_codes'}?"
         )
 
-        response = self.raw_response
-
-        # Lead with the ACCEPTED case. A result that succeeded is not a missing wire —
-        # it is the finding: the seller waved through a request this scenario says it
-        # must refuse. Diagnosing that as "the env has no signing capability" sends the
-        # reader hunting a harness bug and past the defect, which is the failure mode
-        # this whole surface exists to end (a misdiagnosis of this exact shape survived green CI for that
-        # reason). Order matters: is_error is checkable on every transport, raw_response
-        # is not.
-        assert self.is_error, (
-            f"Expected the {code!r} signature challenge, but the request was ACCEPTED "
-            f"(is_error=False, payload={self.payload!r}). The seller did not refuse a request this "
-            "scenario requires it to refuse. If sibling transports DO refuse the same request, that "
-            "asymmetry is the finding — the operation never reached a graded posture bucket on this "
-            "one, so nothing forced a signature. Read it as a production defect until proven otherwise."
-        )
-
-        assert response is not None and hasattr(response, "status_code") and hasattr(response, "headers"), (
-            f"Expected the {code!r} signature challenge, and this result IS an error "
-            f"(error={self.error!r}) — but it carries no raw HTTP response to read WWW-Authenticate "
-            f"from (raw_response={response!r}). Either the env has no signing capability — call "
-            "env.enable_request_signing() so the leg dispatches over real HTTP instead of in-process — "
-            "or the dispatcher dropped the response. Refusing to grade the refusal on anything else."
-        )
+        response = self._challenge_response(code)
 
         actual = rejection_code(response)
         assert actual == code, (
@@ -781,3 +941,13 @@ class TransportResult:
             f"is the SCENARIO's, read from the spec; if this seller's table "
             f"(src/core/errors/signature_codes.py) disagrees, the table is what moves."
         )
+
+
+def parse_response_result(result: TransportResult, parser: Callable[[dict[str, Any]], Any]) -> TransportResult:
+    """Parse a copy once, retaining the original parser exception and evidence."""
+    if result.error is not None:
+        return result
+    try:
+        return replace(result, payload=parser(copy.deepcopy(result.wire_response)))
+    except Exception as exc:
+        return replace(result, payload=None, error=exc)
