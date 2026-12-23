@@ -8,7 +8,7 @@
 """
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
@@ -17,17 +17,19 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import select
 
-from src.admin.form_validation import form_number, json_object_body, required_values, validated_form_document
+from src.admin.form_validation import form_number, json_object_body, required_values
 from src.admin.utils import require_auth, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import caller_reads_json
 from src.admin.utils.secret_fields import KEEP, submitted_secret
 from src.admin.utils.url_policy import require_allowed_url
+from src.core.adapter_factory import adapter_id_of, edited_settings
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories import TenantLookupRepository
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.operator_errors import (
     FormIssue,
@@ -35,11 +37,11 @@ from src.core.operator_errors import (
     OperatorRefusal,
     RecordedFailure,
     ServerNotConfigured,
-    StateConflict,
     TenantNotFound,
     UpstreamFailure,
     safe_error_message,
 )
+from src.core.posted_settings import save_posted_settings, validated_form_document
 from src.core.security.outbound_http import OutboundError
 from src.services.ai.config import DEFAULT_GOOGLE_MODEL, TenantAIConfig, uses_legacy_gemini_api_key
 from src.services.approximated_client import (
@@ -316,167 +318,75 @@ def update_general(tenant_id):
     return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="general"))
 
 
-class NoAdapterConfigured(StateConflict):
-    """An adapter update that names no adapter, for a tenant that has not chosen one."""
+#: The ad-server settings this page posts, by the names it posts them under.
+_POSTED_BY_THE_PAGE = (
+    "gam_network_code",
+    "gam_trafficker_id",
+    "gam_refresh_token",
+    "gam_manual_approval",
+    "mock_manual_approval",
+    "order_name_template",
+    "line_item_name_template",
+    "network_currency",
+    "secondary_currencies",
+    "network_timezone",
+    "axe_include_key",
+    "axe_exclude_key",
+    "axe_macro_key",
+)
 
-    MESSAGE = "No adapter configured. Choose an ad server adapter first."
+
+def _posted_adapter_settings(source: Mapping[str, object], *, form: bool) -> dict[str, object]:
+    """The ad-server settings *source*, the request's JSON object or, when *form*, its form, posts.
+
+    A field it leaves blank keeps its value, so it is left out. The approval box of a form is the
+    exception: an unticked one is absent, and turns approval off. The page's script sends JSON
+    naming only what the operator changed, so there an absent approval setting keeps its value.
+    An ``action`` of ``edit_config`` clears the network code and trafficker id so the page shows
+    the configuration wizard again, and keeps the credential.
+    """
+    posted: dict[str, object] = {"manual_approval_required": False} if form else {}
+    if source.get("action") == "edit_config":
+        posted |= {"gam_network_code": None, "gam_trafficker_id": None}
+    for name in _POSTED_BY_THE_PAGE:
+        value = source.get(name)
+        if isinstance(value, str):
+            value = value.strip()
+        if value not in (None, "", []):
+            posted[name] = value
+    return posted
 
 
 @settings_bp.route("/adapter", methods=["POST"])
 @require_tenant_access(role=UserRole.ADMIN)
-@log_admin_action(
-    "update_adapter",
-    extract_details=lambda r, **kw: {
-        "adapter": request.json.get("adapter") if request.is_json and request.json else request.form.get("adapter")
-    },
-)
+@log_admin_action("update_adapter", audit_fields=("adapter",))
 def update_adapter(tenant_id):
     """Update the active adapter for a tenant."""
     # Support both JSON (from our frontend) and form data (from tests)
-    new_adapter = json_object_body().get("adapter") if request.is_json else request.form.get("adapter")
+    source = json_object_body() if request.is_json else request.form
 
     with get_db_session() as db_session:
         tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
         if not tenant:
             raise TenantNotFound(f"Tenant {tenant_id}")
 
-        # If no adapter specified, use current adapter (for updating config only)
-        if not new_adapter:
-            new_adapter = tenant.ad_server
-            if not new_adapter:
-                raise NoAdapterConfigured(f"Adapter update for tenant {tenant_id} names no adapter, and it has none")
+        # A request that names no adapter changes the settings of the one the tenant runs.
+        settings = save_posted_settings(
+            AdapterConfigRepository(db_session, tenant_id),
+            _posted_adapter_settings(source, form=not request.is_json),
+            field=None,
+            chosen=source.get("adapter") or None,
+        )
+        adapter_id = adapter_id_of(settings)
 
-        # Update or create adapter config
-        adapter_config_obj = tenant.adapter_config
-        if adapter_config_obj:
-            # Update existing config
-            adapter_config_obj.adapter_type = new_adapter
-        else:
-            # Create new config
-            from src.core.database.models import AdapterConfig
-
-            adapter_config_obj = AdapterConfig(tenant_id=tenant_id, adapter_type=new_adapter)
-            db_session.add(adapter_config_obj)
-
-        # Extract AXE keys (adapter-agnostic, work for all adapters)
-        if request.is_json:
-            # Three separate AXE keys per AdCP spec
-            axe_include_key = (
-                request.json.get("axe_include_key", "").strip() if request.json.get("axe_include_key") else None
-            )
-            axe_exclude_key = (
-                request.json.get("axe_exclude_key", "").strip() if request.json.get("axe_exclude_key") else None
-            )
-            axe_macro_key = request.json.get("axe_macro_key", "").strip() if request.json.get("axe_macro_key") else None
-        else:
-            # Three separate AXE keys per AdCP spec
-            axe_include_key = request.form.get("axe_include_key", "").strip() or None
-            axe_exclude_key = request.form.get("axe_exclude_key", "").strip() or None
-            axe_macro_key = request.form.get("axe_macro_key", "").strip() or None
-
-        # Update AXE keys (adapter-agnostic)
-        if axe_include_key is not None:
-            adapter_config_obj.axe_include_key = axe_include_key
-        if axe_exclude_key is not None:
-            adapter_config_obj.axe_exclude_key = axe_exclude_key
-        if axe_macro_key is not None:
-            adapter_config_obj.axe_macro_key = axe_macro_key
-
-        # Handle adapter-specific configuration
-        if new_adapter == "google_ad_manager":
-            if request.is_json:
-                network_code = (
-                    request.json.get("gam_network_code", "").strip() if request.json.get("gam_network_code") else ""
-                )
-                refresh_token = (
-                    request.json.get("gam_refresh_token", "").strip() if request.json.get("gam_refresh_token") else ""
-                )
-                trafficker_id = (
-                    request.json.get("gam_trafficker_id", "").strip() if request.json.get("gam_trafficker_id") else ""
-                )
-                order_name_template = (
-                    request.json.get("order_name_template", "").strip()
-                    if request.json.get("order_name_template")
-                    else ""
-                )
-                line_item_name_template = (
-                    request.json.get("line_item_name_template", "").strip()
-                    if request.json.get("line_item_name_template")
-                    else ""
-                )
-                manual_approval = request.json.get("gam_manual_approval", False)
-                network_currency = (
-                    request.json.get("network_currency", "").strip()[:3].upper()
-                    if request.json.get("network_currency")
-                    else None
-                )
-                secondary_currencies = request.json.get("secondary_currencies", [])
-                # Validate and sanitize secondary currencies
-                if isinstance(secondary_currencies, list):
-                    secondary_currencies = [str(c).strip()[:3].upper() for c in secondary_currencies if c]
-                else:
-                    secondary_currencies = []
-                network_timezone = (
-                    request.json.get("network_timezone", "").strip()[:100]
-                    if request.json.get("network_timezone")
-                    else None
-                )
-
-                # Special handler for "Edit Configuration" action from UI
-                # When action == "edit_config", we want to clear the stored GAM network code
-                # (and associated trafficker ID) so the UI shows the configuration wizard again,
-                # while preserving the existing refresh token.
-                action = request.json.get("action")
-                if action == "edit_config" and adapter_config_obj:
-                    adapter_config_obj.gam_network_code = None
-                    adapter_config_obj.gam_trafficker_id = None
-            else:
-                network_code = request.form.get("gam_network_code", "").strip()
-                refresh_token = request.form.get("gam_refresh_token", "").strip()
-                trafficker_id = request.form.get("gam_trafficker_id", "").strip()
-                order_name_template = request.form.get("order_name_template", "").strip()
-                line_item_name_template = request.form.get("line_item_name_template", "").strip()
-                manual_approval = request.form.get("gam_manual_approval") == "on"
-                # Currency/timezone info not typically sent via form (comes from detect-network)
-                network_currency = None
-                secondary_currencies = []
-                network_timezone = None
-
-            if network_code:
-                adapter_config_obj.gam_network_code = network_code
-            if refresh_token:
-                adapter_config_obj.gam_refresh_token = refresh_token
-            if trafficker_id:
-                adapter_config_obj.gam_trafficker_id = trafficker_id
-            if order_name_template:
-                adapter_config_obj.gam_order_name_template = order_name_template
-            if line_item_name_template:
-                adapter_config_obj.gam_line_item_name_template = line_item_name_template
-            # Save detected currency/timezone info from GAM network
-            if network_currency:
-                adapter_config_obj.gam_network_currency = network_currency
-            if secondary_currencies:
-                adapter_config_obj.gam_secondary_currencies = secondary_currencies
-            if network_timezone:
-                adapter_config_obj.gam_network_timezone = network_timezone
-            adapter_config_obj.gam_manual_approval_required = manual_approval
-        elif new_adapter == "mock":
-            if request.is_json:
-                manual_approval = request.json.get("mock_manual_approval", False)
-            else:
-                manual_approval = request.form.get("mock_manual_approval") == "on"
-            adapter_config_obj.mock_manual_approval_required = manual_approval
-
-        # Update the tenant
-        tenant.ad_server = new_adapter
         tenant.updated_at = datetime.now(UTC)
         db_session.commit()
 
         # Return appropriate response based on request type
         if caller_reads_json():
-            return jsonify({"success": True, "message": f"Adapter changed to {new_adapter}"}), 200
+            return jsonify({"success": True, "message": f"Adapter changed to {adapter_id}"}), 200
 
-        flash(f"Adapter changed to {new_adapter}", "success")
+        flash(f"Adapter changed to {adapter_id}", "success")
         return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="adapter"))
 
 
@@ -1122,28 +1032,17 @@ def update_business_rules(tenant_id):
             if tenant:
                 if "human_review_required" in data:
                     manual_approval_value = data.get("human_review_required") in [True, "true", "on", 1, "1"]
-                    tenant.human_review_required = manual_approval_value
-
-                    # Update ALL adapters' manual approval settings
-                    if tenant.adapter_config:
-                        adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == "google_ad_manager":
-                            tenant.adapter_config.gam_manual_approval_required = manual_approval_value
-                        elif adapter_type == "mock":
-                            tenant.adapter_config.mock_manual_approval_required = manual_approval_value
-                        elif adapter_type == "kevel":
-                            tenant.adapter_config.kevel_manual_approval_required = manual_approval_value
                 elif not request.is_json:
                     # Checkbox not present in form data means unchecked
-                    tenant.human_review_required = False
+                    manual_approval_value = False
+                else:
+                    manual_approval_value = None
+                if manual_approval_value is not None:
+                    tenant.human_review_required = manual_approval_value
+                    # The tenant's ad server takes the same setting, whichever adapter it is.
                     if tenant.adapter_config:
-                        adapter_type = tenant.adapter_config.adapter_type
-                        if adapter_type == "google_ad_manager":
-                            tenant.adapter_config.gam_manual_approval_required = False
-                        elif adapter_type == "mock":
-                            tenant.adapter_config.mock_manual_approval_required = False
-                        elif adapter_type == "kevel":
-                            tenant.adapter_config.kevel_manual_approval_required = False
+                        with edited_settings(AdapterConfigRepository(db_session, tenant_id)) as adapter_settings:
+                            adapter_settings.manual_approval_required = manual_approval_value
 
                 db_session.commit()
 

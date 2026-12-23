@@ -36,9 +36,8 @@ if not auth_result.is_valid:
     "principal_id": "unique_id",
     "name": "Company Name",
     "platform_mappings": {
-        "gam": {"advertiser_id": "123456"},
-        "kevel": {"advertiser_id": "789"},
-        "triton": {"advertiser_id": "ABC123"}
+        "google_ad_manager": {"advertiser_id": "123456"},
+        "mock": {"advertiser_id": "789"}
     }
 }
 ```
@@ -63,8 +62,6 @@ def _verify_principal(principal_id: str, media_buy_id: str):
 
 Each adapter enforces platform-specific security:
 - **Google Ad Manager**: Uses advertiser_id for all API calls
-- **Kevel**: Scopes campaigns to advertiser
-- **Triton Digital**: Enforces station-level permissions
 - **Mock**: Implements reference security model
 
 ## Security Boundaries
@@ -113,7 +110,7 @@ Every operation logs:
 
 Example:
 ```
-2024-01-15 10:30:45 [INFO] GoogleAdManager.create_media_buy for principal 'ACME Corp' (GAM advertiser ID: 123456789)
+2024-01-15 10:30:45 [INFO] gam.Adapter.create_media_buy for principal 'ACME Corp' (GAM advertiser ID: 123456789)
 2024-01-15 10:30:46 [INFO] ✓ Created GAM Order ID: 987654321
 ```
 

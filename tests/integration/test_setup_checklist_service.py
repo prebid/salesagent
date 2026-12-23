@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from scripts.setup.seed_products import seed_verified_website
+from src.core.adapter_factory import TenantNotConfiguredError, seller_connections
 from src.core.database.models import (
     AdapterConfig,
     CurrencyLimit,
@@ -26,7 +27,8 @@ from src.services.setup_checklist_service import (
     get_incomplete_critical_tasks,
     validate_setup_complete,
 )
-from tests.factories import AdvertisingPolicyFactory, TenantFactory
+from tests.factories import AdapterConfigFactory, AdvertisingPolicyFactory, TenantFactory
+from tests.factories.core import stand_in_gam_settings
 from tests.factories.principal import plaintext_token_for
 from tests.harness._base import BareIntegrationEnv
 from tests.helpers.adcp_factories import create_test_db_product
@@ -34,6 +36,7 @@ from tests.helpers.environ import isolated_environ
 from tests.helpers.settings_injection import ADMIN_UI_AI_CONFIG, KEYLESS_AI_CONFIG, PlatformAICredential
 from tests.helpers.setup_checklist import checklist_on_both_paths, checklist_task_on_both_paths
 from tests.helpers.signing import deployment_kek
+from tests.utils.tenant_setup import seed_ad_server_record
 
 pytestmark = pytest.mark.requires_db
 
@@ -67,12 +70,15 @@ def setup_minimal_tenant(integration_db, test_tenant_id):
             # Required (NOT NULL) and UNIQUE; derived from the tenant_id so sibling
             # fixtures in this module stay distinct.
             virtual_host=f"{test_tenant_id}.adcp.test",
-            ad_server=None,  # Not configured
             created_at=now,
             updated_at=now,
             is_active=True,
         )
         db_session.add(tenant)
+        db_session.flush()
+        # Google Ad Manager chosen, with no network code or credential: no ad server configured.
+        # A tenant with no record at all is refused, not graded (owner ruling 2026-12-20).
+        seed_ad_server_record(db_session, tenant, "google_ad_manager")
         db_session.commit()
 
     yield tenant
@@ -116,7 +122,6 @@ def setup_complete_tenant(integration_db, test_tenant_id):
             name="Complete Tenant",
             subdomain="complete",
             virtual_host=f"{test_tenant_id}.adcp.test",
-            ad_server="google_ad_manager",
             human_review_required=True,
             auto_approve_format_ids=["display_300x250"],
             slack_webhook_url="https://hooks.slack.com/test",
@@ -130,6 +135,7 @@ def setup_complete_tenant(integration_db, test_tenant_id):
         )
         db_session.add(tenant)
         db_session.flush()  # Ensure tenant is created before adding auth config
+        seed_ad_server_record(db_session, tenant, "google_ad_manager", stand_in_gam_settings())
 
         # Add SSO configuration (required for complete setup)
         auth_config = TenantAuthConfig(
@@ -239,7 +245,7 @@ class TestSetupChecklistService:
 
         # Check critical tasks are incomplete
         # Note: Currency limits, inventory sync, products, and principals only appear
-        # after ad server is configured. A minimal tenant (ad_server=None) won't have these tasks.
+        # after ad server is configured. A minimal tenant (no adapter_config record) won't have these tasks.
         # In single-tenant mode (default), SSO is critical.
         critical = {task["key"]: task for task in status["critical"]}
         assert not critical["ad_server_connected"]["is_complete"]
@@ -309,12 +315,13 @@ class TestSetupChecklistService:
                 name="Partial Tenant",
                 subdomain="partial",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="mock",
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant)
+            db_session.flush()
+            seed_ad_server_record(db_session, tenant)
 
             # Add 2 out of 4 critical items (currency + property)
             currency = CurrencyLimit(
@@ -376,18 +383,19 @@ class TestSetupChecklistService:
         with get_db_session() as db_session:
             now = datetime.now(UTC)
 
-            # Tenant 1: Minimal setup (no ad server, no products)
+            # Tenant 1: Minimal setup (an ad server chosen but not configured, no products)
             tenant1 = Tenant(
                 tenant_id=tenant_ids[0],
                 name="Bulk Test Tenant 1",
                 subdomain="bulk1",
                 virtual_host=f"{tenant_ids[0]}.adcp.test",
-                ad_server=None,
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant1)
+            db_session.flush()
+            seed_ad_server_record(db_session, tenant1, "google_ad_manager")
 
             # Tenant 2: Partial setup (ad server configured, has products)
             tenant2 = Tenant(
@@ -395,12 +403,13 @@ class TestSetupChecklistService:
                 name="Bulk Test Tenant 2",
                 subdomain="bulk2",
                 virtual_host=f"{tenant_ids[1]}.adcp.test",
-                ad_server="mock",
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant2)
+            db_session.flush()
+            seed_ad_server_record(db_session, tenant2)
 
             # Add currency and product for tenant 2
             from tests.fixtures.factories import PrincipalFactory
@@ -425,7 +434,6 @@ class TestSetupChecklistService:
                 name="Bulk Test Tenant 3",
                 subdomain="bulk3",
                 virtual_host=f"{tenant_ids[2]}.adcp.test",
-                ad_server="mock",  # Mock adapter is accepted in test environments
                 created_at=now,
                 updated_at=now,
                 is_active=True,
@@ -440,14 +448,8 @@ class TestSetupChecklistService:
             )
             db_session.add(currency3)
 
-            # Add adapter config with AXE keys for tenant 3 (recommended for complete setup)
-            adapter_config3 = AdapterConfig(
-                tenant_id=tenant_ids[2],
-                adapter_type="mock",
-                axe_include_key="axe_include_segment",
-                axe_exclude_key="axe_exclude_segment",
-                axe_macro_key="axe_macro_segment",
-            )
+            # The mock adapter (AXE keys are GAM's settings, so the AXE task stays open)
+            adapter_config3 = AdapterConfig(tenant_id=tenant_ids[2], adapter_type="mock")
             db_session.add(adapter_config3)
 
             # Add SSO config for tenant 3 (makes it fully configured)
@@ -508,7 +510,9 @@ class TestSetupChecklistService:
             provision_signing_key(uow.signing_keys, tenant_id=tenant_ids[2], alg="ed25519")
 
         # Call bulk setup status method
-        statuses = SetupChecklistService.get_bulk_setup_status(tenant_ids)
+        statuses = SetupChecklistService.get_bulk_setup_status(
+            {tenant_id: seller_connections(tenant_id) for tenant_id in tenant_ids}
+        )
 
         # Verify all tenants returned
         assert len(statuses) == 3
@@ -575,7 +579,7 @@ class TestSetupChecklistService:
 
     def test_bulk_setup_status_with_empty_list(self, integration_db):
         """Test bulk setup status handles empty tenant list."""
-        statuses = SetupChecklistService.get_bulk_setup_status([])
+        statuses = SetupChecklistService.get_bulk_setup_status({})
         assert statuses == {}
 
     def test_bulk_setup_status_matches_single_query(self, integration_db, setup_complete_tenant, test_tenant_id):
@@ -677,6 +681,19 @@ class TestTaskDetails:
             "AI features enabled" if is_complete else "Optional: Configure an AI provider API key for AI features"
         )
 
+    def test_an_ad_server_the_factory_refuses_has_no_checklist(self, integration_db):
+        """A seller whose record names an ad server the registry doesn't hold is refused, not graded.
+
+        The checklist reads the seller's ad server (``seller_connections``); with no adapter there
+        is no readiness to report, so nothing answers "not configured" in its place (owner
+        ruling 2026-12-20). The admin pages show the refusal (BR-ADMIN-AD-SERVER-SETTINGS).
+        """
+        with BareIntegrationEnv() as env:
+            AdapterConfigFactory(tenant=TenantFactory(tenant_id="chk-adsrv"), adapter_type="__no_such_ad_server__")
+            env._commit_factory_data()
+            with pytest.raises(TenantNotConfiguredError):
+                SetupChecklistService("chk-adsrv").get_setup_status()
+
     @pytest.mark.parametrize(
         ("policy", "tenant_fields", "is_complete"),
         [
@@ -724,12 +741,15 @@ class TestTaskDetails:
                 name="Test",
                 subdomain="test",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="google_ad_manager",  # Real ad server so currency task appears
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant)
+            db_session.flush()
+            seed_ad_server_record(
+                db_session, tenant, "google_ad_manager", stand_in_gam_settings()
+            )  # Real ad server so currency task appears
 
             # Add 2 currencies
             for currency_code in ["USD", "EUR"]:
@@ -749,10 +769,10 @@ class TestTaskDetails:
         assert "2 currencies" in currency_task["details"]
 
     def test_tenant_not_found_error(self, integration_db):
-        """Test that service raises error for non-existent tenant."""
+        """A tenant that does not exist has no ad server, so its checklist is refused."""
         service = SetupChecklistService("nonexistent_tenant")
 
-        with pytest.raises(ValueError, match="Tenant nonexistent_tenant not found"):
+        with pytest.raises(TenantNotConfiguredError):
             service.get_setup_status()
 
     def test_sso_is_optional_not_critical_in_multi_tenant_mode(self, integration_db, test_tenant_id):
@@ -769,12 +789,13 @@ class TestTaskDetails:
                 name="Test",
                 subdomain="test_sso_opt",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="mock",
                 created_at=now,
                 updated_at=now,
                 is_active=True,
             )
             db_session.add(tenant)
+            db_session.flush()
+            seed_ad_server_record(db_session, tenant)
             db_session.commit()
 
         # In multi-tenant mode, SSO is optional
@@ -804,7 +825,6 @@ class TestTaskDetails:
                 name="Multi-tenant Publisher",
                 subdomain="test_mtp",
                 virtual_host=f"{test_tenant_id}.adcp.test",
-                ad_server="mock",
                 advertising_policy=AdvertisingPolicyFactory(enabled=False),  # Policy saved (#2698)
                 created_at=now,
                 updated_at=now,
@@ -812,6 +832,7 @@ class TestTaskDetails:
             )
             db_session.add(tenant)
             db_session.flush()
+            seed_ad_server_record(db_session, tenant)
 
             # Add required items to complete critical tasks (SSO is NOT required in multi-tenant mode)
             currency = CurrencyLimit(

@@ -5,17 +5,20 @@ import logging
 
 from flask import Blueprint, jsonify, render_template, request
 from sqlalchemy import String, func, or_, select
+from sqlalchemy.orm import joinedload
 
-from src.admin.form_validation import json_object_body
+from src.adapters import gam
+from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
+from src.core.adapter_factory import route_connection, seller_connections, seller_inventory_sync
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.gam_order import GAMOrderRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.services.background_sync_service import start_inventory_sync_background
+from src.services.sync_jobs import recorded_job_answer
 
 logger = logging.getLogger(__name__)
 
@@ -29,24 +32,22 @@ def targeting_browser(tenant_id):
     """Display targeting browser page."""
 
     with get_db_session() as db_session:
-        tenant_obj = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
+        # The record is loaded with the tenant: its adapter type is read after the session closes.
+        tenant_obj = db_session.scalars(
+            select(Tenant).options(joinedload(Tenant.adapter_config)).filter_by(tenant_id=tenant_id)
+        ).first()
         if not tenant_obj:
             return "Tenant not found", 404
 
-        # Get adapter config for AXE keys
-        adapter_config_dict = {}
-        if tenant_obj.adapter_config:
-            adapter_config_dict = {
-                "axe_include_key": tenant_obj.adapter_config.axe_include_key or "",
-                "axe_exclude_key": tenant_obj.adapter_config.axe_exclude_key or "",
-                "axe_macro_key": tenant_obj.adapter_config.axe_macro_key or "",
-            }
+    # Read with nothing open: the factory opens its own session (#1644). A seller with no ad
+    # server, or one the factory refuses, is refused here as on every page.
+    axe_keys = route_connection(tenant_id).settings.axe_keys()
 
-    # Pass tenant data including ad_server (needed for AXE key save)
+    # Pass tenant data including the adapter type (needed for AXE key save)
     tenant = {
         "tenant_id": tenant_obj.tenant_id,
         "name": tenant_obj.name,
-        "ad_server": tenant_obj.ad_server or "",
+        "adapter_type": tenant_obj.adapter_type or "",
     }
 
     return render_template(
@@ -54,7 +55,7 @@ def targeting_browser(tenant_id):
         tenant=tenant,
         tenant_id=tenant_id,
         tenant_name=tenant_obj.name,
-        adapter_config=adapter_config_dict,
+        axe_keys=axe_keys,
     )
 
 
@@ -194,39 +195,38 @@ def get_targeting_values(tenant_id, key_id):
 
         if not key_row:
             return jsonify({"error": "Custom targeting key not found"}), 404
+        key_name = key_row.name
 
-        # Query GAM in real-time for values
-        logger.info(f"Fetching targeting values for tenant={tenant_id}, key_id={key_id}")
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+    # Query GAM in real-time for values
+    logger.info(f"Fetching targeting values for tenant={tenant_id}, key_id={key_id}")
+    # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+    # ast-grep-ignore: no-adapter-submodule-import
+    from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
-        from src.adapters.gam.client import GAMClientManager
-        from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
+    gam_client = GAMInventoryDiscovery.for_seller(tenant_id)
 
-        gam_ad_manager_client = GAMClientManager.for_adapter_config(adapter_config).get_client()
-        gam_client = GAMInventoryDiscovery(client=gam_ad_manager_client, tenant_id=tenant_id)
+    # Fetch values from GAM (max 1000 to avoid timeout)
+    gam_values = gam_client.discover_custom_targeting_values_for_key(key_id, max_values=1000)
 
-        # Fetch values from GAM (max 1000 to avoid timeout)
-        gam_values = gam_client.discover_custom_targeting_values_for_key(key_id, max_values=1000)
+    # Transform to frontend format
+    values = []
+    for gam_value in gam_values:
+        values.append(
+            {
+                "id": gam_value.id,
+                "name": gam_value.name,
+                "display_name": gam_value.display_name or gam_value.name,
+                "match_type": gam_value.match_type or "EXACT",
+                "status": gam_value.status or "ACTIVE",
+                "key_id": key_id,
+                "key_name": key_name,
+            }
+        )
 
-        # Transform to frontend format
-        values = []
-        for gam_value in gam_values:
-            values.append(
-                {
-                    "id": gam_value.id,
-                    "name": gam_value.name,
-                    "display_name": gam_value.display_name or gam_value.name,
-                    "match_type": gam_value.match_type or "EXACT",
-                    "status": gam_value.status or "ACTIVE",
-                    "key_id": key_id,
-                    "key_name": key_row.name,
-                }
-            )
-
-        # Values are read from GAM live; a cached copy would hide values added since.
-        response = jsonify({"values": values, "count": len(values)})
-        response.headers["Cache-Control"] = "no-store"
-        return response
+    # Values are read from GAM live; a cached copy would hide values added since.
+    response = jsonify({"values": values, "count": len(values)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @inventory_bp.route("/tenant/<tenant_id>/inventory")
@@ -242,8 +242,9 @@ def inventory_browser(tenant_id):
 
         # Check adapter type - GAM inventory features (ad units, placements) only for GAM
         # But Publishers & Properties tab is available for all adapters
-        adapter_type = tenant.ad_server or "mock"
-        is_gam = adapter_type == "google_ad_manager"
+        # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
+        is_gam = tenant.adapter_type == gam.ID
 
         # Note: We allow non-GAM tenants to access this page for the Publishers & Properties tab
 
@@ -259,7 +260,6 @@ def inventory_browser(tenant_id):
         tenant_name=row[1],
         inventory_type=inventory_type,
         is_gam=is_gam,
-        adapter_type=adapter_type,
     )
 
 
@@ -306,16 +306,12 @@ def sync_orders(tenant_id):
     A failure marks the sync job failed and raises SyncFailed, which the admin error handler
     answers with the text the job stores.
     """
-    from src.services.gam_orders_service import GAMOrdersService
-
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
-        answer = GAMOrdersService(db_session).sync_tenant_orders_as_job(
-            adapter_config, triggered_by="admin_ui", triggered_by_id="system"
-        )
-        return jsonify(answer)
+
+    sync_id = seller_inventory_sync(tenant_id).orders(triggered_by="admin_ui", triggered_by_id="system")
+    return jsonify(recorded_job_answer(tenant_id, sync_id))
 
 
 @inventory_bp.route("/api/tenant/<tenant_id>/orders", methods=["GET"])
@@ -446,41 +442,8 @@ def analyze_ad_server_inventory(tenant_id):
     if not config:
         return jsonify({"error": "Tenant not found"}), 404
 
-    # Find enabled adapter from database
-    with get_db_session() as db_session:
-        tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-
-        adapter_type = None
-        adapter_config = {}
-
-        # Check database for adapter configuration
-        if tenant and tenant.ad_server:
-            adapter_type = tenant.ad_server
-        elif tenant and tenant.adapter_config and tenant.adapter_config.adapter_type:
-            adapter_type = tenant.adapter_config.adapter_type
-
-    if not adapter_type:
-        # Return mock data if no adapter configured
-        return jsonify(
-            {
-                "audiences": [
-                    {
-                        "id": "tech_enthusiasts",
-                        "name": "Tech Enthusiasts",
-                        "size": 1200000,
-                    },
-                    {"id": "sports_fans", "name": "Sports Fans", "size": 800000},
-                ],
-                "formats": [],
-                "placements": [
-                    {
-                        "id": "homepage_hero",
-                        "name": "Homepage Hero",
-                        "sizes": ["970x250", "728x90"],
-                    }
-                ],
-            }
-        )
+    # A seller with no ad server, or an unknown one, has none to analyze.
+    seller_connections(tenant_id)
 
     # Get a principal for API calls
     with get_db_session() as db_session:
@@ -538,18 +501,20 @@ def sync_inventory(tenant_id):
 
     Request body (optional):
     {
-        "types": ["ad_units", "placements", "labels", "custom_targeting", "audience_segments"],
-        "custom_targeting_limit": 1000,  // Optional: limit number of custom targeting values
-        "audience_segment_limit": 500    // Optional: limit number of audience segments
+        "mode": "incremental" | "full",
+        "types": ["ad_units", "placements", "labels", "custom_targeting", "audience_segments"]
     }
 
-    If no body provided, syncs everything (backwards compatible).
+    If no body provided, syncs everything (backwards compatible). The sync fetches no custom
+    targeting values and bounds no audience segments, so a posted ``custom_targeting_limit`` or
+    ``audience_segment_limit`` is refused rather than taken and not applied.
 
     Returns:
         202 Accepted with sync_id for tracking
-        400 Bad Request if the tenant's adapter is not GAM
+        400 Bad Request if a limit is posted
         404 Not Found if tenant doesn't exist
-        409 Conflict if GAM is not connected (GAMNotConnected) or a sync is already running
+        409 Conflict if the tenant has no ad server, an unknown one, one not configured, or one
+            that syncs no inventory, or if a sync is already running
     """
     # Validate tenant exists
     with get_db_session() as db_session:
@@ -557,26 +522,22 @@ def sync_inventory(tenant_id):
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        # Check adapter type - inventory sync is only for GAM
-        adapter_type = tenant.ad_server or "mock"
-        if adapter_type != "google_ad_manager":
-            return (
-                jsonify(
-                    {
-                        "error": f"Inventory sync is only available for Google Ad Manager. Your tenant is using the '{adapter_type}' adapter which does not require inventory sync."
-                    }
-                ),
-                400,
-            )
+    # This page's sync runs GAM's own code in the background (start_inventory_sync_background) until
+    # the products-and-inventory step moves it behind the adapter's inventory sync, so it is gated
+    # by the entry that code signs in through: each state of the record is refused as a conflict,
+    # as the sync API refuses it, and an ad server other than GAM doesn't do this work. Nothing is
+    # built but the client's settings.
+    # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+    # ast-grep-ignore: no-adapter-submodule-import
+    from src.adapters.gam.client import GAMClientManager
 
-        AdapterConfigRepository(db_session, tenant_id).require_gam_config()
+    GAMClientManager.for_seller(tenant_id)
 
     # Parse request body
     data = json_object_body()
     sync_mode = data.get("mode", "incremental")  # Default to incremental (safer)
     sync_types = data.get("types", None)
-    custom_targeting_limit = data.get("custom_targeting_limit")
-    audience_segment_limit = data.get("audience_segment_limit")
+    refuse_unapplied_sync_limits(data)
 
     # Start background sync. A sync already running raises SyncAlreadyRunning, which the
     # admin error handler answers with its MESSAGE and sync_id.
@@ -584,8 +545,6 @@ def sync_inventory(tenant_id):
         tenant_id=tenant_id,
         sync_mode=sync_mode,
         sync_types=sync_types,
-        custom_targeting_limit=custom_targeting_limit,
-        audience_segment_limit=audience_segment_limit,
     )
 
     # Return 202 Accepted with sync_id
@@ -864,20 +823,10 @@ def get_inventory_tree(tenant_id):
         cached_result = cache.get(cache_key)
         cached_time = cache.get(cache_time_key)
         if cached_result and cached_time:
-            from sqlalchemy import desc
-
-            from src.core.database.models import SyncJob
+            from src.core.database.repositories.sync_job import SyncJobRepository
 
             with get_db_session() as db_session:
-                last_sync = db_session.scalars(
-                    select(SyncJob)
-                    .where(
-                        SyncJob.tenant_id == tenant_id,
-                        SyncJob.sync_type == "inventory",
-                        SyncJob.status == "completed",
-                    )
-                    .order_by(desc(SyncJob.completed_at))
-                ).first()
+                last_sync = SyncJobRepository(db_session, tenant_id).last_completed("inventory")
                 if last_sync and last_sync.completed_at:
                     if last_sync.completed_at.timestamp() > cached_time:
                         logger.info(f"Invalidating stale cache for tenant {tenant_id}")
@@ -1210,7 +1159,7 @@ def get_inventory_sizes(tenant_id):
                 continue
 
             # GAM sync writes sizes as dicts ({"width": W, "height": H} — see
-            # src/adapters/gam_inventory_discovery.py:54,70). Legacy rows may still
+            # src/adapters/gam/inventory_discovery.py:54,70). Legacy rows may still
             # hold "WxH" strings. Normalize both shapes to "WxH" here.
             item_sizes = metadata.get("sizes", [])
             if isinstance(item_sizes, list):

@@ -2,7 +2,7 @@
 
 ``test_typed_error_wire_codes.py`` pins each class -> wire-code mapping by
 constructing the exception directly. This module drives the production
-``MockAdServer`` create paths so the actual ``raise`` fires: a class-swap at
+``mock.Adapter`` create paths so the actual ``raise`` fires: a class-swap at
 the site (e.g. AdCPMediaBuyRejectedError -> AdCPSalesAgentError) would go unnoticed by
 the mapping test but fails here.
 
@@ -17,9 +17,10 @@ from decimal import Decimal
 
 import pytest
 
+from src.adapters import mock
 from src.adapters.base import AdapterCreateRequest
-from src.adapters.mock_ad_server import MockAdServer
 from src.core.schemas import FormatId, MediaPackage, Principal
+from tests.factories.principal import PrincipalFactory
 
 
 def _make_request() -> AdapterCreateRequest:
@@ -49,7 +50,7 @@ def _make_packages() -> list[MediaPackage]:
 class TestMockMediaBuyRejectedRaiseSites:
     """Production raise site for AdCPMediaBuyRejectedError (MEDIA_BUY_REJECTED).
 
-    Two raise sites exist in mock_ad_server.py. The keyword-scenario site
+    Two raise sites exist in mock/adapter.py. The keyword-scenario site
     (``[REJECT:...]`` in brand.domain) is unreachable through a schema-validated
     CreateMediaBuyRequest under the pinned adcp SDK — the library ``BrandReference.domain``
     enforces a strict domain pattern that rejects bracket characters, so a valid
@@ -80,8 +81,13 @@ class TestMockMediaBuyRejectedRaiseSites:
                 }
             },
         )
-        adapter = MockAdServer(
-            config={}, principal=principal, tenant_id="tenant_test", order_name_template=None, tenant_ai_config=None
+        adapter = mock.Adapter(
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id="tenant_test",
+                platform_mappings=principal.platform_mappings,
+            ),
         )
 
         request = _make_request()

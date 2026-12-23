@@ -13,10 +13,13 @@ from typing import Any
 
 from sqlalchemy import select
 
+from src.adapters import gam
+from src.core.adapter_factory import SELLER_REFUSALS, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
+from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.uow import SyncJobUoW
-from src.core.operator_errors import GAMNotConnected, StateConflict
+from src.core.operator_errors import StateConflict
 from src.core.thread_registry import ThreadRegistry
 from src.services.sync_jobs import SyncFailed, recording_job_failure
 
@@ -51,18 +54,15 @@ def start_inventory_sync_background(
     tenant_id: str,
     sync_mode: str = "incremental",
     sync_types: list[str] | None = None,
-    custom_targeting_limit: int | None = None,
-    audience_segment_limit: int | None = None,
 ) -> str:
     """
-    Start an inventory sync in the background.
+    Start Google Ad Manager's inventory sync in the background, for a tenant the caller has
+    gated (``configured_connections``).
 
     Args:
         tenant_id: Tenant ID to sync
         sync_mode: "full" (delete all and resync) or "incremental" (only sync changed items since last successful sync)
         sync_types: Optional list of inventory types to sync
-        custom_targeting_limit: Optional limit on custom targeting values
-        audience_segment_limit: Optional limit on audience segments
 
     Returns:
         sync_id: The sync job ID for tracking progress
@@ -73,9 +73,7 @@ def start_inventory_sync_background(
 
     # Create sync job record
     with SyncJobUoW(tenant_id) as uow:
-        assert uow.sync_jobs is not None and uow.adapter_config is not None
-        # Get adapter type for the tenant via repository
-        adapter_type = uow.adapter_config.get_adapter_type() or "mock"
+        assert uow.sync_jobs is not None
 
         # Check if sync already running
         existing_sync = uow.sync_jobs.find_running("inventory")
@@ -113,22 +111,20 @@ def start_inventory_sync_background(
         uow.sync_jobs.create(
             sync_id,
             "inventory",
-            adapter_type=adapter_type,
+            adapter_type=gam.ID,
             status="running",
             triggered_by="admin_ui",
             triggered_by_id="system",
             progress={
                 "phase": "Starting",
                 "sync_types": sync_types,
-                "custom_targeting_limit": custom_targeting_limit,
-                "audience_segment_limit": audience_segment_limit,
             },
         )
 
     # Start background thread
     thread = threading.Thread(
         target=_run_sync_thread,
-        args=(tenant_id, sync_id, sync_mode, sync_types, custom_targeting_limit, audience_segment_limit),
+        args=(tenant_id, sync_id, sync_mode, sync_types),
         daemon=True,
         name=f"sync-{sync_id}",
     )
@@ -146,8 +142,6 @@ def _run_sync_thread(
     sync_id: str,
     sync_mode: str,
     sync_types: list[str] | None,
-    custom_targeting_limit: int | None,
-    audience_segment_limit: int | None,
 ):
     """
     Run the actual sync in a background thread with detailed phase-by-phase progress.
@@ -175,41 +169,28 @@ def _run_sync_thread(
         logger.info(f"[{sync_id}] Starting inventory sync for {tenant_id}")
 
         # Import here to avoid circular dependencies
-        from src.adapters.gam.client import GAMClientManager
-        from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
+        # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+        # ast-grep-ignore: no-adapter-submodule-import
+        from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
         from src.core.database.models import Tenant
         from src.services.gam_inventory_service import GAMInventoryService
 
-        # Get tenant and adapter config (fresh session per thread)
+        # Fresh session per thread, closed before the factory opens its own (#1644)
         with get_db_session() as db:
             tenant = db.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             if not tenant:
                 raise SyncFailed(sync_id, "Tenant not found")
 
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-            try:
-                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
-            except GAMNotConnected as e:
-                raise SyncFailed(sync_id, GAMNotConnected.MESSAGE) from e
-
-            client = GAMClientManager.for_adapter_config(adapter_config).get_client()
+        try:
+            discovery = GAMInventoryDiscovery.for_seller(tenant_id)
+        except SELLER_REFUSALS as e:
+            raise SyncFailed(sync_id, seller_refusal(e).MESSAGE) from e
 
         # Get last successful sync time for incremental mode
         last_sync_time = None
         if sync_mode == "incremental":
             with get_db_session() as db:
-                from sqlalchemy import desc
-
-                last_successful_sync = db.scalars(
-                    select(SyncJob)
-                    .where(
-                        SyncJob.tenant_id == tenant_id,
-                        SyncJob.sync_type == "inventory",
-                        SyncJob.status == "completed",
-                    )
-                    .order_by(desc(SyncJob.completed_at))
-                ).first()
+                last_successful_sync = SyncJobRepository(db, tenant_id).last_completed("inventory")
 
                 if last_successful_sync and last_successful_sync.started_at:
                     # Use started_at (not completed_at) to avoid missing items modified during the sync
@@ -226,8 +207,6 @@ def _run_sync_thread(
         total_phases = 7 if sync_mode == "full" else 6  # Add delete phase for full reset
         phase_offset = 1 if sync_mode == "full" else 0
 
-        # Initialize discovery
-        discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
         start_time = datetime.now(UTC)
 
         # Helper function to update progress
@@ -304,7 +283,7 @@ def _run_sync_thread(
             discovery.custom_targeting_values.clear()  # Clear from memory
             logger.info(f"[{sync_id}] Wrote {targeting_count} targeting keys to database")
 
-            # Also update adapter_config.custom_targeting_keys for GAMTargetingManager
+            # Also update GAM's custom targeting key-id cache for GAMTargetingManager
             # This mapping is used by resolve_custom_targeting_key_id() during Media Buy approval
             inventory_service._update_adapter_config_targeting_keys(tenant_id)
             logger.info(f"[{sync_id}] Updated adapter_config targeting key mapping")

@@ -17,6 +17,10 @@ from __future__ import annotations
 import argparse
 import sys
 
+from src.adapters import mock
+from src.adapters.base import AdapterSettings
+from src.core.operator_errors import InvalidFormInput
+from src.core.posted_settings import chosen_defaults, validated_form_document
 from src.services.tenant_provisioning import (
     DEFAULT_CURRENCIES,
     CreatedTenant,
@@ -28,13 +32,11 @@ from src.services.tenant_provisioning import (
 __all__ = ["DEFAULT_CURRENCIES", "CreatedTenant", "TenantAlreadyExistsError", "TenantSetup", "create_tenant", "main"]
 
 
-def print_created(setup: TenantSetup, created: CreatedTenant) -> None:
+def print_created(setup: TenantSetup, created: CreatedTenant, *, adapter_id: str) -> None:
     """Tell the operator what was created, and show the principal token, once."""
-    gam_note = ""
-    if setup.adapter == "google_ad_manager":
-        gam_note = (
-            "\n   For GAM, set the advertiser mapping in the Admin UI before this principal\n   can create media buys."
-        )
+    advertiser_note = (
+        "\n   Choose this principal's advertiser on the ad server in the Admin UI before it\n   creates media buys."
+    )
     access = []
     if setup.authorized_domains:
         access.append(f"   Authorized domains: {', '.join(setup.authorized_domains)}")
@@ -49,7 +51,7 @@ Tenant created.
 Name:          {setup.name}
 Tenant ID:     {created.tenant_id}
 Virtual host:  {setup.virtual_host}
-Adapter:       {setup.adapter}
+Adapter:       {adapter_id}
 Currencies:    {", ".join(DEFAULT_CURRENCIES)}
 
 Principal token for MCP/A2A/REST (principal {created.principal_id}). It is shown once; store it:
@@ -57,7 +59,7 @@ Principal token for MCP/A2A/REST (principal {created.principal_id}). It is shown
    {created.token}
 
 Use it in the script from docs/quickstart.md step 7. A request names this tenant by
-its Host ({setup.virtual_host}) or by the header x-adcp-tenant: {created.tenant_id}{gam_note}
+its Host ({setup.virtual_host}) or by the header x-adcp-tenant: {created.tenant_id}{advertiser_note}
 
 Access control:
 {access_info}
@@ -88,16 +90,13 @@ def build_parser() -> argparse.ArgumentParser:
         'default (e.g. "nytimes.example.com" or "nytimes.example.com:8443"). The agent '
         "card publishes this string verbatim, and it is how a request names the tenant.",
     )
-    parser.add_argument(
-        "--adapter", choices=["mock", "google_ad_manager", "kevel"], default="mock", help="Primary ad server adapter"
-    )
+    # No list of ids here: the settings store refuses one this seller doesn't run (UnknownAdServerError).
+    parser.add_argument("--adapter", default=mock.ID, help="Primary ad server adapter, by its id")
     parser.add_argument(
         "--gam-network-code",
         help="Google Ad Manager network code (optional - will be auto-detected from refresh token)",
     )
     parser.add_argument("--gam-refresh-token", help="Google Ad Manager OAuth refresh token")
-    parser.add_argument("--kevel-network-id", help="Kevel network ID")
-    parser.add_argument("--kevel-api-key", help="Kevel API key")
     parser.add_argument("--authorized-domain", action="append", help="Authorized domain (can be used multiple times)")
     parser.add_argument("--admin-email", help="Initial admin email address")
     parser.add_argument("--manual-approval", action="store_true", help="Require manual approval for operations")
@@ -105,36 +104,55 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+#: The flag that gives each setting.
+_FLAGS = {
+    "network_code": "--gam-network-code",
+    "auth": "--gam-refresh-token",
+    "manual_approval_required": "--manual-approval",
+}
+
+
+def _adapter_settings(args: argparse.Namespace, tenant_id: str) -> AdapterSettings:
+    """The chosen ad server's settings from the command line, read as that ad server's ``Settings``.
+
+    Raises:
+        InvalidFormInput: ``--adapter`` names no ad server this seller runs, or the ad server has
+            no setting a flag gives, or refuses its value; each issue names the flag.
+    """
+    defaults = chosen_defaults(tenant_id, args.adapter, chosen_field="--adapter")
+    given = {"network_code": args.gam_network_code, "auth": args.gam_refresh_token}
+    document = {
+        "manual_approval_required": args.manual_approval,
+        **{name: value for name, value in given.items() if value is not None},
+    }
+    return validated_form_document(type(defaults), None, document, posted_as=_FLAGS)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.adapter == "kevel" and not args.kevel_network_id:
-        parser.error("--kevel-network-id required for Kevel")
-    if args.adapter == "google_ad_manager" and not args.gam_refresh_token:
-        print("Warning: no refresh token given for Google Ad Manager; configure it in the Admin UI.")
-
     setup = TenantSetup(
         name=args.name,
         virtual_host=args.virtual_host,
         tenant_id=args.tenant_id,
         subdomain=args.subdomain,
-        adapter=args.adapter,
-        gam_network_code=args.gam_network_code,
-        gam_refresh_token=args.gam_refresh_token,
-        kevel_network_id=args.kevel_network_id,
-        kevel_api_key=args.kevel_api_key,
         authorized_domains=tuple(args.authorized_domain) if args.authorized_domain else None,
         admin_email=args.admin_email,
-        gam_manual_approval_required=args.manual_approval,
-        kevel_manual_approval_required=args.manual_approval,
         human_review_required=not args.auto_approve_all,
     )
     try:
-        created = create_tenant(setup)
+        settings = _adapter_settings(args, setup.resolved_tenant_id)
+    except InvalidFormInput as refusal:
+        parser.error("; ".join(issue.text for issue in refusal.issues))
+    if not settings.is_configured():
+        print(f"Warning: {args.adapter} is not configured; configure it in the Admin UI.")
+
+    try:
+        created = create_tenant(setup, settings)
     except TenantAlreadyExistsError as exc:
         print(f"Error: {exc}. Nothing was created.", file=sys.stderr)
         return 1
-    print_created(setup, created)
+    print_created(setup, created, adapter_id=args.adapter)
     return 0
 
 

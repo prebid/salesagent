@@ -548,14 +548,22 @@ Feature: BR-UC-006 Sync Creative Assets
     # and this creative is static. The line that stood here asserted a field the
     # pin says must be absent.
 
-  @T-UC-006-rule-035-inv2 @invariant @BR-RULE-035
-  Scenario: INV-2 — adapter format skips external validation
+  # LOCAL EDIT (2026-12-22): the generated INV-2 scenario ("adapter format skips external
+  # validation") is deleted with the Broadstreet adapter, the only ad server that published formats
+  # at a non-HTTP agent_url (4506a958d, #2523). With no adapter serving such a format, a non-HTTP
+  # agent_url names no agent the seller will dial, and the creative is refused as any agent_url
+  # outside the seller's egress policy is: VALIDATION_ERROR on the creative's entry, naming the
+  # field (src/core/exceptions.py AdCPUrlNotAllowedError, enums/error-code.json VALIDATION_ERROR).
+  # INV-2 returns with an adapter that publishes non-HTTP formats again, in its own pull request.
+  @T-UC-006-local-non-http-agent-url @invariant @BR-RULE-035
+  Scenario: A creative whose format names a non-HTTP agent_url is refused, not exempted from validation
     Given the Buyer is authenticated
-    And a creative with a non-HTTP adapter format_id
+    And a creative with a format_id whose agent_url is not an HTTP address
     When the Buyer Agent syncs the creative
     Then the response is compliant with the sync_creatives success spec
-    And the creative should be processed without external agent validation
-    And the creative should have action "created" or "updated"
+    And the creative should have action "failed"
+    And the creatives entry carries error code "VALIDATION_ERROR"
+
     # --- BR-RULE-036: Generative Creative Build ---
 
   @T-UC-006-rule-036-inv1 @invariant @BR-RULE-036
@@ -1003,10 +1011,11 @@ Feature: BR-UC-006 Sync Creative Assets
     # request (SERVICE_UNAVAILABLE -- AGENT_UNREACHABLE is not in the enum); an empty
     # name is schema-conformant and fails the seller's own rule on the entry
     # (VALIDATION_ERROR -- name has no minLength, so INVALID_REQUEST was wrong).
+    # LOCAL EDIT (2026-12-22): the generated adapter_format row is deleted with the Broadstreet
+    # adapter (4506a958d, #2523); @T-UC-006-local-non-http-agent-url grades a non-HTTP agent_url now.
     Examples: Format partitions
       | partition          | format_setup                             | expected                                                     |
       | known_http_format  | a known HTTP-based format_id             | the creative should be processed successfully                |
-      | adapter_format     | a non-HTTP adapter format_id             | the creative should skip external format validation          |
       | missing_format_id  | no format_id                             | the error code should be "INVALID_REQUEST"                   |
       | unknown_format     | a format_id unknown to all agents        | the creatives entry carries error code "REFERENCE_NOT_FOUND" |
       | agent_unreachable  | a format_id whose agent is unreachable   | the error code should be "SERVICE_UNAVAILABLE"               |
@@ -1298,12 +1307,13 @@ Feature: BR-UC-006 Sync Creative Assets
     Then the response is compliant with the sync_creatives spec
     And <expected>
     # --- generative_build boundaries ---
+    # LOCAL EDIT (2026-12-22): the generated "adapter format (non-HTTP)" row is deleted with the
+    # Broadstreet adapter (4506a958d, #2523); @T-UC-006-local-non-http-agent-url grades it now.
 
     Examples:
       | boundary_point           | creative_state                                              | expected                                                     |
       | missing format_id (null) | a creative with name "Banner" but no format_id              | the error code should be "INVALID_REQUEST"                   |
       | known HTTP format        | a creative with a known HTTP-registered format_id           | the creative should be processed successfully                |
-      | adapter format (non-HTTP)| a creative with an adapter (non-HTTP) format_id             | the creative should skip external format validation          |
       | unknown format           | a creative with an unknown format_id                        | the creatives entry carries error code "REFERENCE_NOT_FOUND" |
       | agent unreachable        | a creative with a format_id whose agent is unreachable      | the error code should be "SERVICE_UNAVAILABLE"               |
       | empty name               | a creative with format_id but an empty name                 | the creatives entry carries error code "VALIDATION_ERROR"    |

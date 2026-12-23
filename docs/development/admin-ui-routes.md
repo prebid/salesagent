@@ -60,8 +60,6 @@ Each table has the following columns:
 |---|---|---|---|---|
 | `/adapters/mock/config/<tenant_id>/<product_id>` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `adapters.mock_config` |
 | `/api/tenant/<tenant_id>/adapter-config` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.ADMIN)` | `update_adapter_config` | `adapters.save_adapter_config` |
-| `/api/tenant/<tenant_id>/adapters/broadstreet/test-connection` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `adapters.test_broadstreet_connection` |
-| `/api/tenant/<tenant_id>/adapters/broadstreet/zones` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `adapters.list_broadstreet_zones` |
 
 ## `src/admin/blueprints/api.py`
 
@@ -143,7 +141,6 @@ Each table has the following columns:
 | `/api/formats/agents` | GET | `src.admin.utils.helpers.require_auth(admin_only=False)` | - | `format_search.list_creative_agents` |
 | `/api/formats/list` | GET | `src.admin.utils.helpers.require_auth(admin_only=False)` | - | `format_search.list_all_formats` |
 | `/api/formats/search` | GET | `src.admin.utils.helpers.require_auth(admin_only=False)` | - | `format_search.search_formats` |
-| `/api/formats/templates` | GET | `src.admin.utils.helpers.require_auth(admin_only=False)` | - | `format_search.get_format_templates` |
 
 ## `src/admin/blueprints/gam.py`
 

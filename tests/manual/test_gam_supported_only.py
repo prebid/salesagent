@@ -15,8 +15,10 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
+from src.adapters.gam.settings import OAuth
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, Principal, Targeting
+from tests.factories.principal import PrincipalFactory
 
 # Default agent URL for creating FormatId objects
 DEFAULT_AGENT_URL = "https://creative.adcontextprotocol.org"
@@ -46,12 +48,11 @@ class SupportedTargetingTester:
         self.advertiser_id = self.test_config["test_advertisers"]["primary_test_advertiser"]
         self.trafficker_id = self.test_config["test_users"]["trafficker_id"]
 
-        self.gam_config = {
-            "network_code": self.network_code,
-            "refresh_token": self.test_config["credentials"]["refresh_token"],
-            "trafficker_id": self.trafficker_id,
-            "implementation_config": {"targeted_ad_unit_ids": [self.test_config["test_ad_units"]["root_ad_unit_id"]]},
-        }
+        self.gam_settings = gam.Settings(
+            network_code=self.network_code,
+            trafficker_id=self.trafficker_id,
+            auth=OAuth.for_token(self.test_config["credentials"]["refresh_token"]),
+        )
 
         # The schema Principal declares principal_id, name and platform_mappings, and
         # nothing else: no credential, and no tenant (the identity carries the tenant).
@@ -85,14 +86,13 @@ class SupportedTargetingTester:
 
     def test_geo_targeting(self):
         """Test geographic targeting - SHOULD WORK."""
-        adapter = GoogleAdManager(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id="test",
-            tenant_ai_config=None,
+        adapter = gam.Adapter(
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id="test",
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         package = MediaPackage(
@@ -125,14 +125,13 @@ class SupportedTargetingTester:
 
     def test_key_value_targeting(self):
         """Test key-value targeting for AEE/AXE signals - SHOULD WORK."""
-        adapter = GoogleAdManager(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id="test",
-            tenant_ai_config=None,
+        adapter = gam.Adapter(
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id="test",
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         package = MediaPackage(
@@ -185,14 +184,13 @@ class SupportedTargetingTester:
 
     def test_combined_supported(self):
         """Test combining geo and key-value targeting - SHOULD WORK."""
-        adapter = GoogleAdManager(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id="test",
-            tenant_ai_config=None,
+        adapter = gam.Adapter(
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id="test",
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         package = MediaPackage(
@@ -243,14 +241,13 @@ class SupportedTargetingTester:
 
     def test_device_failure(self):
         """Test device targeting - MUST FAIL."""
-        adapter = GoogleAdManager(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id="test",
-            tenant_ai_config=None,
+        adapter = gam.Adapter(
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id="test",
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         package = MediaPackage(
@@ -282,14 +279,13 @@ class SupportedTargetingTester:
 
     def test_os_failure(self):
         """Test OS targeting - MUST FAIL."""
-        adapter = GoogleAdManager(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id="test",
-            tenant_ai_config=None,
+        adapter = gam.Adapter(
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id="test",
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         package = MediaPackage(
@@ -321,14 +317,13 @@ class SupportedTargetingTester:
 
     def test_keyword_failure(self):
         """Test keyword targeting - MUST FAIL."""
-        adapter = GoogleAdManager(
-            config=self.gam_config,
-            principal=self.principal,
-            network_code=self.network_code,
-            advertiser_id=self.advertiser_id,
-            trafficker_id=self.trafficker_id,
-            tenant_id="test",
-            tenant_ai_config=None,
+        adapter = gam.Adapter(
+            self.gam_settings,
+            PrincipalFactory.make_identity(
+                principal_id=self.principal.principal_id,
+                tenant_id="test",
+                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
+            ),
         )
 
         package = MediaPackage(

@@ -13,9 +13,15 @@ from typing import Any
 
 from sqlalchemy import select
 
+from src.adapters import gam
+from src.core.adapter_factory import SELLER_REFUSALS, Adapter, get_adapter, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
-from src.core.operator_errors import GAMNotConnected, safe_error_message
+from src.core.database.repositories.uow import ProductUoW
+from src.core.errors.details import ProductRefDetails
+from src.core.exceptions import AdCPProductNotFoundError
+from src.core.operator_errors import safe_error_message
+from src.core.resolved_identity import ResolvedIdentity
 from src.core.security.webhook_egress import deliver_webhook
 from src.core.signing.outbound import delivery_signer_for_tenant
 from src.core.thread_registry import ThreadRegistry
@@ -82,8 +88,9 @@ def cancel_order_approval(approval_id: str) -> bool:
 def start_order_approval_background(
     order_id: str,
     media_buy_id: str,
-    tenant_id: str,
-    principal_id: str,
+    identity: ResolvedIdentity,
+    *,
+    product_id: str,
     webhook_url: str | None = None,
     max_attempts: int = 12,
     poll_interval_seconds: int = 10,
@@ -93,8 +100,9 @@ def start_order_approval_background(
     Args:
         order_id: GAM order ID to approve
         media_buy_id: Associated media buy ID
-        tenant_id: Tenant identifier
-        principal_id: Principal identifier
+        identity: The buyer the order was booked for, as its request resolved it: the approval
+            runs as it, and its principal's webhook registration authenticates the notification
+        product_id: A product of the order, whose adapter approves it
         webhook_url: Optional webhook URL to notify on completion
         max_attempts: Maximum polling attempts (default: 12 = 2 minutes)
         poll_interval_seconds: Seconds between polling attempts (default: 10)
@@ -122,17 +130,17 @@ def start_order_approval_background(
         from src.core.database.repositories.sync_job import SyncJobRepository
 
         approval_id = f"approval_{order_id}_{int(datetime.now(UTC).timestamp())}"
-        SyncJobRepository(db, tenant_id).create(
+        SyncJobRepository(db, identity.tenant_id).create(
             approval_id,
             "order_approval",
-            adapter_type="google_ad_manager",
+            adapter_type=gam.ID,
             status="running",
             triggered_by="order_creation",
             triggered_by_id=media_buy_id,
             progress={
                 "order_id": order_id,
                 "media_buy_id": media_buy_id,
-                "principal_id": principal_id,
+                "principal_id": identity.principal_id,
                 "webhook_url": webhook_url,
                 "attempts": 0,
                 "max_attempts": max_attempts,
@@ -156,8 +164,8 @@ def start_order_approval_background(
             approval_id,
             order_id,
             media_buy_id,
-            tenant_id,
-            principal_id,
+            identity,
+            product_id,
             webhook_url,
             max_attempts,
             poll_interval_seconds,
@@ -174,12 +182,27 @@ def start_order_approval_background(
     return approval_id
 
 
+def _approving_adapter(identity: ResolvedIdentity, product_id: str) -> Adapter:
+    """The adapter that serves *product_id*, acting for *identity*: the one that approves its order.
+
+    Raises:
+        TenantNotConfiguredError: The product's connection is refused.
+        AdCPProductNotFoundError: The seller no longer holds the product.
+    """
+    with ProductUoW(identity.tenant_id) as uow:
+        assert uow.products is not None
+        product = uow.products.get_by_id(product_id)
+        if product is None:
+            raise AdCPProductNotFoundError(details=ProductRefDetails(product_id=product_id))
+        return get_adapter(identity, product)
+
+
 def _run_approval_thread(
     approval_id: str,
     order_id: str,
     media_buy_id: str,
-    tenant_id: str,
-    principal_id: str,
+    identity: ResolvedIdentity,
+    product_id: str,
     webhook_url: str | None,
     max_attempts: int,
     poll_interval_seconds: int,
@@ -190,27 +213,16 @@ def _run_approval_thread(
     for up to 2 minutes (12 attempts) to approve the order. Updates the SyncJob
     record as it progresses.
     """
+    tenant_id, principal_id = identity.tenant_id, identity.principal_id
     try:
         logger.info(f"[{approval_id}] Starting order approval polling for order {order_id}")
 
-        # Import here to avoid circular dependencies
-        from src.adapters.gam.client import GAMClientManager
-        from src.adapters.gam.managers.orders import GAMOrdersManager
-
-        # Get adapter config via repository
-        with get_db_session() as db:
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
-            try:
-                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
-            except GAMNotConnected:
-                _mark_approval_failed(
-                    approval_id, GAMNotConnected.MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id
-                )
-                return
-            client_manager = GAMClientManager.for_adapter_config(adapter_config)
-
-        orders_manager = GAMOrdersManager(client_manager)
+        try:
+            adapter = _approving_adapter(identity, product_id)
+        except (*SELLER_REFUSALS, AdCPProductNotFoundError) as error:
+            message = error.message if isinstance(error, AdCPProductNotFoundError) else seller_refusal(error).MESSAGE
+            _mark_approval_failed(approval_id, message, webhook_url, tenant_id, principal_id, media_buy_id)
+            return
 
         # Poll GAM approval endpoint
         for attempt in range(1, max_attempts + 1):
@@ -222,7 +234,7 @@ def _run_approval_thread(
                 logger.info(f"[{approval_id}] Approval attempt {attempt}/{max_attempts} for order {order_id}")
 
                 # Attempt approval
-                success = orders_manager.approve_order(order_id, max_retries=1)
+                success = adapter.approve_order(order_id)
 
                 if success:
                     # Approval succeeded

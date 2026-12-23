@@ -51,7 +51,7 @@ the cause if either host were ever inlined back into a call site.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -59,15 +59,16 @@ import pytest
 import requests
 
 from src.core.exceptions import AdCPSalesAgentError
-from src.core.schemas import Principal, ReportingPeriod
+from src.core.schemas import Principal
 from src.core.security.egress.attempts import OutboundDeliveryFailed
 from src.core.security.outbound_http import OutboundError
 from tests.factories import TenantFactory, UserFactory
+from tests.factories.principal import PrincipalFactory
 from tests.harness._base import IntegrationEnv
 from tests.helpers.admin_session import user_session
 from tests.helpers.egress_backoff import fast_backoff
 from tests.helpers.gam_client import gam_report_csv_dump, serve_gam_report, stub_gam_client
-from tests.helpers.local_http_origin import LocalOrigin, OriginResponse
+from tests.helpers.local_http_origin import LocalOrigin
 
 # Reused rather than restated: which escape hatches a case opens is one decision
 # with one home, and the backoff knob that keeps a retry case fast is the seam
@@ -112,110 +113,9 @@ def _principal(adapter: str, mappings: dict[str, Any] | None = None) -> Principa
     )
 
 
-def _kevel(origin: LocalOrigin):
-    """A live-mode Kevel adapter whose vendor client dials the local origin.
-
-    ``Kevel.__init__`` hardcodes ``https://api.kevel.co/v1`` and ignores
-    ``config["base_url"]``, and its ``_vendor`` is a frozen
-    ``VendorHttpClient`` built inside ``__init__`` — a post-construction
-    ``adapter.base_url = ...`` no longer reaches the dial. Swapping the whole
-    frozen client (keeping its real headers) is the only way in; Kevel's own
-    constructor logic stays untouched.
-    """
-    from src.adapters.kevel import Kevel
-    from src.adapters.vendor_http import VendorHttpClient, require_vendor
-
-    adapter = Kevel(
-        config={"network_id": "456", "api_key": "test-key"},
-        principal=_principal("kevel"),
-        tenant_id="test_tenant",
-    )
-    real_headers = require_vendor(adapter._vendor, vendor="Kevel").headers
-    adapter._vendor = VendorHttpClient(base_url=origin.base_url, headers=real_headers)
-    return adapter
-
-
-def _dry_run_kevel():
-    """A dry-run Kevel adapter — constructed with no credentials at all."""
-    from src.adapters.kevel import Kevel
-
-    return Kevel(config={}, principal=_principal("kevel"), tenant_id="test_tenant")
-
-
-def _dry_run_triton():
-    """A dry-run Triton adapter — constructed with no credentials at all."""
-    from src.adapters.triton_digital import TritonDigital
-
-    return TritonDigital(config={}, principal=_principal("triton"), tenant_id="test_tenant")
-
-
-def _triton(origin: LocalOrigin):
-    from src.adapters.triton_digital import TritonDigital
-
-    return TritonDigital(
-        config={"base_url": origin.base_url, "auth_token": "test-token"},
-        principal=_principal("triton"),
-        tenant_id="test_tenant",
-    )
-
-
-def _xandr(origin: LocalOrigin):
-    """A concrete Xandr adapter pointed at the local origin.
-
-    ``XandrAdapter`` does not implement four of ``AdServerAdapter``'s abstract
-    methods, so it cannot be instantiated as shipped. The subclass supplies the
-    missing names and nothing else — none of them is on the path under test.
-    """
-    from src.adapters.xandr import XandrAdapter
-
-    class _ConcreteXandr(XandrAdapter):
-        def add_creative_assets(self, *args, **kwargs): ...
-
-        def associate_creatives(self, *args, **kwargs): ...
-
-        def check_media_buy_status(self, *args, **kwargs): ...
-
-        def update_media_buy_performance_index(self, *args, **kwargs): ...
-
-    return _ConcreteXandr(
-        config={
-            "api_endpoint": origin.base_url,
-            "username": "user",
-            "password": "pass",
-            "member_id": "789",
-        },
-        principal=_principal("xandr", {"xandr": {"advertiser_id": "123"}}),
-        tenant_id="test_tenant",
-    )
-
-
-def _xandr_authenticated(origin: LocalOrigin):
-    """A Xandr adapter that has already authenticated — the auth dial short-circuits.
-
-    Seeding ``token``/``token_expiry`` alone used to be the whole shortcut, but a
-    token is no longer what ``_make_request`` dials with: the credentialed
-    ``VendorHttpClient`` is, and ``_authenticate`` is the only thing that builds
-    it. Skipping auth therefore has to hand over the post-auth state *whole* —
-    token, expiry and the client that carries the same token in its frozen
-    headers — or the adapter is left in a state no real authentication can
-    produce (a live token with nothing to dial through).
-    """
-    from src.adapters.vendor_http import VendorHttpClient
-
-    adapter = _xandr(origin)
-    adapter.token = "seeded-token"
-    adapter.token_expiry = datetime.now(UTC) + timedelta(hours=1)
-    adapter._vendor = VendorHttpClient(
-        base_url=origin.base_url,
-        # ast-grep-ignore: test-credential-header-single-producer - outbound vendor credential (not Bearer; the vendor's own scheme)
-        headers={"Authorization": "seeded-token", "Content-Type": "application/json"},
-    )
-    return adapter
-
-
 def _mock_ad_server(origin: LocalOrigin):
     """A mock adapter configured to post its HITL completion webhook at *origin*."""
-    from src.adapters.mock_ad_server import MockAdServer
+    from src.adapters import mock
 
     principal = Principal(
         principal_id="test_principal",
@@ -231,15 +131,12 @@ def _mock_ad_server(origin: LocalOrigin):
             }
         },
     )
-    return MockAdServer(
-        config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
+    return mock.Adapter(
+        mock.Settings(),
+        PrincipalFactory.make_identity(
+            principal_id=principal.principal_id, tenant_id="test_tenant", platform_mappings=principal.platform_mappings
+        ),
     )
-
-
-def _broadstreet(origin: LocalOrigin):
-    from src.adapters.broadstreet.client import BroadstreetClient
-
-    return BroadstreetClient(access_token="test-token", network_id="456", base_url=origin.base_url)
 
 
 # ---------------------------------------------------------------------------
@@ -275,156 +172,6 @@ def _exchange_at(origin: LocalOrigin, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_xandr_authenticate_does_not_retry_a_failing_origin(local_origin_tls, monkeypatch):
-    """``XandrAdapter._authenticate`` must hit a 500 origin once, not three times.
-
-    This is the headline case. ``_authenticate`` is wrapped in ``@api_retry``
-    (``src/core/retry_utils.py``: ``max_attempts=3``), so the site owns an
-    attempt count of its own — one that survives the migration untouched and
-    that no structural guard can see, because ``no_call_site_backoff`` only
-    matches an ``ast.Pow`` and ``retry_utils`` compounds with ``*=``.
-    """
-    allow_local_origin(monkeypatch)
-    fast_backoff(monkeypatch)
-    local_origin_tls.respond_with(500, body=b'{"error": "boom"}')
-
-    adapter = _xandr(local_origin_tls)
-
-    with pytest.raises(_VENDOR_FAILURE):
-        adapter._authenticate()
-
-    assert local_origin_tls.hits == 1
-
-
-def test_xandr_make_request_does_not_retry_a_failing_origin(local_origin_tls, monkeypatch):
-    """``XandrAdapter._make_request`` must hit a 500 origin once.
-
-    The token is pre-seeded so ``_authenticate`` returns early and every hit
-    counted here belongs to the request itself — otherwise the two decorated
-    methods nest and the number says nothing about either one.
-    """
-    allow_local_origin(monkeypatch)
-    fast_backoff(monkeypatch)
-    local_origin_tls.respond_with(500, body=b'{"error": "boom"}')
-
-    adapter = _xandr_authenticated(local_origin_tls)
-
-    with pytest.raises(_VENDOR_FAILURE):
-        adapter._make_request("POST", "/campaign", {"name": "x"})
-
-    assert local_origin_tls.hits == 1
-
-
-def test_xandr_make_request_compounds_its_retries_with_authenticate(local_origin_tls, monkeypatch):
-    """A Xandr call on an expired token must still cost the origin ONE hit.
-
-    ``_make_request`` calls ``_authenticate`` and both carry ``@api_retry``, so
-    the two attempt counts multiply rather than add. This is the worst case a
-    buyer can hit — the token expires, the vendor is down — and it is the one
-    the ``max_attempts=1`` the migration passes to the seam would describe
-    least accurately.
-    """
-    allow_local_origin(monkeypatch)
-    fast_backoff(monkeypatch)
-    local_origin_tls.respond_with(500, body=b'{"error": "boom"}')
-
-    adapter = _xandr(local_origin_tls)
-
-    with pytest.raises(_VENDOR_FAILURE):
-        adapter._make_request("POST", "/campaign", {"name": "x"})
-
-    assert local_origin_tls.hits == 1
-
-
-def test_kevel_update_does_not_retry_a_failing_origin(local_origin_tls, monkeypatch):
-    """A failed Kevel campaign pause costs one hit and surfaces as a transient service failure.
-
-    Asserts the WIRE contract (SERVICE_UNAVAILABLE / transient), not the Python
-    class. A 5xx now arrives as ``OutboundDeliveryFailed``, which already IS an
-    ``AdCPServiceUnavailableError`` with exactly the code and recovery
-    ``AdCPAdapterError`` carried — the mapper re-raises it unchanged rather than
-    rewrapping, which is the duplication this epic removes. Pinning the class here
-    would grade an implementation detail the migration deliberately changes at
-    every site.
-    """
-    from src.core.exceptions import AdCPSalesAgentError
-
-    allow_local_origin(monkeypatch)
-    fast_backoff(monkeypatch)
-    local_origin_tls.respond_with(500, body=b'{"error": "boom"}')
-
-    adapter = _kevel(local_origin_tls)
-
-    with pytest.raises(AdCPSalesAgentError) as exc_info:
-        adapter.update_media_buy(
-            media_buy_id="kevel_999",
-            action="pause_media_buy",
-            package_id=None,
-            budget=None,
-            today=_TODAY,
-            packages=(),
-        )
-
-    assert exc_info.value.error_code == "SERVICE_UNAVAILABLE"
-    assert exc_info.value.recovery == "transient"
-    assert local_origin_tls.hits == 1
-
-
-def test_triton_status_check_does_not_retry_a_failing_origin(local_origin_tls, monkeypatch):
-    """A failed Triton status check costs one hit and degrades to ``unknown``.
-
-    The degradation is asserted alongside the count because it is the branch the
-    migration has to preserve: ``except requests.exceptions.RequestException``
-    narrows to ``except OutboundError``, and a miss there turns a soft
-    "unknown" into a raised error on a read path.
-    """
-    allow_local_origin(monkeypatch)
-    fast_backoff(monkeypatch)
-    local_origin_tls.respond_with(500, body=b'{"error": "boom"}')
-
-    adapter = _triton(local_origin_tls)
-    response = adapter.check_media_buy_status(media_buy_id="triton_999", today=_TODAY)
-
-    assert response.status == "unknown"
-    assert local_origin_tls.hits == 1
-
-
-def test_broadstreet_request_does_not_retry_a_failing_origin(local_origin_tls, monkeypatch):
-    """A 500 from Broadstreet costs one hit and surfaces as a transient service failure.
-
-    Asserts the WIRE contract (SERVICE_UNAVAILABLE / transient, carrying the
-    origin's status) rather than a per-adapter exception class, for the same
-    reason the Kevel case above does. ``BroadstreetAPIError`` was a bare
-    ``Exception`` outside the AdCP taxonomy that restated, per adapter, the
-    status classification ``src/core/helpers/outbound_error_mapping.py`` already
-    owns; the migration deleted it, and ``_raise_broadstreet_error`` keeps only
-    the three rows that are genuinely Broadstreet's own (403/404/other-4xx).
-    A 5xx is not one of them: it falls through to
-    ``raise_mapped_outbound_error``, which re-raises the seam's
-    ``OutboundDeliveryFailed`` unchanged — it already IS an
-    ``AdCPServiceUnavailableError``, and it carries the ``attempts``/
-    ``last_status`` a freshly built one would drop.
-
-    ``details.last_status`` is where the 500 the old case pinned as
-    ``status_code`` now lives: the buyer-visible key, sourced from the status the
-    origin really returned, not from a class name.
-    """
-    allow_local_origin(monkeypatch)
-    fast_backoff(monkeypatch)
-    local_origin_tls.respond_with(500, body=b'{"error": "boom"}')
-
-    client = _broadstreet(local_origin_tls)
-
-    with pytest.raises(AdCPSalesAgentError) as exc_info:
-        client.get("/networks")
-
-    assert exc_info.value.error_code == "SERVICE_UNAVAILABLE"
-    assert exc_info.value.recovery == "transient"
-    assert isinstance(exc_info.value, OutboundDeliveryFailed)
-    assert exc_info.value.details.last_status == 500
-    assert local_origin_tls.hits == 1
-
-
 def test_mock_ad_server_webhook_does_not_retry_a_failing_origin(local_origin_tls, monkeypatch):
     """The HITL completion webhook costs one hit and never raises."""
     allow_local_origin(monkeypatch)
@@ -448,7 +195,7 @@ def test_gam_report_download_does_not_retry_a_failing_origin(local_origin_tls, m
     ``allow_local_origin`` opens the seam's hatches — the check is a
     Google-provenance guard on the URL, and a loopback origin is not Google.
     """
-    from src.adapters import gam_reporting_service as grs
+    from src.adapters.gam import reporting_service as grs
 
     allow_local_origin(monkeypatch)
     fast_backoff(monkeypatch)
@@ -457,7 +204,7 @@ def test_gam_report_download_does_not_retry_a_failing_origin(local_origin_tls, m
 
     service = _gam_reporting_service(local_origin_tls)
 
-    # The TYPED error reaches the caller. `_run_report` used to catch it and
+    # The TYPED error reaches the caller. `run_report` used to catch it and
     # rewrap it as `Exception("Error running GAM report: ...")`, so the only thing
     # to assert on was that relabelled string -- and the download branch's
     # migration onto `raise_mapped_outbound_error` bought nothing observable,
@@ -466,7 +213,7 @@ def test_gam_report_download_does_not_retry_a_failing_origin(local_origin_tls, m
     # this is where it shows: the seam's own class, its attempt count, and its
     # fixed message survive to the caller.
     with pytest.raises(OutboundDeliveryFailed) as raised:
-        service._run_report({"reportQuery": {}})
+        service.run_report({"reportQuery": {}})
 
     assert raised.value.attempts == 1, (
         f"a report download must not retry a failing origin; the error records {raised.value.attempts} attempts"
@@ -628,197 +375,6 @@ def test_gam_callback_flashes_googles_rejection_on_a_400(
 # ---------------------------------------------------------------------------
 
 
-def test_broadstreet_get_returns_the_parsed_body(local_origin_tls, monkeypatch):
-    allow_local_origin(monkeypatch)
-    local_origin_tls.respond_with(200, body=b'{"networks": [{"id": 456}]}')
-
-    client = _broadstreet(local_origin_tls)
-
-    assert client.get("/networks") == {"networks": [{"id": 456}]}
-    assert local_origin_tls.hits == 1
-
-
-def test_broadstreet_sends_its_credential_in_the_query_string(local_origin_tls, monkeypatch):
-    """Broadstreet authenticates by QUERY PARAMETER, so the credential is graded on the socket.
-
-    The client's only other credential coverage asserted on a URL-builder's return
-    string. A builder can be correct and the request still ship without the token —
-    nothing downstream would notice, because this origin does not check auth, the hit
-    count is 1 either way, and the body still parses. This reads the path the origin
-    actually received.
-    """
-    allow_local_origin(monkeypatch)
-    local_origin_tls.respond_with(200, body=b'{"networks": []}')
-
-    client = _broadstreet(local_origin_tls)
-    client.get("/networks")
-
-    assert "access_token=test-token" in local_origin_tls.requests[0].path
-
-
-def test_broadstreet_report_sends_credential_and_caller_params_in_one_path(local_origin_tls, monkeypatch):
-    """The per-call query params and the client's credential arrive TOGETHER.
-
-    Two ways to pass this test wrongly: send the credential and drop the caller's
-    dates, or send the dates and drop the credential. Both are single-key checks
-    passing while the request is unusable, so this asserts all three keys on the one
-    path the origin saw.
-    """
-    allow_local_origin(monkeypatch)
-    local_origin_tls.respond_with(200, body=b'{"records": []}')
-
-    client = _broadstreet(local_origin_tls)
-    client.get_advertisement_report(
-        advertiser_id="adv-1",
-        advertisement_id="ad-1",
-        start_date="2026-01-01",
-        end_date="2026-01-31",
-    )
-
-    path = local_origin_tls.requests[0].path
-    assert "access_token=test-token" in path
-    assert "start_date=2026-01-01" in path
-    assert "end_date=2026-01-31" in path
-
-
-def test_triton_status_check_reads_an_active_campaign(local_origin_tls, monkeypatch):
-    allow_local_origin(monkeypatch)
-    local_origin_tls.respond_with(200, body=b'{"active": true, "endDate": "2030-01-01T00:00:00+00:00"}')
-
-    adapter = _triton(local_origin_tls)
-    response = adapter.check_media_buy_status(media_buy_id="triton_999", today=_TODAY)
-
-    assert response.status == "active"
-    assert local_origin_tls.hits == 1
-
-
-def test_triton_delivery_report_csv_decodes_the_vendors_charset(local_origin_tls, monkeypatch):
-    """Triton's delivery-report CSV decodes using the origin's OWN Content-Type charset, not a silent guess.
-
-    ``OutboundResult.text`` (salesagent-tbrk.5) replicates
-    ``httpx.Response.text``'s charset-detection stdlib-only: the Content-Type
-    header's charset parameter when Python knows the codec, UTF-8 otherwise.
-    This is the one migrated ``.text`` read (``triton_digital.py:488``,
-    the delivery-report CSV parse) that mutation testing
-    (salesagent-16bhn.35) found had NO behavioral grader at all — the two
-    pre-existing Triton tests in this file exercise ``check_media_buy_status``,
-    which reads ``.json()``, not this CSV-report branch.
-
-    The report body is genuinely ``iso-8859-1`` (a single ``0xE9`` byte for
-    'é'), which is NOT valid UTF-8 — decoding it against the wrong charset
-    would corrupt the package name into the U+FFFD replacement character, not
-    merely look slightly off. Asserting the exact ``package_id`` string is
-    what makes this a real test of the charset-DETECTION path rather than of
-    ASCII-only bytes any decode would happen to get right.
-    """
-    allow_local_origin(monkeypatch)
-    report_url = f"{local_origin_tls.base_url}/reports/report-1.csv"
-    csv_body = "flightName,impressions,totalRevenue\r\nCafé Morning Drive,50000,1250.50\r\n".encode("iso-8859-1")
-
-    local_origin_tls.respond_in_sequence(
-        [
-            (200, b'{"id": "job-1"}'),
-            (200, f'{{"status": "COMPLETED", "url": "{report_url}"}}'.encode()),
-            OriginResponse(status=200, body=csv_body, content_type="text/csv; charset=iso-8859-1"),
-        ]
-    )
-
-    adapter = _triton(local_origin_tls)
-    date_range = ReportingPeriod(start=_TODAY - timedelta(days=7), end=_TODAY)
-
-    result = adapter.get_media_buy_delivery(media_buy_id="triton_999", date_range=date_range, today=_TODAY)
-
-    assert local_origin_tls.hits == 3, f"expected 3 dials (submit, poll, download); origin saw {local_origin_tls.hits}"
-    assert result.totals.impressions == 50000
-    assert result.totals.spend == 1250.50
-    assert len(result.by_package) == 1
-    assert result.by_package[0].package_id == "Café Morning Drive", (
-        f"package_id decoded as {result.by_package[0].package_id!r} — a UTF-8-only decode of this "
-        "iso-8859-1 byte sequence would corrupt 'é' into the U+FFFD replacement character"
-    )
-    assert result.by_package[0].impressions == 50000
-    assert result.by_package[0].spend == 1250.50
-
-
-def test_kevel_pause_succeeds_against_a_local_origin(local_origin_tls, monkeypatch):
-    allow_local_origin(monkeypatch)
-    local_origin_tls.respond_with(200, body=b'{"Id": 999, "IsActive": false}')
-
-    adapter = _kevel(local_origin_tls)
-    response = adapter.update_media_buy(
-        media_buy_id="kevel_999",
-        action="pause_media_buy",
-        package_id=None,
-        budget=None,
-        today=_TODAY,
-        packages=(),
-    )
-
-    assert response.media_buy_id == "kevel_999"
-    assert local_origin_tls.hits == 1
-
-
-def test_xandr_make_request_returns_the_parsed_body(local_origin_tls, monkeypatch):
-    allow_local_origin(monkeypatch)
-    local_origin_tls.respond_with(200, body=b'{"response": {"status": "OK", "id": 42}}')
-
-    adapter = _xandr_authenticated(local_origin_tls)
-
-    assert adapter._make_request("GET", "/campaign") == {"response": {"status": "OK", "id": 42}}
-    assert local_origin_tls.hits == 1
-
-
-def test_xandr_rebuilds_its_vendor_client_when_the_token_rotates(local_origin_tls, monkeypatch):
-    """A rotated Xandr token reaches the wire because the whole client was REBUILT.
-
-    Two calls, an expiry forced into the past between them, so both really
-    authenticate: the origin sees auth, request, auth, request and answers the
-    two auth dials with *different* tokens. What is graded is the header on the
-    two request dials — ``tok-1`` then ``tok-2`` — read off the bytes the server
-    received, plus the object identity of ``adapter._vendor`` across the
-    rotation. Identity is the load-bearing half: an equal-but-mutated client
-    would satisfy the header assertion today and still leave a live object whose
-    ``Authorization`` and ``base_url`` could drift apart under a partial update.
-    Replacing the frozen client whole is what makes that state unrepresentable.
-
-    The auth dials themselves must carry no ``Authorization`` at all — the
-    bootstrap client is uncredentialed by construction, which is precisely why
-    it can exist before a token does.
-    """
-    allow_local_origin(monkeypatch)
-    local_origin_tls.respond_in_sequence(
-        [
-            (200, b'{"response": {"status": "OK", "token": "tok-1"}}'),
-            (200, b'{"response": {"status": "OK", "id": 1}}'),
-            (200, b'{"response": {"status": "OK", "token": "tok-2"}}'),
-            (200, b'{"response": {"status": "OK", "id": 2}}'),
-        ]
-    )
-
-    adapter = _xandr(local_origin_tls)
-
-    assert adapter._make_request("POST", "/campaign", {"name": "first"}) == {"response": {"status": "OK", "id": 1}}
-    client_before_rotation = adapter._vendor
-
-    adapter.token_expiry = datetime.now(UTC) - timedelta(seconds=1)
-
-    assert adapter._make_request("POST", "/campaign", {"name": "second"}) == {"response": {"status": "OK", "id": 2}}
-    client_after_rotation = adapter._vendor
-
-    # auth #1, request #1, auth #2, request #2 — one attempt per dial, four dials.
-    assert local_origin_tls.hits == 4
-    assert [req.path for req in local_origin_tls.requests] == ["/auth", "/campaign", "/auth", "/campaign"]
-    # The auth dial's verb went from IMPLICIT (outbound_http.send's default
-    # POST) to EXPLICIT (_bootstrap.call("POST", ...)) in this migration —
-    # exactly where a typo hides, so it is graded on the wire like the rest.
-    assert [req.method for req in local_origin_tls.requests] == ["POST", "POST", "POST", "POST"]
-    assert local_origin_tls.requests[0].headers.get("Authorization") is None
-    assert local_origin_tls.requests[1].headers["Authorization"] == "tok-1"
-    assert local_origin_tls.requests[2].headers.get("Authorization") is None
-    assert local_origin_tls.requests[3].headers["Authorization"] == "tok-2"
-    assert client_before_rotation is not client_after_rotation
-
-
 def test_mock_ad_server_webhook_posts_the_completion_payload(local_origin_tls, monkeypatch):
     allow_local_origin(monkeypatch)
     local_origin_tls.respond_with(200, body=b"ok")
@@ -834,7 +390,7 @@ def test_mock_ad_server_webhook_posts_the_completion_payload(local_origin_tls, m
 
 
 def test_gam_report_download_parses_the_gzipped_csv(local_origin_tls, monkeypatch):
-    from src.adapters import gam_reporting_service as grs
+    from src.adapters.gam import reporting_service as grs
 
     allow_local_origin(monkeypatch)
     monkeypatch.setattr(grs.ReportingConfig, "ALLOWED_DOMAINS", ["127.0.0.1"])
@@ -843,7 +399,7 @@ def test_gam_report_download_parses_the_gzipped_csv(local_origin_tls, monkeypatc
     local_origin_tls.respond_with(200, body=body, content_type="application/octet-stream")
 
     service = _gam_reporting_service(local_origin_tls)
-    rows = service._run_report({"reportQuery": {}})
+    rows = service.run_report({"reportQuery": {}})
 
     assert rows == [{"Dimension.DATE": "2026-07-29", "Column.AD_SERVER_IMPRESSIONS": "100"}]
     assert local_origin_tls.hits == 1
@@ -1006,18 +562,14 @@ def test_google_token_url_is_injectable():
 # 4. Construction is the proof — a dial exists only where credentials do.
 #
 # The cases above grade what a vendor call COSTS the origin. These grade
-# whether the call is reachable at all. ``AdServerAdapter._api`` type-checks on
-# every subclass — GAM, mock, Broadstreet — off two bare annotations no
-# ``__init__`` outside Kevel and Triton ever assigns, and on Kevel and Triton
-# it type-checks in the dry-run branch too, where the credentials were never
-# supplied. A frozen ``VendorHttpClient`` built where the credentials are
-# proven turns "can dial the vendor" into a value the type system can see, and
-# the un-credentialed case into ``None`` that ``require_vendor`` refuses by
-# name rather than an ``AttributeError`` mid-flight.
+# whether the call is reachable at all. A frozen ``VendorHttpClient`` built where
+# the credentials are proven turns "can dial the vendor" into a value the type
+# system can see, and the un-credentialed case into ``None`` that
+# ``require_vendor`` refuses by name rather than an ``AttributeError`` mid-flight.
 # ---------------------------------------------------------------------------
 
 
-#: Every vendor that holds a ``VendorHttpClient | None``. Named once so the
+#: The vendor names ``require_vendor`` is graded with. Named once so the
 #: parametrization and the "no other vendor is blamed" check below cannot drift:
 #: the second read is what turns "the name appears" into "the name was
 #: interpolated from THIS call's argument".
@@ -1112,39 +664,6 @@ def test_vendor_client_refuses_post_construction_mutation():
         client.base_url = "https://elsewhere.example/v1"
 
 
-@pytest.mark.parametrize("build_dry_run_adapter", [_dry_run_kevel, _dry_run_triton], ids=["kevel", "triton"])
-def test_a_dry_run_adapter_holds_no_vendor_client(build_dry_run_adapter):
-    """A dry-run adapter constructs with ``_vendor is None`` — nothing to dial with.
-
-    Construction-side proof, and the half that ``require_vendor`` depends on:
-    dry-run supplies no ``api_key``/``auth_token``, so there is no credentialed
-    client to build, and the attribute must say so rather than be absent (an
-    absent attribute is the ``AttributeError`` the bare base-class annotations
-    already produce today).
-    """
-    adapter = build_dry_run_adapter()
-
-    assert adapter._vendor is None
-
-
-def test_an_unauthenticated_xandr_adapter_holds_no_vendor_client(local_origin_tls):
-    """A freshly-constructed Xandr adapter has ``_vendor is None`` until it authenticates.
-
-    Xandr's ``None`` means something different from Kevel's and Triton's above:
-    the adapter has no dry-run concept at all, and its credential is not config,
-    it is a token the vendor issues. So the un-dialable state is not a mode, it
-    is simply "before the first ``/auth``" — and it must be the same ``None``
-    ``require_vendor`` refuses by name, not a missing attribute that surfaces as
-    an ``AttributeError`` halfway through a campaign create.
-
-    The origin fixture only supplies a base URL to construct against; this case
-    opens no egress hatch and dials nothing, which is the point.
-    """
-    adapter = _xandr(local_origin_tls)
-
-    assert adapter._vendor is None
-
-
 # ---------------------------------------------------------------------------
 # GAM SOAP stand-in — a fake external ad server, not a transport mock.
 # ---------------------------------------------------------------------------
@@ -1156,7 +675,7 @@ def _gam_reporting_service(origin: LocalOrigin):
     ``network_timezone`` is passed so construction never reaches
     ``NetworkService`` — the timezone lookup is not on the path under test.
     """
-    from src.adapters.gam_reporting_service import GAMReportingService
+    from src.adapters.gam.reporting_service import GAMReportingService
 
     client = stub_gam_client()
     serve_gam_report(client, download_url=f"{origin.base_url}/report.csv.gz")

@@ -17,11 +17,11 @@ from pydantic import ValidationError
 from rich.markup import escape
 
 from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
+from src.adapters.gam.implementation_config_schema import GamBookingSettings
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import map_gam_exception
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.adapters.gam.utils.timeout_handler import timeout
-from src.adapters.gam_implementation_config_schema import GamBookingSettings
 from src.core.errors.details import CapabilityRefusalDetails
 from src.core.exceptions import (
     AdCPAdapterError,
@@ -88,7 +88,7 @@ def _gam_placeholder(slot: dict[str, Any]) -> GamCreativePlaceholder:
     """One GAM ``creativePlaceholder`` from a slot in this seller's own vocabulary.
 
     The slot shape -- ``{width, height, expected_creative_count, is_native}`` -- is what
-    ``gam_product_config_service`` produces, both when it SEEDS a product's
+    ``product_config`` produces, both when it SEEDS a product's
     ``implementation_config["creative_placeholders"]`` and when it reads a format
     declaration's params. One translation serves both, which is what keeps a seeded slot and
     a declared slot from reaching GAM in two different shapes: the conversion used to be
@@ -96,7 +96,7 @@ def _gam_placeholder(slot: dict[str, Any]) -> GamCreativePlaceholder:
     way to reuse it.
 
     ``creativeSizeType`` is GAM's, and the native row of
-    ``gam_product_config_service._GAM_FAMILY_BY_KIND`` is where ``is_native`` is decided --
+    ``product_config._GAM_FAMILY_BY_KIND`` is where ``is_native`` is decided --
     a native line item takes a 1x1 slot and lets its creative template size the render.
     """
     return {
@@ -254,7 +254,7 @@ def _refuse_legacy_format_type(
             f"Audio format '{format_display}' is not supported. "
             f"GAM does not support standalone audio line items. "
             f"Audio can only be used as companion creatives to video ads. "
-            f"To deliver audio ads, use a different ad server (e.g., Triton, Kevel) that supports audio."
+            f"To deliver audio ads, use a different ad server that supports audio."
         )
         log(f"[red]Error: {error_msg}[/red]")
         raise AdCPCapabilityNotSupportedError(
@@ -400,7 +400,7 @@ class GAMOrdersManager:
         Failures: the alternative is a line item whose slot contradicts the creative the
         buyer is about to send.
         """
-        from src.services.gam_product_config_service import gam_format_family
+        from src.adapters.gam.product_config import gam_format_family
 
         supported = impl_config.get("supported_format_types", ["display", "video", "native"])
         for declaration in package.formats_to_provide or ():
@@ -725,7 +725,7 @@ class GAMOrdersManager:
         """The ``creativePlaceholders`` the line item for *package* is created with.
 
         The one computation: ``create_line_items`` writes them, and
-        ``GoogleAdManager.validate_media_buy_request`` plans each creative against them
+        ``gam.Adapter.validate_media_buy_request`` plans each creative against them
         before anything is written, so the size a creative is refused or created at is the
         size its line item takes. *creatives* are the package's creatives as core read them
         for it, which narrow the placeholders (:func:`_fit_to_creatives`); nothing here reads
@@ -773,7 +773,7 @@ class GAMOrdersManager:
         # it through a seeded product cannot disagree (CLAUDE.md § DRY). A declaration
         # stating only a RANGE, or one of the four kinds GAM has no creative family for,
         # yields no slot -- and then the two branches below answer exactly as before.
-        from src.services.gam_product_config_service import declared_gam_slots
+        from src.adapters.gam.product_config import declared_gam_slots
 
         # The operator's gate runs on BOTH arms, which is the reason the kind -> family
         # table exists rather than a bare native check. Letting the canonical arm answer
@@ -802,7 +802,7 @@ class GAMOrdersManager:
             ]
 
         # Fall back to the PRODUCT's seeded slots only when the package declared none
-        # of its own on either arm. ``gam_product_config_service`` seeds them in the
+        # of its own on either arm. ``product_config`` seeds them in the
         # same vocabulary ``_gam_placeholder`` translates, which is why this is now one
         # call rather than a second spelling of the same three keys.
         if not creative_placeholders and impl_config.get("creative_placeholders"):
@@ -930,7 +930,7 @@ class GAMOrdersManager:
                     f"\n  - 'targeted_ad_unit_ids': ['your_ad_unit_id'] (list of GAM ad unit IDs)"
                     f"\n  - 'targeted_placement_ids': ['your_placement_id'] (list of GAM placement IDs)"
                     f"\n\nYou can find ad unit IDs in GAM Admin UI → Inventory → Ad Units"
-                    f"\n\nFor testing, you can use Mock adapter instead of GAM (set ad_server='mock' on tenant)."
+                    f"\n\nFor testing, you can use Mock adapter instead of GAM (set adapter_type='mock' on the tenant's adapter_config record)."
                 )
                 log(f"[red]Error: {error_msg}[/red]")
                 raise AdCPConfigurationError()

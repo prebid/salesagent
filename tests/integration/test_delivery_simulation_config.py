@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.core.database.repositories import DeliverySimulationConfigRepository
 from src.core.schemas import Principal
 from src.core.schemas.delivery import (
@@ -21,6 +21,7 @@ from src.core.schemas.delivery import (
     DeliveryTotals,
     ReportingPeriod,
 )
+from tests.factories.principal import PrincipalFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -105,7 +106,7 @@ class TestFactory:
 
 class TestAdapterReadsSeededRow:
     def test_adapter_returns_seeded_response(self, bound_factory_session):
-        """MockAdServer.get_media_buy_delivery returns the seeded row verbatim."""
+        """mock.Adapter.get_media_buy_delivery returns the seeded row verbatim."""
         from tests.factories import DeliverySimulationConfigFactory, TenantFactory
 
         tenant = TenantFactory()
@@ -118,8 +119,13 @@ class TestAdapterReadsSeededRow:
         bound_factory_session.commit()
 
         principal = Principal(principal_id="p_int", name="Int Principal", platform_mappings={})
-        adapter = MockAdServer(
-            config={}, principal=principal, tenant_id=tenant.tenant_id, order_name_template=None, tenant_ai_config=None
+        adapter = mock.Adapter(
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id=tenant.tenant_id,
+                platform_mappings=principal.platform_mappings,
+            ),
         )
         # No in-memory entry: if the DB read failed, this would hit the random fallback.
         adapter._media_buys = {}
@@ -144,8 +150,13 @@ class TestAdapterReadsSeededRow:
         bound_factory_session.commit()
 
         principal = Principal(principal_id="p_int2", name="Int Principal 2", platform_mappings={})
-        adapter = MockAdServer(
-            config={}, principal=principal, tenant_id=tenant.tenant_id, order_name_template=None, tenant_ai_config=None
+        adapter = mock.Adapter(
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id=tenant.tenant_id,
+                platform_mappings=principal.platform_mappings,
+            ),
         )
         adapter._media_buys = {}
 

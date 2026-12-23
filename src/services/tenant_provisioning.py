@@ -14,15 +14,16 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Any, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Any, NotRequired, TypedDict
 
 from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 
+from src.adapters.base import AdapterSettings
+from src.core.adapter_factory import adapter_id_of, store_settings
 from src.core.credentials import mint_token
 from src.core.database.models import (
-    AdapterConfig,
     CurrencyLimit,
     PricingOption,
     Product,
@@ -30,10 +31,15 @@ from src.core.database.models import (
     Tenant,
     User,
 )
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.database.repositories.tenant_provisioning import TenantProvisioningRepository
 from src.core.database.repositories.uow import TenantProvisioningUoW
 from src.core.json_validators import format_options_document
 from src.core.schemas.advertising_policy import AdvertisingPolicy
 from src.services.publisher_ingest import seed_publisher_document, website_document, website_property_id
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 
 #: The currencies a new tenant can be bought in. USD is required for budget validation.
 DEFAULT_CURRENCIES = ("USD", "EUR", "GBP")
@@ -76,16 +82,6 @@ class TenantSetup:
     virtual_host: str
     tenant_id: str | None = None
     subdomain: str | None = None
-    adapter: str | None = "mock"
-    gam_network_code: str | None = None
-    gam_refresh_token: str | None = None
-    gam_trafficker_id: str | None = None
-    gam_manual_approval_required: bool = False
-    kevel_network_id: str | None = None
-    kevel_api_key: str | None = None
-    kevel_manual_approval_required: bool = False
-    triton_station_id: str | None = None
-    triton_api_key: str | None = None
     authorized_domains: Sequence[str] | None = None
     authorized_emails: Sequence[str] | None = None
     admin_email: str | None = None
@@ -141,9 +137,11 @@ class TenantAlreadyExistsError(Exception):
     """A unique key the new tenant needs (id, subdomain or virtual host) is already held."""
 
 
-def create_tenant(setup: TenantSetup) -> CreatedTenant:
+def create_tenant(setup: TenantSetup, settings: AdapterSettings) -> CreatedTenant:
     """Create the tenant *setup* describes, with its first principal, in one transaction.
 
+    Its ad server is the one whose ``Settings`` *settings* are, stored as every change to them is
+    (``adapter_factory.store_settings``).
     Creates the ``Tenant``, its ``AdapterConfig``, the configured ``CurrencyLimit`` rows,
     one ``Principal`` with the supplied or freshly minted token and, when ``admin_email``
     is given, one admin ``User``. Nothing else.
@@ -152,10 +150,10 @@ def create_tenant(setup: TenantSetup) -> CreatedTenant:
     or virtual host is taken by any tenant, active or not.
     """
     with TenantProvisioningUoW(setup.resolved_tenant_id) as uow:
-        return _add_tenant(uow, setup)
+        return _add_tenant(uow, setup, settings)
 
 
-def provision_demo(setup: TenantSetup, catalogue: DemoCatalogue) -> CreatedTenant | None:
+def provision_demo(setup: TenantSetup, settings: AdapterSettings, catalogue: DemoCatalogue) -> CreatedTenant | None:
     """Create the demo tenant *setup* describes and its *catalogue*, or nothing when any tenant exists.
 
     First-run only: returns ``None``, having written nothing, when the database already holds
@@ -166,7 +164,7 @@ def provision_demo(setup: TenantSetup, catalogue: DemoCatalogue) -> CreatedTenan
         assert uow.tenants is not None and uow.publishers is not None and uow.products is not None
         if uow.tenants.any_exists():
             return None
-        created = _add_tenant(uow, setup)
+        created = _add_tenant(uow, setup, settings)
         tenant = uow.tenants.find_by_id(created.tenant_id)
         assert tenant is not None
         agent_url = tenant.agent_url
@@ -230,8 +228,9 @@ def seeded_product(tenant_id: str, spec: ProductSpec, publisher_selectors: list[
     )
 
 
-def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant:
-    assert uow.tenants is not None and uow.provisioning is not None and uow.principals is not None
+def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup, settings: AdapterSettings) -> CreatedTenant:
+    assert uow.tenants is not None and uow.principals is not None
+    assert uow.provisioning is not None and uow.adapter_configs is not None
     tenant_id = setup.resolved_tenant_id
     subdomain = setup.resolved_subdomain
     if uow.tenants.find_by_id_or_subdomain(tenant_id, subdomain) is not None:
@@ -240,12 +239,13 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
         raise TenantAlreadyExistsError(f"a tenant is already served at {setup.virtual_host!r}")
 
     now = datetime.now(UTC)
-    admin_email = setup.admin_email.lower() if setup.admin_email else None
-    uow.provisioning.add_tenant(
+    _write_tenant(
+        uow.provisioning,
+        uow.adapter_configs,
         build_tenant(setup, now=now),
-        build_adapter_config(setup, now=now),
-        build_currency_limits(tenant_id, setup.currency_limits),
-        admin_user=build_admin_user(setup, now=now) if admin_email else None,
+        settings,
+        currency_limits=build_currency_limits(tenant_id, setup.currency_limits),
+        admin_user=build_admin_user(setup, now=now) if setup.admin_email else None,
     )
 
     token = setup.principal_token if setup.principal_token is not None else mint_token()
@@ -254,13 +254,62 @@ def _add_tenant(uow: TenantProvisioningUoW, setup: TenantSetup) -> CreatedTenant
         token,
         principal_id=principal_id,
         name=setup.principal_name or f"{setup.name} Default Principal",
-        platform_mappings=_platform_mappings(setup),
+        platform_mappings=default_platform_mappings(settings),
     )
     return CreatedTenant(tenant_id=tenant_id, subdomain=subdomain, principal_id=principal_id, token=token)
 
 
+def add_tenant(
+    session: Session,
+    tenant: Tenant,
+    settings: AdapterSettings | None,
+    *,
+    currency_limits: Iterable[CurrencyLimit] = (),
+    admin_user: User | None = None,
+) -> None:
+    """Add *tenant* with the records a tenant comes with: the one way a tenant is created.
+
+    Signup, the create-tenant form, the tenant management API, :func:`create_tenant` (behind the
+    setup commands) and the CI and storyboard seeds call it, and so does the tests'
+    ``TenantFactory``: a tenant a test runs against has every record a real one has
+    (salesagent-8mynh, where a fixture without the ad-server record took another branch). A caller
+    sets its own values on *tenant* before, and adds its other rows after.
+
+    *settings* are its ad server's, stored as every change to them is
+    (``adapter_factory.store_settings``); ``None`` is a tenant that has chosen no ad server yet,
+    which the tenant management API and the create-tenant form create. *currency_limits* and
+    *admin_user* are added with it. The caller commits.
+    """
+    _write_tenant(
+        TenantProvisioningRepository(session, tenant.tenant_id),
+        AdapterConfigRepository(session, tenant.tenant_id),
+        tenant,
+        settings,
+        currency_limits=currency_limits,
+        admin_user=admin_user,
+    )
+
+
+def _write_tenant(
+    provisioning: TenantProvisioningRepository,
+    adapter_configs: AdapterConfigRepository,
+    tenant: Tenant,
+    settings: AdapterSettings | None,
+    *,
+    currency_limits: Iterable[CurrencyLimit],
+    admin_user: User | None,
+) -> None:
+    """The rows a tenant comes with, through the tenant's repositories: :func:`add_tenant`'s writes."""
+    provisioning.add_tenant(tenant, currency_limits, admin_user=admin_user)
+    if settings is not None:
+        store_settings(adapter_configs, settings)
+
+
 def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
-    """Build the tenant row for every provisioning entry point; the caller owns persistence."""
+    """Build the tenant row for every provisioning entry point; the caller owns persistence.
+
+    The caller adds it with :func:`add_tenant`, which stores its ad server's settings.
+    """
     now = now or datetime.now(UTC)
     emails = setup.authorized_emails
     if emails is None and setup.admin_email:
@@ -270,7 +319,6 @@ def build_tenant(setup: TenantSetup, *, now: datetime | None = None) -> Tenant:
         name=setup.name,
         subdomain=setup.resolved_subdomain,
         virtual_host=setup.virtual_host,
-        ad_server=setup.adapter,
         enable_axe_signals=setup.enable_axe_signals,
         auto_approve_format_ids=list(setup.auto_approve_format_ids)
         if setup.auto_approve_format_ids is not None
@@ -326,38 +374,12 @@ def build_currency_limits(tenant_id: str, limits: Iterable[CurrencyLimitSetup]) 
     ]
 
 
-def _platform_mappings(setup: TenantSetup) -> dict:
-    if setup.adapter == "mock":
-        return {"mock": {"advertiser_id": f"mock_{setup.resolved_tenant_id}"}}
-    if setup.adapter in ("google_ad_manager", "kevel"):
-        # The advertiser is chosen per principal in the Admin UI.
-        return {setup.adapter: {"advertiser_id": ""}}
-    return {}
+def default_platform_mappings(settings: AdapterSettings | None) -> dict[str, dict[str, str]]:
+    """The platform mapping a tenant's default principal starts with: the one writer of it.
 
-
-def build_adapter_config(setup: TenantSetup, *, now: datetime | None = None) -> AdapterConfig:
-    """Build an adapter's row using the same field set for CLI, signup and the management API."""
-    if setup.adapter is None:
-        raise ValueError("An adapter is required to build its configuration")
-    now = now or datetime.now(UTC)
-    tenant_id = setup.resolved_tenant_id
-    common = {"tenant_id": tenant_id, "adapter_type": setup.adapter, "created_at": now, "updated_at": now}
-    if setup.adapter == "google_ad_manager":
-        config = AdapterConfig(
-            **common,
-            gam_network_code=setup.gam_network_code,
-            gam_trafficker_id=setup.gam_trafficker_id,
-            gam_manual_approval_required=setup.gam_manual_approval_required,
-        )
-        config.gam_refresh_token = setup.gam_refresh_token
-        return config
-    if setup.adapter == "kevel":
-        return AdapterConfig(
-            **common,
-            kevel_network_id=setup.kevel_network_id,
-            kevel_api_key=setup.kevel_api_key,
-            kevel_manual_approval_required=setup.kevel_manual_approval_required,
-        )
-    if setup.adapter == "triton":
-        return AdapterConfig(**common, triton_station_id=setup.triton_station_id, triton_api_key=setup.triton_api_key)
-    return AdapterConfig(**common)
+    *settings* are the ad server stored for the tenant, or None when it has none, and then there is
+    no mapping. The principal is mapped under the id of the ad server whose settings these are, the
+    key its adapter reads, with its advertiser still to be chosen per principal in the Admin UI.
+    Every ad server starts alike: no branch here asks which one it is.
+    """
+    return {} if settings is None else {adapter_id_of(settings): {"advertiser_id": ""}}

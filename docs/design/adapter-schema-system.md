@@ -1,5 +1,11 @@
 # Adapter Schema System Design
 
+> **Superseded.** [The ad-server boundary](ad-server-boundary.md#adapters-and-their-settings)
+> states the design that replaces this one: each adapter is a module exposing `ID`, `Adapter`
+> and `Settings`, and its settings are one typed document. This page is kept as history. Its
+> Broadstreet, Kevel and Triton examples name adapters that are temporarily removed while the
+> adapter layer is refactored (#2523).
+
 > **This is the design record, not the authoring guide.** To write an adapter, follow
 > [Creating an ad server adapter](../adapters/creating-an-adapter.md). As built,
 > `AdServerAdapter` reads three class attributes: `connection_config_class`,

@@ -779,7 +779,7 @@ class Settings:
 
     @property
     def mock_adapter_counts_as_configured(self) -> bool:
-        """The setup checklist treats the mock adapter as a configured ad server."""
+        """The mock adapter's settings count as configured (``mock.Settings.is_configured``)."""
         return self.testing.adcp_testing
 
     @property

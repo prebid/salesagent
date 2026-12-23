@@ -741,14 +741,14 @@ sets up.
 ```bash
 # Verify in the database (the token is stored encrypted, so this shows only whether one is set)
 docker compose exec postgres psql -U adcp_user adcp -c \
-  "SELECT tenant_id, gam_refresh_token IS NOT NULL AS has_token FROM adapter_config;"
+  "SELECT tenant_id, config_json -> 'auth' ->> 'method' AS credential FROM adapter_config;"
 ```
 
 ### Network code mismatch
 
 ```bash
 docker compose exec postgres psql -U adcp_user adcp -c \
-  "UPDATE adapter_config SET gam_network_code='123456' WHERE tenant_id='tenant_id';"
+  "UPDATE adapter_config SET config_json = jsonb_set(config_json, '{network_code}', '\"123456\"') WHERE tenant_id='tenant_id';"
 ```
 
 ### Inventory sync timeout
@@ -757,10 +757,12 @@ docker compose exec postgres psql -U adcp_user adcp -c \
 account (hundreds of custom targeting keys with thousands of values each)
 takes more than 30 minutes.
 
-A sync from the Admin UI, and a `full` sync through the Inventory Sync API, fetch
-custom targeting **keys** only. The Admin UI reads a key's **values** live from GAM
-each time you browse the key, and stores none of them. Other Inventory Sync API syncs
-also store values, subject to `custom_targeting_limit`.
+A sync from the Admin UI, and a `full` or `inventory` sync through the Inventory Sync
+API, fetch custom targeting **keys** only. The Admin UI reads a key's **values** live
+from GAM each time you browse the key, and stores none of them. A `selective` sync
+through the Inventory Sync API with `custom_targeting` also stores values, subject to
+`custom_targeting_limit`; the API refuses a limit posted for any other sync, and the
+Admin UI's sync refuses both limits.
 
 ```bash
 # Trigger an inventory sync (authenticated with the SYNC_API_KEY value)

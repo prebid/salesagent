@@ -15,6 +15,7 @@ from src.services.order_approval_service import (
     is_approval_running,
     start_order_approval_background,
 )
+from tests.factories.principal import PrincipalFactory
 
 
 @pytest.fixture(autouse=True)
@@ -44,10 +45,9 @@ def mock_db_session():
 
 
 # The mock_gam_client fixture lived here. It was already unused by every test in
-# this module, and its three patch targets no longer resolve: GAMClientManager and
-# GAMOrdersManager are imported INSIDE _run_approval_thread (never module-level
-# attributes to substitute), and `AdapterConfig` is not a name this service has at
-# all any more -- the adapter row is read through AdapterConfigRepository. Requesting
+# this module, and its three patch targets no longer resolve: the worker asks the
+# tenant's adapter to approve the order (``approve_order``), built by the adapter
+# factory, and `AdapterConfig` is not a name this service has at all any more. Requesting
 # it would have raised AttributeError at patch time, so it is deleted rather than
 # left as a trap. The GAM approval path is graded against a real DB in
 # tests/integration/test_order_approval_background.py.
@@ -100,8 +100,8 @@ def test_start_approval_rejects_duplicate(mock_db_session):
         start_order_approval_background(
             order_id="12345",
             media_buy_id="mb_123",
-            tenant_id="tenant_1",
-            principal_id="principal_1",
+            identity=PrincipalFactory.make_identity(tenant_id="tenant_1", principal_id="principal_1"),
+            product_id="prod_1",
         )
 
 
@@ -123,8 +123,8 @@ def test_approval_thread_tracks_in_registry(mock_db_session):
         approval_id = start_order_approval_background(
             order_id="12345",
             media_buy_id="mb_123",
-            tenant_id="tenant_1",
-            principal_id="principal_1",
+            identity=PrincipalFactory.make_identity(tenant_id="tenant_1", principal_id="principal_1"),
+            product_id="prod_1",
         )
         try:
             active_approvals = get_active_approvals()
@@ -418,8 +418,8 @@ def test_a_started_approval_thread_can_be_cancelled(mock_db_session):
         approval_id_holder["id"] = start_order_approval_background(
             order_id="12345",
             media_buy_id="mb_123",
-            tenant_id="tenant_1",
-            principal_id="principal_1",
+            identity=PrincipalFactory.make_identity(tenant_id="tenant_1", principal_id="principal_1"),
+            product_id="prod_1",
         )
         approval_id = approval_id_holder["id"]
         assert started.wait(timeout=5.0), "worker never started"

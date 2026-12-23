@@ -186,16 +186,14 @@ The MCP server exposes 16 AdCP tools (registered in
 
 Adapters live in [`src/adapters/`](src/adapters/), are registered in
 `src/adapters/__init__.py`, and are selected per tenant. The adapter interface is
-defined in `src/adapters/base.py`. Maturity varies — GAM is the most complete;
-the others are at earlier stages.
+defined in `src/adapters/base.py`.
+
+> Every ad server adapter except Google Ad Manager (Kevel, Triton Digital, Broadstreet and Xandr) is temporarily removed while the adapter layer is refactored (#2523). None of them had a confirmed deployment. Each one returns, in its own pull request, when the refactoring is finished.
 
 | Adapter | Key(s) | Notes |
 |---------|--------|-------|
-| **Google Ad Manager** | `gam`, `google_ad_manager` | The most developed adapter (`src/adapters/gam/`). Supports CPM, VCPM, CPC, and FLAT_RATE pricing with automatic line-item-type selection. See [docs/adapters/](docs/adapters/). |
-| **Broadstreet** | `broadstreet` | Broadstreet integration (`src/adapters/broadstreet/`), with Admin UI configuration. |
-| **Kevel** | `kevel` | Kevel integration (`src/adapters/kevel.py`). |
-| **Triton Digital** | `triton`, `triton_digital` | Triton Digital integration (`src/adapters/triton_digital.py`). |
-| **Mock** | `mock` | Simulated ad server for testing and local development (`src/adapters/mock_ad_server.py`). Supports all AdCP pricing models; zero real spend. |
+| **Google Ad Manager** | `google_ad_manager` | The most developed adapter (`src/adapters/gam/`). Supports CPM, VCPM, CPC, and FLAT_RATE pricing with automatic line-item-type selection. See [docs/adapters/](docs/adapters/). |
+| **Mock** | `mock` | Simulated ad server for testing and local development (`src/adapters/mock/adapter.py`). Supports all AdCP pricing models; zero real spend. |
 
 ## Capabilities
 
@@ -233,7 +231,7 @@ JSON-RPC 2.0 server for agent-to-agent communication:
 
 ## Testing Backend
 
-The mock ad server (`src/adapters/mock_ad_server.py`) serves a tenant configured with
+The mock ad server (`src/adapters/mock/adapter.py`) serves a tenant configured with
 the `mock` adapter and spends nothing. It answers every AdCP tool with simulated
 inventory and delivery, and it honours two testing affordances that live in the data
 rather than in request headers:
@@ -270,8 +268,7 @@ salesagent/
 │   ├── adapters/              # Ad server integrations
 │   │   ├── base.py            # Base adapter interface
 │   │   ├── gam/               # Google Ad Manager adapter
-│   │   ├── broadstreet/       # Broadstreet adapter
-│   │   └── mock_ad_server.py  # Mock adapter
+│   │   └── mock/              # Mock adapter
 │   ├── a2a_server/            # A2A (agent-to-agent) server
 │   └── admin/                 # Admin UI (Flask)
 ├── scripts/                   # Setup, dev, ops, and deploy scripts

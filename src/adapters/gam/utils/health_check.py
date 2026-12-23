@@ -12,14 +12,16 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from googleads import ad_manager
 
 from src.core.exceptions import AdCPConfigurationError
 
-from .error_handler import quota_retrying_client
 from .logging import logger
+
+if TYPE_CHECKING:
+    from src.adapters.gam.settings import Settings
 
 
 class HealthStatus(Enum):
@@ -61,8 +63,8 @@ class HealthCheckResult:
 class GAMHealthChecker:
     """Health checker for Google Ad Manager integration."""
 
-    def __init__(self, config: dict[str, Any]):
-        self.config = config
+    def __init__(self, settings: "Settings"):
+        self.settings = settings
         self.client: ad_manager.AdManagerClient | None = None
         self.last_check_time: datetime | None = None
         self.last_results: list[HealthCheckResult] = []
@@ -70,20 +72,14 @@ class GAMHealthChecker:
     def _init_client(self) -> bool:
         """Initialize GAM client for health checks.
 
-        Supports all auth methods via GAMAuthManager: service_account_json,
-        service_account_key_file, and refresh_token.
+        The client GAM's client manager builds from the settings: the one sign-in, OAuth or
+        service account, and the one quota retry.
         """
         try:
-            from src.adapters.gam.auth import GAMAuthManager
+            # Call time: the client module imports this one.
+            from src.adapters.gam.client import GAMClientManager
 
-            auth_manager = GAMAuthManager(self.config)
-            oauth2_client = auth_manager.get_credentials()
-
-            self.client = quota_retrying_client(
-                ad_manager.AdManagerClient(
-                    oauth2_client, "AdCP Health Check", network_code=self.config.get("network_code")
-                )
-            )
+            self.client = GAMClientManager(self.settings).get_client()
             return True
 
         except Exception as e:
@@ -453,39 +449,3 @@ class GAMHealthChecker:
             "last_check": self.last_check_time.isoformat() if self.last_check_time else None,
             "checks": [r.to_dict() for r in self.last_results],
         }
-
-
-def create_health_check_endpoint(app, get_config_func):
-    """
-    Create a health check endpoint for Flask app.
-
-    Args:
-        app: Flask application
-        get_config_func: Function to get GAM config for a tenant
-    """
-
-    @app.route("/health/gam/<tenant_id>")
-    def gam_health_check(tenant_id):
-        try:
-            config = get_config_func(tenant_id)
-            if not config:
-                return {"error": "Tenant not found"}, 404
-
-            checker = GAMHealthChecker(config)
-
-            # Get advertiser ID if available
-            # In production, this would come from the tenant's principal mappings
-            advertiser_id = config.get("default_advertiser_id")
-            ad_unit_ids = config.get("default_ad_unit_ids", [])
-
-            overall_status, results = checker.run_all_checks(advertiser_id=advertiser_id, ad_unit_ids=ad_unit_ids)
-
-            return {
-                "status": overall_status.value,
-                "timestamp": datetime.now(UTC).isoformat(),
-                "checks": [r.to_dict() for r in results],
-            }
-
-        except Exception as e:
-            logger.error(f"Health check endpoint error: {e}", exc_info=True)
-            return {"status": "error", "message": str(e)}, 500

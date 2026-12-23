@@ -6,60 +6,44 @@ for Google Ad Manager API access.
 """
 
 import logging
-from typing import Any
 
 import google.oauth2.service_account
 from googleads import oauth2
 
+from src.adapters.gam.settings import Auth, OAuth
 from src.core.exceptions import AdCPConfigurationError, AdCPSalesAgentError
 
 logger = logging.getLogger(__name__)
 
 
 class GAMAuthManager:
-    """Manages authentication credentials for Google Ad Manager API."""
+    """Builds the credentials GAM's client signs in with, from the stored credential."""
 
-    def __init__(self, config: dict[str, Any]):
-        """Initialize authentication manager with configuration.
-
-        Args:
-            config: Dictionary containing authentication configuration:
-                - refresh_token: OAuth refresh token
-                - service_account_json: Service account credentials as JSON string
-                - service_account_key_file: Path to service account JSON file (legacy)
-        """
-        self.config = config
-        self.refresh_token = config.get("refresh_token")
-        self.service_account_json = config.get("service_account_json")
-        self.key_file = config.get("service_account_key_file")
-
-        # Validate that we have at least one authentication method
-        if not self.refresh_token and not self.service_account_json and not self.key_file:
-            raise AdCPConfigurationError()
-
-    def get_credentials(self):
-        """Get authenticated credentials for GAM API.
-
-        Returns:
-            Authenticated credentials object for use with GAM client.
+    def __init__(self, auth: Auth | None):
+        """*auth* is ``gam.Settings.auth``: an OAuth refresh token or a service account's key.
 
         Raises:
-            ValueError: If authentication configuration is invalid
-            Exception: If credential creation fails
+            AdCPConfigurationError: The settings hold no credential.
+        """
+        if auth is None:
+            raise AdCPConfigurationError(field="authentication")
+        self.auth: Auth = auth
+
+    def get_credentials(self):
+        """The credentials object googleads' ``AdManagerClient`` takes.
+
+        Decrypts the stored credential here, when the client is built.
         """
         try:
-            if self.refresh_token:
-                return self._get_oauth_credentials()
-            elif self.service_account_json or self.key_file:
-                return self._get_service_account_credentials()
-            else:
-                raise AdCPConfigurationError()
+            if isinstance(self.auth, OAuth):
+                return self._get_oauth_credentials(self.auth.refresh_token.reveal())
+            return self._get_service_account_credentials(self.auth.key_json.reveal())
         except Exception as e:
             logger.error(f"Error creating GAM credentials: {e}")
             raise
 
-    def _get_oauth_credentials(self):
-        """Get OAuth credentials using refresh token and Pydantic configuration."""
+    def _get_oauth_credentials(self, refresh_token: str):
+        """OAuth credentials from the refresh token and this deployment's OAuth client."""
         try:
             from src.core.config import get_settings
 
@@ -74,62 +58,33 @@ class GAMAuthManager:
         except Exception as e:
             raise AdCPConfigurationError(internal_detail=e) from e
 
-        # Create GoogleAds OAuth2 client
-        oauth2_client = oauth2.GoogleRefreshTokenClient(
-            client_id=client_id, client_secret=client_secret, refresh_token=self.refresh_token
+        return oauth2.GoogleRefreshTokenClient(
+            client_id=client_id, client_secret=client_secret, refresh_token=refresh_token
         )
 
-        return oauth2_client
-
-    def _get_service_account_credentials(self):
-        """Get service account credentials from JSON string or file.
-
-        Supports both direct JSON string (preferred for cloud deployments)
-        and file path (legacy).
-
-        Returns:
-            GoogleCredentialsClient: Wrapped credentials for use with AdManagerClient
-        """
+    def _get_service_account_credentials(self, key_json: str):
+        """Service-account credentials from the key document, wrapped for ``AdManagerClient``."""
         import json
 
-        if self.service_account_json:
-            # Parse JSON string directly
-            try:
-                key_data = json.loads(self.service_account_json)
-                credentials = google.oauth2.service_account.Credentials.from_service_account_info(
-                    key_data, scopes=["https://www.googleapis.com/auth/dfp"]
-                )
-                # Wrap in GoogleCredentialsClient for AdManagerClient compatibility
-                oauth2_client = oauth2.GoogleCredentialsClient(credentials)
-                logger.info("Using service account credentials from JSON string")
-                return oauth2_client
-            except json.JSONDecodeError as e:
-                raise AdCPConfigurationError(internal_detail=e) from e
-        elif self.key_file:
-            # Legacy: Load from file
-            credentials = google.oauth2.service_account.Credentials.from_service_account_file(
-                self.key_file, scopes=["https://www.googleapis.com/auth/dfp"]
-            )
-            # Wrap in GoogleCredentialsClient for AdManagerClient compatibility
-            oauth2_client = oauth2.GoogleCredentialsClient(credentials)
-            logger.info(f"Using service account credentials from file: {self.key_file}")
-            return oauth2_client
-        else:
-            raise AdCPConfigurationError()
-
-    def is_oauth_configured(self) -> bool:
-        """Check if OAuth authentication is configured."""
-        return self.refresh_token is not None
-
-    def is_service_account_configured(self) -> bool:
-        """Check if service account authentication is configured."""
-        return self.service_account_json is not None or self.key_file is not None
+        try:
+            key_data = json.loads(key_json)
+        except json.JSONDecodeError as e:
+            raise AdCPConfigurationError(internal_detail=e) from e
+        credentials = google.oauth2.service_account.Credentials.from_service_account_info(
+            key_data, scopes=["https://www.googleapis.com/auth/dfp"]
+        )
+        logger.info("Using service account credentials from JSON string")
+        return oauth2.GoogleCredentialsClient(credentials)
 
     def get_auth_method(self) -> str:
-        """Get the current authentication method name."""
-        if self.is_oauth_configured():
-            return "oauth"
-        elif self.is_service_account_configured():
-            return "service_account"
-        else:
-            return "none"
+        """The credential's method: ``oauth`` or ``service_account``."""
+        return self.auth.method
+
+
+def sign_in(auth: Auth | None) -> oauth2.GoogleRefreshableOAuth2Client:
+    """GAM's one sign-in: the credentials googleads' client takes for *auth* (:class:`GAMAuthManager`).
+
+    For a caller outside this package that holds a credential and no adapter, such as the admin
+    app's network detection and connection test.
+    """
+    return GAMAuthManager(auth).get_credentials()

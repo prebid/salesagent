@@ -30,7 +30,7 @@ from src.core.tenant_context import TenantContext
 if TYPE_CHECKING:
     from adcp.types import AccountReference as LibraryAccountReference
 
-    from src.core.resolved_identity import ResolvedIdentity
+    from src.core.resolved_identity import AccountIdentity
     from src.core.schemas import PackageRequest
 
 from src.core.errors.details import CreativeRejectionDetails
@@ -157,7 +157,7 @@ def _detect_snippet_type(snippet: str) -> str:
 def process_and_upload_package_creatives(
     packages: list["PackageRequest"],
     *,
-    identity: "ResolvedIdentity",
+    identity: "AccountIdentity",
     # The OUTER create_media_buy's account, because the nested sync is built as a real
     # SyncCreativesRequest and these creatives belong to that account. No idempotency_key:
     # this calls the creative-sync SERVICE, and idempotency is the controller's job.
@@ -928,7 +928,6 @@ def _read_media_assets(
 def extract_click_url(
     creative_data: dict[str, Any],
     format_spec: Any | None,
-    apply_macro_substitution: bool = True,
 ) -> str | None:
     """Extract click-through URL from creative data.
 
@@ -941,10 +940,10 @@ def extract_click_url(
     Args:
         creative_data: Creative data dict from database
         format_spec: Format specification with assets
-        apply_macro_substitution: If True, apply AdCP-to-GAM macro substitution
 
     Returns:
-        Click-through URL string (optionally with macros substituted), or None if not found.
+        Click-through URL string as the creative declares it, or None if not found. An ad
+        server that rewrites the URL's macros does so in its adapter.
     """
     click_url = None
     assets = _manifest_assets(creative_data)
@@ -956,16 +955,6 @@ def extract_click_url(
             click_url = asset_obj["url"]
             logger.debug("Extracted click URL from asset %r, identified as the click destination", asset_id)
             break
-
-    # Apply macro substitution if requested
-    if click_url and apply_macro_substitution:
-        try:
-            from src.adapters.gam.utils.macros import substitute_macros
-
-            click_url = substitute_macros(click_url)
-        except ImportError:
-            # GAM adapter not available, skip macro substitution
-            pass
 
     return click_url
 

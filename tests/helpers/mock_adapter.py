@@ -3,12 +3,12 @@
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
+from src.adapters import mock
 from src.adapters.base import AdapterCreateRequest
-from src.adapters.mock_ad_server import MockAdServer
 from src.core.schemas import FormatId, MediaPackage
 
 
-def create_mock_media_buy(adapter: MockAdServer, *, package_id: str) -> str:
+def create_mock_media_buy(adapter: mock.Adapter, *, package_id: str) -> str:
     """Register the buy through the real adapter before uploading creative assets."""
     start = datetime.now(UTC)
     result = adapter.create_media_buy(

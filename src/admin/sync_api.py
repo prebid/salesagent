@@ -15,13 +15,15 @@ from typing import Any
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
-from src.adapters.google_ad_manager import GoogleAdManager
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
-from src.admin.form_validation import json_object_body
-from src.core.database.models import AdapterConfig, SyncJob, Tenant
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.admin.form_validation import form_number, json_object_body, refuse_unapplied_sync_limits
+from src.core.adapter_factory import inventory_syncing_sellers, seller_inventory_sync
+from src.core.database.models import SyncJob, Tenant
+from src.core.database.repositories.sync_job import SyncJobRepository
+from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.services.gam_inventory_service import db_session as gam_db_session
+from src.services.sync_jobs import job_answer, recorded_job_answer
 
 logger = logging.getLogger(__name__)
 
@@ -38,11 +40,42 @@ SYNC_API_CONFIG_KEY = "api_key"
 #: The ``sync_type`` values the trigger route runs.
 SYNC_TYPES = ("full", "inventory", "targeting", "selective")
 
+#: The inventory kinds a selective sync reads (``InventorySync.selective``).
+SELECTIVE_KINDS = ("ad_units", "placements", "labels", "custom_targeting", "audience_segments")
+
 require_sync_api_key = require_api_key_auth(
     setting="sync_api_key",
     config_key=SYNC_API_CONFIG_KEY,
     header="X-API-Key",
 )
+
+
+def _sync_request(data: dict[str, Any], sync_type: str) -> tuple[bool, list[str], int, int | None]:
+    """``force``, the kinds and the two limits *data* sends, each checked against its type before the ad
+    server is asked: a kind list sent as text would be read letter by letter, a limit sent as text
+    would fail after the ad server's calls, and the text "false" would count as forcing.
+
+    Raises:
+        InvalidFormInput: A value that is not of its field's type, or out of its range.
+    """
+    force = data.get("force", False)
+    if not isinstance(force, bool):
+        raise InvalidFormInput(FormIssue("force", "force must be true or false"))
+    sync_types = data.get("sync_types", [])
+    if sync_type == "selective" and not sync_types:
+        raise InvalidFormInput(FormIssue("sync_types", "sync_types is required for a selective sync"))
+    if not isinstance(sync_types, list) or not set(sync_types) <= set(SELECTIVE_KINDS):
+        raise InvalidFormInput(
+            FormIssue("sync_types", f"sync_types must be a list drawn from {', '.join(SELECTIVE_KINDS)}")
+        )
+    custom_targeting_limit = form_number(
+        int, "custom_targeting_limit", data.get("custom_targeting_limit", 1000), min_val=1
+    )
+    raw_segment_limit = data.get("audience_segment_limit")
+    audience_segment_limit = (
+        None if raw_segment_limit is None else form_number(int, "audience_segment_limit", raw_segment_limit, min_val=1)
+    )
+    return force, sync_types, custom_targeting_limit, audience_segment_limit
 
 
 @sync_api.route("/trigger/<tenant_id>", methods=["POST"])
@@ -56,9 +89,12 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         "sync_type": "full" | "inventory" | "targeting" | "selective",
         "force": true/false,  # Force sync even if recent sync exists
         "sync_types": ["ad_units", "placements", "labels", "custom_targeting", "audience_segments"],  # For selective sync
-        "custom_targeting_limit": 1000,  # Max values per custom targeting key (default 1000)
-        "audience_segment_limit": null  # Max audience segments (null = unlimited)
+        "custom_targeting_limit": 1000,  # Selective sync only: max values per key (default 1000)
+        "audience_segment_limit": null  # Selective sync only: max audience segments (null = unlimited)
     }
+
+    A full or inventory sync fetches no custom targeting values and bounds no audience segments, so
+    a limit posted for one is refused for its field rather than taken and not applied.
     """
     try:
         # Validate tenant exists and has GAM configured
@@ -69,32 +105,22 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        if tenant.ad_server != "google_ad_manager":
-            return jsonify({"error": "Only Google Ad Manager sync is currently supported"}), 400
-
-        adapter_config = AdapterConfigRepository(db_session(), tenant_id).require_gam_config()
+        # The tenant's ad server, configured, and its inventory sync: each state of the record is
+        # refused as a conflict, and an ad server that syncs no inventory refuses the sync.
+        inventory_sync = seller_inventory_sync(tenant_id)
 
         # Get request parameters
         data = json_object_body()
         sync_type = data.get("sync_type", "full")
-        force = data.get("force", False)
-        custom_targeting_limit = data.get("custom_targeting_limit", 1000)
-        audience_segment_limit = data.get("audience_segment_limit")
-        sync_types = data.get("sync_types", [])
-
         if sync_type not in SYNC_TYPES:
             raise InvalidFormInput(FormIssue("sync_type", f"sync_type must be one of {', '.join(SYNC_TYPES)}"))
-        if sync_type == "selective" and not sync_types:
-            raise InvalidFormInput(FormIssue("sync_types", "sync_types is required for a selective sync"))
+        refuse_unapplied_sync_limits(data, applied=sync_type == "selective")
+        force, sync_types, custom_targeting_limit, audience_segment_limit = _sync_request(data, sync_type)
 
         # Check for recent sync if not forcing
         if not force:
-            sync_stmt = select(SyncJob).where(
-                SyncJob.tenant_id == tenant_id,
-                SyncJob.status.in_(["running", "completed"]),
-                SyncJob.started_at >= datetime.now(UTC).replace(hour=0, minute=0, second=0),
-            )
-            recent_sync = db_session.scalars(sync_stmt).first()
+            today = datetime.now(UTC).replace(hour=0, minute=0, second=0)
+            recent_sync = SyncJobRepository(db_session(), tenant_id).find_recent(None, today)
 
             if recent_sync:
                 if recent_sync.status == "running":
@@ -111,51 +137,21 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
                         200,
                     )
 
-        # Initialize GAM adapter with sync manager
-        from src.core.schemas import Principal
-
-        # Create dummy principal for sync (no advertiser needed for inventory sync)
-        principal = Principal(
-            principal_id="system",
-            name="System",
-            platform_mappings={},  # No advertiser_id needed for inventory sync
-        )
-
-        # Build GAM config
-        from src.adapters.gam import build_gam_config_from_adapter
-
-        gam_config = build_gam_config_from_adapter(adapter_config)
-
-        # Create GAM adapter with new modular architecture
-        # NOTE: advertiser_id=None is fine for inventory sync operations
-        adapter = GoogleAdManager(
-            config=gam_config,
-            principal=principal,
-            network_code=adapter_config.gam_network_code or "",
-            advertiser_id=None,  # Not needed for inventory sync
-            trafficker_id=adapter_config.gam_trafficker_id or None,
-            audit_logger=None,
-            tenant_id=tenant_id,
-            tenant_ai_config=None,  # names no order, so no AI configuration is read
-        )
-
-        # The sync manager creates and records the sync job; a failed sync raises
-        # SyncFailed, which the admin error handler answers with the text the job stores.
+        # The sync records its job; a failed sync raises SyncFailed, which the admin error handler
+        # answers with the text the job stores. The answer is the job as it was recorded.
         if sync_type == "full":
-            # Pass custom targeting limit to prevent timeouts
-            result = adapter.sync_full(force=force, custom_targeting_limit=custom_targeting_limit)
+            sync_id = inventory_sync.full(force=force)
         elif sync_type == "selective":
-            # Selective sync - only sync specified inventory types
-            result = adapter.sync_selective(
-                sync_types=sync_types,
+            sync_id = inventory_sync.selective(
+                kinds=sync_types,
                 custom_targeting_limit=custom_targeting_limit,
                 audience_segment_limit=audience_segment_limit,
             )
         else:
             # "inventory", and "targeting", which maps to an inventory sync for now
-            result = adapter.sync_inventory(force=force, custom_targeting_limit=custom_targeting_limit)
+            sync_id = inventory_sync.inventory(force=force)
 
-        return jsonify(result), 200
+        return jsonify(recorded_job_answer(tenant_id, sync_id)), 200
 
     finally:
         db_session.remove()
@@ -173,30 +169,7 @@ def get_sync_status(sync_id: str) -> tuple[Response, int]:
         if not sync_job:
             return jsonify({"error": "Sync job not found"}), 404
 
-        response_dict: dict[str, Any] = {
-            "sync_id": sync_job.sync_id,
-            "tenant_id": sync_job.tenant_id,
-            "adapter_type": sync_job.adapter_type,
-            "sync_type": sync_job.sync_type,
-            "status": sync_job.status,
-            "started_at": sync_job.started_at.isoformat() if sync_job.started_at else None,
-            "triggered_by": sync_job.triggered_by,
-            "triggered_by_id": sync_job.triggered_by_id,
-        }
-
-        if sync_job.completed_at:
-            response_dict["completed_at"] = sync_job.completed_at.isoformat()
-            # Type narrowing: completed_at is datetime (not None) within this block
-            duration = sync_job.completed_at - sync_job.started_at
-            response_dict["duration_seconds"] = duration.total_seconds()
-
-        if sync_job.summary:
-            response_dict["summary"] = json.loads(sync_job.summary)
-
-        if sync_job.error_message:
-            response_dict["error"] = sync_job.error_message
-
-        return jsonify(response_dict), 200
+        return jsonify(job_answer(sync_job)), 200
 
     finally:
         db_session.remove()
@@ -235,31 +208,7 @@ def get_sync_history(tenant_id: str) -> tuple[Response, int]:
         stmt = stmt.order_by(SyncJob.started_at.desc()).limit(limit).offset(offset)
         sync_jobs = db_session.scalars(stmt).all()
 
-        results: list[dict[str, Any]] = []
-        for job in sync_jobs:
-            result: dict[str, Any] = {
-                "sync_id": job.sync_id,
-                "sync_type": job.sync_type,
-                "status": job.status,
-                "started_at": job.started_at.isoformat() if job.started_at else None,
-                "triggered_by": job.triggered_by,
-                "triggered_by_id": job.triggered_by_id,
-            }
-
-            if job.completed_at:
-                result["completed_at"] = job.completed_at.isoformat()
-                # Type narrowing: completed_at is datetime (not None) within this block
-                duration = job.completed_at - job.started_at
-                result["duration_seconds"] = duration.total_seconds()
-
-            if job.summary:
-                result["summary"] = json.loads(job.summary)
-
-            if job.error_message:
-                result["error"] = job.error_message
-
-            results.append(result)
-
+        results = [job_answer(job) for job in sync_jobs]
         return jsonify({"total": total, "limit": limit, "offset": offset, "results": results}), 200
 
     finally:
@@ -269,49 +218,41 @@ def get_sync_history(tenant_id: str) -> tuple[Response, int]:
 @sync_api.route("/tenants", methods=["GET"])
 @require_sync_api_key
 def list_tenants() -> tuple[Response, int]:
-    """List all GAM-enabled tenants."""
+    """List every tenant whose ad server syncs inventory, and every one whose ad server is refused."""
     try:
         db_session.remove()  # Start fresh
 
-        # Get all GAM tenants with their adapter configs
-        tenant_stmt = select(Tenant).filter_by(ad_server="google_ad_manager")
-        tenants = db_session.scalars(tenant_stmt).all()
-
+        sellers = inventory_syncing_sellers()
+        tenants = TenantLookupRepository(db_session()).find_by_ids(seller.tenant_id for seller in sellers.serving)
         results: list[dict[str, Any]] = []
-        for tenant in tenants:
-            # Get adapter config
-            adapter_stmt = select(AdapterConfig).filter_by(tenant_id=tenant.tenant_id)
-            adapter_config = db_session.scalars(adapter_stmt).first()
-
-            # Get last sync info
-            sync_stmt = (
-                select(SyncJob)
-                .where(SyncJob.tenant_id == tenant.tenant_id, SyncJob.status == "completed")
-                .order_by(SyncJob.completed_at.desc())
+        for seller in sellers.serving:
+            settings = seller.connection.settings
+            last_sync = SyncJobRepository(db_session(), seller.tenant_id).last_completed()
+            results.append(
+                {
+                    "tenant_id": seller.tenant_id,
+                    "name": seller.tenant_name,
+                    "subdomain": tenants[seller.tenant_id].subdomain,
+                    # Every listed tenant is listed through its adapter_config record.
+                    "has_adapter_config": True,
+                    "last_sync": (
+                        {
+                            "sync_id": last_sync.sync_id,
+                            "completed_at": last_sync.completed_at.isoformat() if last_sync.completed_at else None,
+                            "summary": json.loads(last_sync.summary) if last_sync.summary else None,
+                        }
+                        if last_sync
+                        else None
+                    ),
+                    # This API's field, for the tenant's connection to its ad server
+                    "gam_network_code": settings.connection_summary().network_id,
+                }
             )
-            last_sync = db_session.scalars(sync_stmt).first()
-
-            tenant_info: dict[str, Any] = {
-                "tenant_id": tenant.tenant_id,
-                "name": tenant.name,
-                "subdomain": tenant.subdomain,
-                "has_adapter_config": adapter_config is not None,
-                "last_sync": (
-                    {
-                        "sync_id": last_sync.sync_id,
-                        "completed_at": last_sync.completed_at.isoformat() if last_sync.completed_at else None,
-                        "summary": json.loads(last_sync.summary) if last_sync.summary else None,
-                    }
-                    if last_sync
-                    else None
-                ),
-            }
-
-            if adapter_config:
-                tenant_info["gam_network_code"] = adapter_config.gam_network_code
-                # NOTE: gam_company_id removed - advertiser_id is per-principal
-
-            results.append(tenant_info)
+        # A refused seller cannot be synced, so it is listed with its code and nothing in its place.
+        results.extend(
+            {"tenant_id": seller.tenant_id, "name": seller.tenant_name, "error_code": seller.code}
+            for seller in sellers.refused
+        )
 
         return jsonify({"total": len(results), "tenants": results}), 200
 
@@ -359,17 +300,10 @@ def get_sync_stats() -> tuple[Response, int]:
             )
 
         # Get tenants that haven't synced recently
-        tenants_stmt = select(Tenant).filter_by(ad_server="google_ad_manager")
-        all_gam_tenants = db_session.scalars(tenants_stmt).all()
-
+        sellers = inventory_syncing_sellers()
         stale_tenants: list[dict[str, Any]] = []
-        for tenant in all_gam_tenants:
-            tenant_sync_stmt = (
-                select(SyncJob)
-                .where(SyncJob.tenant_id == tenant.tenant_id, SyncJob.status == "completed")
-                .order_by(SyncJob.completed_at.desc())
-            )
-            last_sync = db_session.scalars(tenant_sync_stmt).first()
+        for seller in sellers.serving:
+            last_sync = SyncJobRepository(db_session(), seller.tenant_id).last_completed()
 
             # Check if tenant needs sync (no sync or last sync > 1 day old)
             needs_sync = False
@@ -383,13 +317,23 @@ def get_sync_stats() -> tuple[Response, int]:
             if needs_sync:
                 stale_tenants.append(
                     {
-                        "tenant_id": tenant.tenant_id,
-                        "tenant_name": tenant.name,
+                        "tenant_id": seller.tenant_id,
+                        "tenant_name": seller.tenant_name,
                         "last_sync": (
                             last_sync.completed_at.isoformat() if (last_sync and last_sync.completed_at) else None
                         ),
                     }
                 )
+        # Refused: it cannot sync at all, so it is listed with its code and no sync.
+        stale_tenants.extend(
+            {
+                "tenant_id": seller.tenant_id,
+                "tenant_name": seller.tenant_name,
+                "last_sync": None,
+                "error_code": seller.code,
+            }
+            for seller in sellers.refused
+        )
 
         return (
             jsonify(
@@ -419,16 +363,12 @@ def sync_tenant_orders(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        adapter_config = AdapterConfigRepository(db_session(), tenant_id).require_gam_config()
-
-        # A failure marks the job failed and raises SyncFailed, which the admin error
-        # handler answers with the text the job stores.
-        from src.services.gam_orders_service import GAMOrdersService
-
-        answer = GAMOrdersService(db_session()).sync_tenant_orders_as_job(
-            adapter_config, triggered_by="api", triggered_by_id="tenant_management_api"
-        )
-        return jsonify(answer), 200
+        # The tenant's ad server, configured, syncs its orders: each state of the record is refused
+        # as a conflict, and an ad server that syncs no orders refuses the sync. A failure marks the
+        # job failed and raises SyncFailed, which the admin error handler answers with the text the
+        # job stores.
+        sync_id = seller_inventory_sync(tenant_id).orders(triggered_by="api", triggered_by_id="tenant_management_api")
+        return jsonify(recorded_job_answer(tenant_id, sync_id)), 200
 
     finally:
         db_session.remove()
@@ -441,6 +381,7 @@ def get_tenant_orders(tenant_id: str) -> tuple[Response, int]:
     try:
         db_session.remove()  # Start fresh
 
+        # FIXME(#2941): GAM's order reads are GAM feature code outside the GAM module; they move with it.
         from src.services.gam_orders_service import GAMOrdersService
 
         # Validate tenant_id
@@ -501,6 +442,7 @@ def get_order_details(tenant_id: str, order_id: str) -> tuple[Response, int]:
         if not order_id or len(order_id) > 50:
             return jsonify({"error": "Invalid order_id"}), 400
 
+        # FIXME(#2941): GAM's order reads are GAM feature code outside the GAM module; they move with it.
         from src.services.gam_orders_service import GAMOrdersService
 
         service = GAMOrdersService(db_session())
@@ -522,6 +464,7 @@ def get_tenant_line_items(tenant_id: str) -> tuple[Response, int]:
     try:
         db_session.remove()  # Start fresh
 
+        # FIXME(#2941): GAM's order reads are GAM feature code outside the GAM module; they move with it.
         from src.services.gam_orders_service import GAMOrdersService
 
         # Parse filters from query params

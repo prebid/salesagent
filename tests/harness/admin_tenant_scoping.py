@@ -44,6 +44,7 @@ from decimal import Decimal
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
+from src.adapters import gam
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, CreativeAgent, MediaBuy, Principal, SignalsAgent, Tenant, UserRole
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
@@ -288,6 +289,8 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 # Only the principal id is set: PrincipalFactory derives token_hash/token_prefix
                 # from it (tests/factories/principal.py), so a unique id is a unique credential.
                 principal__principal_id=mint_id("principal"),
+                # The tenant does not hold the product the buy names (asserted below).
+                booked_products=False,
             )
             _seed_member(tenant, OTHER_MEMBER_EMAIL, role=NON_MATCHING_ROW_ROLE)
             products_payload = [
@@ -334,20 +337,15 @@ class AdminTenantScopingEnv(AdminAccountEnv):
             creative = CreativeFactory(tenant=buy.tenant, principal=buy.principal, creative_id=mint_id("creative"))
             CreativeAssignmentFactory(creative=creative, media_buy=buy)
 
-    def put_target_on_gam(self, *, named_by: str) -> None:
-        """Make the target a Google Ad Manager tenant, named by its ``ad server`` column or its ``adapter config`` alone.
+    def put_target_on_gam(self) -> None:
+        """Make the target a Google Ad Manager tenant: its adapter config record names GAM.
 
-        ``Tenant.is_gam_tenant`` reads both. Under ``adapter config`` the column keeps the
-        factory's ``mock``, so only a reader of that property finds the tenant on GAM.
+        The record is the one source for a tenant's ad server (#2523); nothing reads the
+        ``tenants.ad_server`` column.
         """
         with bound_factory_session() as session:
             tenant = session.get(Tenant, self.target.tenant_id)
-            if named_by == "ad server":
-                tenant.ad_server = "google_ad_manager"
-                session.commit()
-            else:
-                assert named_by == "adapter config", named_by
-                AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager")
+            AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID)
 
     def target_state(self) -> TenantState:
         """The target tenant's state now, read from the database."""

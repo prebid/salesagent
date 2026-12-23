@@ -1,15 +1,15 @@
 """CapabilitiesEnv — integration test environment for _get_adcp_capabilities_impl.
 
-Patches: adapter CLASS resolver + audit logger ONLY.
+Patches: the seller's connections (their adapter CLASS) + audit logger ONLY.
 Real: TrustRootUoW (authorizing publishers AND signing-key backing, in one
 session), the full response builder (all hit real DB).
 
-Production reads adapter default_channels/get_targeting_capabilities off a
-tenant-resolved adapter CLASS (get_adapter_class_for_tenant,
-src/core/helpers/adapter_helpers.py) — principal-free, identical for
-anonymous and authenticated callers per INV-4 (salesagent-dn2s). The mock
-below stands in for that class: production code only reads class-level
-attributes/staticmethods off it, so a MagicMock works interchangeably.
+Production reads adapter default_channels/get_targeting_capabilities off the
+adapter CLASS of the seller's ad server (adapter_factory.seller_connections)
+— principal-free, identical for anonymous and authenticated callers per INV-4
+(salesagent-dn2s). The mock below stands in for that class: production code only
+reads class-level attributes/staticmethods off it, so a MagicMock works
+interchangeably.
 
 The adapter/audit patches are the ONLY ones: everything the wire-shape and
 pinned-schema integration tests grade (the response builder, strip_none_deep,
@@ -48,6 +48,7 @@ from adcp.types import GetAdcpCapabilitiesRequest, GetAdcpCapabilitiesResponse
 
 from src.adapters.base import TargetingCapabilities
 from tests.harness._base import IntegrationEnv
+from tests.harness._mixins import AdServerRecordMixin
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.publisher_authorization import PublisherAdagentsMixin
@@ -82,8 +83,13 @@ DERIVE_IDENTITY = IdentityMode.DERIVE
 OMIT_IDENTITY = IdentityMode.OMIT
 
 
+#: The registry key the stand-in adapter class is registered under: the one the tenant's
+#: seeded ``adapter_config`` record names (``IntegrationEnv.setup_default_data``).
+_STAND_IN_KEY = "mock"
+
+
 def mock_adapter_pricing_models() -> set[str]:
-    """The pricing-model set the REAL ``MockAdServer`` adapter reports.
+    """The pricing-model set the REAL ``mock.Adapter`` adapter reports.
 
     Read off the production class rather than duplicated as a literal, because
     the value is load-bearing on BOTH sides of the transport boundary: in-process
@@ -91,9 +97,9 @@ def mock_adapter_pricing_models() -> set[str]:
     over e2e_rest it is what the live server's own adapter already returns. A
     literal here would let those two silently diverge.
     """
-    from src.adapters.mock_ad_server import MockAdServer
+    from src.adapters import mock
 
-    return set(MockAdServer.get_supported_pricing_models())
+    return set(mock.Adapter.get_supported_pricing_models())
 
 
 def _resolve_pricing_models(models: Collection[str] | None) -> set[str]:
@@ -108,7 +114,7 @@ def _full_targeting_capabilities() -> TargetingCapabilities:
     return TargetingCapabilities(**{f.name: True for f in fields(TargetingCapabilities)})
 
 
-class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv):
+class CapabilitiesEnv(AdServerRecordMixin, PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv):
     """Integration test environment for get_adcp_capabilities.
 
     Only mocks the adapter factory and the audit logger. Everything else is
@@ -142,11 +148,9 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
     RESPONSE_MODEL = GetAdcpCapabilitiesResponse
 
     EXTERNAL_PATCHES: dict[str, str] = {
-        # The adapter CLASS resolver is imported by the service that assembles the
-        # response (src/services/seller_capabilities.py), not by the tool module —
-        # `src.core.tools.capabilities` is the controller and binds only the audit
-        # logger it calls itself.
-        "adapter": "src.services.seller_capabilities.get_adapter_class_for_tenant",
+        # `src.core.tools.capabilities` is the controller and binds only the audit logger it
+        # calls itself. The ad server is stood in for at the factory's registry table instead
+        # (:meth:`_configure_mocks`).
         "audit_logger": "src.core.tools.capabilities.log_tool_activity",
     }
 
@@ -172,7 +176,19 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         adapter.default_channels = list(DEFAULT_ADAPTER_CHANNELS)
         adapter.get_targeting_capabilities.return_value = _full_targeting_capabilities()
         adapter.get_supported_pricing_models.return_value = set()
-        self.mock["adapter"].return_value = adapter
+        # The ad server is the one thing stood in for, at the factory's registry table, as the
+        # builders table stands in for an adapter instance: a stand-in module, whose ``Adapter``
+        # is the stand-in class, is registered under the key the tenant's seeded record names
+        # (``mock``), and production's real ``seller_connections`` reads the record and answers with
+        # it. In this process only: over e2e the live server reads its own registry.
+        from types import SimpleNamespace
+
+        from src.adapters import ADAPTERS, mock
+
+        stand_in = SimpleNamespace(ID=_STAND_IN_KEY, Adapter=adapter, Settings=mock.Settings)
+        registry = patch.dict(ADAPTERS, {_STAND_IN_KEY: stand_in})
+        registry.start()
+        self._guard("patch:adapter_registry", registry.stop)
         self._adapter_mock = adapter
         self._capability_declarations: dict[str, Any] = {}
 
@@ -348,7 +364,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
     def _realize_supported_pricing_models(self, models: Collection[str] | None = None) -> None:
         """E2E realization: nothing to inject — assert the live server already agrees.
 
-        The e2e tenant runs the REAL ``MockAdServer`` adapter, so the set this Given
+        The e2e tenant runs the REAL ``mock.Adapter`` adapter, so the set this Given
         asks for is already the set the live server reports; the in-process branch
         below only restores that parity for the MagicMock stand-in. Declaring this
         ``e2e_unsupported`` would move @T-UC-010-pricing out of live grading for a
@@ -360,7 +376,7 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         requested = _resolve_pricing_models(models)
         live = mock_adapter_pricing_models()
         assert requested == live, (
-            "e2e realization only covers the live MockAdServer adapter's own pricing-model set "
+            "e2e realization only covers the live mock.Adapter adapter's own pricing-model set "
             f"({sorted(live)}); no server surface overrides it, so {sorted(requested)} cannot be realized."
         )
 
@@ -377,19 +393,21 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
         self._adapter_mock.get_supported_pricing_models.return_value = _resolve_pricing_models(models)
 
     def _realize_targeting_capabilities(self, **dims: bool) -> None:
-        """E2E realization: persist targeting_capabilities into test_behavior."""
-        from tests.factories.core import set_adapter_test_behavior
+        """E2E realization: none. No seller input carries targeting capabilities.
 
-        set_adapter_test_behavior(self, self._tenant_id, targeting_capabilities=dims)
+        The live server answers with the mock adapter's own targeting capabilities. This
+        realization used to write a ``targeting_capabilities`` key into the mock's
+        ``test_behavior``, which nothing read; the mock's typed settings refuse an unknown
+        key, so it writes nothing, which is what the live server saw before (#2523).
+        """
 
     @realize_e2e(_realize_targeting_capabilities)
     def set_targeting_capabilities(self, **dims: bool) -> None:
         """Configure adapter targeting capabilities from keyword flags.
 
         Unnamed dimensions default to False (TargetingCapabilities defaults).
-        In-process: overrides the adapter mock directly. E2E: persists the
-        override into AdapterConfig.config_json['test_behavior'], read by
-        get_targeting_capabilities_override (src/core/helpers/adapter_helpers.py).
+        In-process: overrides the adapter mock directly. E2E: no seller input carries the
+        override (:meth:`_realize_targeting_capabilities`).
         """
         self._adapter_mock.get_targeting_capabilities.return_value = TargetingCapabilities(**dims)
 
@@ -403,13 +421,13 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
     def use_gam_adapter_class(self) -> None:
         """Make the tenant a Google Ad Manager seller, and resolve its adapter class as production does.
 
-        In-process, the adapter-class patch delegates to production's
-        ``get_adapter_class_for_tenant``, which reads the ``AdapterConfig`` row this writes.
+        In-process and over e2e alike, production's ``seller_connections`` reads the
+        ``AdapterConfig`` record this writes, and the registry's real GAM class answers.
         Three facts make that safe without GAM credentials or a stand-in network:
 
         * ``get_adcp_capabilities`` reads only the adapter CLASS (``default_channels``,
           ``get_supported_pricing_models``, the static ``get_targeting_capabilities``), so no
-          ``GoogleAdManager`` instance is built and nothing calls Google;
+          ``gam.Adapter`` instance is built and nothing calls Google;
         * for the same reason the row needs no GAM credentials;
         * it is not ``onboard_gam`` (tests/utils/tenant_setup.py): that one writer of a GAM
           seller's onboarding creates the ``AdapterConfig`` row the create path needs, and
@@ -417,21 +435,16 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
           server does. This changes only ``adapter_type``, through ``set_adapter_type``'s
           upsert, whether or not the row exists.
         """
-        from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant
-
         self._realize_gam_adapter_class()
-        self.mock["adapter"].side_effect = get_adapter_class_for_tenant
 
     def _realize_adapter_unavailable(self) -> None:
         """E2E realization: point the tenant at an ad server that does not exist.
 
         A REAL operator misconfiguration, exercising a refusal production already
-        has: ``get_adapter_class`` (src/adapters/__init__.py) raises
-        ``AdCPConfigurationError`` for an ``adapter_type`` outside
-        ``ADAPTER_REGISTRY``, and ``get_adapter_class_for_tenant`` is inside the
-        capabilities degradation boundary, so the response degrades and records the
-        advisory exactly as it would for a tenant whose operator typed the adapter
-        name wrong.
+        has: the factory raises ``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``) for an
+        ``adapter_type`` that names no registered adapter (the registry lookup in
+        ``adapter_factory._adapter_class``), and capabilities answers that refusal
+        as a seller with no ad server: no adapter channels, pricing models or targeting.
 
         This is why the "unavailable" simulation flag is not needed: no new
         production code, no fault-injection branch, and the state the scenario
@@ -445,14 +458,12 @@ class CapabilitiesEnv(PublisherAdagentsMixin, AdminOperatorMixin, IntegrationEnv
 
     @realize_e2e(_realize_adapter_unavailable)
     def make_adapter_unavailable(self) -> None:
-        """Adapter factory raises — production degrades to default channels.
+        """The tenant's record names an ad server that does not exist, which ``seller_connections`` refuses.
 
-        In-process: the adapter-class mock raises directly. E2E: persists
-        test_behavior['unavailable']=True, read by get_adapter_class_for_tenant
-        (src/core/helpers/adapter_helpers.py), which raises for mock-adapter
-        tenants only.
+        The same real misconfiguration on every transport; production answers as for a seller
+        with no ad server.
         """
-        self.mock["adapter"].side_effect = Exception("adapter unavailable (harness)")
+        self._realize_adapter_unavailable()
 
     def _realize_channel_enumeration_failure(self) -> None:
         """E2E realization: the portfolio's channels cannot be enumerated, the adapter still resolves.

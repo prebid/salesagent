@@ -17,7 +17,7 @@ from adcp.types.legacy import LegacyProduct as LibraryProduct
 # its only use: standard_formats_only's isinstance(str | dict | FormatId) chain, which was
 # guarding against shapes a converted product cannot hold. One fewer library type imported
 # past its local subclass, which is what that FIXME asked for.
-from src.adapters import get_adapter_default_channels
+from src.core.adapter_factory import Adapter, AdServerConnection
 from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import CapabilityRefusalDetails, ErrorDetails, PolicyViolationDetails
@@ -41,7 +41,7 @@ from src.core.format_resolver import (
 )
 from src.core.format_satisfaction import accepts_legacy_reference
 from src.core.helpers import enum_value
-from src.core.helpers.channel_helpers import effective_channel_names
+from src.core.helpers.channel_helpers import product_channel_names
 from src.core.logging_config import log_safe
 from src.core.resolved_identity import PublicIdentity
 from src.core.schemas import (
@@ -401,8 +401,10 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             details=PolicyViolationDetails(violated_rules=policy_result.restrictions or [])
         )
 
-    # Resolve adapter type for delivery_measurement defaults
-    tenant_adapter_type = tenant.ad_server
+    # Each product's defaults (delivery_measurement, channels, the slot sizes pricing reads) are
+    # those of its own connection's ad server, by product id. A product on a connection with no
+    # ad server, or an unknown one, is refused CONFIGURATION_ERROR (owner ruling 2026-12-20).
+    adapter_classes: dict[str, type[Adapter]] = {}
 
     # Query products via repository (tenant-scoped)
     from src.core.database.repositories.uow import ProductUoW
@@ -417,8 +419,11 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         for offered in uow.list_offered():
             product_obj = offered.product
             try:
+                adapter_class = adapter_classes[product_obj.product_id] = AdServerConnection.of_product(
+                    product_obj
+                ).adapter_class
                 validated_product = convert_product_model_to_schema(
-                    product_obj, adapter_type=tenant_adapter_type, publisher_properties=offered.publisher_properties
+                    product_obj, adapter_class=adapter_class, publisher_properties=offered.publisher_properties
                 )
                 products.append(validated_product)
                 logger.debug(f"Successfully converted product {product_obj.product_id}")
@@ -511,10 +516,12 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             # Convert Product models to Product schemas for response
 
             for offered_variant in offered_products(dynamic_variants, publisher_catalog):
+                variant = offered_variant.product
+                adapter_classes[variant.product_id] = AdServerConnection.of_product(variant).adapter_class
                 products.append(
                     convert_product_model_to_schema(
-                        offered_variant.product,
-                        adapter_type=tenant_adapter_type,
+                        variant,
+                        adapter_class=adapter_classes[variant.product_id],
                         publisher_properties=offered_variant.publisher_properties,
                     )
                 )
@@ -554,6 +561,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                 tenant_id=tenant.tenant_id,
                 country_code=country_code,
                 min_exposures=getattr(req.filters, "min_exposures", None) if req.filters else None,
+                adapter_classes=adapter_classes,
             )
     except (ImportError, RuntimeError, OSError) as e:
         # structural-guard: fail-open is conformant at —
@@ -722,10 +730,8 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             if req.filters.channels:
                 # The one rule (channel_helpers), shared with the portfolio summary
                 # get_adcp_capabilities builds: declared channels if the product has
-                # any, the tenant adapter's defaults otherwise.
-                product_channels = effective_channel_names(
-                    product.channels, adapter_defaults=get_adapter_default_channels(tenant.ad_server)
-                )
+                # any, the defaults of the adapter that serves it otherwise.
+                product_channels = product_channel_names(product, adapter_classes[product.product_id])
 
                 # Extract channel values from filter (enum values)
                 request_channels: set[str] = set()
@@ -954,6 +960,10 @@ def get_product_catalog(tenant_id: str) -> list[Product]:
 
     with ProductUoW(tenant_id) as uow:
         return [
-            convert_product_model_to_schema(offered.product, publisher_properties=offered.publisher_properties)
+            convert_product_model_to_schema(
+                offered.product,
+                adapter_class=AdServerConnection.of_product(offered.product).adapter_class,
+                publisher_properties=offered.publisher_properties,
+            )
             for offered in uow.list_offered()
         ]

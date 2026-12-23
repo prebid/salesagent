@@ -9,10 +9,10 @@ That invariant replaced one written the other way. salesagent-689e made
 and had ``src/core/helpers/adapter_helpers.py`` read it to override the seller's
 channels, targeting and availability; a1b79d22d deleted those three reads as the
 testing-hook channel they were, and prebid/salesagent#1891 asks whether this repo
-should carry such surfaces at all. Two facts settled it: ``test_behavior`` is not
-in ``MockConnectionConfig`` (which is ``extra="forbid"``), and
-``save_adapter_config`` replaces ``config_json`` wholesale -- so an operator
-saving mock config through the admin UI silently deletes it.
+should carry such surfaces at all. Two facts settled it then: ``test_behavior`` was
+not in the mock's connection config (which was ``extra="forbid"``), and
+``save_adapter_config`` replaced ``config_json`` wholesale -- so an operator
+saving mock config through the admin UI silently deleted it.
 
 What replaced it needs no such surface:
 
@@ -21,8 +21,8 @@ What replaced it needs no such surface:
   rule ``get_products`` applies per product. ``Product.channels`` is a real
   per-tenant column, admin-editable and AdCP-public. A tenant with no catalog
   falls back to the adapter class's defaults.
-* **degradation** -- an ``adapter_type`` outside ``ADAPTER_REGISTRY`` is ordinary
-  operator misconfiguration, and ``get_adapter_class`` already refuses it. Nothing
+* **degradation** -- an ``adapter_type`` that names no adapter id is ordinary
+  operator misconfiguration, and the factory already refuses it. Nothing
   simulates an outage.
 
 Targeting granularity has no per-tenant surface and deliberately gets none:
@@ -32,7 +32,7 @@ forbids adding a field for a posture production cannot back. The three scenarios
 that need it are recorded in ``tests/bdd/e2e_rest_known_failures.txt``.
 
 These tests run the real path unpatched -- real Postgres via ``IntegrationEnv``,
-real repositories, real ``MockAdServer`` -- so each fails if the resolution regresses.
+real repositories, real ``mock.Adapter`` -- so each fails if the resolution regresses.
 
 Covers: salesagent-689e (superseded), #1871, salesagent-piyo (the portfolio
 precondition these scenarios have to satisfy -- see ``_tenant_with_a_portfolio``).
@@ -43,7 +43,7 @@ from __future__ import annotations
 import pytest
 from adcp.types.domains.enums.channels import MediaChannel
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from tests.factories import ProductFactory
 from tests.factories.core import set_adapter_type
 from tests.factories.publisher import authorize_publishers
@@ -75,44 +75,15 @@ def _tenant_with_a_portfolio(env: IntegrationEnv) -> tuple:
 
 
 @pytest.mark.requires_db
-class TestMisconfiguredAdapterDegrades:
-    """An adapter_type production cannot resolve degrades discovery, advisory and all."""
-
-    def test_unresolvable_adapter_type_omits_channel_scope(self, integration_db):
-        """A tenant pointed at an ad server that does not exist still gets an answer.
-
-        ``get_adapter_class`` raises ``AdCPConfigurationError`` for an
-        ``adapter_type`` outside ``ADAPTER_REGISTRY``; that call sits inside the
-        capabilities degradation boundary, so the response omits primary_channels and
-        records an advisory rather than failing. Omission is the pin's spelling of
-        unknown scope ("Omission means channel scope is unknown"); a present array is an
-        exhaustive brief-routing allowlist, so a guessed ``[display]`` would turn buyers
-        away for every other channel. This is the state the two UC-010 degradation
-        scenarios describe, reached the way a real operator reaches it -- by typing the
-        adapter name wrong.
-        """
-        with IntegrationEnv(tenant_id="t_bad_adapter", principal_id="p_bad_adapter") as env:
-            tenant, _principal = _tenant_with_a_portfolio(env)
-            set_adapter_type(env, tenant.tenant_id, "__no_such_ad_server__")
-
-            from src.core.tools.capabilities import _get_adcp_capabilities_impl
-
-            response = _get_adcp_capabilities_impl(None, env.identity)
-
-        assert response.media_buy is not None
-        channels = response.media_buy.portfolio.primary_channels
-        assert channels is None, (
-            "expected primary_channels omitted (unknown scope) for a tenant whose adapter_type "
-            f"cannot be resolved, got {channels!r}"
-        )
-        assert response.errors, (
-            "expected a top-level advisory recording the degradation "
-            "(get-adcp-capabilities-response.json#/properties/errors); got none, so the "
-            "buyer cannot tell a missing section from an empty one"
-        )
+class TestAResolvableAdapterIsUnaffected:
+    """A tenant whose record names a registered adapter answers from that adapter's defaults."""
 
     def test_a_resolvable_adapter_is_unaffected(self, integration_db):
-        """The control: a normally-configured tenant degrades nothing and advises nothing."""
+        """A normally-configured tenant degrades nothing and advises nothing.
+
+        The refusal of an unknown adapter type it was the control for is graded on the wire by
+        @T-UC-010-local-no-ad-server-refused and @T-ADAPTER-FACTORY-no-ad-server-capabilities.
+        """
         with IntegrationEnv(tenant_id="t_ok_adapter", principal_id="p_ok_adapter") as env:
             tenant, _principal = _tenant_with_a_portfolio(env)
             set_adapter_type(env, tenant.tenant_id, "mock")
@@ -123,7 +94,7 @@ class TestMisconfiguredAdapterDegrades:
 
         assert response.media_buy is not None
         assert response.media_buy.portfolio.primary_channels == [
-            CHANNEL for CHANNEL in MediaChannel if CHANNEL.value in MockAdServer.default_channels
+            CHANNEL for CHANNEL in MediaChannel if CHANNEL.value in mock.Adapter.default_channels
         ], (
             "a tenant on the mock adapter with no catalog must report the adapter class's "
             f"own default_channels, got {response.media_buy.portfolio.primary_channels!r}"
@@ -176,8 +147,8 @@ class TestPortfolioChannelsComeFromTheCatalog:
             response = _get_adcp_capabilities_impl(None, env.identity)
 
         channels = {channel.value for channel in response.media_buy.portfolio.primary_channels}
-        assert channels == set(MockAdServer.default_channels), (
-            f"expected the adapter defaults {sorted(MockAdServer.default_channels)} for a product "
+        assert channels == set(mock.Adapter.default_channels), (
+            f"expected the adapter defaults {sorted(mock.Adapter.default_channels)} for a product "
             f"declaring no channels, got {sorted(channels)}"
         )
 
@@ -197,7 +168,7 @@ class TestPortfolioChannelsComeFromTheCatalog:
             response = _get_adcp_capabilities_impl(None, env.identity)
 
         channels = {channel.value for channel in response.media_buy.portfolio.primary_channels}
-        assert channels == set(MockAdServer.default_channels), (
+        assert channels == set(mock.Adapter.default_channels), (
             f"expected the adapter defaults for a tenant with no catalog, got {sorted(channels)}"
         )
 

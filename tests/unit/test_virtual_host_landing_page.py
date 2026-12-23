@@ -219,7 +219,9 @@ class TestVirtualHostLandingPage:
             "virtual_host": "custom.example.com",
         }
 
-        html_content = generate_tenant_landing_page(tenant)
+        # A tenant whose ad server is not configured yet: the pending page shows the host too.
+        with patch("src.core.tenant_status.is_tenant_ad_server_configured", return_value=False):
+            html_content = generate_tenant_landing_page(tenant)
 
         assert "https://custom.example.com" in html_content
 
@@ -229,7 +231,8 @@ class TestVirtualHostLandingPage:
         tenant = {"tenant_id": "minimal-1", "name": "Minimal Publisher", "virtual_host": "minimal.example.com"}
 
         # Should not raise exception even with minimal data
-        html_content = generate_tenant_landing_page(tenant)
+        with patch("src.core.tenant_status.is_tenant_ad_server_configured", return_value=False):
+            html_content = generate_tenant_landing_page(tenant)
 
         assert "Minimal Publisher" in html_content
         assert "<!DOCTYPE html>" in html_content

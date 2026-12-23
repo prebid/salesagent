@@ -53,16 +53,14 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from src.adapters.base import TargetingCapabilities
+from src.core.adapter_factory import AdServerConnection, seller_connections
 from src.core.agent_identity import AGENT_ENDPOINT_PATHS, brand_json_url, canonical_agent_url, jwks_origin
 from src.core.billing_policy import BillingParty, resolve_account_sandbox, resolve_supported_billing
 from src.core.database.repositories.uow import TrustRootUoW
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import CapabilityRefusalDetails
 from src.core.exceptions import AdCPConfigurationError
-from src.core.helpers.adapter_helpers import (
-    get_adapter_class_for_tenant,
-)
-from src.core.helpers.channel_helpers import effective_channel_names
+from src.core.helpers.channel_helpers import effective_channel_names, product_channel_names
 from src.core.http_utils import canonical_publisher_domain
 from src.core.resolved_identity import PublicIdentity
 from src.core.schemas import Error
@@ -169,12 +167,10 @@ def _resolve_or_degrade[T](advisories: list[Error], what: str, resolve: Callable
     Broad ``except Exception`` is deliberate: this is the degradation boundary,
     and the advisory is how the buyer learns a section is missing rather than empty.
 
-    It absorbs ``AdCPConfigurationError`` along with everything else, and that is load
-    carried on purpose: ``get_adapter_class_for_tenant`` raises it for a tenant whose
-    adapter type is unknown, and an unresolvable adapter must still degrade to an
-    advisory rather than fail discovery. The one read that must NOT degrade a
-    configuration error — a capability declaration the platform cannot back — is
-    therefore NOT routed through here; see :func:`_resolve_signing_blocks`'s call site.
+    It absorbs ``AdCPConfigurationError`` along with everything else, so a lookup that fails
+    with one degrades to an advisory rather than failing discovery. The one read that must
+    NOT degrade a configuration error — a capability declaration the platform cannot back —
+    is therefore NOT routed through here; see :func:`_resolve_signing_blocks`'s call site.
     """
     try:
         return resolve()
@@ -495,27 +491,23 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # adapter channels".
     declarations = CapabilityDeclarations.from_tenant(tenant.capability_declarations)
 
-    # Get adapter CLASS to determine channels and capabilities. Tenant-only,
+    # Get the adapter CLASSES to determine channels and capabilities. Tenant-only,
     # principal-free: capabilities describe the SELLER (tenant), not the
     # caller — INV-4 (AdCP). Resolved via get_adcp_capabilities.mdx
-    # L23 + get_adapter_class_for_tenant (adapter_helpers.py), which bypasses
-    # Adapter.__init__ entirely — Kevel/TritonDigital would crash __init__
-    # for a synthetic/tenant-only Principal (salesagent-dn2s).
+    # L23 + the seller's ad-server connections (adapter_factory.seller_connections), whose
+    # adapter CLASS answers without constructing an adapter.
     primary_channels: list[MediaChannel] = []
     # Degradation advisories collected across this build and emitted as the
     # response's top-level errors[] (advisory warnings, not a failed task).
     advisories: list[Error] = []
 
-    # Resolved OUTSIDE the channel-mapping closure, deliberately. `adapter` also
-    # gates supported_pricing_models and the targeting-caps fallback below, so if
-    # the closure owned this binding a failure while MAPPING channels would
-    # discard an adapter class that resolved perfectly well -- one degradation
-    # cascading into two more absent sections, and the pricing-models one would
-    # vanish with no advisory of its own (its `if adapter` guard just skips).
-    # Two lookups, two independently-reported degradations.
-    adapter: type | None = _resolve_or_degrade(
-        advisories, "adapter", lambda: get_adapter_class_for_tenant(tenant), default=None
-    )
+    # The seller's ad server, read first and outside every degradation boundary: a seller with no
+    # ad server, or a record naming one the registry doesn't hold, is refused CONFIGURATION_ERROR
+    # (``TenantNotConfiguredError``), with nothing to take channels, pricing models or targeting
+    # from (owner ruling 2026-12-20). The classes also gate supported_pricing_models and the
+    # targeting capabilities below, so a failure while MAPPING channels does not discard them.
+    # The seller answers with the union of its connections' classes (owner ruling 2026-12-10).
+    connections = seller_connections(tenant_id)
 
     def _map_portfolio_channels() -> None:
         # portfolio.primary_channels is the "Complete list of AdCP media channels for which
@@ -528,21 +520,24 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # constant cannot answer this: it is per-adapter-type and does not vary by
         # tenant, so it describes a catalog it has never read.
         #
-        # A tenant with NO catalog falls back to the adapter's defaults: an empty
-        # catalog is not a claim of "no channels", and the ad server is the
-        # next-best answer -- the same reasoning channel_helpers applies to a
+        # Each product's fallback channels are those of its own connection's ad server, as
+        # get_products answers them. A tenant with NO catalog falls back to its ad servers'
+        # defaults: an empty catalog is not a claim of "no channels", and the ad
+        # servers are the next-best answer -- the same reasoning channel_helpers applies to a
         # product that declares none.
         from src.core.database.repositories.uow import ProductUoW
 
-        defaults = adapter.default_channels if adapter and hasattr(adapter, "default_channels") else []
         # Resolved INSIDE the UoW block: the rows are session-bound, and reading
         # `channels` after the block closed raises DetachedInstanceError.
         with ProductUoW(tenant_id) as uow:
             assert uow.products is not None
             per_product = [
-                effective_channel_names(product.channels, adapter_defaults=defaults)
+                product_channel_names(product, AdServerConnection.of_product(product).adapter_class)
                 for product in uow.products.list_all()
             ]
+        defaults = list(
+            dict.fromkeys(name for connection in connections for name in connection.adapter_class.default_channels)
+        )
         names = set().union(*per_product) if per_product else effective_channel_names(None, adapter_defaults=defaults)
         # Emitted in the pinned enum's own order (channels.json#/enum), not the
         # catalog's or a set's. A union has no order, and the wire list must be
@@ -560,24 +555,26 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
 
     # supported_pricing_models: pre-flight buyer signal, sorted+deterministic.
     # Same source as the per-product "supported" annotation (products.py:721) --
-    # never a literal/default set. Adapter unavailable -> omit (honest absence,
-    # matching the primary_channels/reporting degradation posture elsewhere in
-    # this function; do NOT invent a default set).
-    supported_pricing_models: list[PricingModel] | None = None
-    if adapter and hasattr(adapter, "get_supported_pricing_models"):
-
-        def _resolve_pricing_models() -> list[PricingModel] | None:
-            resolved_models = sorted(
-                (PricingModel(m) for m in adapter.get_supported_pricing_models()), key=lambda m: m.value
-            )
-            # minItems 1 -- an empty result means "nothing determined", the same
-            # honest-absence posture as the degradation default, never an empty
-            # array (which the SDK model itself rejects).
-            return resolved_models or None
-
-        supported_pricing_models = _resolve_or_degrade(
-            advisories, "supported pricing models", _resolve_pricing_models, default=None
+    # never a literal/default set. A failed read -> omit (honest absence, matching the
+    # primary_channels/reporting degradation posture elsewhere in this function; do NOT
+    # invent a default set).
+    def _resolve_pricing_models() -> list[PricingModel] | None:
+        resolved_models = sorted(
+            {
+                PricingModel(m)
+                for connection in connections
+                for m in connection.adapter_class.get_supported_pricing_models()
+            },
+            key=lambda m: m.value,
         )
+        # minItems 1 -- an empty result means "nothing determined", the same
+        # honest-absence posture as the degradation default, never an empty
+        # array (which the SDK model itself rejects).
+        return resolved_models or None
+
+    supported_pricing_models = _resolve_or_degrade(
+        advisories, "supported pricing models", _resolve_pricing_models, default=None
+    )
 
     # ONE session for every database read this response needs: the verified publishers,
     # and the signing family's key + tenant-host reads. Two reads, each with its OWN
@@ -586,10 +583,8 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     #
     # The signing read is the one that may NOT absorb an AdCPConfigurationError: a
     # declaration the platform cannot back is a terminal CONFIGURATION_ERROR, not a
-    # partial result (#1291 D1). `_resolve_or_degrade` deliberately DOES absorb it --
-    # `get_adapter_class_for_tenant` raises it for an unknown adapter type and the adapter
-    # lookup above has to keep degrading -- so the signing read carries its own handler
-    # instead of the shared one being widened for it.
+    # partial result (#1291 D1). `_resolve_or_degrade` deliberately DOES absorb it, so the
+    # signing read carries its own handler instead of the shared one being widened for it.
     publisher_domains: list[PublisherDomain] = []
     signing = _build_signing_blocks(
         posture=posture_from_declarations(declarations),
@@ -658,14 +653,17 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # lives in the creative block and is not declared here
         # (docs/creative/sales-agent-creative-capabilities.mdx § Creative management modes).
         inline_creative_management=True,
-        # property_list_filtering: True iff the bound adapter actually compiles
-        # `targeting_overlay.property_list` into native ad-server targeting.
-        # Today no adapter sets this — capability remains False; create/update
-        # emit per-package UNSUPPORTED_FEATURE advisories on the success envelope
-        # so buyers can see the silent-drop window. Kevel's siteId resolver flips
-        # this True and the other 4 adapters hard-reject — same source of truth
-        # via `supports_property_list_filtering()`.
-        property_list_filtering=supports_property_list_filtering(adapter),
+        # property_list_filtering: core/media-buy-features.json (v3.2.7), "Honors property_list
+        # parameter in get_products to filter results to buyer-approved properties"; and :5, "If
+        # a seller declares a feature as true, they MUST honor requests using that feature". It
+        # follows the union rule its sibling fields follow (owner rulings 2026-12-10 and
+        # 2026-12-16): True when any connection's adapter supports it
+        # (`supports_property_list_filtering()`), False with no connection. With one connection per
+        # tenant until #2890 that is that connection's answer; whether a union can keep the
+        # commitment across several connections is #2892's to answer. Today no adapter sets it.
+        property_list_filtering=any(
+            supports_property_list_filtering(connection.adapter_class) for connection in connections
+        ),
         # catalog_management: declared False until a sync_catalogs tool ships.
         # AdCP spec binds this flag to the buyer-driven sync_catalogs task
         # (SyncCatalogsRequest with account + catalogs[] + delete_missing) —
@@ -688,9 +686,14 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     def _resolve_targeting_caps() -> TargetingCapabilities | None:
         # INSIDE the degradation boundary: an adapter raising here is recorded as an
         # advisory, not surfaced as a 500.
-        if adapter and hasattr(adapter, "get_targeting_capabilities"):
-            return adapter.get_targeting_capabilities()
-        return None
+        # A dimension the seller supports is one any connection's adapter supports.
+        per_connection = [connection.adapter_class.get_targeting_capabilities() for connection in connections]
+        return TargetingCapabilities(
+            **{
+                field.name: any(getattr(caps, field.name) for caps in per_connection)
+                for field in dataclasses.fields(TargetingCapabilities)
+            }
+        )
 
     targeting_caps = _resolve_or_degrade(advisories, "targeting capabilities", _resolve_targeting_caps, default=None)
 

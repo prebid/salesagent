@@ -59,12 +59,19 @@ def test_a_refused_domain_is_shown_with_its_refusal(authenticated_page: Page, ba
 @pytest.fixture
 def gam_service_account_tenant(server_seeding, server_tenant):
     """A tenant of its own (``server_tenant``) that sells through GAM and has created its service account, so its page asks for the network code."""
+    from src.adapters import gam
+    from src.adapters.gam.settings import ServiceAccount
     from tests.factories import AdapterConfigFactory
+    from tests.helpers.gam_credentials import service_account_json
 
     with server_seeding():
-        tenant = server_tenant("ui_sa", ad_server="google_ad_manager")
+        tenant = server_tenant("ui_sa")
         AdapterConfigFactory(
-            tenant=tenant, adapter_type="google_ad_manager", gam_service_account_email=SERVICE_ACCOUNT_EMAIL
+            tenant=tenant,
+            adapter_type="google_ad_manager",
+            settings=gam.Settings(
+                auth=ServiceAccount.for_key(service_account_json(client_email=SERVICE_ACCOUNT_EMAIL))
+            ),
         )
         return tenant.tenant_id
 

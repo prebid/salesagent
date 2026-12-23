@@ -1,7 +1,7 @@
 """A Google Ad Manager seller, composable into any env whose tool reaches its adapter through ``get_adapter``.
 
 ``GamSellerMixin.sell_through_gam`` makes the env's tenant a GAM seller: from then on the
-tool's adapter is production's ``GoogleAdManager``, built from the seeded rows, and the only
+tool's adapter is production's ``gam.Adapter``, built from the seeded rows, and the only
 stand-in under it is Google's SOAP client (``stub_gam_client``). ``sell_through_tenant_adapter``
 is the step it ends in, on its own: for a scenario that needs the tenant's real adapter
 without making the tenant a GAM seller.
@@ -16,6 +16,7 @@ be made into declares that, with its own reason.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -145,7 +146,7 @@ def _sell_through_the_configured_network(
     names is one the network holds (``ConfiguredGamNetwork.hold_template``). Read back, each
     is reported under the scenario's id. The key is written encrypted through the factory; a
     server holding another ``ENCRYPTION_KEY`` refuses the row with the typed decrypt error
-    (``AdapterConfig.gam_service_account_json``), never with a GAM refusal.
+    (GAM's settings, ``auth``), never with a GAM refusal.
     """
     if network_time_zone is not None:
         raise E2EUnsupportedSetup(
@@ -214,6 +215,11 @@ def _book_on_the_configured_network(
 def _hold_on_the_configured_network(self: Any, gam_id: str, image_url: str) -> str:
     """``hold_gam_creative`` on e2e: the creative is created on the configured network, named under *gam_id*."""
     return self._configured_network().hold_creative(creative_id=gam_id, image_url=image_url)
+
+
+def _associate_on_the_configured_network(self: Any, gam_id: str, line_item_id: str) -> None:
+    """``serve_gam_creative_on_line_item`` on e2e: the association is created on the configured network."""
+    self._configured_network().associate(creative_id=gam_id, line_item_id=line_item_id)
 
 
 #: The buyer's bundle host on e2e: a tls-proxy alias ``publisher-origin`` serves (see
@@ -302,6 +308,15 @@ def _read_a_line_item_on_the_configured_network(self: Any, line_item_id: str) ->
     return self._configured_network().line_item(line_item_id)
 
 
+def _sync_a_line_item_on_the_configured_network(self: Any, line_item_id: str, *, impressions: int) -> None:
+    """``record_line_item_sync`` on e2e: the cache row is keyed on the network's id for the scenario's line item.
+
+    The booking stored that id as the package's ``platform_line_item_id``
+    (``_book_on_the_configured_network``), and the live server reads the row by it.
+    """
+    self._cache_line_item_stats(self._configured_network().network_id(line_item_id), impressions)
+
+
 def _read_back_from_the_configured_network(self: Any, service: str, method: str) -> list[Any]:
     """``gam_objects_created`` on e2e: what the configured network holds of the seller's work for this scenario."""
     return self._configured_network().created(service, method, recorded_creative_ids=self._recorded_creative_ids())
@@ -371,6 +386,11 @@ class GamSellerMixin:
 
         def _registered_server_files(self) -> Any: ...
 
+        # The admin seam, AdminOperatorMixin, which every host env composes.
+        def admin_request(self, tenant_id: str, method: str, path: str, **kwargs: Any) -> Any: ...
+
+        def delete_product_as_seller(self, product_id: str) -> None: ...
+
     @realize_e2e(_the_configured_network_answers)
     def _configure_gam_client(self, **network_answers: Any) -> None:
         """Every ``AdManagerClient(...)`` built during the scenario is the same stand-in client.
@@ -394,33 +414,38 @@ class GamSellerMixin:
         """GAM's report job ends in *job_status*, and the finished report holds *rows*.
 
         Rows are keyed by GAM's own column names (``Dimension.*``, ``Column.*``), as
-        ``serve_gam_report`` writes them.
+        ``serve_gam_report`` writes them. Setting the stand-in up asks it for its report service;
+        that is the harness's set-up, not the seller's request, so :meth:`gam_requests_since_sale`
+        does not count it.
         """
+        before = self._gam_requests()
         self.mock["gam_report_download"].return_value = serve_gam_report(
             self.mock["gam_client"].return_value, rows=list(rows), job_status=job_status
         )
+        if hasattr(self, "_gam_requests_at_sale"):
+            self._gam_requests_at_sale = self._gam_requests_at_sale + (self._gam_requests() - before)
 
     @realize_e2e(_live_server_builds_its_own_adapter)
     def sell_through_tenant_adapter(self) -> None:
-        """From here on the tool's adapter is production's, built by ``get_adapter`` from the tenant's rows.
+        """From here on the tool's adapter is production's, built by the adapter factory from the tenant's record.
 
-        For the harness tenant that is the real Mock adapter (``MockAdServer``), which is
+        For the harness tenant that is the real Mock adapter (``mock.Adapter``), which is
         what the live server runs for it, so the in-process transports run the adapter code
         e2e does. ``sell_through_gam`` ends here after making the tenant a GAM seller.
 
         Ceiling: once this runs, a Given that configures the ``MagicMock`` adapter
         (``self.mock["adapter"].return_value``, the adapter error and rejection injections)
-        does nothing, because the patch delegates to production. A host with no ``"adapter"``
-        patch already runs production's ``get_adapter``, so there is nothing to redirect.
+        does nothing, because the factory's real builders build. A host that stands in for no
+        ad server already runs them, so there is nothing to hand back.
         """
         self._run_the_tenant_adapter_here()
 
     def _run_the_tenant_adapter_here(self) -> None:
-        """The ``"adapter"`` patch, when the host has one, delegates to production's ``get_adapter``."""
-        from src.core.helpers.adapter_helpers import get_adapter
+        """The factory's real builders build every adapter from here on, on a host that stands in for them."""
+        from tests.harness._mixins import AdServerStandInMixin
 
-        if "adapter" in self.mock:
-            self.mock["adapter"].side_effect = get_adapter
+        if isinstance(self, AdServerStandInMixin):
+            self.run_the_real_ad_server()
 
     @realize_e2e(_sell_through_the_configured_network)
     def sell_through_gam(
@@ -445,7 +470,7 @@ class GamSellerMixin:
         Writes the rows a seller has after GAM onboarding in the Admin UI, and nothing else:
         the onboarding rows (``onboard_gam``), the buyer's principal mapped to its GAM
         advertiser, the synced ad unit (the setup checklist requires one), and each product
-        configured for GAM. From then on ``get_adapter`` builds production's ``GoogleAdManager``
+        configured for GAM. From then on ``get_adapter`` builds production's ``gam.Adapter``
         from those rows. Read what the seller sent GAM with ``gam_objects_sent`` and what GAM
         created with ``gam_objects_created``.
 
@@ -508,6 +533,7 @@ class GamSellerMixin:
             format_templates=format_templates,
             onboarding={"trafficker_id": trafficker_id},
         )
+        self._gam_requests_at_sale = self._gam_requests()
 
     def _become_gam_seller(
         self,
@@ -529,12 +555,9 @@ class GamSellerMixin:
         from tests.factories import GAMInventoryFactory
         from tests.utils.tenant_setup import onboard_gam
 
-        tenant, principal = self.setup_default_data()
+        tenant, _principal = self.setup_default_data()
         onboard_gam(tenant, **onboarding)
-        principal.platform_mappings = {
-            **(principal.platform_mappings or {}),
-            "google_ad_manager": {"advertiser_id": advertiser_id},
-        }
+        self.map_principal_to_advertiser("google_ad_manager", advertiser_id)
         GAMInventoryFactory(tenant=tenant, inventory_id=ad_unit_id)
         self._gam_ad_unit_id = ad_unit_id
         settings = self._gam_product_settings(implementation_config, native_template_id, format_templates)
@@ -648,6 +671,23 @@ class GamSellerMixin:
         self._commit_factory_data()
         return media_buy
 
+    def booked_buy_id(self, package_id: str) -> str:
+        """The id of the buyer's buy that books *package_id*."""
+        from src.core.database.models import MediaPackage
+
+        return str(self.get_one(MediaPackage, package_id=package_id).media_buy_id)
+
+    def unassign_creative(self, creative_id: str, package_id: str) -> None:
+        """*creative_id* is no longer assigned to *package_id*: the row gone, as ``update_media_buy`` removes it.
+
+        Nothing is asked of GAM, which keeps the association it made.
+        """
+        from src.core.database.models import CreativeAssignment
+
+        assignment = self.get_one(CreativeAssignment, creative_id=creative_id, package_id=package_id)
+        self.get_session().delete(assignment)
+        self._commit_factory_data()
+
     def pause_booked_package(self, package_id: str) -> None:
         """Pause *package_id* of the env's buyer's booked buy, in the column ``update_media_buy`` writes."""
         from src.core.database.models import MediaPackage
@@ -700,6 +740,9 @@ class GamSellerMixin:
         return MediaBuyFactory(
             tenant=tenant,
             principal=principal or buyer,
+            # The packages book *product*, which the seller holds, and the products
+            # *package_products* names, which it may have removed: none is created here.
+            booked_products=False,
             start_date=starts.date(),
             end_date=ends.date(),
             start_time=starts,
@@ -721,20 +764,22 @@ class GamSellerMixin:
 
         Returns the route's JSON answer, which is what the seller is told about the approval.
         """
-        from tests.harness.admin_client import AdminClient
-
-        self._commit_factory_data()
-        admin = AdminClient()
-        self._guard("admin_client", admin.close)
-        admin.authenticate(self._tenant_id)
-        response = admin.request(
+        response = self.admin_request(
+            self._tenant_id,
             "POST",
-            f"/tenant/{self._tenant_id}/creatives/review/{creative_id}/approve",
+            f"creatives/review/{creative_id}/approve",
             json={"approved_by": "seller@example.com"},
+            in_process=True,
         )
         assert response.status_code == 200, f"approving creative {creative_id} answered {response.status_code}"
         answer: dict[str, Any] = response.get_json()
         return answer
+
+    def delete_product_of_package_as_seller(self, package_id: str) -> None:
+        """The seller deletes the product package *package_id* books, through the Admin UI's delete route."""
+        from src.core.database.models import MediaPackage
+
+        self.delete_product_as_seller(self.get_one(MediaPackage, package_id=package_id).package_config["product_id"])
 
     def _sell_product_through_gam(
         self,
@@ -755,8 +800,8 @@ class GamSellerMixin:
           plus the ad unit, with *implementation_config* (the keys the seller wrote by hand)
           over both.
         """
+        from src.adapters.gam.product_config import GAMProductConfigService
         from src.core.format_cache import DEFAULT_AGENT_URL
-        from src.services.gam_product_config_service import GAMProductConfigService
 
         if product_formats is None:
             product.format_ids = [{"agent_url": DEFAULT_AGENT_URL, "id": "display_300x250_image"}]
@@ -869,6 +914,38 @@ class GamSellerMixin:
         """
         return list(self.mock["gam_client"].return_value.created_objects.get((service, method), []))
 
+    def _gam_requests(self) -> Counter[str]:
+        """Every request made of the stand-in GAM network so far, counted.
+
+        Each time a service was asked for is ``"Service"``, and each call on it
+        ``"Service.method"``. Read off the stand-in's own record (``stub_gam_client``), so
+        reading it asks GAM for nothing.
+        """
+        client = self.mock["gam_client"].return_value
+        lookups = [call.args[0] for call in client.GetService.call_args_list]
+        calls = [
+            f"{service}.{call[0]}"
+            for service in dict.fromkeys(lookups)
+            for call in client.services[service].method_calls
+        ]
+        return Counter(lookups + calls)
+
+    @realize_e2e(
+        e2e_unsupported(
+            "a real GAM network keeps no record of the requests it served, so a refused or read-only call "
+            "leaves nothing to read back"
+        )
+    )
+    def gam_requests_since_sale(self) -> list[str]:
+        """What the seller asked of the stand-in GAM network after :meth:`sell_through_gam` made it a GAM seller.
+
+        Each service it asked for (``"Service"``) and each call on one (``"Service.method"``),
+        including a service asked for and then failed before any call. The harness's own
+        set-up of the stand-in network is not counted: before and during the sale, and the
+        report rows it serves after it (:meth:`serve_gam_report_rows`).
+        """
+        return sorted((self._gam_requests() - self._gam_requests_at_sale).elements())
+
     @realize_e2e(
         e2e_unsupported(
             "a real network keeps no record of the actions it was asked to perform, only of the state they left"
@@ -903,6 +980,48 @@ class GamSellerMixin:
         ]
         return held
 
+    @realize_e2e(
+        e2e_unsupported("a real network forecasts its own line items: a scenario cannot state when it is ready")
+    )
+    def refuse_first_gam_order_approval(self, reason: str) -> None:
+        """The stand-in GAM network refuses its next order approval with *reason*, once.
+
+        The seller then approves the order in a background thread, which this env joins before it
+        releases its patches, whatever the scenario does.
+        """
+        self.mock["gam_client"].return_value.order_approval_faults.append(reason)
+        self._guard("gam order approvals", self.end_order_approvals)
+
+    def end_order_approvals(self) -> None:
+        """Every background approval of a GAM order the seller started has ended."""
+        import threading
+
+        for thread in threading.enumerate():
+            if thread.name.startswith("approval-approval_"):
+                thread.join(timeout=30)
+                assert not thread.is_alive(), f"background approval {thread.name} did not end"
+
+    @realize_e2e(_sync_a_line_item_on_the_configured_network)
+    def record_line_item_sync(self, line_item_id: str, *, impressions: int) -> None:
+        """The seller's last sync of GAM line item *line_item_id*, just now, recorded *impressions*."""
+        self._cache_line_item_stats(line_item_id, impressions)
+
+    def _cache_line_item_stats(self, line_item_id: str, impressions: int) -> None:
+        """The ``GAMLineItem`` cache row the background orders sync stores, as of now, committed."""
+        from datetime import UTC, datetime
+
+        from tests.factories import GAMLineItemFactory
+
+        tenant, _principal = self.setup_default_data()
+        GAMLineItemFactory(
+            tenant=tenant,
+            line_item_id=line_item_id,
+            status="DELIVERING",
+            stats_impressions=impressions,
+            last_synced=datetime.now(UTC),
+        )
+        self._commit_factory_data()
+
     @realize_e2e(_hold_on_the_configured_network)
     def hold_gam_creative(self, gam_id: str, image_url: str) -> str:
         """A creative GAM already holds as *gam_id*, showing *image_url*: the id the seller records for it.
@@ -911,6 +1030,17 @@ class GamSellerMixin:
         """
         return gam_id
 
+    @realize_e2e(_associate_on_the_configured_network)
+    def serve_gam_creative_on_line_item(self, gam_id: str, line_item_id: str) -> None:
+        """GAM serves its creative *gam_id* on its line item *line_item_id*: an ACTIVE association, made outside the seller.
+
+        In process the stand-in network creates it as it answers the seller's create, without
+        counting it among the requests the seller made (``gam_requests_since_sale``); on e2e it
+        is made on the configured network.
+        """
+        lica = self.mock["gam_client"].return_value.services["LineItemCreativeAssociationService"]
+        lica.createLineItemCreativeAssociations.side_effect([{"creativeId": gam_id, "lineItemId": line_item_id}])
+
     def _configured_network(self) -> ConfiguredGamNetwork:
         """The configured network :meth:`sell_through_gam` made the tenant a seller on (e2e only)."""
         assert self._gam_network is not None, (
@@ -918,15 +1048,32 @@ class GamSellerMixin:
         )
         return self._gam_network
 
-    def _recorded_creative_ids(self) -> list[str]:
-        """The GAM ids the seller recorded on the tenant's creatives (``ad_server_creative_id``), read off the server's database."""
+    def _stored_creatives(self) -> list[Any]:
+        """The tenant's creative rows as the seller stored them, read off the server's database."""
         from sqlalchemy import select
 
         from src.core.database.models import Creative
 
         self._session.expire_all()
-        creatives = self._session.scalars(select(Creative).filter_by(tenant_id=self._tenant_id)).all()
-        return [str(c.data["ad_server_creative_id"]) for c in creatives if c.data.get("ad_server_creative_id")]
+        return list(self._session.scalars(select(Creative).filter_by(tenant_id=self._tenant_id)).all())
+
+    def _recorded_creative_ids(self) -> list[str]:
+        """The GAM ids the seller recorded on the tenant's creatives (``ad_server_creative_id``), read off the server's database."""
+        return [
+            str(c.data["ad_server_creative_id"])
+            for c in self._stored_creatives()
+            if c.data.get("ad_server_creative_id")
+        ]
+
+    def stored_creative(self, creative_id: str) -> tuple[str, str | None]:
+        """The status the seller stored for *creative_id*, and the GAM id it recorded for it (None if none).
+
+        Read off the server's database. A push GAM took records GAM's id there
+        (``ad_server_creative_id``); a push refused before GAM was asked records none.
+        """
+        (creative,) = [c for c in self._stored_creatives() if c.creative_id == creative_id]
+        gam_id = creative.data.get("ad_server_creative_id")
+        return creative.status, None if gam_id is None else str(gam_id)
 
     def package_line_item_ids(self) -> list[str | None]:
         """The GAM line item id each package of the tenant's one media buy recorded, in the request's package order.

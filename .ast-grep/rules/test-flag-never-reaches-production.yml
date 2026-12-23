@@ -16,8 +16,8 @@
 #
 #   * the production behavior needs a real input -- a tenant column, an AdapterConfig row, a
 #     settings field a deployment can actually set -- and the test seeds it like any other
-#     state. `mock_adapter_counts_as_configured` is this case: the setup checklist asks
-#     whether a tenant's ad server is configured, and "the mock one counts, but only under
+#     state. `mock_adapter_counts_as_configured` is this case: the mock settings' `is_configured` asks
+#     whether the ad server is configured, and "the mock one counts, but only under
 #     test" answers a different question than the one a deployed seller answers.
 #   * the test wanted to skip a production step, and skipping a production step is what makes
 #     a scenario grade a seller that does not exist. tests/CLAUDE.md § "Which kind of test"

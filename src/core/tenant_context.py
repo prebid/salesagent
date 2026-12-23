@@ -37,7 +37,6 @@ class TenantContext(BaseModel):
     tenant_id: str
     name: str = ""
     virtual_host: str
-    ad_server: str | None = None
     enable_axe_signals: bool = True
     authorized_emails: list[str] = []
     authorized_domains: list[str] = []
@@ -141,7 +140,6 @@ class TenantContext(BaseModel):
             tenant_id=tenant.tenant_id,
             name=tenant.name or "",
             virtual_host=tenant.virtual_host,
-            ad_server=tenant.ad_server,
             enable_axe_signals=tenant.enable_axe_signals if tenant.enable_axe_signals is not None else True,
             authorized_emails=safe_json_loads(tenant.authorized_emails, []),
             authorized_domains=safe_json_loads(tenant.authorized_domains, []),

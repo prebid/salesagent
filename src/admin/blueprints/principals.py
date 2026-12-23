@@ -11,13 +11,14 @@ from adcp.types import AuthenticationScheme
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import String, func, select
 
+from src.adapters import gam, mock
 from src.admin.form_validation import form_number, json_object_body
 from src.admin.services import DashboardService
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action, record_admin_action_failure
+from src.core.adapter_factory import configured_connections
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AuditLog, MediaBuy, PushNotificationConfig, Tenant, UserRole
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.database.repositories.uow import PushNotificationConfigUoW
@@ -164,9 +165,9 @@ def _platform_mappings_from_form(
             int(gam_id)
         except ValueError:
             return {}, "GAM Advertiser ID must be numeric"
-        mappings["google_ad_manager"] = {"advertiser_id": gam_id, "enabled": True}
+        mappings[gam.ID] = {"advertiser_id": gam_id, "enabled": True}
     if form.get("enable_mock"):
-        mappings["mock"] = mock_platform_mapping(principal_id)
+        mappings[mock.ID] = mock_platform_mapping(principal_id)
     if stored_mappings:
         mappings = {
             platform: {**stored_mappings.get(platform, {}), **mapping} for platform, mapping in mappings.items()
@@ -184,8 +185,9 @@ def create_principal_form(tenant_id):
             flash("Tenant not found", "error")
             return redirect(url_for("core.index"))
 
-        # Check if GAM is configured (uses centralized tenant.is_gam_tenant property)
-        has_gam = tenant.is_gam_tenant
+        # FIXME(#2933): principal registration ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
+        has_gam = tenant.adapter_type == gam.ID
 
         return render_template(
             "create_principal.html",
@@ -262,14 +264,15 @@ def edit_principal_form(tenant_id, principal_id):
             flash("Advertiser not found", "error")
             return redirect(url_for("tenants.dashboard", tenant_id=tenant_id))
 
-        # Check if GAM is configured (uses centralized tenant.is_gam_tenant property)
-        has_gam = tenant.is_gam_tenant
+        # FIXME(#2933): principal registration ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
+        has_gam = tenant.adapter_type == gam.ID
 
         # Extract existing GAM advertiser ID if present
         existing_gam_id = None
         if principal.platform_mappings:
             mappings = principal.platform_mappings if isinstance(principal.platform_mappings, dict) else {}
-            gam_mapping = mappings.get("google_ad_manager", {})
+            gam_mapping = mappings.get(gam.ID, {})
             existing_gam_id = gam_mapping.get("advertiser_id")
 
         return render_template(
@@ -388,8 +391,8 @@ def update_mappings(tenant_id, principal_id):
     platform_mappings = data.get("platform_mappings", {})
 
     # Validate GAM advertiser_id if present
-    if "google_ad_manager" in platform_mappings:
-        gam_config = platform_mappings["google_ad_manager"]
+    if gam.ID in platform_mappings:
+        gam_config = platform_mappings[gam.ID]
         advertiser_id = gam_config.get("advertiser_id") or gam_config.get("company_id")
 
         if advertiser_id:
@@ -418,7 +421,7 @@ def update_mappings(tenant_id, principal_id):
 @log_admin_action("get_gam_advertisers")
 @require_tenant_access()
 def get_gam_advertisers(tenant_id):
-    """Get list of advertisers from GAM for a tenant.
+    """The advertisers the tenant's ad server holds, for a principal's registration.
 
     Request body (JSON):
         search: Optional search query to filter by name (uses LIKE '%query%')
@@ -430,8 +433,6 @@ def get_gam_advertisers(tenant_id):
         - fetch_all=true can take 5-10 seconds for networks with thousands of advertisers
         - Default behavior (limit=500) is fast but may not return all advertisers
     """
-    from src.adapters.google_ad_manager import GoogleAdManager
-
     # Get request parameters
     data = json_object_body()
     search_query = data.get("search")
@@ -444,58 +445,29 @@ def get_gam_advertisers(tenant_id):
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
-        logger.info(
-            f"Fetching GAM advertisers for tenant {tenant_id}: "
-            f"search={search_query}, limit={limit}, fetch_all={fetch_all}"
-        )
-
-        # Initialize GAM adapter with adapter config
-        # Import Principal model
-        from src.core.schemas import Principal
-
-        # Create a mock principal for GAM initialization
-        # Need dummy advertiser_id for GAM adapter validation, even though get_advertisers() doesn't use it
-        mock_principal = Principal(
-            principal_id="system",
-            name="System",
-            platform_mappings={
-                "google_ad_manager": {
-                    "advertiser_id": "system_temp_advertiser_id",  # Dummy ID for validation only
-                    "advertiser_name": "System (temp)",
-                }
-            },
-        )
-
-        # Use build_gam_config_from_adapter to handle both OAuth and service account
-        from src.adapters.gam import build_gam_config_from_adapter
-
-        gam_config = build_gam_config_from_adapter(adapter_config)
-
-        adapter = GoogleAdManager(
-            config=gam_config,
-            principal=mock_principal,
-            network_code=adapter_config.gam_network_code,
-            advertiser_id=None,
-            trafficker_id=adapter_config.gam_trafficker_id,
-            tenant_id=tenant_id,
-            tenant_ai_config=None,  # names no order, so no AI configuration is read
-        )
-
-        # Get advertisers (companies) from GAM with filtering support
-        advertisers = adapter.orders_manager.get_advertisers(
+    logger.info(
+        f"Fetching ad server advertisers for tenant {tenant_id}: "
+        f"search={search_query}, limit={limit}, fetch_all={fetch_all}"
+    )
+    # The seller's own ad servers, acting for no buyer: the advertisers are for a buyer's
+    # registration, from each of its configured connections.
+    advertisers = [
+        advertiser.model_dump()
+        for connection in configured_connections(tenant_id)
+        for advertiser in connection.seller_adapter().list_advertisers(
             search_query=search_query, limit=limit, fetch_all=fetch_all
         )
+    ]
 
-        return jsonify(
-            {
-                "success": True,
-                "advertisers": advertisers,
-                "count": len(advertisers),
-                "search": search_query,
-                "fetch_all": fetch_all,
-            }
-        )
+    return jsonify(
+        {
+            "success": True,
+            "advertisers": advertisers,
+            "count": len(advertisers),
+            "search": search_query,
+            "fetch_all": fetch_all,
+        }
+    )
 
 
 @principals_bp.route("/api/principal/<principal_id>/config", methods=["GET"])
@@ -549,11 +521,11 @@ def save_testing_config(tenant_id, principal_id):
         )
 
         # Ensure mock adapter exists
-        if "mock" not in platform_mappings:
-            platform_mappings["mock"] = mock_platform_mapping(principal_id)
+        if mock.ID not in platform_mappings:
+            platform_mappings[mock.ID] = mock_platform_mapping(principal_id)
 
         # Update hitl_config
-        platform_mappings["mock"]["hitl_config"] = hitl_config
+        platform_mappings[mock.ID]["hitl_config"] = hitl_config
 
         # Save back to database - JSONType handles serialization
         principal.platform_mappings = platform_mappings

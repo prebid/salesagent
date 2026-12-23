@@ -2,7 +2,7 @@
 
 import pytest
 
-from src.adapters import get_adapter_schemas
+from src.adapters import mock
 
 pytestmark = pytest.mark.unit
 
@@ -10,22 +10,9 @@ pytestmark = pytest.mark.unit
 class TestAdapterConfigAPI:
     """Tests for /api/adapter-config endpoint."""
 
-    def test_get_adapter_schemas_mock(self):
-        """Should return schemas for mock adapter."""
-        schemas = get_adapter_schemas("mock")
-        assert schemas is not None
-        assert schemas.connection_config is not None
-        assert schemas.capabilities is not None
-
-    def test_get_adapter_schemas_unknown(self):
-        """Should return None for unknown adapter."""
-        schemas = get_adapter_schemas("nonexistent")
-        assert schemas is None
-
     def test_mock_connection_config_validation(self):
-        """MockConnectionConfig should validate input."""
-        schemas = get_adapter_schemas("mock")
-        config_class = schemas.connection_config
+        """mock.Settings should validate input."""
+        config_class = mock.Settings
 
         # Valid config
         valid = config_class(manual_approval_required=True)
@@ -37,8 +24,7 @@ class TestAdapterConfigAPI:
 
     def test_mock_capabilities(self):
         """Mock adapter should declare its capabilities."""
-        schemas = get_adapter_schemas("mock")
-        caps = schemas.capabilities
+        caps = mock.Adapter.capabilities
 
         assert caps is not None
         assert caps.supports_geo_targeting is True
@@ -54,8 +40,7 @@ class TestCapabilitiesEndpoint:
         """Capabilities should be serializable to dict."""
         from dataclasses import asdict
 
-        schemas = get_adapter_schemas("mock")
-        caps_dict = asdict(schemas.capabilities)
+        caps_dict = asdict(mock.Adapter.capabilities)
 
         assert isinstance(caps_dict, dict)
         assert "supports_inventory_sync" in caps_dict

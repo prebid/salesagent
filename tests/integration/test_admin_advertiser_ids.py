@@ -4,11 +4,10 @@ from datetime import UTC, datetime
 
 import pytest
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.admin.blueprints import principals as principals_blueprint
 from src.admin.utils.audit_decorator import _RAISED_MESSAGE
 from src.core.operator_errors import DB_ERROR_OPERATOR_MESSAGE, logged_failure_pattern
-from src.core.schemas import Principal
 from tests.factories import PrincipalFactory
 from tests.harness.admin_principal import AdminPrincipalEnv
 from tests.helpers import concurrent_commit_in_write_window
@@ -70,16 +69,17 @@ def test_longest_id_fits_the_real_mock_adapter_audit(creation_env):
     principal_id = "a" * principals_blueprint.ADVERTISER_ID_MAX_LENGTH
     assert env.post_create(principal_id=principal_id).status_code == 302
     (row,) = env.principals(name="Created Advertiser")
-    adapter = MockAdServer(
-        config={},
-        principal=Principal(principal_id=row.principal_id, name=row.name, platform_mappings=row.platform_mappings),
-        tenant_id=env.tenant_id,
-        order_name_template=None,
-        tenant_ai_config=None,
+    adapter = mock.Adapter(
+        mock.Settings(),
+        PrincipalFactory.make_identity(
+            principal_id=row.principal_id,
+            tenant_id=env.tenant_id,
+            platform_mappings=row.platform_mappings,
+        ),
     )
     buy_id = create_mock_media_buy(adapter, package_id="id_width_package")
     adapter.add_creative_assets(buy_id, [], datetime.now(UTC))
     (audit,) = env.audit_rows("mock.add_creative_assets")
     assert audit.success
     assert audit.principal_id == principal_id
-    assert audit.adapter_id == row.platform_mappings["mock"]["advertiser_id"]
+    assert audit.adapter_id == row.platform_mappings[mock.ID]["advertiser_id"]

@@ -28,12 +28,13 @@ session, so a test that stubbed it would grade nothing.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from src.core.schemas import AssetStatus
 from src.core.tools.media_buy_create import push_creative_to_existing_buy
+from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.media_buy_approval import uploadable_creative
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -61,7 +62,7 @@ def _seed_live_buy_with_assigned_creative():
         TenantFactory,
     )
 
-    tenant = TenantFactory(ad_server="mock")
+    tenant = TenantFactory()
     principal = PrincipalFactory(tenant=tenant)
     # ``uploadable_creative`` supplies the format + assets that get through the push's read
     # (``_read_for_push``); the factory defaults do not.
@@ -84,9 +85,9 @@ def _seed_live_buy_with_assigned_creative():
 
 
 def _adapter_reporting(creative_id: str) -> MagicMock:
-    """An adapter whose creatives_manager accepts the asset and reports enrichment back."""
+    """An adapter whose creative trafficker accepts the asset and reports enrichment back."""
     adapter = MagicMock()
-    adapter.creatives_manager.add_creative_assets.return_value = [
+    adapter.creative_trafficker.add_creative_assets.return_value = [
         AssetStatus(
             creative_id=creative_id,
             platform_creative_id=PLATFORM_CREATIVE_ID,
@@ -125,11 +126,9 @@ def test_push_persists_the_adapter_enrichment(integration_db, factory_session):
     """The enrichment the adapter reported is on the ROW after the push returns."""
     tenant_id, creative_id, media_buy_id, principal_id = _seed_live_buy_with_assigned_creative()
 
-    with patch(
-        "src.core.tools.media_buy_create.get_adapter",
-        return_value=_adapter_reporting(creative_id),
-    ):
+    with ad_server_stand_in(_adapter_reporting(creative_id)):
         failure = push_creative_to_existing_buy(
+            identity=None,
             creative_id=creative_id,
             media_buy_id=media_buy_id,
             tenant_id=tenant_id,

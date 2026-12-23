@@ -22,7 +22,7 @@ import json
 import logging
 import re
 import secrets
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import ClassVar, NamedTuple
@@ -115,14 +115,56 @@ class ConnectionTestFailed(UpstreamFailure):
     MESSAGE = "The connection test failed"
 
 
-class GAMNotConnected(StateConflict):
-    """A request needs the tenant's Google Ad Manager connection, and the tenant has none.
+class AdServerNotConfigured(StateConflict):
+    """A request needs the tenant's ad server configured, and it is not.
 
-    Raised by ``AdapterConfigRepository.require_gam_config``: the tenant's adapter is not
-    GAM, or it stores no network code or no credentials (OAuth or service account).
+    Raised by ``configured_connections`` (``src.core.adapter_factory``) when the tenant's adapter
+    settings lack a value its operations need (``is_configured``), and by GAM's connection test
+    for the value it tests with, which *details* name. The operator's face of the factory's
+    ``UnreadableSettingsError`` too: stored settings that do not validate are not a configuration.
     """
 
-    MESSAGE = "Connect your GAM account first. Go to Ad Server settings to configure GAM."
+    MESSAGE = "Configure your ad server first. Go to Ad Server settings to complete its configuration."
+
+
+class AdServerOperationUnsupported(StateConflict):
+    """A request asks the tenant's ad server for work its adapter does not do.
+
+    Raised by an adapter asked directly for an operation it declares absent (a class-level
+    capability); a job across tenants asks the capability and passes such a tenant by.
+    """
+
+    MESSAGE = "Your ad server does not support this operation."
+
+
+class AnotherAdServerChosen(StateConflict):
+    """A request is one ad server's own work, and the tenant's ad server is another.
+
+    A record holds one adapter's settings, so an ad server's are read from, and written to, only a
+    record that names it. Raised by the adapter factory's settings read (``settings_of``) alone.
+    """
+
+    MESSAGE = (
+        "This is for a different ad server than the one you chose. Choose that ad server in Ad Server settings first."
+    )
+
+
+class AdServerNotChosen(StateConflict):
+    """A request needs the tenant's ad server, and the tenant has no ``adapter_config`` record.
+
+    The operator's face of the factory's ``TenantNotConfiguredError`` (``adapter_factory.seller_refusal``).
+    """
+
+    MESSAGE = "No adapter configured. Choose an ad server adapter first."
+
+
+class AdServerNotAvailable(StateConflict):
+    """A request needs the tenant's ad server, and its record names one this seller doesn't run.
+
+    The operator's face of the factory's ``UnknownAdServerError`` (``adapter_factory.seller_refusal``).
+    """
+
+    MESSAGE = "The ad server this tenant names is not available. Choose an ad server in Ad Server settings."
 
 
 # One RecordNotFound per kind of record. The repository for that kind names it as its
@@ -227,8 +269,14 @@ class FormIssue(NamedTuple):
         return cls(field, f"{field} is not valid JSON at line {error.lineno}, column {error.colno}")
 
     @classmethod
-    def from_validation_error(cls, field: str, error: ValidationError, document: object) -> tuple["FormIssue", ...]:
+    def from_validation_error(
+        cls, field: str | None, error: ValidationError, document: object, *, posted_as: Mapping[str, str] | None = None
+    ) -> tuple["FormIssue", ...]:
         """One issue per error pydantic found in *document*, the value submitted as *field*.
+
+        With no *field* the document's own fields were submitted, and each issue is on its field.
+        *posted_as* gives the name the caller submitted a field of *document* under, when it is
+        another; the issue uses that name.
 
         The location is the error's path through *document*; the sentence is the fixed one
         ``issues[]`` derives from the JSON Schema keyword (:mod:`src.core.errors.issues`),
@@ -238,9 +286,12 @@ class FormIssue(NamedTuple):
         issues = []
         for entry in error.errors():
             path = pointer_for_pydantic_error(entry, document).field
-            location = field + (path if path.startswith("[") or not path else f".{path}")
+            name = re.split(r"[.\[]", path, maxsplit=1)[0]
+            posted = (posted_as or {}).get(name, name)
+            submitted = posted + path.removeprefix(name)
+            location = submitted if field is None else field + (f".{submitted}" if name else submitted)
             named = issue_from_pydantic_error(entry, document)
-            issues.append(cls(field, f"{location}: {named.message if named else UNNAMED_ERROR_SENTENCE}"))
+            issues.append(cls(field or posted, f"{location}: {named.message if named else UNNAMED_ERROR_SENTENCE}"))
         return tuple(issues)
 
 

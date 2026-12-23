@@ -442,20 +442,20 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/capability-discovery.yaml pointer=/phases/0/steps/0/validations (check: response_schema)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/portfolio/properties/publisher_domains (required, minItems 1)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/portfolio/properties/primary_channels
+    # LOCAL EDIT (2026-12-20): the rows whose adapter is unavailable moved to
+    # @T-UC-010-local-no-ad-server-refused. A seller whose ad server cannot be resolved is refused
+    # CONFIGURATION_ERROR, terminal (owner ruling 2026-12-20, docs/design/ad-server-boundary.md
+    # "Work that has no product"); the generated text gives it a degraded answer.
 
     Examples:
       | partition_boundary                                         | partnership_state | dependency_state                                        | portfolio_outcome                                                                         |
       | full_response tenant resolved adapter succeeds DB succeeds | verified          | the adapter is in available state                       | the response should include media_buy.portfolio with publisher_domains "news.com", "sports.com" |
-      | adapter_fail adapter fails                                 | verified          | the adapter is in unavailable state                     | the response should include media_buy.portfolio with publisher_domains "news.com", "sports.com" |
       | db_fail DB fails                                           | verified          | the database query fails                                | media_buy.portfolio should be omitted                                                     |
-      | adapter_and_db_fail adapter AND DB fail                    | verified          | a tenant is resolvable but both adapter and DB fail     | media_buy.portfolio should be omitted                                                     |
       | no_principal no auth principal available                   | verified          | a tenant is resolvable but no auth principal available  | the response should include media_buy.portfolio with publisher_domains "news.com", "sports.com" |
-      | db_empty adapter fails DB has no verified partnerships     | unverified        | the adapter is in unavailable state                     | media_buy.portfolio should be omitted                                                     |
 
   @T-UC-010-ext-b-schema-valid @extension @ext-b @degradation @invariant
   Scenario: Degraded response is always schema-valid
     Given a tenant is resolvable from the request context
-    And the adapter is unavailable
     And the database query fails
     When the Buyer Agent calls get_adcp_capabilities
     Then the response is compliant with the get_adcp_capabilities spec
@@ -481,6 +481,10 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/portfolio/properties/publisher_domains (required, minItems 1)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/protocol-envelope.json pointer=/properties/adcp_error (envelope error-signal for fatal failures — absent on a successful degraded response)
     # @source repo=adcp ref=v3.2.7 path=docs/governance/property/authorized-properties.mdx section="Error Handling"
+    # LOCAL EDIT (2026-12-20): the generated Given also made the adapter unavailable. A seller
+    # whose ad server cannot be resolved is refused CONFIGURATION_ERROR (owner ruling 2026-12-20),
+    # graded by @T-UC-010-local-no-ad-server-refused, so the degraded response here is the
+    # database failure's alone.
 
   @T-UC-010-portfolio-verified-publishers @main-flow @post-s6 @partition @boundary
   Scenario: portfolio names each publisher that has verified the seller, once
@@ -640,6 +644,29 @@ Feature: BR-UC-010 Discover Seller Capabilities
       | account_degraded partial config → supported_billing-only block      | a tenant is resolvable with partial account config        | present with supported_billing only and no optional fields |
       | empty_billing_policy no billing model supported → whole block absent | a tenant is resolvable with an explicitly empty billing policy | absent                                                    |
 
+  # LOCAL ADDITION (2026-12-20): a seller whose ad server cannot be resolved has no adapter to
+  # take channels, pricing models or targeting from, so get_adcp_capabilities refuses it with
+  # CONFIGURATION_ERROR, terminal, on every transport, whatever else fails beside it (owner ruling
+  # 2026-12-20, docs/design/ad-server-boundary.md "Work that has no product"). The rows are the
+  # generated rows whose adapter is unavailable (ext-b-degradation, degradation-sections,
+  # degradation-partitions, targeting-partitions). AdCP 3.2.7 enums/error-code.json
+  # CONFIGURATION_ERROR: "The seller's deployment is misconfigured in a way that prevents handling
+  # the request". Ungraded by the storyboards.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enum
+  @T-UC-010-local-no-ad-server-refused @extension @degradation @partition
+  Scenario Outline: A seller whose ad server cannot be resolved is refused - <partition>
+    Given a tenant is resolvable from the request context
+    And the tenant has verified publisher partnerships with domains "news.com", "sports.com"
+    And <precondition>
+    When the Buyer Agent calls get_adcp_capabilities
+    Then the response contains error code CONFIGURATION_ERROR
+    And the error recovery should be "terminal"
+
+    Examples:
+      | partition           | precondition                                        |
+      | adapter_fail        | the adapter is in unavailable state                 |
+      | adapter_and_db_fail | a tenant is resolvable but both adapter and DB fail |
+
   @T-UC-010-degradation-sections @extension @degradation @partition @boundary
   Scenario Outline: Adapter-dependent sections absent when adapter fails
     Given a tenant is resolvable from the request context
@@ -656,13 +683,15 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # conversion_tracking has no required subfields.
     # NOT-IN-SPEC: adapter-dependence of the sections is production choice.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/audience_targeting/required
+    # LOCAL EDIT (2026-12-20): the rows whose adapter is unavailable moved to
+    # @T-UC-010-local-no-ad-server-refused. A seller whose ad server cannot be resolved is refused
+    # CONFIGURATION_ERROR, terminal (owner ruling 2026-12-20, docs/design/ad-server-boundary.md
+    # "Work that has no product"); the generated text gives it a degraded answer.
 
     Examples:
       | partition_boundary                                                                       | adapter_state | capability          | capability_state | section              | section_state |
-      | audience_targeting_absent adapter fails → audience_targeting section absent               | unavailable   | audience targeting  | enabled          | audience_targeting   | absent        |
       | full_response audience targeting enabled AND adapter succeeds → section present           | available     | audience targeting  | enabled          | audience_targeting   | present       |
       | audience_targeting_absent audience targeting disabled → section absent                    | available     | audience targeting  | disabled         | audience_targeting   | absent        |
-      | conversion_tracking_absent adapter fails → conversion_tracking section absent             | unavailable   | conversion tracking | enabled          | conversion_tracking  | absent        |
       | full_response conversion tracking enabled AND adapter succeeds → section present          | available     | conversion tracking | enabled          | conversion_tracking  | present       |
       | conversion_tracking_absent conversion tracking disabled → section absent                  | available     | conversion tracking | disabled         | conversion_tracking  | absent        |
 
@@ -1007,16 +1036,19 @@ Feature: BR-UC-010 Discover Seller Capabilities
     And media_buy.execution.targeting should satisfy <expected_targeting>
     # Concretized 2026-07-13: each row's expected column is an exact implementable assertion.
     # Postal rows re-authored to the native country-keyed map (postal-area-support.json);
-    # one legacy-alias migration row retained (deprecated-compat). Emission-threshold rows
-    # (nested_absent, adapter_unavailable_defaults) are NOT-IN-SPEC production contract
-    # (spec-silent -> production authoritative).
+    # one legacy-alias migration row retained (deprecated-compat). The emission-threshold row
+    # (nested_absent) is NOT-IN-SPEC production contract (spec-silent -> production
+    # authoritative).
+    # LOCAL EDIT (2026-12-20): the rows whose adapter is unavailable moved to
+    # @T-UC-010-local-no-ad-server-refused. A seller whose ad server cannot be resolved is refused
+    # CONFIGURATION_ERROR, terminal (owner ruling 2026-12-20, docs/design/ad-server-boundary.md
+    # "Work that has no product"); the generated text gives it a degraded answer.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/execution/properties/targeting
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/postal-area-support.json pointer=/properties/us_zip (deprecated: true)
 
     Examples:
       | partition                                                                            | targeting_config                                                                                             | expected_targeting                                                                                    |
       | full_adapter adapter available with full capabilities                                | all dimensions reported                                                                                      | targeting has exactly the keys geo_countries, geo_regions, geo_metros, geo_postal_areas, age_restriction, language, keyword_targets, negative_keywords and geo_proximity with geo_countries true and geo_regions true |
-      | adapter_unavailable_defaults adapter unavailable (production defaults apply)         | adapter unavailable                                                                                          | targeting equals exactly {geo_countries: true, geo_regions: true}                                     |
       | partial_dimensions                                                                   | geo_countries=true, geo_regions=false, age_restriction.supported=true                                        | geo_countries true, geo_regions false, age_restriction.supported true, no other geo keys              |
       | nested_populated native postal map and metros                                        | geo_metros.nielsen_dma=true, geo_postal_areas US=["zip"]                                                     | geo_metros equals {nielsen_dma: true} and geo_postal_areas has US containing "zip"                    |
       | nested_absent no nested sub-properties declared                                      | no nested sub-properties true                                                                                | geo_metros and geo_postal_areas absent from targeting                                                 |
@@ -1079,17 +1111,21 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # defaulted to [display]: "Omission means channel scope is unknown", and a present array is
     # an exhaustive brief-routing allowlist the seller has no basis to publish.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/portfolio/properties/primary_channels
+    # LOCAL EDIT (2026-12-20): the rows whose adapter is unavailable moved to
+    # @T-UC-010-local-no-ad-server-refused. A seller whose ad server cannot be resolved is refused
+    # CONFIGURATION_ERROR, terminal (owner ruling 2026-12-20, docs/design/ad-server-boundary.md
+    # "Work that has no product"); the generated text gives it a degraded answer.
+    # The audience_targeting_absent / conversion_tracking_absent rows keep only the disabled-capability
+    # leg of their precondition, whose degraded answer stands.
 
     Examples:
       | partition                  | precondition                                                                | expected_degradation                                                                                                      |
       | full_response              | a tenant is resolvable and adapter and DB are available with all features   | top-level keys include adcp, supported_protocols, account, media_buy and last_updated with account.supported_billing non-empty and adcp.idempotency present |
-      | adapter_fail               | a tenant is resolvable but adapter is unavailable                           | primary_channels absent and targeting equals exactly {geo_countries: true, geo_regions: true} with no reporting_delivery_methods, audience_targeting or conversion_tracking |
       | db_fail                    | the database query fails                                                    | media_buy.portfolio is omitted (no real publisher domain, never fabricated)                                               |
-      | adapter_and_db_fail        | a tenant is resolvable but both adapter and DB fail                         | media_buy.portfolio is omitted (no real publisher domain, never fabricated), adapter-dependent sections absent            |
       | no_principal               | a tenant is resolvable but no auth principal available                      | primary_channels absent and targeting equals exactly {geo_countries: true, geo_regions: true} with no reporting_delivery_methods, audience_targeting or conversion_tracking |
       | account_degraded           | a tenant is resolvable with partial account config                          | account present with non-empty supported_billing and no optional account fields                                           |
-      | audience_targeting_absent  | a tenant is resolvable but adapter unavailable or audience targeting disabled | media_buy.audience_targeting absent                                                                                       |
-      | conversion_tracking_absent | a tenant is resolvable but adapter unavailable or conversion tracking disabled | media_buy.conversion_tracking absent                                                                                      |
+      | audience_targeting_absent  | a tenant is resolvable with audience targeting disabled                     | media_buy.audience_targeting absent                                                                                                                         |
+      | conversion_tracking_absent | a tenant is resolvable with conversion tracking disabled                    | media_buy.conversion_tracking absent                                                                                                                        |
       | creative_absent            | a tenant is resolvable but creative not in supported_protocols              | creative section absent                                                                                                   |
 
   @T-UC-010-v31-supported-versions @v31 @main-flow @post-s16 @partition @boundary

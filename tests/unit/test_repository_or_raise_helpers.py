@@ -40,8 +40,9 @@ class TestMediaBuyOrRaise:
         assert exc.value.error_code == "MEDIA_BUY_NOT_FOUND"
 
     def test_get_package_or_raise_returns_when_present(self):
-        package = MagicMock()
-        repo = _repo_with_first(MediaBuyRepository, package)
+        # The package is read off the tenant's buy (MediaBuy.packages), which the session answers.
+        package = MagicMock(package_id="pkg-1")
+        repo = _repo_with_first(MediaBuyRepository, MagicMock(packages=[package]))
         assert repo.get_package_or_raise("mb-1", "pkg-1") is package
 
     def test_get_package_or_raise_raises_when_absent(self):

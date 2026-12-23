@@ -15,10 +15,13 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
+from src.adapters import gam
 from src.adapters.base import AdapterCreateRequest
+from src.adapters.gam.settings import OAuth
 from src.core.database.models import Product
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, PackageRequest
 from tests.helpers.gam_client import build_gam_adapter
+from tests.helpers.gam_credentials import encrypted_with_another_key
 
 
 @pytest.fixture
@@ -34,18 +37,16 @@ def mock_principal():
 @pytest.fixture
 def mock_gam_config():
     """Mock GAM configuration."""
-    return {
-        "network_code": "123456",
-        "advertiser_id": "789",
-        "trafficker_id": "456",
-        "refresh_token": "test_token",
-    }
+    # Never decrypted (the client is a stand-in), so no ENCRYPTION_KEY is needed.
+    return gam.Settings(
+        network_code="123456", trafficker_id="456", auth=OAuth(refresh_token=encrypted_with_another_key("stand-in"))
+    )
 
 
 @pytest.fixture
 def adapter(mock_principal, mock_gam_config):
     """The real GAM adapter over a stand-in client. Manual approval is off unless a test patches it on."""
-    return build_gam_adapter(MagicMock(), principal=mock_principal, config=mock_gam_config, tenant_id="tenant_123")
+    return build_gam_adapter(MagicMock(), principal=mock_principal, settings=mock_gam_config, tenant_id="tenant_123")
 
 
 @pytest.fixture
@@ -352,12 +353,12 @@ class TestGAMAdapterErrorTaxonomy:
 
 
 class TestGAMAdapterSeamPreservesClassification:
-    """The classification survives ``GoogleAdManager.create_media_buy``.
+    """The classification survives ``gam.Adapter.create_media_buy``.
 
     ``orders_manager.create_order`` classifies an ad-server refusal into the AdCP
     error the buyer should read. The tool layer then re-raises a typed
     ``AdCPSalesAgentError`` untouched. Between those two is this seam
-    (google_ad_manager.py:672), and nothing pinned it: an ``except Exception``
+    (gam/adapter.py:672), and nothing pinned it: an ``except Exception``
     introduced around that call would re-collapse every refusal to one code while
     the manager-level and wire-level tests both stayed green.
 
@@ -400,9 +401,9 @@ class TestGAMProductUnavailableRaiseSites:
 
     Two distinct pre-order validation conditions raise the same class:
       1. Product config missing — the package's product is absent from the DB,
-         so ``products_map`` never gets an entry (google_ad_manager.py:540).
+         so ``products_map`` never gets an entry (gam/adapter.py:540).
       2. No inventory targeting — the product exists but its implementation_config
-         carries neither ad units nor placements (google_ad_manager.py:561).
+         carries neither ad units nor placements (gam/adapter.py:561).
 
     test_typed_error_wire_codes.py pins the class -> wire-code mapping by
     constructing the exception directly; here the production validation loop is

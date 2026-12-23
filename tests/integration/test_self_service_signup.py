@@ -17,12 +17,15 @@ from unittest.mock import MagicMock, patch
 import pytest
 from sqlalchemy import select
 
+from src.adapters import gam
+from src.core.adapter_factory import AdServerConnection
 from src.core.credentials import hash_token
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig, CurrencyLimit, Tenant, User
 from src.core.database.repositories.principal import PrincipalRepository
 from tests.harness._base import IntegrationEnv
 from tests.helpers.admin_session import tenant_user_session
+from tests.utils.tenant_setup import seed_ad_server_record
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -177,7 +180,7 @@ class TestSelfServiceSignupFlow:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             assert tenant is not None
             assert tenant.name == "Test Publisher"
-            assert tenant.ad_server == "mock"
+            assert tenant.adapter_type == "mock"
             assert tenant.is_active is True
             # Subdomain should be 8-char hex (first 8 chars of UUID)
             assert tenant.subdomain is not None
@@ -210,45 +213,6 @@ class TestSelfServiceSignupFlow:
             db_session.delete(tenant)
             db_session.commit()
 
-    def test_provision_tenant_kevel_adapter_with_credentials(self, integration_db, client):
-        """Test tenant provisioning with Kevel adapter and credentials."""
-        with client.session_transaction() as sess:
-            sess["signup_flow"] = True
-            sess["user"] = "admin@keveltest.com"
-            sess["user_name"] = "Kevel Admin"
-
-        form_data = {
-            "publisher_name": "Kevel Test Publisher",
-            # No subdomain - auto-generated from UUID
-            "adapter": "kevel",
-            "kevel_network_id": "12345",
-            "kevel_api_key": "test_api_key_12345",
-        }
-
-        response = client.post("/signup/provision", data=form_data, follow_redirects=False)
-
-        tenant_id = _provisioned_tenant_id(response)
-
-        # Verify tenant and adapter config
-        with get_db_session() as db_session:
-            tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-            assert tenant is not None
-            assert tenant.ad_server == "kevel"
-
-            adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant.tenant_id)).first()
-            assert adapter_config is not None
-            assert adapter_config.adapter_type == "kevel"
-            assert adapter_config.kevel_network_id == "12345"
-            assert adapter_config.kevel_api_key == "test_api_key_12345"
-
-            # Cleanup
-            user = db_session.scalars(select(User).filter_by(tenant_id=tenant.tenant_id)).first()
-            if user:
-                db_session.delete(user)
-            db_session.delete(adapter_config)
-            db_session.delete(tenant)
-            db_session.commit()
-
     def test_provision_tenant_gam_adapter_without_oauth(self, integration_db, client):
         """Test tenant provisioning with GAM adapter (to be configured later)."""
         with client.session_transaction() as sess:
@@ -270,13 +234,12 @@ class TestSelfServiceSignupFlow:
         with get_db_session() as db_session:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             assert tenant is not None
-            assert tenant.ad_server == "google_ad_manager"
 
             adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant.tenant_id)).first()
             assert adapter_config is not None
             assert adapter_config.adapter_type == "google_ad_manager"
-            # Refresh token should be empty (to be configured later)
-            assert adapter_config.gam_refresh_token is None or adapter_config.gam_refresh_token == ""
+            # No credential yet (to be configured later)
+            assert AdServerConnection.of(tenant_id, adapter_config).settings_of(gam).auth is None
 
             # Cleanup
             user = db_session.scalars(select(User).filter_by(tenant_id=tenant.tenant_id)).first()
@@ -377,7 +340,6 @@ class TestSelfServiceSignupFlow:
                 name="Completion Test Publisher",
                 subdomain="completiontest",
                 virtual_host="completiontest.adcp.test",
-                ad_server="mock",
                 is_active=True,
                 billing_plan="standard",
                 created_at=datetime.now(UTC),
@@ -396,6 +358,9 @@ class TestSelfServiceSignupFlow:
                 )
             )
             db_session.add(test_tenant)
+            db_session.flush()
+            # The page names the tenant's ad server, read from its adapter_config record.
+            seed_ad_server_record(db_session, test_tenant)
             db_session.commit()
 
         try:

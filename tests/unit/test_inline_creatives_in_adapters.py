@@ -23,6 +23,7 @@ from src.core.schemas import (
     PackageRequest,
 )
 from tests.factories.creative_asset import build_assets, image_spec
+from tests.factories.principal import PrincipalFactory
 
 
 class TestInlineCreativesInAdapters:
@@ -124,7 +125,7 @@ class TestInlineCreativesInAdapters:
 
     def test_mock_adapter_includes_creative_ids(self, mock_package_with_creatives, mock_request, mocker):
         """Test Mock adapter includes creative_ids in response (uses model_dump)."""
-        from src.adapters.mock_ad_server import MockAdServer
+        from src.adapters import mock
         from src.core.schemas import Principal
 
         # No tenant patch: the adapter is given its tenant_id, and the ambient tenant
@@ -134,12 +135,13 @@ class TestInlineCreativesInAdapters:
             name="Test Principal",
             platform_mappings={},
         )
-        adapter = MockAdServer(
-            config={},
-            principal=principal,
-            tenant_id="tenant_123",
-            order_name_template=None,
-            tenant_ai_config=None,
+        adapter = mock.Adapter(
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id="tenant_123",
+                platform_mappings=principal.platform_mappings,
+            ),
         )
 
         start_time = datetime.now(UTC)

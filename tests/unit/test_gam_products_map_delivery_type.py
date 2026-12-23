@@ -8,7 +8,7 @@ products_map, causing is_guaranteed to always be False downstream.
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, Mock, patch
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
 from src.core.database.models import Product
 
 
@@ -53,7 +53,7 @@ def test_products_map_includes_delivery_type():
     making is_guaranteed always False, selecting wrong line item type.
     """
     # Create a mock adapter
-    mock_adapter = Mock(spec=GoogleAdManager)
+    mock_adapter = Mock(spec=gam.Adapter)
     mock_adapter.tenant_id = "tenant_test"
     mock_adapter.advertiser_id = "adv_123"
     mock_adapter.trafficker_id = "traff_123"
@@ -118,7 +118,7 @@ def test_products_map_includes_delivery_type():
     with patch("src.core.database.database_session.get_db_session") as mock_db:
         mock_db.return_value.__enter__.return_value = mock_session
 
-        GoogleAdManager.create_media_buy(
+        gam.Adapter.create_media_buy(
             mock_adapter,
             request=mock_request,
             packages=[mock_package],
@@ -137,7 +137,7 @@ def test_products_map_includes_delivery_type():
     assert set(product_entry.keys()) == expected_keys, (
         f"products_map entry has unexpected shape. "
         f"Expected keys: {expected_keys}, got: {set(product_entry.keys())}. "
-        f"If orders.py now reads a new field, add it to both google_ad_manager.py and this test."
+        f"If orders.py now reads a new field, add it to both gam/adapter.py and this test."
     )
 
     # Verify values are correct (not None or wrong type)

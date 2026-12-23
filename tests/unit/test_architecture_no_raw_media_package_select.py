@@ -1,8 +1,9 @@
 """Guard: No raw select(MediaPackage) outside the repository module.
 
-All MediaPackage data access in production code must go through
-MediaBuyRepository. Direct select() calls bypass tenant isolation
-and violate the repository pattern.
+Production code reaches a buy's packages through the buy: it reads the
+MediaBuy through MediaBuyRepository and takes ``buy.packages``. A direct
+select() bypasses tenant isolation (MediaPackage has no tenant_id) and
+the repository pattern.
 
 Integration tests are excluded — they need direct DB access for assertions.
 
@@ -22,13 +23,8 @@ REPOSITORY_FILE = "src/core/database/repositories/media_buy.py"
 # Model names that represent MediaPackage in select() calls
 MEDIA_PACKAGE_MODELS = {"MediaPackage", "DBMediaPackage", "MediaPackageModel"}
 
-# Pre-existing violations: (file_path, function_name)
-# These existed before the guard was created. Allowlist shrinks as they're fixed.
-# FIXME(#1119): these should be migrated to repository calls
-ALLOWLIST = {
-    # media_buy_create.py — raw select missed by UoW migration
-    ("src/core/tools/media_buy_create.py", "execute_approved_media_buy"),
-}
+# Pre-existing violations: (file_path, function_name). Empty: none is left, and none is added.
+ALLOWLIST: set[tuple[str, str]] = set()
 
 EXPECTED_VIOLATION_COUNT = len(ALLOWLIST)
 
@@ -67,7 +63,8 @@ class TestNoRawMediaPackageSelect:
                 msg_lines.append(f"  {f}:{line} in {fn}()")
             msg_lines.append("")
             msg_lines.append(
-                "Fix: Use MediaBuyRepository.get_package() or get_packages() instead. "
+                "Fix: read the buy through MediaBuyRepository and take its packages off "
+                "buy.packages, the buy's one package collection. "
                 "See CLAUDE.md Pattern #3 for the repository pattern."
             )
             raise AssertionError("\n".join(msg_lines))

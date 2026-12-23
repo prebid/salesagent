@@ -43,6 +43,7 @@ from src.core.database.repositories.creative import CreativeAssignmentRepository
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
 from src.core.database.repositories.effects import begin_effects, drain_after_commit, end_effects
 from src.core.database.repositories.gam_inventory import GAMInventoryRepository
+from src.core.database.repositories.gam_order import GAMLineItemRepository, GAMOrderRepository
 from src.core.database.repositories.idempotency_attempt import IdempotencyAttemptRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
@@ -262,9 +263,6 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
     assignments: CreativeAssignmentRepository | None
     currency_limits: CurrencyLimitRepository | None
     idempotency_attempts: IdempotencyAttemptRepository | None
-    # The tenant's adapter_config row, read on this unit's session so building the adapter
-    # inside the unit opens no session of its own (``build_adapter``, #2647).
-    adapter_configs: AdapterConfigRepository | None
 
     def _init_repos(self) -> None:
         assert self._session is not None
@@ -275,7 +273,6 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
         self.assignments = CreativeAssignmentRepository(self._session, self._tenant_id)
         self.currency_limits = CurrencyLimitRepository(self._session, self._tenant_id)
         self.idempotency_attempts = IdempotencyAttemptRepository(self._session, self._tenant_id)
-        self.adapter_configs = AdapterConfigRepository(self._session, self._tenant_id)
 
     def _clear_repos(self) -> None:
         self.media_buys = None
@@ -285,7 +282,6 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
         self.assignments = None
         self.currency_limits = None
         self.idempotency_attempts = None
-        self.adapter_configs = None
 
 
 class ProductUoW(_OffersProducts, BaseUoW):
@@ -335,9 +331,10 @@ class WorkflowUoW(BaseUoW):
 class TenantConfigUoW(BaseUoW):
     """Unit of Work for tenant configuration reads.
 
-    Wraps a database session and provides a tenant-scoped TenantConfigRepository, and the
+    Wraps a database session and provides a tenant-scoped TenantConfigRepository, the
     tenant's audit log for a settings page that shows what its configuration did (the
-    Policy page's recent policy checks).
+    Policy page's recent policy checks), and its ad-server record, for a change to its
+    adapter's settings (``adapter_factory.edited_settings``).
     Auto-commits on clean exit, rolls back on exception.
 
     Args:
@@ -346,15 +343,18 @@ class TenantConfigUoW(BaseUoW):
 
     tenant_config: TenantConfigRepository | None
     audit_logs: AuditLogRepository | None
+    adapter_configs: AdapterConfigRepository | None
 
     def _init_repos(self) -> None:
         assert self._session is not None
         self.tenant_config = TenantConfigRepository(self._session, self._tenant_id)
         self.audit_logs = AuditLogRepository(self._session, self._tenant_id)
+        self.adapter_configs = AdapterConfigRepository(self._session, self._tenant_id)
 
     def _clear_repos(self) -> None:
         self.tenant_config = None
         self.audit_logs = None
+        self.adapter_configs = None
 
 
 class PrincipalUoW(BaseUoW):
@@ -576,19 +576,17 @@ class SyncJobUoW(BaseUoW):
 
     A sync is a sequence of these units, never one unit around its work: every unit shares
     the thread's scoped session, so a unit opened inside another closes the outer one's
-    session (``src.services.sync_jobs.recording_job_failure``). The adapter config is here for
-    the adapter type a new job records.
+    session (``src.services.sync_jobs.recording_job_failure``). The adapter type a new job
+    records comes from its caller, which reads the tenant's record.
 
     Args:
         tenant_id: Tenant scope for all repository queries.
     """
 
     sync_jobs: SyncJobRepository | None
-    adapter_config: AdapterConfigRepository | None
 
     _REPOSITORIES: ClassVar[Mapping[str, type]] = {
         "sync_jobs": SyncJobRepository,
-        "adapter_config": AdapterConfigRepository,
     }
 
 
@@ -605,6 +603,19 @@ class GAMInventoryUoW(BaseUoW):
     inventory: GAMInventoryRepository | None
 
     _REPOSITORIES: ClassVar[Mapping[str, type]] = {"inventory": GAMInventoryRepository}
+
+
+class GAMOrdersUoW(BaseUoW):
+    """Unit of Work for writing the orders and line items a GAM orders sync read as a tenant's.
+
+    Args:
+        tenant_id: Tenant scope for all repository queries.
+    """
+
+    orders: GAMOrderRepository | None
+    line_items: GAMLineItemRepository | None
+
+    _REPOSITORIES: ClassVar[Mapping[str, type]] = {"orders": GAMOrderRepository, "line_items": GAMLineItemRepository}
 
 
 class AuditUoW(BaseUoW):
@@ -648,12 +659,14 @@ class TenantProvisioningUoW(BaseUoW):
 
     tenants: TenantLookupRepository | None
     provisioning: TenantProvisioningRepository | None
+    adapter_configs: AdapterConfigRepository | None
     principals: PrincipalRepository | None
     publishers: PublisherRepository | None
     products: ProductRepository | None
 
     _REPOSITORIES: ClassVar[Mapping[str, type]] = {
         "provisioning": TenantProvisioningRepository,
+        "adapter_configs": AdapterConfigRepository,
         "principals": PrincipalRepository,
         "publishers": PublisherRepository,
         "products": ProductRepository,

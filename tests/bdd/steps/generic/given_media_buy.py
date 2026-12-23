@@ -245,10 +245,12 @@ def _sync_adapter_error_to_db(
     fail_on_create: bool = False,
     fail_on_update: bool = False,
     fail_on_upload: bool = False,
-    error_message: str | None = None,
-    error_details: dict | None = None,
 ) -> None:
-    """Write adapter error injection config to DB so Docker adapter raises errors."""
+    """Write adapter error injection config to DB so Docker adapter raises errors.
+
+    The knobs select which operation fails; the class raised is the mock's default
+    (transient). No message rides them: a raised error's text is a function of its code.
+    """
     tenant = ctx.get("tenant")
     if tenant is None:
         return
@@ -259,36 +261,29 @@ def _sync_adapter_error_to_db(
         "fail_on_create": fail_on_create,
         "fail_on_update": fail_on_update,
         "fail_on_upload": fail_on_upload,
-        "error_message": error_message,
     }
-    if error_details is not None:
-        kwargs["error_details"] = error_details
     set_adapter_test_behavior(env, tenant.tenant_id, **kwargs)
 
 
 def set_update_adapter_outcome(ctx: dict, error: Exception | None) -> None:
     """Make the adapter the UPDATE path calls succeed (``error`` None) or raise ``error``.
 
-    In process that adapter is ``env.mock['update_adapter']`` (MediaBuyDualEnv); the
-    create-module ``env.mock['adapter']`` is never asked during an update, so a Given
-    that configured only that one changed nothing the update could observe. Success
+    In process that adapter is the env's one ad-server stand-in, ``env.mock['adapter']``
+    (MediaBuyDualEnv), which answers create and update alike. Success
     restores the harness's own adapter contract rather than clearing the side effect,
     which would leave a bare MagicMock as the adapter's answer. The DB knob carries the
     same outcome to the live server's mock adapter on e2e_rest, which raises its
     default transient class (SERVICE_UNAVAILABLE) — the class given here in process.
     """
     from tests.harness._mixins import make_adapter_update_side_effect
+    from tests.harness.media_buy_dual import MediaBuyDualEnv
 
     env = ctx["env"]
-    if "update_adapter" in env.mock:
-        env.mock["update_adapter"].return_value.update_media_buy.side_effect = (
+    if isinstance(env, MediaBuyDualEnv):
+        env.mock["adapter"].return_value.update_media_buy.side_effect = (
             make_adapter_update_side_effect() if error is None else error
         )
-    _sync_adapter_error_to_db(
-        ctx,
-        fail_on_update=error is not None,
-        error_message=None if error is None else "Ad server returned error during update",
-    )
+    _sync_adapter_error_to_db(ctx, fail_on_update=error is not None)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -302,12 +297,11 @@ _REAL_ADAPTER_APPROVAL_OPERATIONS = frozenset({"create_media_buy", "update_media
 
 
 def _configure_adapter_manual_approval(env: Any, *, required: bool, operations: frozenset[str] | None = None) -> None:
-    """Set manual-approval config on EVERY adapter mock the env exposes.
+    """Set manual-approval config on the adapter mock the env exposes (``env.adapter_mocks()``).
 
-    ``env.adapter_mocks()`` lists them: the create module's on MediaBuyCreateEnv, and the
-    update module's as well on MediaBuyDualEnv. The production create/update manual-approval
-    gate reads ``manual_approval_required`` + ``'<op>' in manual_approval_operations``
-    from its OWN module's adapter, so each must be configured.
+    The production create/update manual-approval gate reads ``manual_approval_required`` +
+    ``'<op>' in manual_approval_operations`` from the adapter the factory builds, which in
+    process is the env's one stand-in.
 
     ``operations`` defaults to the two media-buy operations when ``required`` and to none
     otherwise. A Given that wants the adapter to act as a real one with its flag off passes
@@ -369,8 +363,8 @@ def given_tenant_manual_approval(ctx: dict) -> None:
     _set_tenant_human_review(ctx, required=True)
     # Production code checks: manual_approval_required AND
     # "<op>" in adapter.manual_approval_operations. The mock adapter defaults to
-    # manual_approval_operations=[], so configure every adapter mock (create +
-    # update) for manual approval — the update submitted path reads update_adapter.
+    # manual_approval_operations=[], so configure the env's adapter mock for manual
+    # approval — the create and the update submitted paths both read it.
     _configure_adapter_manual_approval(ctx["env"], required=True)
     # Also write to DB so Docker-hosted adapter reads the correct config
     _sync_adapter_approval_to_db(ctx, manual_approval_required=True)
@@ -1312,22 +1306,26 @@ def _select_currency_option(ctx: dict, currency: str) -> None:
 
 
 def _setup_ad_server_currencies(ctx: dict, currency: str, *, secondary: list[str]) -> None:
-    """A tenant that accepts ``currency`` but whose ad-server network is USD-primary.
+    """A tenant that accepts ``currency`` but whose ad server is USD-primary.
 
     ``currency`` goes into the tenant's CurrencyLimit table so the tenant gate passes and
-    the ad-server gate (``AdapterConfig.gam_network_currency`` plus
-    ``gam_secondary_currencies``) is the one graded. ``secondary`` lists the network's
-    enabled secondary currencies. Written through the AdapterConfig upsert the e2e server
-    reads as well.
+    the ad-server gate (the adapter's ``supported_currencies``: here the mock's
+    ``currencies``, USD then ``secondary``) is the one graded. ``secondary`` lists the ad
+    server's enabled secondary currencies. Written through the AdapterConfig upsert the e2e
+    server reads as well.
     """
+    from src.adapters import mock
+    from src.core.adapter_factory import stored_settings
+    from src.core.database.models import AdapterConfig
     from tests.factories.core import set_adapter_type
 
     env = ctx["env"]
+    tenant_id = ctx["tenant"].tenant_id
     CurrencyLimitFactory(tenant=ctx["tenant"], currency_code=currency)
-    row = set_adapter_type(env, ctx["tenant"].tenant_id, "mock")
-    row.gam_network_currency = "USD"
-    row.gam_secondary_currencies = secondary
-    env._commit_factory_data()
+    row = env.get_session().get(AdapterConfig, tenant_id)
+    settings = stored_settings(row) if row is not None and row.adapter_type == mock.ID else mock.Settings()
+    settings.currencies = ["USD", *secondary]
+    set_adapter_type(env, tenant_id, mock.ID, settings)
     _select_currency_option(ctx, currency)
 
 
@@ -1694,7 +1692,7 @@ def given_daily_spend_boundary(ctx: dict, config: str) -> None:
     shortening the flight, but the total is what every downstream limit sees. A package's
     volume is its own budget at its pricing option's unit price (``package_volume``:
     ``budget * 1000 / price``), and the mock ad server refuses a package above 1,000,000
-    impressions (``mock_ad_server.py``, the kind of goal ceiling GAM has). The three
+    impressions (``mock/adapter.py``, the kind of goal ceiling GAM has). The three
     transports that stand in the adapter never reach that check; e2e_rest books through the
     live mock and does. At the scenario product's 5.00 CPM the ceiling is a 5000 budget, so
     a row that must be accepted reaches its daily figure over a short flight: 2000 over two
@@ -2695,12 +2693,8 @@ def given_ad_server_rejects_creative_upload(ctx: dict) -> None:
     mock_adapter.add_creative_assets.side_effect = AdCPAdapterError()
     # E2E path: write the failure to the adapter test-behavior config so the
     # Docker-hosted adapter raises the same error on creative upload
-    # (MockAdServer.add_creative_assets reads the fail_on_upload flag).
-    _sync_adapter_error_to_db(
-        ctx,
-        fail_on_upload=True,
-        error_message=message,
-    )
+    # (mock.Adapter.add_creative_assets reads the fail_on_upload flag).
+    _sync_adapter_error_to_db(ctx, fail_on_upload=True)
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -3185,8 +3179,7 @@ def given_adapter_error(ctx: dict) -> None:
         ctx,
         fail_on_create=True,
         fail_on_update=True,
-        error_message="Ad server unavailable",
-        # No recovery= knob: the DOCKER-hosted MockAdServer maps the injected value to
+        # No recovery= knob: the DOCKER-hosted mock.Adapter maps the injected value to
         # an exception CLASS, and its default for an absent knob is already "transient"
         # -> AdCPAdapterError, which is what this scenario means by an ad-server outage.
         # Naming it would only re-state the default; naming "retryable" (the old value)

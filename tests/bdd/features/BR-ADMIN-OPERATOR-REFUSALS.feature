@@ -97,15 +97,22 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON response has "error" as "Not Found"
 
   @T-ADMIN-REFUSAL-009 @json @inventory-sync
-  Scenario: A sync started while one is running is refused with the running sync's id
+  Scenario Outline: A sync started while one is running is refused with the running sync's id - <spelling>
     # The settings page's script follows the sync it is given, so the refusal names it.
+    # A record names Google Ad Manager by its adapter id alone (gam.ID), the one
+    # spelling the adapter factory builds GAM for.
     Given the tenant is onboarded to Google Ad Manager
+    And the tenant's ad-server record names Google Ad Manager "<spelling>"
     And the tenant's inventory sync "sync_bdd_already_running" is running
     When the settings page starts an inventory sync
     Then the page returns status 409
     And the JSON response has "success" as false
     And the JSON error is the "SyncAlreadyRunning" refusal
     And the JSON response has "sync_id" as "sync_bdd_already_running"
+
+    Examples:
+      | spelling          |
+      | google_ad_manager |
 
   # The answer's format is decided from the caller, never the route
   # (src/admin/utils/helpers.py caller_reads_json): only a browser asking for a page gets
@@ -159,10 +166,11 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
 
   @T-ADMIN-REFUSAL-010 @json @service-account
   Scenario: A service account for a tenant with no ad server configuration is refused
+    Given the tenant has no ad server configuration
     When the settings page creates a GAM service account
     Then the page returns status 409
     And the JSON response has "success" as false
-    And the JSON error is the "TenantAdapterConfigMissing" refusal
+    And the JSON error is the "AdServerNotChosen" refusal
 
   @T-ADMIN-REFUSAL-011 @json @service-account
   Scenario: A second service account for a tenant is refused
@@ -191,13 +199,21 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON response has "success" as false
     And the JSON error is the "GAMOAuthNotConfigured" refusal
 
+  # An update that names no adapter changes the settings of the one the record names, so the
+  # record is refused by its state. A named adapter the seller doesn't run is a value the operator
+  # can change, refused on its field (InvalidFormInput).
   @T-ADMIN-REFUSAL-019 @json @adapter
-  Scenario: An adapter update that names no adapter, for a tenant that has chosen none, is refused
-    Given another tenant of this seller, with no ad server chosen
+  Scenario Outline: An adapter update that names no adapter, for a tenant with <record>, is refused
+    Given <record_state>
     When the settings page saves that tenant's adapter without naming one
     Then the page returns status 409
     And the JSON response has "success" as false
-    And the JSON error is the "NoAdapterConfigured" refusal
+    And the JSON error is the "<refusal>" refusal
+
+    Examples:
+      | record               | record_state                                                                            | refusal              |
+      | no ad-server record  | another tenant of this seller, with no ad server chosen                                 | AdServerNotChosen  |
+      | an unknown ad server | another tenant of this seller, whose record names the "__no_such_ad_server__" ad server | AdServerNotAvailable |
 
   # The connection test runs the tenant's real Gemini model against the scripted model origin
   # (tests/e2e/scripted_llm_origin_service.py), which answers with the row's status. A status
@@ -374,28 +390,6 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     Then the page returns status 409
     And the JSON response has "success" as false
     And the JSON error is the "SlackWebhookNotConfigured" refusal
-
-  # The Broadstreet client raises a typed error for a key Broadstreet refuses or a host it
-  # cannot reach. The connection test answers with it as its detail: the error's code and the
-  # code table's sentence, never Broadstreet's own text. Broadstreet is a fixed third-party
-  # host, so its stand-in is the egress seam's send, in-process only.
-  @T-ADMIN-REFUSAL-062 @json @connection-test @broadstreet
-  Scenario: A Broadstreet connection test whose key Broadstreet refuses is answered with the error's line
-    Given the Broadstreet API answers every call with HTTP 403
-    When the adapter page tests a Broadstreet connection to network "4242" with the API key "bdd-broadstreet-key"
-    Then the page returns status 502
-    And the JSON response has "success" as false
-    And the JSON error is the "ConnectionTestFailed" refusal
-    And the JSON details are only the "PERMISSION_DENIED" error's line
-
-  @T-ADMIN-REFUSAL-063 @json @connection-test @broadstreet
-  Scenario: A Broadstreet connection test that cannot reach Broadstreet is answered with the error's line
-    Given the Broadstreet API cannot be reached
-    When the adapter page tests a Broadstreet connection to network "4242" with the API key "bdd-broadstreet-key"
-    Then the page returns status 502
-    And the JSON response has "success" as false
-    And the JSON error is the "ConnectionTestFailed" refusal
-    And the JSON details are only the "SERVICE_UNAVAILABLE" error's line
 
   # A GAM call that fails is GAMCallFailed (src/adapters/gam/client.py): its detail is the
   # sentence the fault was logged under, never GAM's own text. The refusal is the one Google
@@ -641,16 +635,35 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | field        | text                         |
       | network_code | Network code must be numeric |
 
-  # A request that needs the tenant's GAM connection is refused by one class, GAMNotConnected,
-  # wherever it is asked: AdapterConfigRepository.require_gam_config is the one gate. The tenant
-  # chose GAM and stores its network code, but no credentials (OAuth or service account).
+  # GAM's settings are written only to a record that names GAM. A tenant running another ad
+  # server keeps it, and GAM sign-in stores nothing on its record (owner ruling 2026-12-15: sign-in
+  # never changes a record's ad server; a record holds one adapter's settings, #2523). On main
+  # the token was stored on the other adapter's record.
+  @T-ADMIN-REFUSAL-069 @json @gam-config
+  Scenario: A GAM configuration for a tenant running another ad server is refused as a conflict
+    Given another tenant of this seller
+    When the settings page saves that tenant's GAM configuration with:
+      | field         | value             |
+      | auth_method   | oauth             |
+      | network_code  | 12345678          |
+      | refresh_token | bdd-refresh-token |
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "AnotherAdServerChosen" refusal
+    And that tenant's ad server is built as "mock" with:
+      | field                    | value |
+      | manual_approval_required | false |
+
+  # A request that needs the tenant's GAM connection is refused by one class, AdServerNotConfigured,
+  # wherever it is asked: configured_connections (src.core.adapter_factory) is the one readiness check.
+  # The tenant chose GAM and stores its network code, but no credentials (OAuth or service account).
   @T-ADMIN-REFUSAL-053 @json @gam-not-connected
   Scenario Outline: A request for <request> of a tenant whose GAM is not connected is refused as a conflict
     Given another tenant of this seller, on Google Ad Manager with no credentials
     When a page's script asks for <request> of that tenant
     Then the page returns status 409
     And the JSON response has "success" as false
-    And the JSON error is the "GAMNotConnected" refusal
+    And the JSON error is the "AdServerNotConfigured" refusal
 
     Examples:
       | request                       |
@@ -669,12 +682,203 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     When the sync API is asked for <sync> of that tenant
     Then the page returns status 409
     And the JSON response has "success" as false
-    And the JSON error is the "GAMNotConnected" refusal
+    And the JSON error is the "AdServerNotConfigured" refusal
 
     Examples:
       | sync              |
       | an inventory sync |
       | an orders sync    |
+
+  # Each state of the tenant's record has one refusal on GAM's own routes, raised by the adapter
+  # factory: no record, AdServerNotChosen, and an unknown ad server, AdServerNotAvailable
+  # (T-ADMIN-REFUSAL-072, -073); GAM not configured, AdServerNotConfigured (T-ADMIN-REFUSAL-053,
+  # -054); another ad server, AdServerOperationUnsupported, a conflict: the tenant's ad server
+  # doesn't do this work, as an adapter operation it doesn't offer answers (T-ADMIN-REFUSAL-083).
+  # Only a write of GAM's settings to another ad server's record says to choose GAM first
+  # (AnotherAdServerChosen, T-ADMIN-REFUSAL-069). On main the sync and reporting routes answered a
+  # tenant on another ad server with 400 and their own sentences.
+  # The six GAM reporting routes refuse first, before any other read (GAMReportingService.for_seller),
+  # so a principal's reports name a principal the tenant does not have: before, those two routes
+  # looked the principal up first and answered 404 "Principal not found".
+  @T-ADMIN-REFUSAL-070 @json @gam-not-chosen
+  Scenario Outline: A request for <request> of a tenant running another ad server is refused as a conflict
+    Given another tenant of this seller
+    When a page's script asks for <request> of that tenant
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "AdServerOperationUnsupported" refusal
+
+    Examples:
+      | request                       |
+      | the GAM custom targeting keys |
+      | an orders sync                |
+      | the GAM reporting             |
+      | an advertiser's GAM summary   |
+      | the GAM country breakdown     |
+      | the GAM ad unit breakdown     |
+      | a principal's GAM reporting   |
+      | a principal's GAM summary     |
+      | a GAM service account         |
+      | a GAM connection test         |
+
+  # A principal's reports are its GAM advertiser's. On a tenant whose GAM can report, the two
+  # principal routes read the principal next, after GAMReportingService.for_seller, which reads
+  # the seller's settings and asks GAM nothing. A principal registered with no GAM advertiser is
+  # the operator's to fix, and both routes refuse it before any report runs.
+  @T-ADMIN-REFUSAL-084 @json @gam
+  Scenario Outline: A request for <request> of an advertiser with no GAM advertiser is refused
+    Given another tenant of this seller, onboarded to Google Ad Manager
+    And that tenant has an advertiser "bdd_unmapped_principal" registered with no Google Ad Manager advertiser
+    When a page's script asks for <request> of that tenant's advertiser "bdd_unmapped_principal"
+    Then the page returns status 400
+    And the JSON response has "error" as "Principal does not have a GAM advertiser ID configured"
+
+    Examples:
+      | request                     |
+      | a principal's GAM reporting |
+      | a principal's GAM summary   |
+
+  # The orders sync is the tenant's adapter's to offer (adapter.inventory_sync.orders), as the
+  # inventory sync is. It answers another ad server's tenant as the inventory sync does
+  # (T-ADMIN-REFUSAL-083): the tenant's ad server doesn't do this work. On main, and before this
+  # change, it said AnotherAdServerChosen, as though the operator had to switch ad servers.
+  @T-ADMIN-REFUSAL-071 @json @gam-not-chosen @sync-api
+  Scenario: The sync API refuses an orders sync of a tenant running another ad server as a conflict
+    Given another tenant of this seller
+    When the sync API is asked for an orders sync of that tenant
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "AdServerOperationUnsupported" refusal
+
+  # An inventory sync is the tenant's adapter's to offer (adapter.inventory_sync), and an adapter
+  # that syncs no inventory, such as the mock, refuses it: AdServerOperationUnsupported. Both
+  # entry points answer the same: the inventory page's sync answered AnotherAdServerChosen, as
+  # though the tenant had chosen the wrong ad server for an operation only GAM offers.
+  @T-ADMIN-REFUSAL-083 @json @sync-api
+  Scenario Outline: An inventory sync of a tenant whose ad server syncs no inventory is refused as a conflict - <entry>
+    Given another tenant of this seller
+    When <request>
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "AdServerOperationUnsupported" refusal
+
+    Examples:
+      | entry          | request                                                    |
+      | inventory page | a page's script asks for an inventory sync of that tenant  |
+      | sync API       | the sync API is asked for an inventory sync of that tenant |
+
+  # A tenant with no ad-server record has no ad server to sync. Both inventory-sync entry points
+  # refuse it the same way: the factory's gate, answered AdServerNotChosen, a conflict, as
+  # T-ADMIN-REFUSAL-019 refuses an adapter update for that tenant.
+  @T-ADMIN-REFUSAL-068 @json @adapter @sync-api
+  Scenario Outline: An inventory sync of a tenant with no ad server chosen is refused as a conflict - <entry>
+    Given another tenant of this seller, with no ad server chosen
+    When <request>
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "AdServerNotChosen" refusal
+
+    Examples:
+      | entry          | request                                                    |
+      | inventory page | a page's script asks for an inventory sync of that tenant  |
+      | sync API       | the sync API is asked for an inventory sync of that tenant |
+
+  # A route that needs the tenant's ad server names a tenant it cannot build one for by the same
+  # refusal per record state as every operator page (seller_refusal): no record,
+  # AdServerNotChosen; a record naming an ad server this seller doesn't run,
+  # AdServerNotAvailable. GAM not configured is T-ADMIN-REFUSAL-053. The ad-server analysis
+  # answered a tenant with no record with invented audiences.
+  @T-ADMIN-REFUSAL-072 @json @adapter
+  Scenario Outline: A request for <request> of a tenant with no ad server chosen is refused as a conflict
+    Given another tenant of this seller, with no ad server chosen
+    When a page's script asks for <request> of that tenant
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "AdServerNotChosen" refusal
+
+    Examples:
+      | request                       |
+      | the GAM advertisers           |
+      | the GAM custom targeting keys |
+      | an orders sync                |
+      | the GAM reporting             |
+      | an advertiser's GAM summary   |
+      | the GAM country breakdown     |
+      | the GAM ad unit breakdown     |
+      | a GAM service account         |
+      | a GAM connection test         |
+      | the ad server analysis        |
+
+  @T-ADMIN-REFUSAL-073 @json @adapter
+  Scenario Outline: A request for <request> of a tenant whose ad server is unknown is refused as a conflict
+    Given another tenant of this seller, whose record names the "__no_such_ad_server__" ad server
+    When a page's script asks for <request> of that tenant
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "AdServerNotAvailable" refusal
+
+    Examples:
+      | request                       |
+      | the GAM advertisers           |
+      | the GAM custom targeting keys |
+      | an orders sync                |
+      | an inventory sync             |
+      | the GAM reporting             |
+      | an advertiser's GAM summary   |
+      | the GAM country breakdown     |
+      | the GAM ad unit breakdown     |
+      | a GAM service account         |
+      | a GAM connection test         |
+      | the ad server analysis        |
+
+  # T-ADMIN-REFUSAL-068 grades the sync API's inventory sync of a tenant with no record.
+  @T-ADMIN-REFUSAL-074 @json @adapter @sync-api
+  Scenario Outline: The sync API refuses <sync> of a tenant with <record> as a conflict
+    Given <record_state>
+    When the sync API is asked for <sync> of that tenant
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "<refusal>" refusal
+
+    Examples:
+      | sync              | record               | record_state                                                                            | refusal              |
+      | an orders sync    | no ad-server record  | another tenant of this seller, with no ad server chosen                                 | AdServerNotChosen  |
+      | an inventory sync | an unknown ad server | another tenant of this seller, whose record names the "__no_such_ad_server__" ad server | AdServerNotAvailable |
+      | an orders sync    | an unknown ad server | another tenant of this seller, whose record names the "__no_such_ad_server__" ad server | AdServerNotAvailable |
+
+  # A GAM connection test refuses what the tenant's settings lack as a conflict, naming it in a
+  # detail, before any call to Google.
+  @T-ADMIN-REFUSAL-075 @json @connection-test @gam
+  Scenario Outline: A GAM service-account connection test of a tenant with <missing> is refused as a conflict
+    Given <tenant_state>
+    When the settings page tests that tenant's GAM connection with its service account
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "AdServerNotConfigured" refusal
+    And the JSON details are:
+      | detail   |
+      | <detail> |
+
+    Examples:
+      | missing                                | tenant_state                                                                | detail                                                                                                                           |
+      | no service account                     | another tenant of this seller, on Google Ad Manager with no credentials     | No service account configured for this tenant. Please configure service account credentials first.                                |
+      | a service account and no network code | another tenant of this seller, on a GAM service account with no network code | Network code is required for service account authentication. Please configure the GAM network code first. |
+
+  @T-ADMIN-REFUSAL-076 @json @connection-test @gam
+  Scenario Outline: A GAM connection test whose request cannot be used is refused for that field - <field>
+    Given another tenant of this seller, on Google Ad Manager with no credentials
+    When the settings page tests that tenant's GAM connection with the auth method "<auth_method>" and no refresh token
+    Then the page returns status 400
+    And the JSON response has "success" as false
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text   |
+      | <field> | <text> |
+
+    Examples:
+      | field         | auth_method | text                                                 |
+      | refresh_token | oauth       | Refresh token is required for OAuth authentication   |
+      | auth_method   | passkey     | auth_method must be one of oauth, service_account    |
 
   # The line item routes show what the orders sync stored; they never ask GAM. A line item
   # it did not store is refused by GAMLineItemRepository.require, as a script's request is
@@ -707,7 +911,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | ctr                   | 0.005    |
 
   # Every GAM client is built from the tenant's stored connection, so a tenant on a service
-  # account asks GAM as that account (GAMClientManager.for_adapter_config). Its token endpoint
+  # account asks GAM as that account (GAMClientManager, from GAM's settings). Its token endpoint
   # here records the JWT-bearer request and refuses it, so the GAM call fails right after.
   @T-ADMIN-REFUSAL-066 @json @gam-service-account
   Scenario Outline: A request for <request> of a tenant on a GAM service account asks GAM as that account
@@ -724,7 +928,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | the GAM reporting             |
 
   # The orders browser's Sync Orders button runs the same orders sync as the sync API
-  # (GAMOrdersService.sync_tenant_orders_as_job): a recorded job, failed when GAM fails.
+  # (adapter.inventory_sync.orders): a recorded job, failed when GAM fails.
   @T-ADMIN-REFUSAL-067 @json @gam-service-account
   Scenario: An orders sync for a tenant on a GAM service account is recorded as failed when GAM refuses the account
     Given another tenant of this seller, on a GAM service account whose token endpoint refuses its token
@@ -819,3 +1023,108 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the JSON response has "success" as false
     And the JSON error is the "MediaBuyBookingFailed" refusal
     And the JSON details are only the "SERVICE_UNAVAILABLE" error's line
+
+  # An ad server is chosen by its id, and the seller runs the ones its registry holds. Every route
+  # that stores a choice asks the same lookup, so a tenant can't be created with an ad server that
+  # every tool and page would then refuse. The refusal names the field the caller posted.
+  @T-ADMIN-REFUSAL-077 @json @create-tenant @adapter
+  Scenario Outline: A tenant <route> is asked to create with an ad server this seller doesn't run is refused - <posted>
+    When <route> is asked to create a tenant with <posted>
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text                                          |
+      | <field> | <field>: names no ad server this seller runs  |
+    And that tenant is not stored
+
+    Examples:
+      | route                     | posted                                  | field     |
+      | the tenant management API | {"ad_server": "__no_such_ad_server__"}  | ad_server |
+      | the tenant management API | {"ad_server": {"id": "mock"}}           | ad_server |
+      | the create tenant form    | {"ad_server": "__no_such_ad_server__"}  | ad_server |
+      | signup                    | {"adapter": "__no_such_ad_server__"}    | adapter   |
+
+  @T-ADMIN-REFUSAL-078 @json @adapter
+  Scenario Outline: A choice of an ad server this seller doesn't run is refused by <page>, and the seller keeps its own
+    When <page> saves the seller's ad server as "__no_such_ad_server__"
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text                                          |
+      | <field> | <field>: names no ad server this seller runs  |
+    And the seller's ad server is built as "mock" with:
+      | field      | value |
+      | currencies | None  |
+
+    Examples:
+      | page                        | field        |
+      | the adapter settings script | adapter_type |
+      | the settings page script    | adapter      |
+
+  # A value the ad server's settings refuse is answered with the field the caller posted, under the
+  # name it was posted by, never as a server error. A setting of another ad server is one of them:
+  # storing nothing for it silently would tell the caller it was saved.
+  @T-ADMIN-REFUSAL-079 @json @create-tenant @adapter
+  Scenario Outline: A tenant created with an ad-server setting that can't be stored is refused for that field - <posted>
+    When the tenant management API is asked to create a tenant with <posted>
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text              |
+      | <field> | <field>: <reason> |
+    And that tenant is not stored
+
+    Examples:
+      | posted                                                                         | field                        | reason                           |
+      | {"ad_server": "google_ad_manager", "gam_network_code": {"id": 1}}              | gam_network_code             | This field is the wrong type.    |
+      | {"ad_server": "google_ad_manager", "gam_manual_approval_required": null}       | gam_manual_approval_required | This field is the wrong type.    |
+      | {"ad_server": "google_ad_manager", "gam_refresh_token": 5}                     | gam_refresh_token            | This field is the wrong type.    |
+      | {"ad_server": "mock", "gam_network_code": "12345678"}                          | gam_network_code             | This field is not accepted here. |
+
+  @T-ADMIN-REFUSAL-080 @json @adapter
+  Scenario Outline: An update of <tenant> with an ad-server setting that can't be stored is refused for that field - <posted>
+    Given <tenant>
+    When the tenant management API updates that tenant's ad server with <posted>
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field          | text                             |
+      | adapter_config | adapter_config.<field>: <reason> |
+    And that tenant's ad server is built as "<ad_server>" with:
+      | field                    | value |
+      | manual_approval_required | false |
+
+    Examples:
+      | tenant                                                                          | posted                                 | field                        | reason                           | ad_server         |
+      | another tenant of this seller, signed in to Google Ad Manager with an OAuth token | {"gam_trafficker_id": [1]}             | gam_trafficker_id            | This field is the wrong type.    | google_ad_manager |
+      | another tenant of this seller, signed in to Google Ad Manager with an OAuth token | {"gam_manual_approval_required": null} | gam_manual_approval_required | This field is the wrong type.    | google_ad_manager |
+      | another tenant of this seller                                                   | {"gam_network_code": "12345678"}       | gam_network_code             | This field is not accepted here. | mock              |
+      | another tenant of this seller                                                   | {"gam_refresh_token": ""}              | gam_refresh_token            | This field is not accepted here. | mock              |
+
+  # The update's adapter_config is the settings by name: a JSON object. Anything else is refused
+  # for that field, as a body that is not an object is, and the stored settings are kept.
+  @T-ADMIN-REFUSAL-082 @json @adapter
+  Scenario Outline: An update whose adapter_config is not an object is refused for that field - <posted>
+    Given another tenant of this seller, signed in to Google Ad Manager with an OAuth token
+    When the tenant management API updates that tenant's ad server with <posted>
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field          | text                                 |
+      | adapter_config | adapter_config must be a JSON object |
+    And that tenant's ad server is built as "google_ad_manager" with:
+      | field         | value          |
+      | trafficker_id | bdd_trafficker |
+
+    Examples:
+      | posted     |
+      | "12345678" |
+      | [1]        |
+      | null       |
+
+  @T-ADMIN-REFUSAL-081 @json @adapter
+  Scenario: An update of the ad-server settings of a tenant with no ad server chosen is refused as a conflict
+    Given another tenant of this seller, with no ad server chosen
+    When the tenant management API updates that tenant's ad server with {"gam_network_code": "12345678"}
+    Then the page returns status 409
+    And the JSON error is the "AdServerNotChosen" refusal

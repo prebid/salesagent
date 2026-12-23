@@ -17,6 +17,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, Product, TenantManagementConfig
 from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, TenantFactory
 from tests.harness._base import IntegrationEnv
+from tests.utils.database_helpers import seed_buyer_account
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -149,6 +150,7 @@ class TestProductDeletion:
         with get_db_session() as session:
             media_buy = MediaBuy(
                 tenant_id=tenant_id,
+                account_id=seed_buyer_account(session, tenant_id),
                 media_buy_id="test_buy_1",
                 principal_id="test_principal",
                 order_name="Test Order",
@@ -186,6 +188,7 @@ class TestProductDeletion:
         with get_db_session() as session:
             media_buy = MediaBuy(
                 tenant_id=tenant_id,
+                account_id=seed_buyer_account(session, tenant_id),
                 media_buy_id="test_buy_pending",
                 principal_id="test_principal",
                 order_name="Test Pending Order",
@@ -217,6 +220,7 @@ class TestProductDeletion:
         with get_db_session() as session:
             media_buy = MediaBuy(
                 tenant_id=tenant_id,
+                account_id=seed_buyer_account(session, tenant_id),
                 media_buy_id="test_buy_completed",
                 principal_id="test_principal",
                 order_name="Test Completed Order",
@@ -333,6 +337,7 @@ class TestProductDeletion:
             # Product 2: Active media buy (should not delete)
             active_buy = MediaBuy(
                 tenant_id=tenant_id,
+                account_id=seed_buyer_account(session, tenant_id),
                 media_buy_id="active_buy",
                 principal_id="test_principal",
                 order_name="Test Active Order",

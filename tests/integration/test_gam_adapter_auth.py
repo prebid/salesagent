@@ -1,7 +1,7 @@
 """Integration tests for GAM adapter authentication — OAuth and service account paths.
 
 Verifies that get_adapter() correctly passes credentials from AdapterConfig (DB)
-through to GoogleAdManager for both authentication methods.
+through to gam.Adapter for both authentication methods.
 
 This is a regression harness for #1163: get_adapter() drops service_account_json,
 breaking all MCP/A2A tool operations for service-account tenants.
@@ -19,14 +19,16 @@ from unittest.mock import patch
 
 import pytest
 from cryptography.fernet import Fernet
-from sqlalchemy import delete, select
+from sqlalchemy import delete
 
-from src.adapters.gam import build_gam_config_from_adapter
+from src.adapters import gam
+from src.adapters.gam.settings import OAuth, ServiceAccount
+from src.core.adapter_factory import seller_connections, stored_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
 from src.core.database.models import Principal as ModelPrincipal
 from src.core.database.models import Tenant as ModelTenant
-from src.core.helpers import get_adapter
+from src.core.database.repositories.adapter_config import read_adapter_config
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.tenant_context import TenantContext
 from tests.factories.principal import PrincipalFactory
@@ -64,7 +66,6 @@ def oauth_tenant(integration_db, _encryption_key):
             tenant_id=tenant_id,
             name="OAuth GAM Tenant",
             subdomain="oauth-gam",
-            ad_server="google_ad_manager",
             is_active=True,
         )
         session.add(tenant)
@@ -72,10 +73,11 @@ def oauth_tenant(integration_db, _encryption_key):
         config = AdapterConfig(
             tenant_id=tenant_id,
             adapter_type="google_ad_manager",
-            gam_network_code="123456789",
-            gam_refresh_token="test_oauth_refresh_token",
-            gam_auth_method="oauth",
-            gam_trafficker_id="999",
+            config_json=gam.Settings(
+                network_code="123456789",
+                auth=OAuth.for_token("test_oauth_refresh_token"),
+                trafficker_id="999",
+            ),
         )
         session.add(config)
 
@@ -116,21 +118,18 @@ def sa_tenant(integration_db, _encryption_key):
             tenant_id=tenant_id,
             name="SA GAM Tenant",
             subdomain="sa-gam",
-            ad_server="google_ad_manager",
             is_active=True,
         )
         session.add(tenant)
 
+        # A service account only: no OAuth token
         config = AdapterConfig(
             tenant_id=tenant_id,
             adapter_type="google_ad_manager",
-            gam_network_code="987654321",
-            gam_refresh_token=None,  # No OAuth token — SA auth only
-            gam_auth_method="service_account",
-            gam_trafficker_id="888",
+            config_json=gam.Settings(
+                network_code="987654321", trafficker_id="888", auth=ServiceAccount.for_key(_TEST_SA_JSON)
+            ),
         )
-        # Set service account JSON via property (handles encryption)
-        config.gam_service_account_json = _TEST_SA_JSON
         session.add(config)
 
         principal = create_principal_with_platform_mappings(
@@ -168,36 +167,32 @@ def _identity_for(tenant_id: str, principal_id: str) -> ResolvedIdentity:
     return PrincipalFactory.make_identity(principal_id=principal_id, tenant_id=tenant_id, tenant=tenant)
 
 
+def _adapter_for(tenant_id: str, principal_id: str):
+    """The adapter the factory builds for the tenant's one ad-server connection, acting for the principal."""
+    (connection,) = seller_connections(tenant_id)
+    return connection.adapter(_identity_for(tenant_id, principal_id))
+
+
 @pytest.mark.integration
 @pytest.mark.requires_db
-class TestBuildGamConfigFromAdapter:
-    """Test the reference implementation — build_gam_config_from_adapter().
+class TestGamSettingsOfTheRecord:
+    """GAM's settings as the factory reads them off the record: the credential each auth method stores."""
 
-    This function correctly handles both auth methods. These tests verify
-    it stays correct as a baseline for the consolidation work.
-    """
+    def test_oauth_settings_hold_the_refresh_token(self, oauth_tenant, _encryption_key):
+        """An OAuth tenant's settings hold its refresh token, and no service-account key."""
+        settings = stored_settings(read_adapter_config(oauth_tenant["tenant_id"]))
 
-    def test_oauth_config_includes_refresh_token(self, oauth_tenant, _encryption_key):
-        """OAuth tenant config must include refresh_token."""
-        with get_db_session() as session:
-            config_row = session.scalars(select(AdapterConfig).filter_by(tenant_id=oauth_tenant["tenant_id"])).first()
-            config = build_gam_config_from_adapter(config_row)
+        assert isinstance(settings.auth, OAuth)
+        assert settings.auth.refresh_token.reveal() == "test_oauth_refresh_token"
+        assert settings.network_code == "123456789"
 
-        assert config["refresh_token"] == "test_oauth_refresh_token"
-        assert "service_account_json" not in config
-        assert config["network_code"] == "123456789"
+    def test_sa_settings_hold_the_service_account_key(self, sa_tenant, _encryption_key):
+        """A service-account tenant's settings hold its key, and no refresh token."""
+        settings = stored_settings(read_adapter_config(sa_tenant["tenant_id"]))
 
-    def test_sa_config_includes_service_account_json(self, sa_tenant, _encryption_key):
-        """Service account tenant config must include service_account_json."""
-        with get_db_session() as session:
-            config_row = session.scalars(select(AdapterConfig).filter_by(tenant_id=sa_tenant["tenant_id"])).first()
-            config = build_gam_config_from_adapter(config_row)
-
-        assert "service_account_json" in config
-        parsed = json.loads(config["service_account_json"])
-        assert parsed["type"] == "service_account"
-        assert "refresh_token" not in config
-        assert config["network_code"] == "987654321"
+        assert isinstance(settings.auth, ServiceAccount)
+        assert json.loads(settings.auth.key_json.reveal())["type"] == "service_account"
+        assert settings.network_code == "987654321"
 
 
 @pytest.mark.integration
@@ -210,42 +205,29 @@ class TestGetAdapterGAMAuth:
     """
 
     def test_oauth_tenant_creates_adapter_successfully(self, oauth_tenant):
-        """get_adapter() with OAuth tenant must return a GoogleAdManager."""
-        from src.adapters.google_ad_manager import GoogleAdManager
+        """get_adapter() with OAuth tenant must return a gam.Adapter."""
+        from src.adapters import gam
 
-        adapter = get_adapter(_identity_for(oauth_tenant["tenant_id"], oauth_tenant["principal_id"]))
+        adapter = _adapter_for(oauth_tenant["tenant_id"], oauth_tenant["principal_id"])
 
-        assert isinstance(adapter, GoogleAdManager)
-        assert adapter.refresh_token == "test_oauth_refresh_token"
+        assert isinstance(adapter, gam.Adapter)
+        assert isinstance(adapter.settings.auth, OAuth)
+        assert adapter.settings.auth.refresh_token.reveal() == "test_oauth_refresh_token"
 
     def test_sa_tenant_creates_adapter_successfully(self, sa_tenant, _encryption_key):
-        """get_adapter() with service account tenant must return a GoogleAdManager.
+        """get_adapter() with service account tenant must return a gam.Adapter.
 
         BUG (#1163): This currently FAILS because get_adapter() never includes
-        service_account_json in the config dict. The GoogleAdManager constructor
+        service_account_json in the config dict. The gam.Adapter constructor
         sees refresh_token="" and service_account_json=None, so all three auth
         fields are falsy and it raises ValueError.
 
         After the fix, this test should pass.
         """
-        from src.adapters.google_ad_manager import GoogleAdManager
+        from src.adapters import gam
 
         # This should NOT raise — but currently does (#1163)
-        adapter = get_adapter(_identity_for(sa_tenant["tenant_id"], sa_tenant["principal_id"]))
+        adapter = _adapter_for(sa_tenant["tenant_id"], sa_tenant["principal_id"])
 
-        assert isinstance(adapter, GoogleAdManager)
-        assert adapter.service_account_json is not None
-
-    def test_sa_tenant_config_dict_has_correct_keys(self, sa_tenant, _encryption_key):
-        """The config dict built by build_gam_config_from_adapter must contain service_account_json.
-
-        Verifies that the centralized config builder (now used by get_adapter)
-        produces a config dict with valid auth credentials for SA tenants.
-        """
-        with get_db_session() as session:
-            config_row = session.scalars(select(AdapterConfig).filter_by(tenant_id=sa_tenant["tenant_id"])).first()
-            adapter_config = build_gam_config_from_adapter(config_row)
-
-        assert "service_account_json" in adapter_config, "SA tenant config must include service_account_json"
-        assert "refresh_token" not in adapter_config, "SA tenant config must not include refresh_token"
-        assert adapter_config["network_code"] == "987654321"
+        assert isinstance(adapter, gam.Adapter)
+        assert isinstance(adapter.settings.auth, ServiceAccount)

@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.tools.media_buy_create import ApprovalOutcome
 from tests.factories import TenantFactory
+from tests.harness._mixins import ad_server_stand_in
 
 _MODULE = "src.core.tools.media_buy_create"
 
@@ -39,7 +40,6 @@ class TestExecuteApprovedPendingReviewFilter:
 
         tenant = MagicMock()
         tenant.tenant_id = "t1"
-        tenant.ad_server = "mock"
 
         media_buy = MagicMock()
         media_buy.media_buy_id = "mb_1"
@@ -67,7 +67,7 @@ class TestExecuteApprovedPendingReviewFilter:
         with (
             patch("src.core.database.repositories.MediaBuyUoW", return_value=uow1),
             patch("src.core.config_loader.get_tenant_context", return_value=TenantFactory.make_tenant(tenant_id="t1")),
-            patch(f"{_MODULE}.get_adapter", return_value=mock_adapter),
+            ad_server_stand_in(mock_adapter),
             patch(f"{_MODULE}._execute_adapter_media_buy_creation") as adapter_boundary,
             # The held write is a different obligation (the integration tests grade the
             # persisted row); stubbing it keeps this test on the gate's decision.
@@ -91,7 +91,7 @@ class TestExecuteApprovedPendingReviewFilter:
         # the BOUNDARY rather than on the creative upload is what makes this real — the
         # upload is downstream of a call that never happens.
         adapter_boundary.assert_not_called()
-        mock_adapter.creatives_manager.add_creative_assets.assert_not_called()
+        mock_adapter.creative_trafficker.add_creative_assets.assert_not_called()
 
 
 class TestPersistAdapterPackageIds:

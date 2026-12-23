@@ -5,42 +5,38 @@ deprecated in 3.0.x in favor of TMP provider fields) are correctly translated
 to GAM custom targeting key-value pairs using three separate custom targeting
 keys per AdCP spec.
 
-The targeting manager is handed the seller's targeting config directly, so no
+The targeting manager is handed the seller's GAM settings directly, so no
 database is read, and value names resolve through the GAM stand-in.
 """
 
 import pytest
 
+from src.adapters import gam
 from src.adapters.gam.managers.targeting import GAMTargetingManager
 from src.core.exceptions import AdCPCapabilityNotSupportedError
 from src.core.schemas import Targeting
 from tests.helpers.gam_client import gam_criteria_set, gam_criterion, stub_gam_client_manager
 
-#: The seller's targeting config with all three AXE keys set, each mapped to its GAM key ID.
-ALL_AXE_KEYS_CONFIGURED = {
-    "axe_include_key": "audience_include",
-    "axe_exclude_key": "audience_exclude",
-    "axe_macro_key": "audience_macro",
-    "custom_targeting_keys": {"audience_include": "12345", "audience_exclude": "67890", "audience_macro": "11111"},
-}
+#: The seller's GAM settings with all three AXE keys set, each mapped to its GAM key ID.
+ALL_AXE_KEYS_CONFIGURED = gam.Settings(
+    axe_include_key="audience_include",
+    axe_exclude_key="audience_exclude",
+    axe_macro_key="audience_macro",
+    custom_targeting_key_ids={"audience_include": "12345", "audience_exclude": "67890", "audience_macro": "11111"},
+)
 
-#: The seller's targeting config with no AXE key set and no key synced from GAM.
-NO_AXE_KEYS_CONFIGURED = {
-    "axe_include_key": None,
-    "axe_exclude_key": None,
-    "axe_macro_key": None,
-    "custom_targeting_keys": {},
-}
+#: The seller's GAM settings with no AXE key set and no key synced from GAM.
+NO_AXE_KEYS_CONFIGURED = gam.Settings()
 
 #: Segment and key-value names the GAM stand-in holds, by (key_id, name), and their value IDs.
 INCLUDE_SEGMENT, EXCLUDE_SEGMENT, FOOTBALL = 901, 902, 903
 GAM_VALUES = {(12345, "x8dj3k"): INCLUDE_SEGMENT, (67890, "y9kl4m"): EXCLUDE_SEGMENT, (22222, "football"): FOOTBALL}
 
 
-def _targeting_built(targeting_config: dict, targeting_overlay: Targeting) -> dict:
-    """The GAM targeting the manager builds for ``targeting_overlay`` under ``targeting_config``."""
+def _targeting_built(settings: gam.Settings, targeting_overlay: Targeting) -> dict:
+    """The GAM targeting the manager builds for ``targeting_overlay`` under GAM's ``settings``."""
     gam_client = stub_gam_client_manager(custom_targeting_values=GAM_VALUES).get_client()
-    manager = GAMTargetingManager("tenant_123", gam_client=gam_client, targeting_config=targeting_config)
+    manager = GAMTargetingManager("tenant_123", settings, gam_client=gam_client)
     return manager.build_targeting(targeting_overlay)
 
 

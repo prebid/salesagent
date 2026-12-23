@@ -45,6 +45,7 @@ from unittest.mock import ANY, MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
+from src.adapters import gam
 from src.core.errors.details import EntityRefDetails, ValidationDetails
 from src.core.exceptions import (
     AdCPAdapterError,
@@ -405,9 +406,12 @@ class TestInlineCreativesProcessedBeforeApproval:
     """GAP-005: Inline creatives are processed before the approval check."""
 
     def test_inline_creatives_processed_before_approval_check(self, integration_db):
-        """process_and_upload_package_creatives is called before manual approval check.
+        """process_and_upload_package_creatives is called before the manual approval check.
 
-        Anchors: media_buy_create.py:1791-1808 (creatives), 1814-1819 (approval)
+        The check is the read of the adapter's ``manual_approval_required``; the adapter itself
+        is built earlier, inside the validation unit, and the creative processing does not use it.
+
+        Anchors: media_buy_create.py:3048-3058 (creatives), 3075 (approval)
         """
         call_order = []
 
@@ -437,13 +441,12 @@ class TestInlineCreativesProcessedBeforeApproval:
             env.setup_product_chain(tenant)
             _require_manual_approval(env)
 
-            mock_adapter = env.mock["adapter"].return_value
-
-            def record_adapter_check(*args, **kwargs):
+            def record_approval_check(_adapter: object) -> bool:
                 call_order.append("approval_check")
-                return mock_adapter
+                return False
 
-            env.mock["adapter"].side_effect = record_adapter_check
+            # On the stand-in adapter's own class, so each read of the flag is recorded.
+            type(env.mock["adapter"].return_value).manual_approval_required = property(record_approval_check)
 
             with patch("src.core.tools.media_buy_create.process_and_upload_package_creatives") as mock_upload:
 
@@ -458,8 +461,9 @@ class TestInlineCreativesProcessedBeforeApproval:
                 except Exception:
                     pass  # Expected — downstream failures are fine
 
-        # Verify creatives were processed before the adapter (approval check) was accessed
+        # Verify creatives were processed before the approval check read the adapter's flag
         assert "creatives_processed" in call_order, "process_and_upload_package_creatives was not called"
+        assert "approval_check" in call_order, "the approval check never read manual_approval_required"
         msg = f"Creatives must be processed before approval check. Order: {call_order}"
         assert call_order.index("creatives_processed") < call_order.index("approval_check"), msg
 
@@ -1399,8 +1403,7 @@ class TestExtensionObligations:
             AdapterConfigFactory(
                 tenant=tenant,
                 adapter_type="google_ad_manager",
-                gam_network_currency="USD",
-                gam_secondary_currencies=None,
+                settings=gam.Settings(network_currency="USD"),
             )
             # Currency unsupported by the GAM network is a seller-capability gap:
             # UNSUPPORTED_FEATURE, not VALIDATION_ERROR (#1417).

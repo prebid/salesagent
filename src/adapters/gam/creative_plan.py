@@ -39,6 +39,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
+from src.adapters.gam.product_config import gam_format_family
 from src.adapters.gam.utils.macros import substitute_macros, substitute_tracking_urls
 from src.core.errors.codes import ErrorCode, ErrorCodeT
 from src.core.errors.details import ErrorProblem
@@ -53,7 +54,6 @@ from src.core.traffic_carrier import (
     TrafficSize,
     TrafficSizeRange,
 )
-from src.services.gam_product_config_service import gam_format_family
 
 
 @dataclass(frozen=True)
@@ -244,7 +244,7 @@ def plan_or_refuse(
 ) -> GamCreativePlan | ErrorProblem:
     """The GAM creative *ctt* becomes on a line item with these *placeholders*, or the problem refusing it.
 
-    The one planning call, per line item: the pre-booking check (``GoogleAdManager.validate_media_buy_request``)
+    The one planning call, per line item: the pre-booking check (``gam.Adapter.validate_media_buy_request``)
     makes it against the placeholders the line item will be created with, and the upload
     (``GAMCreativesManager.add_creative_assets``) against the ones GAM holds, so the plan the
     check approved is the plan the upload executes. A refusal is the problem it is, naming

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock, patch
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.core.schemas import Principal
 from src.core.schemas.delivery import (
     AdapterGetMediaBuyDeliveryResponse,
@@ -21,6 +21,7 @@ from src.core.schemas.delivery import (
     DeliveryTotals,
     ReportingPeriod,
 )
+from tests.factories.principal import PrincipalFactory
 
 
 def _principal() -> Principal:
@@ -31,9 +32,13 @@ def _principal() -> Principal:
     )
 
 
-def _adapter(tenant_id: str | None = "tenant_test") -> MockAdServer:
-    return MockAdServer(
-        config={}, principal=_principal(), tenant_id=tenant_id, order_name_template=None, tenant_ai_config=None
+def _adapter(tenant_id: str | None = "tenant_test") -> mock.Adapter:
+    principal = _principal()
+    return mock.Adapter(
+        mock.Settings(),
+        PrincipalFactory.make_identity(
+            principal_id=principal.principal_id, tenant_id=tenant_id, platform_mappings=principal.platform_mappings
+        ),
     )
 
 

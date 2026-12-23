@@ -261,27 +261,15 @@ class TestNoAdapterSupportsCustomMetro:
     """
 
     def test_gam_rejects_custom_metro(self):
-        from src.adapters.google_ad_manager import GoogleAdManager
+        from src.adapters import gam
 
-        caps = GoogleAdManager.get_targeting_capabilities()
-        errors = caps.validate_geo_systems(_custom_metro_targeting())
-        assert any("custom" in e for e in errors)
-
-    def test_kevel_rejects_custom_metro(self):
-        """Kevel inherits base default (geo_countries only)."""
-        caps = TargetingCapabilities(geo_countries=True)  # base default
-        errors = caps.validate_geo_systems(_custom_metro_targeting())
-        assert any("custom" in e for e in errors)
-
-    def test_triton_rejects_custom_metro(self):
-        """Triton inherits base default (geo_countries only)."""
-        caps = TargetingCapabilities(geo_countries=True)  # base default
+        caps = gam.Adapter.get_targeting_capabilities()
         errors = caps.validate_geo_systems(_custom_metro_targeting())
         assert any("custom" in e for e in errors)
 
     def test_mock_rejects_custom_metro(self):
-        from src.adapters.mock_ad_server import MockAdServer
+        from src.adapters import mock
 
-        caps = MockAdServer.get_targeting_capabilities()
+        caps = mock.Adapter.get_targeting_capabilities()
         errors = caps.validate_geo_systems(_custom_metro_targeting())
         assert any("custom" in e for e in errors)

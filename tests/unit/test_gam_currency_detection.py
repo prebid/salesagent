@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from src.adapters import gam
 from src.adapters.gam.managers.orders import GAMOrdersManager
 from src.adapters.gam.utils.health_check import GAMHealthChecker, HealthStatus
 
@@ -103,7 +104,7 @@ class TestHealthCheckCurrency:
     # DELETED: test_check_authentication_returns_currency_code_in_details. Its body graded
     # the dry-run short circuit in ``check_authentication`` (HEALTHY with
     # ``details["dry_run"] is True``), and dry-run is deleted from the adapters —
-    # ``GAMHealthChecker.__init__`` takes only ``config``. The claim its NAME made,
+    # ``GAMHealthChecker.__init__`` takes only GAM's settings. The claim its NAME made,
     # currencyCode reaching ``details``, is graded by
     # ``test_check_authentication_extracts_currency_from_network`` below, so nothing the
     # production code still does went ungraded.
@@ -113,8 +114,7 @@ class TestHealthCheckCurrency:
         """Test that check_authentication extracts currencyCode from network response."""
         mock_init.return_value = True
 
-        config = {"service_account_key_file": "/fake/path.json", "network_code": "12345"}
-        checker = GAMHealthChecker(config)
+        checker = GAMHealthChecker(gam.Settings(network_code="12345"))
 
         # Create mock client and network service
         mock_client = MagicMock()
@@ -141,8 +141,7 @@ class TestHealthCheckCurrency:
         """Test that check_authentication handles networks without secondary currencies."""
         mock_init.return_value = True
 
-        config = {"service_account_key_file": "/fake/path.json", "network_code": "12345"}
-        checker = GAMHealthChecker(config)
+        checker = GAMHealthChecker(gam.Settings(network_code="12345"))
 
         # Create mock client with no secondary currencies
         mock_client = MagicMock()
@@ -163,47 +162,20 @@ class TestHealthCheckCurrency:
         assert result.details.get("secondary_currency_codes") == []
 
 
-class TestAdapterConfigCurrency:
-    """Test AdapterConfig gam_network_currency field."""
+class TestGamSettingsCurrencies:
+    """GAM accepts its network's currency and the network's secondary currencies."""
 
-    def test_adapter_config_has_currency_field(self):
-        """Test that AdapterConfig model has gam_network_currency field."""
-        from src.core.database.models import AdapterConfig
+    def test_the_network_and_secondary_currencies_are_supported(self):
+        settings = gam.Settings(network_currency="EUR", secondary_currencies=["GBP", "USD"])
 
-        # Verify the field exists on the model
-        assert hasattr(AdapterConfig, "gam_network_currency")
+        assert settings.supported_currencies() == frozenset({"EUR", "GBP", "USD"})
 
-        # Verify it's a mapped column
-        mapper = AdapterConfig.__mapper__
-        assert "gam_network_currency" in mapper.columns.keys()
-
-    def test_adapter_config_has_secondary_currencies_field(self):
-        """Test that AdapterConfig model has gam_secondary_currencies field."""
-        from src.core.database.models import AdapterConfig
-
-        # Verify the field exists on the model
-        assert hasattr(AdapterConfig, "gam_secondary_currencies")
-
-        # Verify it's a mapped column
-        mapper = AdapterConfig.__mapper__
-        assert "gam_secondary_currencies" in mapper.columns.keys()
-
-    def test_currency_field_max_length(self):
-        """Test that gam_network_currency field has correct max length."""
-        from sqlalchemy import String
-
-        from src.core.database.models import AdapterConfig
-
-        mapper = AdapterConfig.__mapper__
-        column = mapper.columns["gam_network_currency"]
-
-        # Currency codes should be 3 characters (ISO 4217)
-        assert isinstance(column.type, String)
-        assert column.type.length == 3
+    def test_any_currency_before_the_network_currency_is_known(self):
+        assert gam.Settings(secondary_currencies=["GBP"]).supported_currencies() is None
 
 
 class TestGoogleAdManagerCurrency:
-    """Test GoogleAdManager uses request currency, not GAM network currency."""
+    """Test gam.Adapter uses request currency, not GAM network currency."""
 
     def test_order_uses_package_pricing_currency(self):
         """Test that create_media_buy uses currency from package_pricing_info, not GAM config."""
@@ -213,7 +185,7 @@ class TestGoogleAdManagerCurrency:
         # The flow is:
         # 1. media_buy_create.py validates currency is supported by GAM network
         # 2. Package pricing info includes the validated currency
-        # 3. GoogleAdManager.create_media_buy extracts currency from package_pricing_info
+        # 3. gam.Adapter.create_media_buy extracts currency from package_pricing_info
         # 4. Orders are created with the request's currency
 
         # Simulate package_pricing_info structure
@@ -227,7 +199,7 @@ class TestGoogleAdManagerCurrency:
             }
         }
 
-        # Extract currency the same way GoogleAdManager does
+        # Extract currency the same way gam.Adapter does
         order_currency = "USD"  # Default
         if package_pricing_info:
             for pricing in package_pricing_info.values():

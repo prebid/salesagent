@@ -16,6 +16,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from scripts.gam_prerequisites_check import SKIPPED, check_suite_network
+from src.adapters import gam
 from src.adapters.gam.utils.health_check import GAMHealthChecker, HealthStatus
 from tests.helpers.bash_stubs import run_bash_with_stubs
 from tests.unit._run_all_tests_helpers import REPO_ROOT, RUNNER
@@ -146,7 +147,7 @@ def _checker(*, company_type: str, ad_unit_status: str) -> GAMHealthChecker:
         ),
     }
     client.GetService.side_effect = services.__getitem__
-    checker = GAMHealthChecker({})
+    checker = GAMHealthChecker(gam.Settings())
     checker.client = client
     return checker
 

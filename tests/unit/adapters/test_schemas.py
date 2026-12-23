@@ -4,15 +4,14 @@ import pytest
 from pydantic import ValidationError
 
 from src.adapters import (
-    ADAPTER_REGISTRY,
+    ADAPTERS,
     AdapterCapabilities,
-    AdapterSchemas,
-    BaseConnectionConfig,
+    AdapterSettings,
     BaseProductConfig,
     TargetingCapabilities,
-    get_adapter_schemas,
+    mock,
 )
-from src.adapters.mock_ad_server import MockConnectionConfig, MockProductConfig
+from src.adapters.mock.adapter import MockProductConfig
 
 pytestmark = pytest.mark.unit
 
@@ -21,14 +20,14 @@ class TestBaseSchemas:
     """Tests for base schema classes."""
 
     def test_base_connection_config_defaults(self):
-        """BaseConnectionConfig should have sensible defaults."""
-        config = BaseConnectionConfig()
+        """AdapterSettings should have sensible defaults."""
+        config = AdapterSettings()
         assert config.manual_approval_required is False
 
     def test_base_connection_config_forbids_extra_fields(self):
-        """BaseConnectionConfig should reject unknown fields."""
+        """AdapterSettings should reject unknown fields."""
         with pytest.raises(ValidationError) as exc_info:
-            BaseConnectionConfig(unknown_field="value")
+            AdapterSettings(unknown_field="value")
 
     def test_base_product_config_empty(self):
         """BaseProductConfig should allow empty instantiation."""
@@ -40,13 +39,13 @@ class TestMockSchemas:
     """Tests for Mock adapter schemas."""
 
     def test_mock_connection_config_defaults(self):
-        """MockConnectionConfig should have expected defaults."""
-        config = MockConnectionConfig()
+        """mock.Settings should have expected defaults."""
+        config = mock.Settings()
         assert config.manual_approval_required is False
 
     def test_mock_connection_config_custom_values(self):
-        """MockConnectionConfig should accept custom values."""
-        config = MockConnectionConfig(manual_approval_required=True)
+        """mock.Settings should accept custom values."""
+        config = mock.Settings(manual_approval_required=True)
         assert config.manual_approval_required is True
 
     def test_mock_product_config_defaults(self):
@@ -129,38 +128,23 @@ class TestAdapterRegistry:
     """Tests for the adapter registry."""
 
     def test_mock_adapter_registered(self):
-        """Mock adapter should be registered."""
-        assert "mock" in ADAPTER_REGISTRY
-
-    def test_get_adapter_schemas_mock(self):
-        """get_adapter_schemas should return Mock adapter schemas."""
-        schemas = get_adapter_schemas("mock")
-        assert schemas is not None
-        assert isinstance(schemas, AdapterSchemas)
-        assert schemas.connection_config is not None
-        assert schemas.product_config is not None
-        assert schemas.capabilities is not None
-
-    def test_get_adapter_schemas_unknown(self):
-        """get_adapter_schemas should return None for unknown adapters."""
-        schemas = get_adapter_schemas("nonexistent_adapter")
-        assert schemas is None
+        """The registry holds the mock module under its id."""
+        assert ADAPTERS[mock.ID] is mock
 
     def test_mock_capabilities_pricing_models(self):
         """Mock adapter should declare all pricing models."""
-        schemas = get_adapter_schemas("mock")
-        assert schemas.capabilities is not None
-        assert schemas.capabilities.supported_pricing_models is not None
+        assert mock.Adapter.capabilities is not None
+        assert mock.Adapter.capabilities.supported_pricing_models is not None
         expected_models = ["cpm", "vcpm", "cpcv", "cpp", "cpc", "cpv", "flat_rate"]
-        assert set(schemas.capabilities.supported_pricing_models) == set(expected_models)
+        assert set(mock.Adapter.capabilities.supported_pricing_models) == set(expected_models)
 
 
 class TestSchemaJsonSerialization:
     """Tests for JSON schema generation from Pydantic models."""
 
     def test_mock_connection_config_json_schema(self):
-        """MockConnectionConfig should generate valid JSON schema."""
-        schema = MockConnectionConfig.model_json_schema()
+        """mock.Settings should generate valid JSON schema."""
+        schema = mock.Settings.model_json_schema()
         assert schema["type"] == "object"
         assert "properties" in schema
         assert "manual_approval_required" in schema["properties"]
@@ -178,7 +162,7 @@ class TestSchemaJsonSerialization:
 
     def test_schema_descriptions_present(self):
         """Schema fields should have descriptions."""
-        schema = MockConnectionConfig.model_json_schema()
+        schema = mock.Settings.model_json_schema()
         approval_schema = schema["properties"]["manual_approval_required"]
         assert "description" in approval_schema
         assert len(approval_schema["description"]) > 0

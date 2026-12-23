@@ -24,6 +24,8 @@ import re
 import pytest
 from starlette.testclient import TestClient
 
+from tests.factories.core import stand_in_gam_settings
+
 #: A host under the test TLD, stored WITH a port because the card publishes this verbatim
 #: and a client connects to what the card says.
 ORIGIN = "probe.adcp.test:8443"
@@ -55,7 +57,7 @@ def test_the_page_and_the_card_publish_the_stored_origin(integration_db):
         PrincipalFactory(tenant=tenant, principal_id="origin-p")
         # The landing page shows endpoints only for a tenant whose ad server is configured;
         # without this it renders the pending-configuration page instead.
-        AdapterConfigFactory(tenant=tenant, adapter_type="kevel", kevel_api_key="test-key", kevel_network_id="42")
+        AdapterConfigFactory(tenant=tenant, adapter_type="google_ad_manager", settings=stand_in_gam_settings())
         env._commit_factory_data()
 
         client = TestClient(app)

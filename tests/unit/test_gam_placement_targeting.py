@@ -9,23 +9,20 @@ These tests verify the creative-level placement targeting implementation:
 
 from unittest.mock import MagicMock
 
-from tests.factories.creative import stamp_format_identity
-from tests.factories.principal import PrincipalFactory
-
 
 class TestPlacementTargetingSchema:
     """Test PlacementTargeting schema in GAM implementation config."""
 
     def test_placement_targeting_class_exists(self):
         """Verify PlacementTargeting class exists in schema."""
-        from src.adapters.gam_implementation_config_schema import PlacementTargeting
+        from src.adapters.gam.implementation_config_schema import PlacementTargeting
 
         # Should be importable
         assert PlacementTargeting is not None
 
     def test_placement_targeting_fields(self):
         """Verify PlacementTargeting has required fields."""
-        from src.adapters.gam_implementation_config_schema import PlacementTargeting
+        from src.adapters.gam.implementation_config_schema import PlacementTargeting
 
         fields = PlacementTargeting.model_fields
         assert "placement_id" in fields
@@ -34,7 +31,7 @@ class TestPlacementTargetingSchema:
 
     def test_placement_targeting_validation(self):
         """Test PlacementTargeting validates correctly."""
-        from src.adapters.gam_implementation_config_schema import PlacementTargeting
+        from src.adapters.gam.implementation_config_schema import PlacementTargeting
 
         pt = PlacementTargeting(
             placement_id="homepage_atf",
@@ -53,7 +50,7 @@ class TestPlacementTargetingSchema:
 
     def test_placement_targeting_defaults_empty_targeting(self):
         """Test PlacementTargeting defaults targeting to empty dict."""
-        from src.adapters.gam_implementation_config_schema import PlacementTargeting
+        from src.adapters.gam.implementation_config_schema import PlacementTargeting
 
         pt = PlacementTargeting(
             placement_id="test_placement",
@@ -64,14 +61,14 @@ class TestPlacementTargetingSchema:
 
     def test_gam_implementation_config_has_placement_targeting_field(self):
         """Verify GAMImplementationConfig has placement_targeting field."""
-        from src.adapters.gam_implementation_config_schema import GAMImplementationConfig
+        from src.adapters.gam.implementation_config_schema import GAMImplementationConfig
 
         fields = GAMImplementationConfig.model_fields
         assert "placement_targeting" in fields
 
     def test_gam_implementation_config_placement_targeting_default_empty(self):
         """Test placement_targeting defaults to empty list."""
-        from src.adapters.gam_implementation_config_schema import GAMImplementationConfig
+        from src.adapters.gam.implementation_config_schema import GAMImplementationConfig
 
         config = GAMImplementationConfig(creative_placeholders=[{"width": 300, "height": 250}])
 
@@ -79,7 +76,7 @@ class TestPlacementTargetingSchema:
 
     def test_gam_implementation_config_with_placement_targeting(self):
         """Test GAMImplementationConfig accepts placement_targeting."""
-        from src.adapters.gam_implementation_config_schema import (
+        from src.adapters.gam.implementation_config_schema import (
             GAMImplementationConfig,
             PlacementTargeting,
         )
@@ -107,222 +104,6 @@ class TestPlacementTargetingSchema:
 
 class TestPlacementIdsValidation:
     """Test placement_ids validation logic in update_media_buy."""
-
-    def test_invalid_placement_ids_returns_error(self):
-        """When creative_assignments reference placement_ids not defined on the product,
-        _update_media_buy_impl returns UpdateMediaBuyError with code='invalid_placement_ids'."""
-        from unittest.mock import MagicMock, Mock, patch
-
-        from src.core.schemas import UpdateMediaBuyRequest
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        MODULE = "src.core.tools.media_buy_update"
-        DB_MODULE = "src.core.database.database_session"
-
-        identity = PrincipalFactory.make_identity(
-            principal_id="principal_test",
-            tenant_id="t1",
-            tenant={"tenant_id": "t1", "name": "Test"},
-        )
-
-        # Build mock DB session
-        mock_session = MagicMock()
-        mock_cm = MagicMock()
-        mock_cm.__enter__ = Mock(return_value=mock_session)
-        mock_cm.__exit__ = Mock(return_value=False)
-
-        # Build mock UoW
-        mock_uow = MagicMock()
-        mock_uow.session = mock_session
-        mock_uow.media_buys = MagicMock()
-        # State-machine precondition guard needs a non-terminal status
-        _stub_mb = MagicMock()
-        _stub_mb.status = "active"
-        mock_uow.media_buys.get_by_id.return_value = _stub_mb
-        mock_uow.__enter__ = Mock(return_value=mock_uow)
-        mock_uow.__exit__ = Mock(return_value=False)
-
-        with (
-            patch(f"{MODULE}._verify_principal"),
-            patch(f"{MODULE}.get_context_manager") as m_ctx_mgr,
-            patch(f"{MODULE}.build_adapter") as m_adapter,
-            patch(f"{MODULE}.get_audit_logger", return_value=MagicMock()),
-            patch(f"{MODULE}.MediaBuyUoW", return_value=mock_uow),
-            patch(f"{DB_MODULE}.get_db_session", return_value=mock_cm),
-        ):
-            mock_step = MagicMock(step_id="step_001")
-            mock_ctx_mgr = MagicMock()
-            mock_ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_001")
-            mock_ctx_mgr.create_workflow_step.return_value = mock_step
-            m_ctx_mgr.return_value = mock_ctx_mgr
-
-            mock_adapter = MagicMock()
-            mock_adapter.manual_approval_required = False
-            mock_adapter.manual_approval_operations = []
-            m_adapter.return_value = mock_adapter
-
-            # Mock DB lookups for the creative_assignments path:
-            # 1. media_buy lookup via repo
-            mock_media_buy = MagicMock()
-            mock_media_buy.media_buy_id = "mb_placement"
-            mock_media_buy.status = "approved"
-            mock_media_buy.approved_at = None
-            mock_uow.media_buys.get_by_id_or_buyer_ref.return_value = mock_media_buy
-
-            # 2. package lookup via repo
-            mock_package = MagicMock()
-            mock_package.package_config = {"product_id": "prod_1"}
-            mock_uow.media_buys.get_package.return_value = mock_package
-
-            # Creative validation: c1 exists, approved, no format restriction so
-            # the placement check is the one that rejects.
-            mock_creative = MagicMock(creative_id="c1", status="approved")
-            # The FOUR stored identity columns, through the production mapping.
-            # ``agent_url=`` and ``format=`` were loose names the Creative model does
-            # not carry; CreativeFormatIdentity.from_row reads legacy_format_id /
-            # format_kind / format_option_ref, and an unstubbed MagicMock answers each
-            # with a Mock, which is not a state those columns can hold.
-            stamp_format_identity(mock_creative, format_id="display_300x250")
-            mock_uow.creatives.get_by_ids.return_value = [mock_creative]
-            mock_uow.products.get_by_id.return_value = MagicMock(format_ids=[])
-
-            # 3. product lookup via session (not in repo)
-            mock_product = MagicMock()
-            mock_product.placements = [
-                {"placement_id": "homepage_atf"},
-                {"placement_id": "sidebar"},
-            ]
-
-            mock_scalars = MagicMock()
-            mock_scalars.first.side_effect = [mock_product]
-            mock_session.scalars.return_value = mock_scalars
-
-            req = UpdateMediaBuyRequest(
-                account={"account_id": "acct_test"},
-                idempotency_key="test-idem-key-0001",
-                media_buy_id="mb_placement",
-                packages=[
-                    {
-                        "package_id": "pkg_1",
-                        "creative_assignments": [
-                            {
-                                "creative_id": "c1",
-                                "weight": 100,
-                                "placement_ids": ["homepage_atf", "invalid_placement"],
-                            },
-                        ],
-                    }
-                ],
-            )
-            import pytest
-
-            from src.core.exceptions import AdCPValidationError
-
-            with pytest.raises(AdCPValidationError) as _ei:
-                _update_media_buy_impl(req=req, identity=identity)
-            # The identifier is STRUCTURED now: it lives in details/field, not in prose.
-
-    def test_placement_targeting_not_supported_returns_error(self):
-        """When product has no placements defined but creative_assignments reference placement_ids,
-        _update_media_buy_impl returns UpdateMediaBuyError with code='placement_targeting_not_supported'."""
-        from unittest.mock import MagicMock, Mock, patch
-
-        from src.core.schemas import UpdateMediaBuyRequest
-        from src.core.tools.media_buy_update import _update_media_buy_impl
-
-        MODULE = "src.core.tools.media_buy_update"
-        DB_MODULE = "src.core.database.database_session"
-
-        identity = PrincipalFactory.make_identity(
-            principal_id="principal_test",
-            tenant_id="t1",
-            tenant={"tenant_id": "t1", "name": "Test"},
-        )
-
-        mock_session = MagicMock()
-        mock_cm = MagicMock()
-        mock_cm.__enter__ = Mock(return_value=mock_session)
-        mock_cm.__exit__ = Mock(return_value=False)
-
-        # Build mock UoW
-        mock_uow = MagicMock()
-        mock_uow.session = mock_session
-        mock_uow.media_buys = MagicMock()
-        # State-machine precondition guard needs a non-terminal status
-        _stub_mb = MagicMock()
-        _stub_mb.status = "active"
-        mock_uow.media_buys.get_by_id.return_value = _stub_mb
-        mock_uow.__enter__ = Mock(return_value=mock_uow)
-        mock_uow.__exit__ = Mock(return_value=False)
-
-        with (
-            patch(f"{MODULE}._verify_principal"),
-            patch(f"{MODULE}.get_context_manager") as m_ctx_mgr,
-            patch(f"{MODULE}.build_adapter") as m_adapter,
-            patch(f"{MODULE}.get_audit_logger", return_value=MagicMock()),
-            patch(f"{MODULE}.MediaBuyUoW", return_value=mock_uow),
-            patch(f"{DB_MODULE}.get_db_session", return_value=mock_cm),
-        ):
-            mock_step = MagicMock(step_id="step_001")
-            mock_ctx_mgr = MagicMock()
-            mock_ctx_mgr.get_or_create_context.return_value = MagicMock(context_id="ctx_001")
-            mock_ctx_mgr.create_workflow_step.return_value = mock_step
-            m_ctx_mgr.return_value = mock_ctx_mgr
-
-            mock_adapter = MagicMock()
-            mock_adapter.manual_approval_required = False
-            mock_adapter.manual_approval_operations = []
-            m_adapter.return_value = mock_adapter
-
-            # Mock media_buy lookup via repo
-            mock_media_buy = MagicMock()
-            mock_media_buy.media_buy_id = "mb_no_placements"
-            mock_media_buy.status = "approved"
-            mock_media_buy.approved_at = None
-            mock_uow.media_buys.get_by_id_or_buyer_ref.return_value = mock_media_buy
-
-            # Mock package lookup via repo: a stored row, with the contract create records
-            from tests.helpers.media_buy_row_stubs import stub_package_row
-
-            mock_package = stub_package_row(package_id="pkg_1", package_config={"product_id": "prod_no_placements"})
-            mock_uow.media_buys.get_package_or_raise.return_value = mock_package
-            mock_uow.media_buys.get_package.return_value = mock_package
-
-            # Creative validation: c1 exists, approved, no format restriction so
-            # the placement-support check is the one that rejects.
-            mock_creative = MagicMock(creative_id="c1", status="approved")
-            # The FOUR stored identity columns, through the production mapping.
-            # ``agent_url=`` and ``format=`` were loose names the Creative model does
-            # not carry; CreativeFormatIdentity.from_row reads legacy_format_id /
-            # format_kind / format_option_ref, and an unstubbed MagicMock answers each
-            # with a Mock, which is not a state those columns can hold.
-            stamp_format_identity(mock_creative, format_id="display_300x250")
-            mock_uow.creatives.get_by_ids.return_value = [mock_creative]
-            # The package's product: no format restriction, and NO placements (empty list)
-            mock_uow.products.get_by_id.return_value = MagicMock(
-                format_ids=[], placements=[], product_id="prod_no_placements"
-            )
-
-            req = UpdateMediaBuyRequest(
-                account={"account_id": "acct_test"},
-                idempotency_key="test-idem-key-0001",
-                media_buy_id="mb_no_placements",
-                packages=[
-                    {
-                        "package_id": "pkg_1",
-                        "creative_assignments": [
-                            {"creative_id": "c1", "weight": 100, "placement_ids": ["some_placement"]},
-                        ],
-                    }
-                ],
-            )
-            import pytest
-
-            from src.core.exceptions import AdCPCapabilityNotSupportedError
-
-            with pytest.raises(AdCPCapabilityNotSupportedError) as _ei:
-                _update_media_buy_impl(req=req, identity=identity)
-            # The identifier is STRUCTURED now: details/field, not prose.
 
     def test_adcp_package_update_accepts_placement_ids_in_creative_assignments(self):
         """Verify AdCPPackageUpdate accepts placement_ids in creative_assignments."""

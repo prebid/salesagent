@@ -1806,3 +1806,22 @@ def then_selected_entry_omits_field(ctx: dict, collection: str, entry_id: str, f
     assert field not in entry, (
         f"Expected the {collection} entry for {entry_id!r} to omit {field!r}, but it carries {entry.get(field)!r}"
     )
+
+
+@then(
+    parsers.parse(
+        'response.errors[] should carry exactly {count:d} advisories with code "{code}" and recovery "{recovery}"'
+    )
+)
+def then_advisory_count_and_classification(ctx: dict, count: int, code: str, recovery: str) -> None:
+    """Assert the whole advisory array, grading code AND recovery off the wire for every advisory.
+
+    AdCP 3.2.7 L3/error-handling.mdx: 3.2 producers MUST populate recovery on every error; the
+    expected recovery comes from the scenario (local seller policy), never from production.
+    """
+    advisories = wire_advisory_errors(ctx)
+    assert len(advisories) == count, f"expected {count} advisories on the wire, got {len(advisories)}: {advisories!r}"
+    actual = [(advisory.get("code"), advisory.get("recovery")) for advisory in advisories]
+    assert actual == [(code, recovery)] * count, (
+        f"expected every advisory to carry (code, recovery) == {(code, recovery)!r}, got {actual!r}"
+    )

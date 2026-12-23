@@ -87,17 +87,20 @@ import json
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
 from src.core.operator_errors import logged_failure_pattern
+from tests.factories.core import stand_in_gam_settings
 from tests.harness._base import BareIntegrationEnv
+from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.webhook_wire import CapturedWebhook, capture_outbound_webhooks
 
 _TENANT_ID = "tenant_approval_signing"
 _PRINCIPAL_ID = "principal_approval_signing"
 _MEDIA_BUY_ID = "mb_approval_signing"
+_PRODUCT_ID = "prod_approval_signing"
 _WEBHOOK_URL = "https://buyer.example.com/adcp/order-approval"
 
 #: 43 chars — clears the pinned ``minLength: 32`` on ``PushAuthentication.credentials``
@@ -124,14 +127,15 @@ _NON_ASCII_ORDER_ID = "gam_order_rejected_Grüße_東京"
 def _register_hmac_receiver() -> None:
     """Seed the buyer that registered HMAC-SHA256 for this webhook URL.
 
-    The GAM adapter row is what lets the approval poller reach its ad-server
-    branch at all (``_run_approval_thread`` refuses to poll — and reports
-    ``GAMNotConnected`` — without a network code and credentials); the
-    push-notification row is the registration under test.
+    The GAM adapter row and the order's product are what let the approval poller
+    reach its ad-server branch at all (``_run_approval_thread`` builds the adapter
+    of the product, and refuses to poll without one); the push-notification row is
+    the registration under test.
     """
     from tests.factories import (
         AdapterConfigFactory,
         PrincipalFactory,
+        ProductFactory,
         PushNotificationConfigFactory,
         TenantFactory,
     )
@@ -141,9 +145,9 @@ def _register_hmac_receiver() -> None:
     AdapterConfigFactory(
         tenant=tenant,
         adapter_type="google_ad_manager",
-        gam_network_code="123456789",
-        gam_refresh_token="refresh-token-for-approval-signing",
+        settings=stand_in_gam_settings(network_code="123456789"),
     )
+    ProductFactory(tenant=tenant, product_id=_PRODUCT_ID)
     PushNotificationConfigFactory(
         tenant=tenant,
         principal=principal,
@@ -160,22 +164,19 @@ def _register_hmac_receiver() -> None:
 
 @contextmanager
 def _gam_order_approval(*, approve_raises: Exception | None) -> Iterator[None]:
-    """Stub GAM (a true external) at the adapter boundary.
+    """Stand in for GAM (a true external) where the factory constructs the tenant's adapter.
 
     ``approve_raises=None`` is the happy path; an exception whose text carries
     neither ``NO_FORECAST_YET`` nor ``ForecastingError`` is the non-retryable
     branch, which reports fixed text and a log reference to the buyer.
     """
-    orders_manager = MagicMock()
+    adapter = MagicMock()
     if approve_raises is None:
-        orders_manager.approve_order.return_value = True
+        adapter.approve_order.return_value = True
     else:
-        orders_manager.approve_order.side_effect = approve_raises
+        adapter.approve_order.side_effect = approve_raises
 
-    with (
-        patch("src.adapters.gam.client.GAMClientManager"),
-        patch("src.adapters.gam.managers.orders.GAMOrdersManager", return_value=orders_manager),
-    ):
+    with ad_server_stand_in(adapter):
         yield
 
 
@@ -186,13 +187,14 @@ def _deliver_order_approval_notification(
 ) -> CapturedWebhook:
     """Run the background approval to completion; return its outbound request."""
     from src.services.order_approval_service import start_order_approval_background
+    from tests.factories import PrincipalFactory
 
     with capture_outbound_webhooks() as captured, _gam_order_approval(approve_raises=approve_raises):
         start_order_approval_background(
             order_id=order_id,
             media_buy_id=_MEDIA_BUY_ID,
-            tenant_id=_TENANT_ID,
-            principal_id=_PRINCIPAL_ID,
+            identity=PrincipalFactory.make_identity(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID),
+            product_id=_PRODUCT_ID,
             webhook_url=_WEBHOOK_URL,
             max_attempts=1,
             poll_interval_seconds=0,

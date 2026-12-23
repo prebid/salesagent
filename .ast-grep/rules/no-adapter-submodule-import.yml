@@ -1,0 +1,49 @@
+# No code outside an adapter module imports the module's internals (#2523).
+#
+# Part of the boundary rules; their reasons are in no-ad-server-id-branch.yml. An adapter module
+# is its package: `ID`, `Adapter` and `Settings`, and the entry points its __init__ exports. Its
+# submodules are its own. Host code that imports one is doing the ad server's work outside it.
+#
+# WHAT THIS BANS, in src/ and scripts/ outside src/adapters/ and the factory:
+# `from src.adapters.gam.<sub> import ...`, `import src.adapters.gam.<sub>`, and
+# `from src.adapters.gam import <sub>` (a lowercase name), and the same for mock; under
+# TYPE_CHECKING and inside a function too. `from src.adapters import gam`,
+# `from src.adapters.gam import GAMClientManager` and src.adapters.base stay allowed.
+#
+# THE SITES THAT STILL IMPORT are GAM's own feature code outside the GAM module, allowlisted
+# where they stand, each by an `# ast-grep-ignore: no-adapter-submodule-import` comment under a
+# `# FIXME(#2941)` (#2529 for the GAM inventory repository). The allowlist only shrinks:
+# .pre-commit-hooks/check_ad_server_id_branch_count.py counts the comments
+# (`gam_feature_module_ignores`).
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: no-adapter-submodule-import
+language: Python
+severity: error
+message: >-
+  No code outside an adapter module imports the module's submodules. Reach the ad server through
+  the adapter the factory builds, or through the entry points its package exports.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/adapters/**"
+  - "src/core/adapter_factory.py"
+rule:
+  any:
+    - kind: import_from_statement
+      has:
+        field: module_name
+        regex: ^src\.adapters\.(gam|mock)\.
+    - kind: import_from_statement
+      all:
+        - has:
+            field: module_name
+            regex: ^src\.adapters\.(gam|mock)$
+        - has:
+            field: name
+            regex: ^[a-z_]
+    - kind: import_statement
+      has:
+        field: name
+        regex: ^src\.adapters\.(gam|mock)\.

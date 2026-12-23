@@ -1,0 +1,161 @@
+"""Google Ad Manager's settings: what a seller configures to connect its GAM network.
+
+One document per ``adapter_config`` record (docs/design/ad-server-boundary.md, "Adapters and their
+settings"). The credential is one field with two variants, so a record cannot hold an OAuth token
+and a service-account key at once, or an auth method that disagrees with its credential.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Annotated, Literal, Self
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
+
+from src.adapters.base import AdapterSettings, AxeKeys, ConnectionSummary
+from src.core.utils.encryption import Secret
+
+
+def usable_client_email(key_data: object) -> str | None:
+    """The key document's ``client_email`` if it is a usable address, stripped; else ``None``.
+
+    The one rule :meth:`ServiceAccount.for_key` and the admin-UI validator
+    (``_service_account_key_issue``) apply, so the email stored with a key and the one the
+    validator accepts cannot disagree: a non-blank string, stripped. Anything else -- absent,
+    blank, null, non-string, or a document that is not a JSON object -- is ``None``.
+    """
+    if not isinstance(key_data, dict):
+        return None
+    client_email = key_data.get("client_email")
+    if isinstance(client_email, str) and client_email.strip():
+        return client_email.strip()
+    return None
+
+
+class OAuth(BaseModel):
+    """Sign-in with a Google user's OAuth refresh token."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    method: Literal["oauth"] = "oauth"
+    refresh_token: Secret
+
+    @classmethod
+    def for_token(cls, refresh_token: str) -> OAuth:
+        """The credential for the refresh token *refresh_token*, encrypted."""
+        return cls(refresh_token=Secret.encrypt(refresh_token))
+
+
+class ServiceAccount(BaseModel):
+    """Sign-in as a Google Cloud service account, with its key.
+
+    ``client_email`` is the key's own ``client_email``, read when the key is stored, so a
+    page can show which account the publisher adds to its network without decrypting the key.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    method: Literal["service_account"] = "service_account"
+    key_json: Secret
+    client_email: str | None = None
+
+    @classmethod
+    def for_key(cls, key_json: str) -> ServiceAccount:
+        """The credential for the key document *key_json*, encrypted, with its ``client_email``."""
+        try:
+            key_data = json.loads(key_json)
+        except json.JSONDecodeError:
+            key_data = None
+        return cls(key_json=Secret.encrypt(key_json), client_email=usable_client_email(key_data))
+
+
+def _auth_value(value: object) -> object:
+    """A string is an OAuth refresh token, which is how a form and an API post one; a blank one is none."""
+    if not isinstance(value, str):
+        return value
+    return OAuth.for_token(value.strip()) if value.strip() else None
+
+
+def _text_value(value: object) -> object:
+    """A string without the space around it; a blank one is no value."""
+    return (value.strip() or None) if isinstance(value, str) else value
+
+
+def _currency_value(value: object) -> object:
+    """A currency as its code is written, in capitals; a blank one is none. ``CurrencyCode`` then
+    refuses anything but three letters, never cutting a value to three ("US Dollar" would become
+    "US ", and refuse every buy in dollars)."""
+    return (value.strip().upper() or None) if isinstance(value, str) else value
+
+
+def _without_blanks(value: object) -> object:
+    return [item for item in value if _text_value(item) is not None] if isinstance(value, list) else value
+
+
+# What each setting may be, for whoever sets it: a form, an API or a script.
+
+Auth = Annotated[OAuth | ServiceAccount, Field(discriminator="method")]
+
+#: Text the seller enters. GAM's ids are numbers, so a number is taken as its digits.
+Text = Annotated[Annotated[str, Field(coerce_numbers_to_str=True)] | None, BeforeValidator(_text_value)]
+#: An ISO 4217 code: three capital letters.
+CurrencyCode = Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
+Currency = Annotated[CurrencyCode, BeforeValidator(_currency_value)]
+
+
+class Settings(AdapterSettings):
+    """Google Ad Manager's settings.
+
+    ``custom_targeting_key_ids`` is a cache the inventory sync writes, not operator input: each
+    custom-targeting key name the seller uses, with GAM's id for it, so a buy resolves the key
+    without a GAM call.
+    """
+
+    network_code: Text = None
+    trafficker_id: Text = None
+    auth: Annotated[Auth | None, BeforeValidator(_auth_value)] = None
+    network_currency: Annotated[CurrencyCode | None, BeforeValidator(_currency_value)] = Field(
+        default=None, description="ISO 4217; read from the network"
+    )
+    secondary_currencies: Annotated[list[Currency], BeforeValidator(_without_blanks)] = Field(
+        default_factory=list, description="ISO 4217; read from the network"
+    )
+    network_timezone: Text = None
+    order_name_template: Text = None
+    line_item_name_template: Text = None
+    axe_include_key: Text = None
+    axe_exclude_key: Text = None
+    axe_macro_key: Text = None
+    custom_targeting_key_ids: dict[str, str] = Field(default_factory=dict)
+
+    def connection_summary(self) -> ConnectionSummary:
+        """The network code, and how the credential signs in."""
+        return ConnectionSummary(network_id=self.network_code, sign_in_method=self.auth.method if self.auth else None)
+
+    def axe_keys(self) -> AxeKeys:
+        """The custom-targeting keys the seller set for AXE segments."""
+        return AxeKeys(include=self.axe_include_key, exclude=self.axe_exclude_key, macro=self.axe_macro_key)
+
+    def stored_refresh_token(self) -> str:
+        """The OAuth refresh token on file, revealed; ``""`` when the seller signs in otherwise."""
+        return self.auth.refresh_token.reveal() if isinstance(self.auth, OAuth) else ""
+
+    def service_account_email(self) -> str | None:
+        """The email of the service account these settings hold, or ``None`` when they hold none."""
+        return self.auth.client_email if isinstance(self.auth, ServiceAccount) else None
+
+    def is_configured(self) -> bool:
+        """A network code and a credential."""
+        return bool(self.network_code) and self.auth is not None
+
+    def without_oauth(self) -> Self:
+        """These settings with no OAuth token. A service account's key is kept: it is another
+        credential, and the seller can't read it back to enter it again."""
+        return self.model_copy(update={"auth": None}) if isinstance(self.auth, OAuth) else self
+
+    def supported_currencies(self) -> frozenset[str] | None:
+        """The network's currency and its secondary currencies; any currency before the
+        network's currency is known."""
+        if not self.network_currency:
+            return None
+        return frozenset({self.network_currency, *self.secondary_currencies})

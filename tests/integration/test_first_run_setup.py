@@ -35,6 +35,9 @@ from scripts.setup.setup_tenant import (
     TenantSetup,
     create_tenant,
 )
+from scripts.setup.setup_tenant import main as setup_main
+from src.adapters import mock
+from src.core.adapter_factory import stored_settings
 from src.core.credentials import hash_token
 from src.core.database.models import AdapterConfig, CurrencyLimit, PricingOption, Product, Tenant, User
 from src.core.database.repositories.principal_lookup import find_principal_by_token_hash
@@ -64,7 +67,7 @@ def test_setup_tenant_creates_exactly_what_it_says(bound_factory_session):
         authorized_domains=("acme.example",),
     )
 
-    created = create_tenant(setup)
+    created = create_tenant(setup, mock.Settings())
 
     session = bound_factory_session
     assert _counts(session) == {
@@ -76,7 +79,7 @@ def test_setup_tenant_creates_exactly_what_it_says(bound_factory_session):
         "PricingOption": 0,
     }
     tenant = session.get(Tenant, "acme")
-    assert (tenant.name, tenant.subdomain, tenant.virtual_host, tenant.ad_server) == (
+    assert (tenant.name, tenant.subdomain, tenant.virtual_host, tenant.adapter_type) == (
         "Acme Publisher",
         "acme",
         "acme.adcp.test",
@@ -96,7 +99,49 @@ def test_setup_tenant_creates_exactly_what_it_says(bound_factory_session):
     principal = find_principal_by_token_hash(session, hash_token(created.token))
     assert principal is not None, "the printed token does not resolve to a principal"
     assert (principal.tenant_id, principal.principal_id) == ("acme", created.principal_id)
-    assert principal.platform_mappings == {"mock": {"advertiser_id": "mock_acme"}}
+    assert principal.platform_mappings == {mock.ID: {"advertiser_id": ""}}
+
+
+def test_the_setup_commands_flags_are_the_chosen_ad_servers_settings(bound_factory_session, capsys):
+    """``setup_tenant`` stores what its flags give as the settings of the ad server it names."""
+    command = ["Flags", "--virtual-host", "flags.adcp.test", "--adapter", "google_ad_manager", "--manual-approval"]
+
+    assert setup_main([*command, "--gam-network-code", "123456", "--gam-refresh-token", "cli-token"]) == 0
+
+    settings = stored_settings(bound_factory_session.get(AdapterConfig, "flags"))
+    assert (settings.network_code, settings.auth.refresh_token.reveal(), settings.manual_approval_required) == (
+        "123456",
+        "cli-token",
+        True,
+    )
+    assert "Warning" not in capsys.readouterr().out
+
+
+def test_the_setup_command_refuses_a_flag_its_ad_server_has_no_setting_for(bound_factory_session, capsys):
+    before = _counts(bound_factory_session)
+
+    with pytest.raises(SystemExit) as exited:
+        setup_main(
+            ["Flags", "--virtual-host", "flags.adcp.test", "--adapter", "mock", "--gam-refresh-token", "cli-token"]
+        )
+
+    assert exited.value.code == 2
+    refusal = capsys.readouterr().err
+    assert "error: --gam-refresh-token: This field is not accepted here." in refusal
+    assert "cli-token" not in refusal
+    assert _counts(bound_factory_session) == before
+
+
+def test_the_setup_command_refuses_an_ad_server_this_seller_doesnt_run(bound_factory_session, capsys):
+    """The command lists no ids: the settings store refuses the one it doesn't hold, and nothing is written."""
+    before = _counts(bound_factory_session)
+
+    with pytest.raises(SystemExit) as exited:
+        setup_main(["Unknown", "--virtual-host", "unknown.adcp.test", "--adapter", "__no_such_ad_server__"])
+
+    assert exited.value.code == 2
+    assert "error: --adapter: names no ad server this seller runs" in capsys.readouterr().err
+    assert _counts(bound_factory_session) == before
 
 
 def test_explicit_provisioning_preserves_the_callers_seed_configuration(bound_factory_session):
@@ -116,7 +161,7 @@ def test_explicit_provisioning_preserves_the_callers_seed_configuration(bound_fa
         admin_name="Publisher Operations",
         currency_limits=(CurrencyLimitSetup("USD", Decimal("100"), Decimal("10000")),),
     )
-    created = create_tenant(setup)
+    created = create_tenant(setup, mock.Settings())
     session = bound_factory_session
     tenant = session.get(Tenant, "seeded")
     assert (tenant.auth_setup_mode, tenant.billing_plan, tenant.human_review_required) == (False, "test", False)
@@ -143,11 +188,11 @@ def test_explicit_provisioning_preserves_the_callers_seed_configuration(bound_fa
     ids=["same-id", "same-subdomain", "same-host"],
 )
 def test_setup_tenant_refuses_a_taken_key_and_writes_nothing(bound_factory_session, second):
-    create_tenant(TenantSetup(name="Acme", virtual_host="acme.adcp.test", tenant_id="acme"))
+    create_tenant(TenantSetup(name="Acme", virtual_host="acme.adcp.test", tenant_id="acme"), mock.Settings())
     before = _counts(bound_factory_session)
 
     with pytest.raises(TenantAlreadyExistsError):
-        create_tenant(second)
+        create_tenant(second, mock.Settings())
 
     assert _counts(bound_factory_session) == before
 
@@ -184,7 +229,7 @@ def test_the_demo_tenant_answers_a_buyer_with_the_printed_token(bound_factory_se
     session = bound_factory_session
     session.expire_all()
     tenant = session.get(Tenant, DEMO_TENANT_ID)
-    assert tenant.ad_server == "mock"
+    assert tenant.adapter_type == "mock"
     assert tenant.advertising_policy == unchecked_advertising_policy()
     assert sorted(session.scalars(select(Product.product_id).filter_by(tenant_id=DEMO_TENANT_ID))) == sorted(
         p["product_id"] for p in DEMO_PRODUCTS
@@ -216,7 +261,7 @@ def test_the_single_tenant_admin_entry_reaches_the_tenant_setup_created(bound_fa
     The request's host (the test client's ``localhost``) names no tenant, so this grades the
     fallback to the one active tenant, and that its sign-in page exists rather than 404ing.
     """
-    create_tenant(TenantSetup(name="Acme", virtual_host="acme.adcp.test", tenant_id="acme"))
+    create_tenant(TenantSetup(name="Acme", virtual_host="acme.adcp.test", tenant_id="acme"), mock.Settings())
 
     entry = single_tenant_admin.get("/admin/")
     assert entry.status_code == 302, entry.text
@@ -235,7 +280,10 @@ def test_the_single_tenant_admin_entry_without_one_tenant_goes_to_sign_in(
 ):
     """No tenant to name: ``/admin/`` sends the visitor to sign in, where a super admin creates one."""
     for i in range(tenants):
-        create_tenant(TenantSetup(name=f"Seller {i}", virtual_host=f"seller{i}.adcp.test", tenant_id=f"seller{i}"))
+        create_tenant(
+            TenantSetup(name=f"Seller {i}", virtual_host=f"seller{i}.adcp.test", tenant_id=f"seller{i}"),
+            mock.Settings(),
+        )
 
     entry = single_tenant_admin.get("/admin/")
     assert entry.status_code == 302, entry.text

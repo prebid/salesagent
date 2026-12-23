@@ -32,7 +32,7 @@ and then reads its delivery needs both on one env and one identity, because a
 factory-seeded buy carries its package ids in ``raw_request`` and cannot show what create
 persisted. The delivery verb runs the production ``media_buy_delivery.get_adapter``
 (``MediaBuyCreateEnv`` patches only the create module's), so a tenant that sells through
-Google Ad Manager reaches the ``GoogleAdManager`` its seeded adapter config selects, and a
+Google Ad Manager reaches the ``gam.Adapter`` its seeded adapter config selects, and a
 Mock-adapter tenant reaches the Mock adapter.
 
 GH #1900, GH #1941
@@ -40,8 +40,10 @@ GH #1900, GH #1941
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal
 
+from tests.harness._realize import realize_e2e
 from tests.harness.delivery_poll import DeliveryDispatchMixin
 from tests.harness.media_buy_create import MediaBuyCreateEnv
 from tests.harness.media_buy_list import MediaBuyListDispatchMixin
@@ -52,6 +54,13 @@ from tests.harness.media_buy_list import MediaBuyListDispatchMixin
 # a different tool than the other three (CLAUDE.md DRY invariant).
 
 Verb = Literal["create", "list", "delivery"]
+
+
+def _create_on_the_live_server(env: Any, request: dict[str, Any]) -> Any:
+    """``MediaBuyCreateListEnv._create`` on e2e: the live server books the buy, with its own ad server."""
+    from tests.harness.transport import Transport
+
+    return env.call_via(Transport.E2E_REST, **request).payload
 
 
 class MediaBuyCreateListEnv(DeliveryDispatchMixin, MediaBuyListDispatchMixin, MediaBuyCreateEnv):
@@ -66,6 +75,54 @@ class MediaBuyCreateListEnv(DeliveryDispatchMixin, MediaBuyListDispatchMixin, Me
     No extra patches: get_media_buys is a pure DB read, and get_media_buy_delivery reaches
     the production adapter (see the module docstring).
     """
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._package_labels: dict[str, str] = {}
+
+    def stand_in_snapshot_adapter(
+        self, *, realtime: bool, snapshots: Mapping[str, Mapping[str, Any]], exists_only: bool = False
+    ) -> None:
+        """The tenant's own ad server, for a snapshot read: its Mock adapter, which reports realtime delivery.
+
+        The Mock adapter answers a snapshot for each package of a buy it booked itself. So each
+        package *snapshots* names is booked through create_media_buy, in this process or on the
+        live server, and the scenario's label for it then names the booked package
+        (:meth:`package_id`). The snapshot's values are the Mock adapter's, not *snapshots*'s: a
+        Then that compares values with the ones the test set up runs on ``MediaBuyListEnv``.
+        """
+        assert realtime, "this env's ad server is the tenant's Mock adapter, which reports realtime delivery"
+        for label in (label for by_package in snapshots.values() for label in by_package):
+            if label not in self._package_labels:
+                self._package_labels[label] = self._book_one_package()
+
+    def package_id(self, label: str) -> str:
+        """The id of the package a scenario calls *label*: the one booked for it, else the label itself."""
+        return self._package_labels.get(label, label)
+
+    def _book_one_package(self) -> str:
+        """Book a live buy of one package of the product this env sells, through create_media_buy; the package's id.
+
+        A listing with no status filter reads active buys only, and a buy booked with no creative
+        waits for one. So the flight starts "asap" (core/start-timing.json) and the stored buy is
+        then made active, as a buy whose creatives arrived is, on the database the server reads.
+        """
+        from src.core.database.models import MediaBuy
+        from tests.harness.create_request import build_create_request, pricing_option_id
+
+        product, pricing_option = self.product_for_sale
+        request = build_create_request([(product.product_id, pricing_option_id(pricing_option))])
+        request["start_time"] = "asap"
+        booked = self._create(self._ensure_required_request_fields(request))
+        self.get_one(MediaBuy, media_buy_id=booked.media_buy_id).status = "active"
+        self._commit_factory_data()
+        (package,) = booked.packages
+        return str(package.package_id)
+
+    @realize_e2e(_create_on_the_live_server)
+    def _create(self, request: dict[str, Any]) -> Any:
+        """create_media_buy at the shared boundary, the tenant's ad server booking it (``sell_through_tenant_adapter``)."""
+        return self.call_impl(**request)
 
     def _verb_of(self, kwargs: dict[str, Any]) -> Verb:
         """Which of the three verbs this dispatch is, by the request's type."""

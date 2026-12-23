@@ -34,6 +34,7 @@ from pydantic import ValidationError
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 if TYPE_CHECKING:
+    from src.adapters import gam
     from src.adapters.gam import GAMClientManager
 
 from src.core.config import GamSuiteNetwork, GamSuiteNetworkUnconfigured, ToolingSettings, load_settings  # noqa: E402
@@ -45,35 +46,31 @@ NOT_CONFIGURED = "GAM: not configured"
 SKIPPED = "GAM: preflight skipped (--skip or GAM_SUITE_PREFLIGHT_SKIP), no check ran"
 
 
-def adapter_config_columns(network: GamSuiteNetwork) -> dict[str, str]:
-    """The ``adapter_config`` columns of a seller onboarded to *network* by service account.
+def onboarded_settings(network: GamSuiteNetwork) -> "gam.Settings":
+    """GAM's settings of a seller onboarded to *network* by service account.
 
-    One mapping for every writer of such a row: the preflight's in-memory row, and the GAM
-    tests' tenant (``tests/utils/tenant_setup.onboard_gam``).
+    One value for every writer of such a seller: the preflight's client, and the GAM tests'
+    tenant (``tests/utils/tenant_setup.onboard_gam``). The key is held as a ``Secret``,
+    encrypted as the stored settings hold it, so ``ENCRYPTION_KEY`` must be set.
     """
-    return {
-        "adapter_type": "google_ad_manager",
-        "gam_network_code": network.network_code,
-        "gam_auth_method": "service_account",
-        "gam_service_account_json": network.service_account_json,
-    }
+    from src.adapters import gam
+
+    # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+    # ast-grep-ignore: no-adapter-submodule-import
+    from src.adapters.gam.settings import ServiceAccount
+
+    return gam.Settings(network_code=network.network_code, auth=ServiceAccount.for_key(network.service_account_json))
 
 
 def network_client_manager(network: GamSuiteNetwork) -> "GAMClientManager":
     """The GAM client manager a seller onboarded to *network* has, built the way the server builds it.
 
-    An in-memory ``adapter_config`` row holding what the GAM tests write (nothing is
-    persisted), so the key is encrypted as the stored column is and ``ENCRYPTION_KEY`` must
-    be set; ``AdapterConfigRepository.get_gam_config`` turns the row into the adapter config
-    (``build_gam_config_from_adapter``), and ``GAMClientManager`` builds the client from it,
-    as ``GoogleAdManager`` does. Shared by the preflight and the tests that call the network.
+    From GAM's settings for a service-account seller on *network* (:func:`onboarded_settings`).
+    Shared by the preflight and the tests that call the network.
     """
     from src.adapters.gam import GAMClientManager
-    from src.core.database.models import AdapterConfig
-    from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
-    row = AdapterConfig(tenant_id="gam-suite-network", **adapter_config_columns(network))
-    return GAMClientManager(AdapterConfigRepository.get_gam_config(row), network.network_code)
+    return GAMClientManager.for_settings(onboarded_settings(network))
 
 
 def check_suite_network(*, skip: bool) -> int:
@@ -102,6 +99,8 @@ def check_suite_network(*, skip: bool) -> int:
     # The one fact about the credential that may be shown: that this process has it, and its size.
     print(f"  credential: present, {len(network.service_account_json)} characters")
 
+    # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+    # ast-grep-ignore: no-adapter-submodule-import
     from src.adapters.gam.utils.health_check import HealthStatus
 
     try:

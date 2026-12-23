@@ -58,23 +58,14 @@ ORM_MODEL_NAMES = _discover_orm_model_names()
 ALLOWLIST: set[tuple[str, str]] = {
     # ── Adapters ──
     # create_line_items removed — uses pre-loaded template param
-    ("src/adapters/gam/managers/sync.py", "get_sync_history"),
-    ("src/adapters/gam/managers/sync.py", "get_sync_stats"),
-    ("src/adapters/gam/managers/sync.py", "get_sync_status"),
-    ("src/adapters/gam/managers/sync.py", "needs_sync"),
-    ("src/adapters/gam/managers/targeting.py", "_load_axe_keys"),
-    ("src/adapters/gam/managers/targeting.py", "_load_custom_targeting_key_ids"),
-    # sync_custom_targeting_keys removed — uses AdapterConfigRepository
-    ("src/adapters/google_ad_manager.py", "create_media_buy"),
-    ("src/adapters/google_ad_manager.py", "get_packages_snapshot"),
-    ("src/adapters/xandr.py", "_create_human_task"),
+    ("src/adapters/gam/adapter.py", "create_media_buy"),
+    ("src/adapters/gam/adapter.py", "get_packages_snapshot"),
     # ── Admin app ──
     ("src/admin/app.py", "create_app"),
     ("src/admin/app.py", "inject_context"),
     # ── Admin blueprints ──
     ("src/admin/blueprints/activity_stream.py", "get_recent_activities"),
-    ("src/admin/blueprints/adapters.py", "list_broadstreet_zones"),
-    ("src/admin/blueprints/adapters.py", "save_adapter_config"),
+    # save_adapter_config removed — uses the settings store (adapter_factory.store_settings)
     ("src/admin/blueprints/api.py", "get_tenant_products"),
     ("src/admin/blueprints/auth.py", "gam_authorize"),
     ("src/admin/blueprints/auth.py", "gam_callback"),
@@ -101,8 +92,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/blueprints/creative_agents.py", "test_creative_agent"),
     ("src/admin/blueprints/gam.py", "configure_gam"),
     ("src/admin/blueprints/gam.py", "get_latest_sync_status"),
-    ("src/admin/blueprints/gam.py", "test_gam_connection"),
-    ("src/admin/blueprints/inventory.py", "analyze_ad_server_inventory"),
     ("src/admin/blueprints/inventory.py", "check_inventory_sync"),
     ("src/admin/blueprints/inventory.py", "get_inventory_list"),
     ("src/admin/blueprints/inventory.py", "get_inventory_sizes"),
@@ -185,7 +174,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/domain_access.py", "find_tenants_by_authorized_email"),
     ("src/admin/domain_access.py", "find_tenants_by_user_record"),
     ("src/admin/services/business_activity_service.py", "get_business_activities"),
-    ("src/admin/services/dashboard_service.py", "get_tenant"),
     ("src/admin/services/media_buy_readiness_service.py", "get_readiness_state"),
     ("src/admin/sync_api.py", "get_sync_history"),
     ("src/admin/sync_api.py", "get_sync_stats"),
@@ -193,7 +181,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     # auth_helpers.get_api_key_from_config and sync_api.initialize_tenant_management_api_key
     # fixed — both went through TenantManagementConfigRepository when the operator API key
     # stopped being stored in plaintext (salesagent-3cs7o.18)
-    ("src/admin/sync_api.py", "list_tenants"),
     ("src/admin/sync_api.py", "sync_tenant_orders"),
     ("src/admin/sync_api.py", "trigger_sync"),
     ("src/admin/tenant_management_api.py", "delete_tenant"),
@@ -225,8 +212,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/core/database/queries.py", "get_creatives_needing_human_review"),
     ("src/core/database/queries.py", "get_recent_reviews"),
     # adapter_helpers.py removed — now uses AdapterConfigRepository
-    ("src/core/tenant_status.py", "get_tenant_status"),
-    ("src/core/tenant_status.py", "is_tenant_ad_server_configured"),
     # ── Core tools ──
     ("src/core/tools/media_buy_create.py", "_create_media_buy_impl"),
     ("src/core/tools/media_buy_create.py", "execute_approved_media_buy"),
@@ -260,14 +245,9 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/gam_inventory_service.py", "suggest_inventory_for_product"),
     ("src/services/gam_inventory_service.py", "update_product_inventory"),
     ("src/services/gam_orders_service.py", "_order_to_dict"),
-    ("src/services/gam_orders_service.py", "_upsert_line_item"),
-    ("src/services/gam_orders_service.py", "_upsert_order"),
     ("src/services/gam_orders_service.py", "get_line_items"),
     ("src/services/gam_orders_service.py", "get_order_details"),
     ("src/services/gam_orders_service.py", "get_orders"),
-    ("src/services/gcp_service_account_service.py", "create_service_account_for_tenant"),
-    ("src/services/gcp_service_account_service.py", "delete_service_account"),
-    ("src/services/gcp_service_account_service.py", "get_service_account_email"),
     ("src/services/media_buy_status_scheduler.py", "_are_creatives_approved"),
     # _run_approval_thread removed — uses AdapterConfigRepository (salesagent-zj9)
     # _send_approval_webhook removed — auth lookup moved to _build_approval_webhook_headers
@@ -278,9 +258,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/policy_service.py", "_update_currencies"),
     ("src/services/policy_service.py", "get_policies"),
     ("src/services/policy_service.py", "update_policies"),
-    # _check_critical_tasks, _check_optional_tasks and get_bulk_setup_status removed — the
-    # tenant, its auth config and its verified partners come through the repositories
-    ("src/services/setup_checklist_service.py", "get_setup_status"),
 }
 
 EXPECTED_VIOLATION_COUNT = len(ALLOWLIST)

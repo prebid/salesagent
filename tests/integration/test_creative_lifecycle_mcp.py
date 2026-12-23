@@ -42,9 +42,11 @@ from tests.factories import PricingOptionFactory, stamp_format_identity
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, format_manifest, image_spec
 from tests.factories.principal import plaintext_token_for
+from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
-from tests.utils.database_helpers import create_tenant_with_timestamps, get_utc_now
+from tests.utils.database_helpers import create_tenant_with_timestamps, get_utc_now, seed_buyer_account
+from tests.utils.tenant_setup import seed_ad_server_record
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -105,11 +107,10 @@ def _seed_account(tenant_id: str, principal_ids: tuple[str, ...]) -> None:
     in a test body, which test_architecture_repository_pattern.py forbids -- and the caller
     already knows them, having just created them.
     """
-    from tests.factories import AccountFactory, AgentAccountAccessFactory
+    from tests.factories.account import seed_default_account
 
-    AccountFactory(tenant_id=tenant_id, account_id=ACCOUNT_ID)
     for pid in principal_ids:
-        AgentAccountAccessFactory(tenant_id=tenant_id, principal_id=pid, account_id=ACCOUNT_ID)
+        seed_default_account(tenant_id, pid, account_id=ACCOUNT_ID)
 
 
 def _list_creatives(**kwargs):
@@ -214,7 +215,6 @@ class TestCreativeLifecycleMCP:
                 name="Creative Test Tenant",
                 subdomain="creative-test",
                 is_active=True,
-                ad_server="mock",
                 enable_axe_signals=True,
                 authorized_emails=[],
                 authorized_domains=[],
@@ -223,6 +223,9 @@ class TestCreativeLifecycleMCP:
                 approval_mode="auto-approve",  # Auto-approve creatives to avoid workflow blocking
             )
             session.add(tenant)
+            session.flush()
+            # The adapter_config record the adapter factory reads for every buy (#2523).
+            seed_ad_server_record(session, tenant)
 
             # Add currency limit for USD
             from src.core.database.models import CurrencyLimit
@@ -250,6 +253,7 @@ class TestCreativeLifecycleMCP:
                 tenant_id="creative_test",
                 media_buy_id="test_media_buy_1",
                 principal_id="test_advertiser",
+                account_id=seed_buyer_account(session, "creative_test", "test_advertiser", account_id=ACCOUNT_ID),
                 order_name="Test Order",
                 advertiser_name="Test Advertiser",
                 status="active",
@@ -974,7 +978,7 @@ class TestCreativeLifecycleMCP:
         creative_ids = [c["creative_id"] for c in sample_creatives]
 
         with (
-            patch("src.core.tools.media_buy_create.get_adapter") as mock_adapter,
+            ad_server_stand_in() as mock_adapter,
             patch("src.core.tools.products.get_product_catalog") as mock_catalog,
             patch("src.core.tools.media_buy_create.validate_setup_complete"),
             patch(
@@ -1005,6 +1009,12 @@ class TestCreativeLifecycleMCP:
                 ],
             )
             mock_adapter_instance.manual_approval_required = False
+            # The create path asks every ad server for a product's configuration; this
+            # stand-in answers as the mock does: it seeds none and accepts any.
+            from src.adapters import mock as mock_ad_server
+            from tests.harness._mixins import answer_product_config_as
+
+            answer_product_config_as(mock_adapter_instance, mock_ad_server)
             # Mock upload_creatives to return platform creative IDs without validation
             mock_adapter_instance.upload_creatives.return_value = [
                 {"creative_id": "creative_display_1", "platform_creative_id": "gam_creative_1"},

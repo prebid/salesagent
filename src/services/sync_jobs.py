@@ -7,11 +7,10 @@ the admin UI's status routes read it. They all write it through
 inside :func:`recording_job_failure`, and a standalone caller directly.
 """
 
+import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
-
-from sqlalchemy.orm import Session
 
 from src.core.database.models import SyncJob
 from src.core.operator_errors import RecordedFailure, best_effort, safe_error_message
@@ -74,20 +73,35 @@ def recording_job_failure(tenant_id: str, sync_id: str, context: str) -> Iterato
         raise SyncFailed(sync_id, operator_message) from e
 
 
-@contextmanager
-def recording_failure(db_session: Session, sync_job: SyncJob, context: str) -> Iterator[None]:
-    """Keep the session-based guard usable while callers migrate to sequential units.
+def job_answer(job: SyncJob) -> dict[str, Any]:
+    """The sync job *job* as the sync routes answer it: the one shape every trigger, status and history route shares."""
+    answer: dict[str, Any] = {
+        "sync_id": job.sync_id,
+        "tenant_id": job.tenant_id,
+        "adapter_type": job.adapter_type,
+        "sync_type": job.sync_type,
+        "status": job.status,
+        "started_at": job.started_at.isoformat() if job.started_at else None,
+        "triggered_by": job.triggered_by,
+        "triggered_by_id": job.triggered_by_id,
+    }
+    if job.completed_at:
+        answer["completed_at"] = job.completed_at.isoformat()
+        answer["duration_seconds"] = (job.completed_at - job.started_at).total_seconds()
+    if job.summary:
+        answer["summary"] = json.loads(job.summary)
+    if job.error_message:
+        answer["error"] = job.error_message
+    return answer
 
-    Capture the job's identity before the work can abort its session. On failure,
-    release that transaction and its locks before the shared guard records the
-    failure in its own unit. Successful work leaves the caller's session untouched;
-    on failure the separate failure unit manages its own session lifecycle.
+
+def recorded_job_answer(tenant_id: str, sync_id: str) -> dict[str, Any]:
+    """The job *sync_id* as a sync recorded it, read in a unit of work of its own: a trigger route's answer once the sync returns.
+
+    Raises the job repository's ``NOT_FOUND`` when no such job is recorded for *tenant_id*.
     """
-    tenant_id, sync_id = sync_job.tenant_id, sync_job.sync_id
-    try:
-        yield
-    except Exception:  # noqa: BLE001 - release the caller's aborted transaction before recording its failure
-        db_session.rollback()
-        with recording_job_failure(tenant_id, sync_id, context):
-            raise
-        raise
+    from src.core.database.repositories.uow import SyncJobUoW
+
+    with SyncJobUoW(tenant_id) as uow:
+        assert uow.sync_jobs is not None
+        return job_answer(uow.sync_jobs.require(uow.sync_jobs.get, sync_id))

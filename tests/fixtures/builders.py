@@ -281,7 +281,6 @@ async def create_test_tenant_with_principal(**kwargs) -> dict:
             subdomain=tenant["subdomain"],
             is_active=tenant["is_active"],
             billing_plan=tenant["billing_plan"],
-            ad_server=tenant.get("ad_server", "mock"),
             enable_axe_signals=True,
             authorized_emails=["test@example.com"],
             authorized_domains=["example.com"],
@@ -291,6 +290,11 @@ async def create_test_tenant_with_principal(**kwargs) -> dict:
             updated_at=datetime.now(UTC),
         )
         db_session.add(db_tenant)
+        db_session.flush()
+        # The tenant's ad server is its adapter_config record.
+        from tests.utils.tenant_setup import seed_ad_server_record
+
+        seed_ad_server_record(db_session, db_tenant, tenant.get("ad_server", "mock"))
 
         # Create principal in database
         platform_mappings = (

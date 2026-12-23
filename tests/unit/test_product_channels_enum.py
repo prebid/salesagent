@@ -8,6 +8,7 @@ DB string-to-enum conversion correctly.
 import pytest
 from adcp.types._generated import MediaChannel
 
+from src.adapters.base import AdServerAdapter
 from src.core.schemas import Product
 from tests.factories.product import ONE_AUTHORIZED_PROPERTY, default_publisher_properties, store_channel_residue
 from tests.helpers.adcp_factories import create_test_product
@@ -118,7 +119,9 @@ class TestProductChannelsConversion:
 
         product_model = self._make_db_product(channels=["display", "olv"])
         product = convert_product_model_to_schema(
-            product_model, publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            product_model,
+            adapter_class=AdServerAdapter,
+            publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert product.channels is not None
         assert all(isinstance(c, MediaChannel) for c in product.channels)
@@ -134,7 +137,9 @@ class TestProductChannelsConversion:
 
         # Should not raise -- invalid channels are skipped
         product = convert_product_model_to_schema(
-            product_model, publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            product_model,
+            adapter_class=AdServerAdapter,
+            publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert product.channels is not None
         # Only valid channels should be present
@@ -148,7 +153,9 @@ class TestProductChannelsConversion:
 
         product_model = self._make_db_product(channels=None)
         product = convert_product_model_to_schema(
-            product_model, publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            product_model,
+            adapter_class=AdServerAdapter,
+            publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert product.channels is None
 
@@ -164,6 +171,8 @@ class TestProductChannelsConversion:
 
         product_model = self._make_db_product(channels=[member.value])
         product = convert_product_model_to_schema(
-            product_model, publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            product_model,
+            adapter_class=AdServerAdapter,
+            publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert product.channels == [member]

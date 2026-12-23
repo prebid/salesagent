@@ -315,9 +315,13 @@ class DeliveryWebhookScheduler:
                 )
                 return False
 
-            if delivery_response.errors is not None:
+            # The read reports this buy or it does not. A buy left out of media_buy_deliveries (not
+            # found, an adapter failure, a crash in our processing) has nothing to send. A buy it
+            # reports is sent with the advisories that ride the answer, such as the one for a buy
+            # whose product was deleted (docs/design/ad-server-boundary.md, Products under a live buy).
+            if media_buy.media_buy_id not in {d.media_buy_id for d in delivery_response.media_buy_deliveries}:
                 logger.warning(
-                    f"`Couldn't get media_delivery` for {media_buy.media_buy_id}. We have received an error in the result. Result is {delivery_response!r}"
+                    f"`Couldn't get media_delivery` for {media_buy.media_buy_id}. The buy is not in the result. Result is {delivery_response!r}"
                 )
                 return False
 
@@ -357,7 +361,8 @@ class DeliveryWebhookScheduler:
             # These fields are defined on the library's GetMediaBuyDeliveryResponse
             delivery_response.notification_type = NotificationType.scheduled
             delivery_response.next_expected_at = next_expected_at
-            delivery_response.partial_data = False  # TODO: Check for reporting_delayed status
+            # The advisories ride the report in errors[]; partial_data says some data is missing.
+            delivery_response.partial_data = bool(delivery_response.errors)
             delivery_response.unavailable_count = 0  # TODO: Count reporting_delayed/failed deliveries
 
             # Extract webhook URL and authentication

@@ -8,17 +8,15 @@ Provides centralized access to GAM API services with health checking.
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import Any, Protocol
 
-from googleads import ad_manager
+from googleads import ad_manager, oauth2
 
 from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import UpstreamFailure, safe_error_message
 
-if TYPE_CHECKING:
-    from src.core.database.models import AdapterConfig
-
 from .auth import GAMAuthManager
+from .settings import Settings
 from .utils.error_handler import GAM_CALL_ERRORS as _GAM_CALL_ERRORS
 from .utils.error_handler import map_gam_exception, quota_retrying_client
 from .utils.health_check import GAMHealthChecker, HealthCheckResult, HealthStatus
@@ -44,6 +42,18 @@ def _operator_call(call: str) -> Iterator[None]:
     except _GAM_CALL_ERRORS as fault:
         context = f"GAM {call} failed"
         raise GAMCallFailed(context, details=(safe_error_message(fault, context),)) from fault
+
+
+def signed_in_client(
+    credentials: oauth2.GoogleRefreshableOAuth2Client, network_code: str | None = None
+) -> ad_manager.AdManagerClient:
+    """GAM's client for *credentials* (:func:`.auth.sign_in`), on *network_code*, or on no network yet.
+
+    The one construction of googleads' client. With no network code the client can only ask which
+    networks the credentials reach (:func:`accessible_networks`), as the admin app's network
+    detection and connection test do before the operator has chosen one.
+    """
+    return ad_manager.AdManagerClient(credentials, "Prebid Sales Agent", network_code=network_code)
 
 
 def safe_get(obj, key, default=None):
@@ -128,31 +138,56 @@ def current_network_time_zone(client: ad_manager.AdManagerClient) -> str:
 class GAMClientManager:
     """Manages GAM API client and service access."""
 
-    def __init__(self, config: dict[str, Any], network_code: str):
-        """Initialize client manager.
+    def __init__(self, settings: Settings):
+        """The client for the network *settings* name, signed in with their credential.
 
-        Args:
-            config: Authentication and client configuration
-            network_code: GAM network code
+        Built only from GAM's typed settings: stored settings the factory read
+        (``connection.settings_of(gam)``), or posted values validated by the same model (the
+        connection test).
+
+        Raises:
+            AdCPConfigurationError: The settings name no network code (``field="network_code"``)
+                or hold no credential (``field="authentication"``).
         """
-        self.config = config
-        self.network_code = network_code
-        self.auth_manager = GAMAuthManager(config)
+        if not settings.network_code:
+            raise AdCPConfigurationError(field="network_code")
+        self.settings = settings
+        self.network_code: str = settings.network_code
+        self.auth_manager = GAMAuthManager(settings.auth)
         self._client: ad_manager.AdManagerClient | None = None
         self._health_checker: GAMHealthChecker | None = None
 
     @classmethod
-    def for_adapter_config(cls, adapter_config: "AdapterConfig") -> "GAMClientManager":
-        """The client manager for a tenant's stored GAM connection, OAuth or service account.
+    def for_seller(cls, tenant_id: str) -> "GAMClientManager":
+        """The client manager of the seller *tenant_id*: its configured connection's GAM settings, signed in on use.
 
-        The one way to build a GAM client from an ``AdapterConfig``: its credentials are
-        chosen by ``build_gam_config_from_adapter``. Pass a config that
-        ``AdapterConfigRepository.require_gam_config`` returned.
+        The one way host code reaches a seller's GAM network for work GAM doesn't yet offer as an
+        adapter operation (the orders sync, the inventory page's sync, reporting, targeting keys
+        and values). The settings ride on the manager (``.settings``), so a caller needing one of
+        them (the network's time zone) reads it here, not in a second read.
+
+        Raises:
+            TenantNotConfiguredError, AdServerNotConfigured, AdCPInternalError: As
+                ``adapter_factory.route_connection``.
+            AdServerOperationUnsupported: Its ad server is not GAM.
         """
-        from src.adapters.gam import build_gam_config_from_adapter
+        # Call time: the factory imports the adapters, this module among them.
+        from src.adapters import gam
+        from src.core.adapter_factory import route_connection
 
-        config = build_gam_config_from_adapter(adapter_config)
-        return cls(config, config["network_code"])
+        return cls(route_connection(tenant_id, configured=True).settings_of(gam))
+
+    @classmethod
+    def for_settings(cls, settings: Settings) -> "GAMClientManager":
+        """The client manager for GAM settings that are no seller's record, signed in on use.
+
+        For a caller outside this package that holds settings of its own, such as the GAM test
+        suite's network, built from its environment (``scripts/gam_prerequisites_check``).
+
+        Raises:
+            AdCPConfigurationError: The settings name no network code or hold no credential.
+        """
+        return cls(settings)
 
     def get_client(self) -> ad_manager.AdManagerClient:
         """Get or create the GAM API client.
@@ -185,10 +220,7 @@ class GAMClientManager:
             # Get credentials from auth manager
             credentials = self.auth_manager.get_credentials()
 
-            # Create AdManager client
-            ad_manager_client = ad_manager.AdManagerClient(
-                credentials, "Prebid Sales Agent", network_code=self.network_code
-            )
+            ad_manager_client = signed_in_client(credentials, self.network_code)
 
             logger.info(
                 f"GAM client initialized for network {self.network_code} using {self.auth_manager.get_auth_method()}"
@@ -246,9 +278,7 @@ class GAMClientManager:
             GAMHealthChecker instance
         """
         if self._health_checker is None:
-            # Merge network_code into config for health checker's own client init
-            health_config = {**self.config, "network_code": self.network_code}
-            self._health_checker = GAMHealthChecker(health_config)
+            self._health_checker = GAMHealthChecker(self.settings)
         return self._health_checker
 
     def check_health(

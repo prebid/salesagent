@@ -1,7 +1,7 @@
 """Regression test for H1: decryption failure must raise, not return None.
 
-Three encrypted property getters (gemini_api_key, gam_service_account_json,
-oidc_client_secret) previously caught ValueError and returned None. Callers
+Three encrypted reads (gemini_api_key, GAM's service-account key, oidc_client_secret)
+previously caught ValueError and returned None. Callers
 interpreted None as "not configured" when it meant "configuration is broken."
 
 GH #1078 H1.
@@ -9,10 +9,15 @@ GH #1078 H1.
 
 import pytest
 
-from src.core.database.models import AdapterConfig, TenantAuthConfig
+from src.adapters import gam
+from src.adapters.gam.settings import ServiceAccount
+from src.core.adapter_factory import AdServerConnection
+from src.core.database.models import TenantAuthConfig
 from src.core.exceptions import AdCPConfigurationError
-from tests.factories import TenantFactory
+from src.core.utils.encryption import Secret
+from tests.factories import AdapterConfigFactory, TenantFactory
 from tests.harness._base import IntegrationEnv
+from tests.helpers.gam_credentials import encrypted_with_another_key
 
 pytestmark = [pytest.mark.requires_db, pytest.mark.integration]
 
@@ -38,20 +43,19 @@ class TestDecryptionFailureRaises:
             with pytest.raises(AdCPConfigurationError):
                 _ = tenant.gemini_api_key
 
-    def test_adapter_config_gam_json_raises_on_corrupt_data(self, integration_db):
-        """AdapterConfig.gam_service_account_json raises on corrupt ciphertext."""
-        with _BareEnv() as env:
-            tenant = TenantFactory(tenant_id="t-decrypt2")
-            config = AdapterConfig(
-                tenant_id=tenant.tenant_id,
+    def test_gam_service_account_key_raises_on_corrupt_data(self, integration_db):
+        """GAM's stored service-account key raises AdCPConfigurationError when revealed from corrupt ciphertext."""
+        with _BareEnv():
+            config = AdapterConfigFactory(
+                tenant=TenantFactory(tenant_id="t-decrypt2"),
                 adapter_type="google_ad_manager",
-                _gam_service_account_json="not-valid-fernet-token",
+                settings=gam.Settings(auth=ServiceAccount(key_json=Secret(encrypted_with_another_key("{}")))),
             )
-            env._session.add(config)
-            env._session.commit()
 
+            auth = AdServerConnection.of(config.tenant_id, config).settings_of(gam).auth
+            assert isinstance(auth, ServiceAccount)
             with pytest.raises(AdCPConfigurationError):
-                _ = config.gam_service_account_json
+                auth.key_json.reveal()
 
     def test_oidc_secret_raises_on_corrupt_data(self, integration_db):
         """TenantAuthConfig.oidc_client_secret raises on corrupt ciphertext."""

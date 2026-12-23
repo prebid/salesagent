@@ -8,10 +8,10 @@ from datetime import UTC, datetime
 
 import pytest
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Principal, Tenant
-from tests.factories.principal import plaintext_token_for
+from tests.factories.principal import PrincipalFactory, plaintext_token_for
 
 pytestmark = [
     pytest.mark.integration,
@@ -29,7 +29,6 @@ def mock_adapter(integration_db):
             name="Test Tenant - AI Creative",
             subdomain="test-ai-creative",
             virtual_host="test-ai-creative.adcp.test",
-            ad_server="mock",  # Use ad_server field instead of config
         )
         session.add(tenant)
 
@@ -45,13 +44,13 @@ def mock_adapter(integration_db):
         session.commit()
 
         # Create adapter
-        config = {"adapters": {"mock": {"enabled": True}}}
-        adapter = MockAdServer(
-            principal=principal,
-            config=config,
-            tenant_id=tenant.tenant_id,
-            order_name_template=None,
-            tenant_ai_config=None,
+        adapter = mock.Adapter(
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id=tenant.tenant_id,
+                platform_mappings=principal.platform_mappings,
+            ),
         )
 
         yield adapter

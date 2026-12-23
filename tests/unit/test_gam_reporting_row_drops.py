@@ -16,7 +16,7 @@ pytestmark = pytest.mark.unit
 
 def _make_service():
     """Create a GAMReportingService with mocked dependencies."""
-    from src.adapters.gam_reporting_service import GAMReportingService
+    from src.adapters.gam.reporting_service import GAMReportingService
 
     service = GAMReportingService.__new__(GAMReportingService)
     service.gam_client = MagicMock()

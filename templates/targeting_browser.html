@@ -89,11 +89,11 @@
 
     <!-- Hidden inputs for AXE configuration -->
     <input type="hidden" id="axe_include_key"
-           value="{{ adapter_config.get('axe_include_key', '') if adapter_config else '' }}">
+           value="{{ axe_keys.include or '' }}">
     <input type="hidden" id="axe_exclude_key"
-           value="{{ adapter_config.get('axe_exclude_key', '') if adapter_config else '' }}">
+           value="{{ axe_keys.exclude or '' }}">
     <input type="hidden" id="axe_macro_key"
-           value="{{ adapter_config.get('axe_macro_key', '') if adapter_config else '' }}">
+           value="{{ axe_keys.macro or '' }}">
 
     <!-- Tabs for different targeting types -->
     <ul class="nav nav-tabs mb-4" role="tablist">
@@ -936,7 +936,7 @@ async function saveAxeKey(keyType) {
             headers: { 'Content-Type': 'application/json' },
             credentials: 'same-origin',
             body: JSON.stringify({
-                adapter: {{ tenant.ad_server|tojson }},
+                adapter: {{ tenant.adapter_type|tojson }},
                 [fieldName]: keyName
             })
         });

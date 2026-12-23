@@ -23,6 +23,7 @@ from src.core.tools.products import get_product_catalog
 from tests.factories import PricingOptionFactory
 from tests.factories.principal import plaintext_token_for
 from tests.factories.product import default_publisher_selections
+from tests.utils.tenant_setup import seed_ad_server_record
 
 
 @pytest.mark.requires_db
@@ -39,7 +40,6 @@ def test_get_product_catalog_loads_pricing_options(integration_db):
             subdomain=f"test-{unique_id}",  # Use hyphens, not underscores
             virtual_host=f"test-{unique_id}.example.com",  # Valid domain per AdCP pattern
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )
@@ -57,7 +57,9 @@ def test_get_product_catalog_loads_pricing_options(integration_db):
         session.add(principal)
         session.commit()
 
-        # No ambient tenant to set up: get_product_catalog takes the tenant id.
+        # No ambient tenant to set up: get_product_catalog takes the tenant id. It reads the
+        # tenant's ad-server record, which every production tenant has.
+        seed_ad_server_record(session, tenant)
         catalog_tenant_id = tenant.tenant_id
 
         # Create a product with pricing options
@@ -118,7 +120,6 @@ def test_product_query_with_eager_loading(integration_db):
             subdomain=f"test-{unique_id}",
             virtual_host=f"test-{unique_id}.example.com",
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )
@@ -195,7 +196,6 @@ def test_product_without_eager_loading_fails_validation(integration_db):
             subdomain=f"test-{unique_id}",
             virtual_host=f"test-{unique_id}.example.com",
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )
@@ -340,7 +340,6 @@ def test_create_media_buy_loads_pricing_options(integration_db):
             subdomain=f"test-{unique_id}",
             virtual_host=f"test-{unique_id}.example.com",
             is_active=True,
-            ad_server="mock",
             created_at=now,
             updated_at=now,
         )

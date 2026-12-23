@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.factories.principal import PrincipalFactory
+
 _REPO_INVARIANTS_HOOK = Path(__file__).resolve().parents[2] / ".pre-commit-hooks" / "check_repo_invariants.py"
 _spec = importlib.util.spec_from_file_location("check_repo_invariants", _REPO_INVARIANTS_HOOK)
 assert _spec and _spec.loader
@@ -42,10 +44,10 @@ class TestCriticalImports:
     @pytest.mark.smoke
     def test_adapter_imports(self):
         """Test that adapters can be imported."""
+        from src.adapters import mock
         from src.adapters.base import AdServerAdapter
-        from src.adapters.mock_ad_server import MockAdServer
 
-        assert issubclass(MockAdServer, AdServerAdapter)
+        assert issubclass(mock.Adapter, AdServerAdapter)
 
 
 class TestDatabaseSchema:
@@ -116,7 +118,7 @@ class TestCriticalPaths:
     @pytest.mark.smoke
     def test_adapter_factory_pattern(self):
         """Test adapter factory pattern works."""
-        from src.adapters.mock_ad_server import MockAdServer
+        from src.adapters import mock
         from src.core.schemas import Principal
 
         # Create a test principal
@@ -127,9 +129,13 @@ class TestCriticalPaths:
         )
 
         # Should be able to create adapter
-        config = {"enabled": True}
-        adapter = MockAdServer(
-            config=config, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
+        adapter = mock.Adapter(
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id="test_tenant",
+                platform_mappings=principal.platform_mappings,
+            ),
         )
         assert adapter is not None
 
@@ -159,7 +165,7 @@ class TestProjectStructure:
             "src/core/config_loader.py",
             "src/core/audit_logger.py",
             "src/adapters/base.py",
-            "src/adapters/mock_ad_server.py",
+            "src/adapters/mock/adapter.py",
             "pytest.ini",
             ".pre-commit-config.yaml",
         ]

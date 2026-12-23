@@ -1,6 +1,6 @@
 # Mock adapter
 
-The mock adapter ([`src/adapters/mock_ad_server.py`](../../../src/adapters/mock_ad_server.py))
+The mock adapter ([`src/adapters/mock/adapter.py`](../../../src/adapters/mock/adapter.py))
 is a simulated ad server: it implements the full `AdServerAdapter` interface
 without external API credentials or network calls. It backs local development,
 CI, and most of this repository's test suites, and it can compress a campaign's
@@ -28,7 +28,7 @@ adapters sit in the system.
 
 ## Implemented interface
 
-`MockAdServer` subclasses `AdServerAdapter` and implements all six of its
+`mock.Adapter` subclasses `AdServerAdapter` and implements all six of its
 abstract methods:
 
 - `create_media_buy` — validates the request, then creates an in-memory
@@ -211,8 +211,9 @@ with a random reason from `rejection_reasons`.
 
 Containerized tests cannot patch an in-process mock, so BDD Given steps
 persist failure injection into the `adapter_config` table's `config_json`
-under a `test_behavior` key. The adapter factory passes it to the adapter it
-builds for each request, and the next matching operation raises a typed error:
+under a `test_behavior` key. The adapter factory reads it with the mock's
+settings and builds the adapter with them for each request, and the next
+matching operation raises a typed error:
 
 - `fail_on_create`, `fail_on_update`, and `fail_on_upload` flag which
   operation fails.
@@ -224,8 +225,15 @@ builds for each request, and the next matching operation raises a typed error:
 - `recovery` selects the exception class by its recovery classification:
   `transient` (`SERVICE_UNAVAILABLE`), `terminal` (`CONFIGURATION_ERROR`), or
   `correctable` (`VALIDATION_ERROR`).
-- `error_message` and `error_details` shape the error; the adapter lifts a
-  `suggestion` inside `error_details` to the error's top-level suggestion field.
+- `rate_limit_retry_after` makes the injected fault `RATE_LIMITED`, with that
+  wait as its `retry_after`.
+- `reject_on_create` makes `create_media_buy` a seller rejection
+  (`MEDIA_BUY_REJECTED`), with `rejection_reason` as its reason.
+
+The block is typed (`TestBehavior` in `src/adapters/mock/settings.py`): an
+unknown knob or a misspelt `recovery` is refused when the settings are read,
+with `CONFIGURATION_ERROR`. No knob carries text: a raised error's message and
+suggestion are functions of its code.
 
 See [Test architecture](../../../tests/CLAUDE.md) for the factories that write
 this configuration.
@@ -271,7 +279,7 @@ The `adapter_config` table row with `adapter_type = 'mock'` carries:
   It is the whole of the mock adapter's connection configuration; the
   `dry_run` field it once carried is gone, along with the column behind it,
   because a preview is a rolled-back unit of work rather than an adapter mode
-  (the `MockConnectionConfig` docstring in `src/adapters/mock_ad_server.py`).
+  (the `Settings` docstring in `src/adapters/mock/settings.py`).
 - `config_json.test_behavior` — the
   [failure-injection block](#failure-injection-from-the-database).
 
@@ -304,8 +312,8 @@ and the [HITL configuration](#human-in-the-loop-simulation).
 ## State and limitations
 
 - **Campaign state is in-memory.** Created campaigns live in a class-level
-  dict (`MockAdServer._media_buys`) and disappear on restart. Tests that need
-  an empty store call `MockAdServer._media_buys.clear()`. Package budget
+  dict (`mock.Adapter._media_buys`) and disappear on restart. Tests that need
+  an empty store call `mock.Adapter._media_buys.clear()`. Package budget
   updates are the exception: `update_media_buy` writes them to the database.
 - **The mock synthesizes delivery metrics.** Spend paces evenly with random
   variance and impressions assume a fixed $10 CPM — the mock serves no ads.
@@ -313,7 +321,8 @@ and the [HITL configuration](#human-in-the-loop-simulation).
   simulation and async HITL completion send.
 - **No rate limiting** and no real ad server authentication.
 
-Use a real adapter (GAM, Kevel, Triton, or Broadstreet) for staging
+Use a real adapter (GAM; the others are temporarily removed, see the
+[Adapter overview](../README.md)) for staging
 validation, production, and anything adapter-specific — see
 [Adapter overview](../README.md).
 
@@ -321,12 +330,13 @@ validation, production, and anything adapter-specific — see
 
 ### The tenant does not use the mock adapter
 
-Check which adapter the tenant selects — `adapter_config.adapter_type` is the
-source of truth, with `tenants.ad_server` as fallback:
+Check which adapter the tenant selects. The `adapter_config` record is the one
+source; a tenant with no record has no adapter and is refused with
+`CONFIGURATION_ERROR`:
 
 ```bash
 docker compose exec postgres psql -U adcp_user -d adcp \
-  -c "SELECT t.tenant_id, t.ad_server, a.adapter_type
+  -c "SELECT t.tenant_id, a.adapter_type
       FROM tenants t LEFT JOIN adapter_config a USING (tenant_id)
       WHERE t.tenant_id = 'your-tenant';"
 ```

@@ -654,11 +654,13 @@ Feature: BR-UC-002 Create Media Buy
     And the package requests format "<format_id>" from "<agent_url>" supported by its product
     When the Buyer Agent sends the create_media_buy request
     Then the format selection creates a completed media buy
+    # LOCAL EDIT (2026-12-22): the generated broadstreet:// row is deleted with the Broadstreet
+    # adapter, the only ad server that published formats at a non-HTTP agent_url (4506a958d, #2523).
+    # It returns with that adapter's own pull request.
 
     Examples:
       | agent_url                              | format_id             |
       | https://creative.adcontextprotocol.org | display_300x250_image |
-      | broadstreet://format-source-tenant     | broadstreet_static    |
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/package-request.json pointer=/properties/format_ids/description
     # --- ext-i: Authentication Error ---
 
@@ -2905,8 +2907,8 @@ Feature: BR-UC-002 Create Media Buy
     # stops the harness faking the adapter decision — so the request is answered by
     # whatever production selection actually picks. A selection that reaches GAM
     # cannot answer at all from a deployment holding no GAM credential:
-    # GoogleAdManager.__init__ raises AdCPConfigurationError(field="authentication")
-    # at google_ad_manager.py:176, which is BEFORE the client manager is built and
+    # gam.Adapter.__init__ raises AdCPConfigurationError(field="authentication")
+    # at gam/adapter.py:176, which is BEFORE the client manager is built and
     # therefore well before createOrders. So "completed" here is strictly stronger
     # than "createOrders was not called" — it says the GAM adapter was never
     # CONSTRUCTED for this request. Pinned AdCP 3.1.1

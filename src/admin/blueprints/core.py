@@ -1,7 +1,9 @@
 """Core application routes blueprint."""
 
 import logging
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from typing import Any
 
 from flask import (
     Blueprint,
@@ -16,16 +18,19 @@ from flask import (
 )
 from sqlalchemy import select
 
+from src.adapters import gam
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import session_caller_email
+from src.core.adapter_factory import Sellers, registered_adapter_ids, seller_ad_servers
 from src.core.config import get_settings
 from src.core.database.database_session import check_database_health, get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant
 from src.core.database.repositories import TenantLookupRepository
 from src.core.http_utils import requested_host
-from src.services.tenant_provisioning import TenantSetup, build_tenant
+from src.core.posted_settings import new_tenant_settings
+from src.services.tenant_provisioning import TenantSetup, add_tenant, build_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -90,10 +95,8 @@ def render_super_admin_index():
     from sqlalchemy import func
     from sqlalchemy.orm import joinedload
 
-    from src.core.database.models import MediaBuy
+    from src.core.database.models import AdapterConfig, MediaBuy
     from src.core.database.repositories.tenant_counts import count_by_tenant
-    from src.core.tenant_status import is_tenant_ad_server_configured
-    from src.services.setup_checklist_service import SetupChecklistService
 
     with get_db_session() as db_session:
         # Pagination
@@ -108,11 +111,14 @@ def render_super_admin_index():
         # Helper function to apply filters consistently
         def apply_tenant_filters(query, config_filter, activity_filter):
             """Apply configuration and activity filters to tenant query."""
-            # Configuration filter
+            # Configuration filter: whether the tenant's record names an ad server the registry
+            # holds (EXISTS). "not-configured" is the tenants whose row is a refusal: no record, or
+            # one naming an ad server the seller cannot build.
+            names_an_ad_server = Tenant.adapter_config.has(AdapterConfig.adapter_type.in_(registered_adapter_ids()))
             if config_filter == "configured":
-                query = query.where(Tenant.ad_server.isnot(None), Tenant.ad_server != "")
+                query = query.where(names_an_ad_server)
             elif config_filter == "not-configured":
-                query = query.where((Tenant.ad_server.is_(None)) | (Tenant.ad_server == ""))
+                query = query.where(~names_an_ad_server)
 
             # Activity filter (use EXISTS for better performance than subquery)
             if activity_filter == "has-activity":
@@ -145,9 +151,8 @@ def render_super_admin_index():
         stmt = stmt.limit(per_page).offset(offset)
         tenants = db_session.scalars(stmt).all()
 
-        # Bulk fetch setup status for all tenants on this page (single query per metric)
         tenant_ids = [t.tenant_id for t in tenants]
-        setup_statuses = SetupChecklistService.get_bulk_setup_status(tenant_ids)
+        sellers, setup_statuses = _ad_servers_and_setup(tenants)
 
         # Bulk fetch media buy counts (total and recent) for all tenants on this page
         thirty_days_ago = datetime.now(UTC) - timedelta(days=30)
@@ -159,8 +164,8 @@ def render_super_admin_index():
 
         tenant_list = []
         for tenant in tenants:
-            # Check if configured
-            is_configured = is_tenant_ad_server_configured(tenant.tenant_id)
+            refusal = sellers.refusal_of(tenant.tenant_id)
+            serving = sellers.serving_of(tenant.tenant_id)
 
             # Get counts from bulk queries (default to 0 if tenant has no buys)
             total_buys_count = total_buys_counts.get(tenant.tenant_id, 0)
@@ -177,8 +182,12 @@ def render_super_admin_index():
                     "virtual_host": tenant.virtual_host,
                     "is_active": tenant.is_active,
                     "created_at": tenant.created_at,
-                    "ad_server": tenant.ad_server,
-                    "is_configured": is_configured,
+                    "adapter_type": tenant.adapter_type,
+                    # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
+                    # ast-grep-ignore: no-ad-server-id-branch
+                    "is_gam": tenant.adapter_type == gam.ID,
+                    "is_configured": serving is not None and serving.configured,
+                    "ad_server_refusal": refusal,
                     "recent_buys_count": recent_buys_count,
                     "total_buys_count": total_buys_count,
                     "has_activity": total_buys_count > 0,
@@ -203,6 +212,18 @@ def render_super_admin_index():
         config_filter=config_filter,
         activity_filter=activity_filter,
     )
+
+
+def _ad_servers_and_setup(tenants: Sequence[Tenant]) -> tuple[Sellers, dict[str, dict[str, Any]]]:
+    """Each listed tenant's ad server, configured or not, or its refusal; and the setup status of those with one.
+
+    The refusal is that tenant's alone (``seller_ad_servers``): its row shows it, and the others
+    still render. The bulk checklist covers the tenants whose ad server resolved.
+    """
+    from src.services.setup_checklist_service import SetupChecklistService
+
+    sellers = seller_ad_servers((t.tenant_id, t.name, t.adapter_config) for t in tenants)
+    return sellers, SetupChecklistService.get_bulk_setup_status(sellers.connections)
 
 
 @core_bp.route("/")
@@ -438,7 +459,6 @@ def create_tenant():
             virtual_host=virtual_host,
             is_active=True,
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
-            adapter=ad_server,
             authorized_emails=email_list or None,
             authorized_domains=domains,
             auto_approve_format_ids=None,
@@ -447,19 +467,23 @@ def create_tenant():
         )
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
-        # Set default configuration based on ad server
-        if ad_server == "google_ad_manager":
-            # GAM requires additional configuration
-            new_tenant.gam_network_code = request.form.get("gam_network_code", "")
-            new_tenant.gam_refresh_token = request.form.get("gam_refresh_token", "")
-
         # Set feature flags
         new_tenant.max_daily_budget = float(request.form.get("max_daily_budget", "10000"))
+
+        # A taken id answers before a refused ad-server setting does.
+        if (taken := _tenant_already_exists(db_session, tenant_id, subdomain)) is not None:
+            return taken
+        posted = {
+            name: value
+            for name in ("gam_network_code", "gam_refresh_token")
+            if (value := request.form.get(name, "").strip())
+        }
+        settings = new_tenant_settings(tenant_id, ad_server, posted)
 
         conflict = resolve_or_write(
             db_session,
             conflict=lambda: _tenant_already_exists(db_session, tenant_id, subdomain),
-            write=lambda: db_session.add(new_tenant),
+            write=lambda: add_tenant(db_session, new_tenant, settings),
             constraint=("tenants_pkey", "tenants_subdomain_key"),
         )
         if conflict is not None:
@@ -467,7 +491,7 @@ def create_tenant():
         db_session.commit()
 
         # Note: No default principal created - principals must be added manually
-        # to map to real advertiser accounts in the ad server (GAM, Kevel, etc.)
+        # to map to real advertiser accounts in the ad server.
 
         flash(f"Tenant '{tenant_name}' created successfully!", "success")
         return redirect(url_for("tenants.dashboard", tenant_id=tenant_id))

@@ -23,12 +23,16 @@ from typing import Any, NamedTuple
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
+from src.core.adapter_factory import edited_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, MediaBuy, Product, Tenant
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from tests.harness._mixins import AdServerRecordMixin
 from tests.harness._realize import e2e_unsupported, realize_e2e
-from tests.harness.admin_client import AdminClient, AdminResponse
+from tests.harness.admin_client import AdminClient, AdminResponse, delete_product_as_seller
 from tests.helpers.admin_session import admin_session_payload, member_session_payload
 from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
+from tests.utils.tenant_setup import seed_ad_server_record
 
 
 class AdminTransport(StrEnum):
@@ -77,13 +81,22 @@ _NO_GAM_OAUTH_CLIENT_ON_E2E = e2e_unsupported(
     "stand-in can answer that exchange"
 )
 
-_NO_BROADSTREET_STAND_IN_ON_E2E = e2e_unsupported(
-    "the live server calls Broadstreet's fixed API host, and nothing in the deployment points it elsewhere"
+#: Why a completed orders sync is graded in process only. The configured network's orders sync reads
+#: every order and line item on the network in one request, which doesn't finish within the admin
+#: client's read timeout; the answer's shape is graded in process, on the stand-in network.
+_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY = e2e_unsupported(
+    "the configured network's orders sync reads every order and line item in one request, which "
+    "doesn't finish within the admin client's read timeout; the answer's shape is graded in process "
+    "on the stand-in network"
 )
 
 #: What Google answers the network lookup of a service-account key for a network that key
 #: cannot reach, as the stand-in network's keywords (``stub_gam_client``).
 _CONFIGURED_GAM_REFUSAL = {"network_fault": "AuthenticationError.NETWORK_NOT_FOUND"}
+
+#: The one advertiser (GAM company) the stand-in network of
+#: ``AdminAccountEnv.onboard_gam_on_a_network_it_reaches`` holds.
+STAND_IN_ADVERTISER_ID = "3000777"
 
 
 class PendingApproval(NamedTuple):
@@ -99,7 +112,7 @@ def _product_edit_path(tenant_id: str, product_id: str) -> str:
     return f"/tenant/{tenant_id}/products/{product_id}/edit"
 
 
-class AdminAccountEnv:
+class AdminAccountEnv(AdServerRecordMixin):
     """Test environment for admin account management BDD scenarios.
 
     Manages Flask test client lifecycle, authentication, and test data setup.
@@ -152,8 +165,8 @@ class AdminAccountEnv:
         #: The GAM service-account token endpoint (:meth:`gam_token_endpoint`), once started.
         self._token_endpoint: GamTokenEndpoint | None = None
         #: What ``__exit__`` closes besides the client: the in-process origins, the LLM
-        #: variable, every deployment setting a Given patched onto this process's settings,
-        #: and the stand-in GAM network.
+        #: variable, every deployment setting a Given patched onto this process's settings, the
+        #: stand-in GAM network, and this tenant's ad server, put back.
         self._in_process_cleanups = ExitStack()
 
     @property
@@ -402,9 +415,11 @@ class AdminAccountEnv:
 
     def start_inventory_sync(self) -> AdminResponse:
         """POST an inventory sync, as the settings page's sync button does with fetch()."""
-        return self.client.request(
-            "post", f"/api/tenant/{self._tenant_id}/inventory/sync", json={"mode": "incremental"}
-        )
+        return self.start_inventory_sync_of(self._tenant_id, {"mode": "incremental"})
+
+    def start_inventory_sync_of(self, tenant_id: str, body: dict[str, Any]) -> AdminResponse:
+        """POST *body* to the inventory page's sync of *tenant_id*, as its scripts do with fetch()."""
+        return self.client.request("post", f"/api/tenant/{tenant_id}/inventory/sync", json=body)
 
     def start_inventory_sync_as_script(self, tenant_id: str, accept: str | None) -> AdminResponse:
         """POST an inventory sync of *tenant_id* as a script does: no body, and *accept* (``None``: no ``Accept``)."""
@@ -434,6 +449,22 @@ class AdminAccountEnv:
         """POST *body* to *tenant_id*'s adapter choice, as the settings page does with fetch()."""
         return self.client.request("post", f"/tenant/{tenant_id}/settings/adapter", json=body)
 
+    def post_adapter_update_as_another_operator(self, body: dict[str, Any]) -> None:
+        """POST *body* to this tenant's adapter choice from a browser of its own, while this env's request is open."""
+        other = AdminClient(self._base_url if self._mode == "e2e" else None)
+        try:
+            other.authenticate(self._tenant_id)
+            saved = other.request("post", f"/tenant/{self._tenant_id}/settings/adapter", json=body)
+            assert saved.status_code == 200, f"the other operator's save answered {saved.status_code}"
+        finally:
+            other.close()
+
+    def submit_adapter_update(self, form_data: dict[str, str]) -> AdminResponse:
+        """POST this tenant's adapter choice as the settings page's form does without its script."""
+        return self.client.submit(
+            f"/tenant/{self._tenant_id}/settings/adapter", form_data, from_page=f"/tenant/{self._tenant_id}/settings"
+        )
+
     def post_adapter_config(self, body: dict[str, Any]) -> AdminResponse:
         """POST this tenant's adapter connection config, as the adapter settings page does with fetch()."""
         return self.client.request("post", f"/api/tenant/{self._tenant_id}/adapter-config", json=body)
@@ -442,7 +473,7 @@ class AdminAccountEnv:
         """POST this tenant's OIDC configuration, as the users page does with fetch()."""
         return self.client.request("post", f"/auth/oidc/tenant/{self._tenant_id}/config", json=body)
 
-    def post_management_api_tenant(self, body: dict[str, str]) -> AdminResponse:
+    def post_management_api_tenant(self, body: dict[str, Any]) -> AdminResponse:
         """POST *body* to the tenant management API's create route, with a key it accepts."""
         return self.client.request(
             "post",
@@ -450,6 +481,113 @@ class AdminAccountEnv:
             json=body,
             headers={"X-Tenant-Management-API-Key": self._stored_api_key("tenant_management_api_key")},
         )
+
+    def put_management_api_tenant(self, tenant_id: str, body: dict[str, Any]) -> AdminResponse:
+        """PUT *body* to the tenant management API's update route for *tenant_id*, with a key it accepts."""
+        return self.client.request(
+            "put",
+            f"/api/v1/tenant-management/tenants/{tenant_id}",
+            json=body,
+            headers={"X-Tenant-Management-API-Key": self._stored_api_key("tenant_management_api_key")},
+        )
+
+    # ── The routes that create a tenant ──
+    #
+    # Each asks for a tenant named *name* and reads JSON, so a refusal answers alike on all three.
+
+    def create_tenant_by_management_api(self, name: str, posted: dict[str, Any]) -> AdminResponse:
+        """Ask the tenant management API for a tenant *name*, with *posted* added to its required fields."""
+        host = name.lower().replace("_", "-")
+        return self.post_management_api_tenant(
+            {
+                "name": name,
+                "subdomain": host,
+                "virtual_host": f"{host}.example.com",
+                "creator_email": f"operator@{host}.example.com",
+                **posted,
+            }
+        )
+
+    def create_tenant_by_form(self, name: str, posted: dict[str, Any]) -> AdminResponse:
+        """Ask the super admin's create-tenant form for a tenant *name*, with *posted* added to its fields."""
+        host = name.lower().replace("_", "-")
+        return self.client.request(
+            "post",
+            self.CREATE_TENANT_PAGE,
+            data={"name": name, "subdomain": name.lower(), "virtual_host": f"{host}.example.com", **posted},
+            headers={"Accept": "application/json"},
+        )
+
+    def create_tenant_by_signup(self, name: str, posted: dict[str, Any]) -> AdminResponse:
+        """Sign up the publisher *name* as a visitor who signed in for it, with *posted* added to the form.
+
+        Signup needs a deployment that serves a wildcard domain, which the live stack is.
+        """
+        self.serve_many_tenants()
+        self._patch_in_process_setting("sales_agent_domain", "sales-agent.example.com")
+        host = name.lower().replace("_", "-")
+        visitor = member_session_payload(f"publisher@{host}.example.com", auth_method=None)
+        self.client.state_session({**visitor, "signup_flow": True})
+        return self.client.request(
+            "post",
+            "/signup/provision",
+            data={"publisher_name": name, **posted},
+            headers={"Accept": "application/json"},
+        )
+
+    def principal_mappings_of(self, tenant_id: str) -> list[dict[str, Any]]:
+        """The platform mapping of each principal of *tenant_id*, as stored."""
+        from src.core.database.repositories.principal import PrincipalRepository
+
+        with get_db_session() as session:
+            return [
+                dict(principal.platform_mappings) for principal in PrincipalRepository(session, tenant_id).list_all()
+            ]
+
+    def has_ad_server_record(self, tenant_id: str) -> bool:
+        """Whether *tenant_id* has an ``adapter_config`` record: whether it chose an ad server."""
+        from src.core.database.repositories.adapter_config import read_adapter_config
+
+        return read_adapter_config(tenant_id) is not None
+
+    def tenant_id_named(self, name: str) -> str | None:
+        """The id of the stored tenant named *name*, or None."""
+        from sqlalchemy import select
+
+        with get_db_session() as session:
+            return session.scalars(select(Tenant.tenant_id).filter_by(name=name)).one_or_none()
+
+    @realize_e2e(e2e_unsupported("Google's IAM API has no stand-in the live server could be pointed at"))
+    def serve_google_iam(self, *, before_answering: Callable[[], None]) -> None:
+        """Google's IAM service creates each service account and key it is asked for, until ``__exit__``.
+
+        *before_answering* runs while the request for the key is open, on a thread of its own, as
+        another operator's request would: the admin app's session belongs to the thread.
+        """
+        from threading import Thread
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+
+        from google.api_core.exceptions import NotFound
+
+        from src.core.config import get_settings
+        from src.services.gcp_service_account_service import GCPServiceAccountService
+        from tests.helpers.gam_credentials import service_account_json
+
+        def _create_key(request: Any) -> SimpleNamespace:
+            meanwhile = Thread(target=before_answering)
+            meanwhile.start()
+            meanwhile.join()
+            return SimpleNamespace(private_key_data=service_account_json().encode())
+
+        iam = MagicMock(name="google-iam")
+        iam.get_service_account.side_effect = NotFound("no such service account")
+        iam.create_service_account.side_effect = lambda request: SimpleNamespace(
+            email=f"{request.account_id}@bdd-gcp-project.iam.gserviceaccount.com"
+        )
+        iam.create_service_account_key.side_effect = _create_key
+        self._in_process_cleanups.enter_context(patch.object(GCPServiceAccountService, "iam_client", iam))
+        self._in_process_cleanups.enter_context(patch.object(get_settings().auth, "gcp_project_id", "bdd-gcp-project"))
 
     def _stored_api_key(self, config_key: str) -> str:
         """Store the digest of a fixed key under *config_key*, the way production stores one, and return the key.
@@ -640,6 +778,23 @@ class AdminAccountEnv:
             product = ProductFactory(tenant=tenant, product_id=product_id, **columns)
             PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
 
+    def seed_own_product(self) -> str:
+        """:meth:`seed_product` for this env's tenant, under an id of its own; the id."""
+        import uuid
+
+        product_id = f"bdd_own_{uuid.uuid4().hex[:10]}"
+        self.seed_product(product_id, tenant_id=self._tenant_id)
+        return product_id
+
+    def seed_principal(
+        self, principal_id: str, *, platform_mappings: dict[str, Any], tenant_id: str | None = None
+    ) -> None:
+        """Store an advertiser *principal_id* of *tenant_id* (this env's by default), registered with *platform_mappings*."""
+        from tests.factories import PrincipalFactory
+
+        with self._seeding(tenant_id) as (_, tenant):
+            PrincipalFactory(tenant=tenant, principal_id=principal_id, platform_mappings=platform_mappings)
+
     def seed_media_buy_package(
         self, media_buy_id: str, package_id: str, *, budget: Decimal, created_budget: float
     ) -> None:
@@ -662,6 +817,49 @@ class AdminAccountEnv:
                 package_config={"package_id": package_id, "budget": created_budget},
             )
 
+    def seed_active_buy_reporting(self, media_buy_id: str, *, impressions: int, spend: float) -> None:
+        """Store an active buy *media_buy_id* of this tenant whose ad server reports *impressions* and *spend*.
+
+        The buy books the product its packages name, on its principal's own account, and the
+        mock ad server answers its delivery read with the seeded row (``delivery_simulation_configs``),
+        in-process and on the live stack alike.
+        """
+        from tests.factories import DeliverySimulationConfigFactory, MediaBuyFactory, PrincipalFactory
+
+        with self._seeding() as (_, tenant):
+            MediaBuyFactory(
+                tenant=tenant, principal=PrincipalFactory(tenant=tenant), media_buy_id=media_buy_id, status="active"
+            )
+            DeliverySimulationConfigFactory(
+                tenant=tenant,
+                media_buy_id=media_buy_id,
+                response_payload={
+                    "media_buy_id": media_buy_id,
+                    "reporting_period": {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-31T00:00:00+00:00"},
+                    "totals": {"impressions": impressions, "spend": spend},
+                    "by_package": [],
+                    "currency": "USD",
+                },
+            )
+
+    def delete_product_of_buy(self, media_buy_id: str) -> None:
+        """The seller deletes the product the buy's package books, through the Admin UI's product delete route."""
+        with self._seeding() as (session, _):
+            buy = session.get(MediaBuy, media_buy_id)
+            assert buy is not None, f"no buy {media_buy_id!r}"
+            (package,) = buy.packages
+            product_id = package.package_config["product_id"]
+        delete_product_as_seller(self.client, self._tenant_id, product_id)
+
+    def put_buy_on_account(self, media_buy_id: str, *, status: str) -> None:
+        """The buy *media_buy_id* is on a new account of its principal's, in *status*."""
+        from tests.helpers.account_seeding import put_buy_on_new_account
+
+        with self._seeding() as (session, tenant):
+            buy = session.get(MediaBuy, media_buy_id)
+            assert buy is not None, f"no buy {media_buy_id!r}"
+            put_buy_on_new_account(tenant, buy.principal, buy, status=status)
+
     def get_media_buy_page(self, media_buy_id: str) -> AdminResponse:
         """GET the operator's page for the buy *media_buy_id*."""
         return self.client.request("get", f"/tenant/{self._tenant_id}/media-buy/{media_buy_id}")
@@ -680,28 +878,33 @@ class AdminAccountEnv:
         service_account_email: str | None = None,
         connected: bool = True,
         service_account_json: str | None = None,
-        gam_auth_method: str = "oauth",
+        **network: Any,
     ) -> None:
         """Leave *tenant_id* (this env's tenant by default) with the rows GAM onboarding writes.
 
-        The service account email is stored if given; GAM onboarding stores none. A tenant
-        not *connected* keeps its network code and stores no credentials, as one whose
-        connection was never authorized or was removed. With *service_account_json*, the
-        tenant authenticates with that service account instead of an OAuth refresh token.
-        *gam_auth_method* is how the tenant authenticates to GAM; ``"service_account"`` with
-        no email names a service account whose key was never stored.
+        The tenant authenticates with an OAuth refresh token. A tenant not *connected* keeps its
+        network code and stores no credential, as one whose connection was never authorized or
+        was removed. With *service_account_json*, the tenant authenticates with that service
+        account instead; with *service_account_email*, with a service account of that email,
+        as one the settings page created. *network* overrides GAM's settings, such as
+        ``network_code=None`` for a tenant that never entered one.
         """
+        from src.adapters import gam
+        from src.adapters.gam.settings import ServiceAccount
+        from tests.helpers.gam_credentials import service_account_json as key_document
         from tests.utils.tenant_setup import onboard_gam
 
-        with self._seeding(tenant_id) as (_, tenant):
-            config = onboard_gam(tenant, trafficker_id="bdd_trafficker")
-            config.gam_service_account_email = service_account_email
-            config.gam_auth_method = gam_auth_method
-            if not connected or service_account_json is not None:
-                config.gam_refresh_token = None
-            if service_account_json is not None:
-                config.gam_auth_method = "service_account"
-                config.gam_service_account_json = service_account_json
+        with self._seeding(tenant_id) as (session, tenant):
+            onboard_gam(tenant, trafficker_id="bdd_trafficker")
+            if service_account_email is not None:
+                service_account_json = key_document(client_email=service_account_email)
+            with edited_settings(AdapterConfigRepository(session, tenant.tenant_id), gam) as settings:
+                if service_account_json is not None:
+                    settings.auth = ServiceAccount.for_key(service_account_json)
+                elif not connected:
+                    settings.auth = None
+                for name, value in network.items():
+                    setattr(settings, name, value)
 
     def seed_gam_line_item(self, line_item_id: str, **columns: Any) -> None:
         """Store the GAM line item *line_item_id* of this env's tenant, as an orders sync does; *columns* are ``GAMLineItem`` columns."""
@@ -760,6 +963,125 @@ class AdminAccountEnv:
 
         self.onboard_gam(tenant_id=tenant_id, service_account_json=service_account_json())
 
+    def _onboard_gam_on_the_configured_network(self, *, tenant_id: str) -> None:
+        """*tenant_id* onboarded to the configured network, by its key and its own network code."""
+        from tests.harness.gam_network import configured_network
+        from tests.utils.tenant_setup import onboard_gam
+
+        with self._seeding(tenant_id) as (_, tenant):
+            onboard_gam(tenant, trafficker_id=None, network=configured_network())
+
+    @realize_e2e(_onboard_gam_on_the_configured_network)
+    def onboard_gam_on_a_network_it_reaches(self, *, tenant_id: str) -> None:
+        """*tenant_id* onboarded to Google Ad Manager on a network its credentials reach.
+
+        In-process the tenant holds a throwaway service account key, and GAM is the stand-in
+        network (:meth:`serve_gam_network`), which answers for any network code and holds one
+        advertiser, :data:`STAND_IN_ADVERTISER_ID`. On e2e it is the configured network
+        (``ToolingSettings.gam_suite_network``): its key and its network code, so the live server
+        calls Google for a network Google lets the key reach.
+        """
+        from tests.helpers.gam_credentials import service_account_json
+
+        self.onboard_gam(tenant_id=tenant_id, service_account_json=service_account_json())
+        self._serve_the_stand_in_network()
+
+    def _serve_the_stand_in_network(self) -> None:
+        """GAM is the stand-in network, holding the one advertiser :data:`STAND_IN_ADVERTISER_ID`."""
+        from tests.helpers.gam_client import SoapObject
+
+        self.serve_gam_network(
+            companies=(SoapObject(id=int(STAND_IN_ADVERTISER_ID), name="Stand-in advertiser", type="ADVERTISER"),)
+        )
+
+    def _save_gam_service_account_for_the_configured_network(self, *, tenant_id: str) -> AdminResponse:
+        from tests.harness.gam_network import configured_network
+
+        network = configured_network()
+        return self._save_gam_service_account(tenant_id, network.service_account_json, network.network_code)
+
+    @realize_e2e(_save_gam_service_account_for_the_configured_network)
+    def save_gam_service_account_for_a_network_it_reaches(self, *, tenant_id: str) -> AdminResponse:
+        """POST a service account key and a network it reaches to *tenant_id*'s GAM configuration, as the page does.
+
+        In-process the key is a throwaway one and GAM is the stand-in network, which answers any
+        key and network code (:meth:`onboard_gam_on_a_network_it_reaches`). On e2e they are the
+        configured network's key and code (``ToolingSettings.gam_suite_network``), which Google
+        answers.
+        """
+        from tests.helpers.gam_credentials import service_account_json
+
+        self._serve_the_stand_in_network()
+        return self._save_gam_service_account(tenant_id, service_account_json(), "12345678")
+
+    def _save_gam_service_account(self, tenant_id: str, key: str, network_code: str) -> AdminResponse:
+        body = {"auth_method": "service_account", "service_account_json": key, "network_code": network_code}
+        return self.fetch_tenant_route(tenant_id, "gam/configure", body)
+
+    def _configured_network_advertiser_id(self) -> str:
+        from tests.harness.gam_network import configured_network
+
+        return configured_network().advertiser_id
+
+    @realize_e2e(_configured_network_advertiser_id)
+    def advertiser_on_the_reached_network(self) -> str:
+        """An advertiser the network of :meth:`onboard_gam_on_a_network_it_reaches` holds: its company id."""
+        return STAND_IN_ADVERTISER_ID
+
+    def store_unreadable_settings(self, tenant_id: str | None = None) -> None:
+        """*tenant_id* (this env's tenant by default) runs GAM, with a stored settings document GAM's ``Settings`` refuse.
+
+        It holds a setting GAM doesn't declare, the state a record left by a newer or older build
+        would be in. Written past the settings store, which only stores settings that validate.
+        Another tenant is one this env seeded for the scenario, so nothing restores its record.
+        """
+        from src.adapters import gam
+        from tests.factories import AdapterConfigFactory
+
+        unreadable = {"no_such_setting": True}
+        if tenant_id is None:
+            self._store_ad_server_record(gam.ID, unreadable)
+            return
+        with self._seeding(tenant_id) as (_session, tenant):
+            AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID, settings=unreadable)
+
+    @contextmanager
+    def _record_seeding(self) -> Iterator[tuple[Session, Tenant]]:
+        """The record mixin's tenant: this env's, read in a factory session that commits."""
+        with self._seeding() as seeded:
+            yield seeded
+
+    def _on_ad_server_exit(self, cleanup: Callable[[], None]) -> None:
+        """The record mixin's restore runs as the env exits, in either mode."""
+        self._in_process_cleanups.callback(cleanup)
+
+    def seller_adapter(self, tenant_id: str | None = None) -> Any:
+        """*tenant_id*'s ad server (this env's tenant by default), built as production builds it, from its record.
+
+        Production's factory reads the record and its settings (``seller_connections``) and builds
+        the adapter for the seller (``AdServerConnection.seller_adapter``) with its real builders: a
+        GAM adapter signs in to the network its settings name. The tenant has one connection.
+        """
+        from src.core.adapter_factory import seller_connections
+
+        (connection,) = seller_connections(tenant_id or self._tenant_id)
+        return connection.seller_adapter()
+
+    def build_seller_ad_server(self, tenant_id: str | None = None) -> tuple[type, Any]:
+        """Build *tenant_id*'s ad server (this env's tenant by default) as production does; answer the class built and its settings.
+
+        Production's factory reads the record and its settings (``seller_connections``) and builds
+        the adapter for the seller (``AdServerConnection.seller_adapter``). The ad server itself is stood in for at
+        the factory's one constructor call, so no build reaches Google; the class and the settings
+        are the ones that call was handed, which the stand-in records (``built_adapters``).
+        """
+        from tests.harness._mixins import ad_server_stand_in
+
+        with ad_server_stand_in() as builder:
+            self.seller_adapter(tenant_id)
+        ((adapter_class, settings),) = builder.built_adapters
+        return adapter_class, settings
+
     def seed_running_inventory_sync(self, sync_id: str, *, tenant_id: str | None = None, **columns: Any) -> None:
         """Store an inventory sync *sync_id* of *tenant_id* (this env's by default), still running.
 
@@ -796,6 +1118,22 @@ class AdminAccountEnv:
             tenant = session.get(Tenant, self._tenant_id)
             assert tenant is not None, f"no tenant {self._tenant_id!r}"
             return tenant.virtual_host_name
+
+    def stored_implementation_config(self, product_id: str) -> dict[str, Any] | None:
+        """The ad-server configuration this tenant's product *product_id* is stored with.
+
+        Raises:
+            AssertionError: The tenant holds no such product.
+        """
+        from sqlalchemy import select
+
+        from src.core.database.models import Product
+
+        with get_db_session() as session:
+            stmt = select(Product).filter_by(tenant_id=self._tenant_id, product_id=product_id)
+            product = session.scalars(stmt).first()
+            assert product is not None, f"no product {product_id!r} is stored"
+            return product.implementation_config
 
     def product_is_stored(self, product_id: str) -> bool:
         """Whether this tenant holds a product *product_id*."""
@@ -889,11 +1227,26 @@ class AdminAccountEnv:
                     tenant_id=tenant_id,
                     name=f"BDD Test Tenant {tenant_id}",
                     subdomain=f"bdd-{tenant_id}".replace("_", "-"),
-                    ad_server="mock",
                     is_active=True,
                 )
                 session.add(tenant)
+                session.flush()
+                # The mock ad server the tenant runs, as every tenant production creates has one.
+                seed_ad_server_record(session, tenant)
                 session.commit()
+
+    def remove_ad_server_record(self, tenant_id: str | None = None) -> None:
+        """*tenant_id* (this env's tenant by default) has no ``adapter_config`` record: no ad server chosen.
+
+        Another tenant is one this env seeded for the scenario, so nothing restores its record.
+        """
+        from tests.factories.core import delete_adapter_config
+
+        if tenant_id is None:
+            super().remove_ad_server_record()
+            return
+        with self._seeding(tenant_id) as (session, tenant):
+            delete_adapter_config(session, tenant.tenant_id)
 
     def _cleanup_accounts(self) -> None:
         """Remove the accounts THIS env created, by id.
@@ -937,29 +1290,43 @@ class AdminAccountEnv:
 
     # ── API callers, the business-rules fetch, sync jobs (BR-ADMIN-UNEXPECTED-ERRORS) ──
 
-    def seed_tenant(self, *, gam: bool = False, ad_server: str | None = "mock", **columns: Any) -> str:
+    def seed_tenant(
+        self, *, gam: bool = False, adapter_type: str | None = "mock", settings: Any = None, **columns: Any
+    ) -> str:
         """Store a tenant of its own, for a scenario whose fault or write must not reach the shared one.
 
         With *gam*, the tenant is onboarded to Google Ad Manager (:meth:`onboard_gam`), so the
-        sync API builds its adapter without calling Google. *ad_server* is the tenant's adapter;
-        ``None`` is a tenant that has chosen none. *columns* are further ``Tenant`` columns.
+        sync API builds its adapter without calling Google. *adapter_type* is the type of the
+        tenant's ``adapter_config`` record, with that adapter's defaults or *settings* (its
+        ``Settings``); ``None`` is a tenant that has chosen none (no record), and an id no adapter
+        has is a record naming it. *columns* are further ``Tenant`` columns.
         Returns the tenant id.
         """
         import uuid
 
-        from tests.factories import TenantFactory
+        from src.adapters import ADAPTERS
+        from tests.factories import AdapterConfigFactory, TenantFactory
 
         tenant_id = f"bdd_admin_{uuid.uuid4().hex[:10]}"
+        module = ADAPTERS.get(adapter_type) if adapter_type is not None else None
         with self._factory_session():
-            TenantFactory(
+            tenant = TenantFactory(
                 tenant_id=tenant_id,
                 virtual_host=f"{tenant_id.replace('_', '-')}.example.com",
-                ad_server=ad_server,
+                ad_server=(settings or module.Settings()) if module is not None else None,
                 **columns,
             )
+            if adapter_type is not None and module is None:
+                AdapterConfigFactory(tenant=tenant, adapter_type=adapter_type)
         if gam:
             self.onboard_gam(tenant_id=tenant_id)
         return tenant_id
+
+    def open_landing_page(self, tenant_id: str) -> AdminResponse:
+        """A visitor opens *tenant_id*'s public landing page, at the host the tenant declares."""
+        with self._seeding(tenant_id) as (_, tenant):
+            host = tenant.virtual_host
+        return self.client.get_landing_page(host)
 
     def delete_tenant_by_management_api(self, tenant_id: str) -> AdminResponse:
         """DELETE *tenant_id* through the tenant management API as curl does: no body and ``Accept: */*``."""
@@ -987,6 +1354,50 @@ class AdminAccountEnv:
             "post", f"/api/sync/trigger/{tenant_id}", json=body, headers={"X-API-Key": self._stored_api_key("api_key")}
         )
 
+    def sync_history_by_api(self, tenant_id: str) -> AdminResponse:
+        """GET the sync API's history of *tenant_id*: the sync jobs recorded for it, newest first."""
+        return self.client.request(
+            "get", f"/api/sync/history/{tenant_id}", headers={"X-API-Key": self._stored_api_key("api_key")}
+        )
+
+    def sync_tenants_by_api(self) -> AdminResponse:
+        """GET the sync API's list of the tenants it syncs, as its scripted callers do."""
+        return self.client.request("get", "/api/sync/tenants", headers={"X-API-Key": self._stored_api_key("api_key")})
+
+    def sync_stats_by_api(self) -> AdminResponse:
+        """GET the sync API's statistics, whose ``stale_tenants`` lists the tenants due a sync."""
+        return self.client.request("get", "/api/sync/stats", headers={"X-API-Key": self._stored_api_key("api_key")})
+
+    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
+    def complete_orders_sync(self, tenant_id: str, *, by_sync_api: bool) -> AdminResponse:
+        """*tenant_id*'s orders sync, run to completion on the stand-in network: by the sync API, or by
+        the orders browser's script."""
+        if by_sync_api:
+            return self.sync_orders_by_api(tenant_id)
+        return self.fetch("post", f"/api/tenant/{tenant_id}/sync/orders", {})
+
+    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
+    def complete_full_sync(self, tenant_id: str) -> AdminResponse:
+        """*tenant_id*'s full sync, the inventory and then the orders, run to completion by the sync API
+        on the stand-in network."""
+        return self.trigger_sync_by_api(tenant_id, {"sync_type": "full", "force": True})
+
+    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
+    def hold_gam_order(self, *, order_id: str, line_item_id: str) -> None:
+        """The stand-in network holds the approved order *order_id*, with the one standard line item *line_item_id*."""
+        from tests.helpers.gam_client import SoapObject
+
+        self._gam_stand_in.orders.append(SoapObject(id=int(order_id), name=f"Order {order_id}", status="APPROVED"))
+        self._gam_stand_in.line_items.append(
+            SoapObject(
+                id=int(line_item_id),
+                orderId=int(order_id),
+                name=f"Line item {line_item_id}",
+                status="READY",
+                lineItemType="STANDARD",
+            )
+        )
+
     def sync_orders_by_api(self, tenant_id: str) -> AdminResponse:
         """POST the sync API's orders sync for *tenant_id*, as its scripted callers do."""
         return self.client.request(
@@ -999,6 +1410,14 @@ class AdminAccountEnv:
     def open_page(self, path: str) -> AdminResponse:
         """GET *path* as a browser opens a page from its address bar, so it names no page to go back to."""
         return self.client.request("get", path)
+
+    def order_by_api(self, tenant_id: str, order_id: str) -> AdminResponse:
+        """GET the stored order *order_id* of *tenant_id*, with its stored line items, from the sync API."""
+        return self.client.request(
+            "get",
+            f"/api/sync/tenant/{tenant_id}/orders/{order_id}",
+            headers={"X-API-Key": self._stored_api_key("api_key")},
+        )
 
     def sync_status_by_api(self, sync_id: str) -> AdminResponse:
         """GET the sync job *sync_id* from the sync API's status route."""
@@ -1096,17 +1515,20 @@ class AdminAccountEnv:
     def fail_ad_server_creation(self, tenant_id: str) -> None:
         """The mock ad server of *tenant_id* fails every media buy it is asked to create.
 
-        Through the row the live server's mock adapter reads its injected behavior from
-        (``AdapterConfig.config_json["test_behavior"]``, ``mock_ad_server._read_test_behavior``),
-        so both admin transports reach the same failure.
+        Through the row the live server's mock adapter reads its injected behavior from (the
+        mock's settings, ``test_behavior``), so both admin transports reach the same failure.
         """
+        from src.adapters import mock
+        from src.adapters.mock.settings import TestBehavior
         from tests.factories import AdapterConfigFactory
 
         with self._approval_seeding() as session:
             tenant = session.get(Tenant, tenant_id)
             assert tenant is not None, f"no tenant {tenant_id!r}"
             AdapterConfigFactory(
-                tenant=tenant, adapter_type="mock", config_json={"test_behavior": {"fail_on_create": True}}
+                tenant=tenant,
+                adapter_type=mock.ID,
+                settings=mock.Settings(test_behavior=TestBehavior(fail_on_create=True)),
             )
 
     def approve_workflow_step(self, pending: PendingApproval) -> AdminResponse:
@@ -1125,6 +1547,16 @@ class AdminAccountEnv:
     def open_admin_home(self) -> AdminResponse:
         """GET ``/admin/``, the page a sign-in lands on."""
         return self.client.request("get", "/admin/")
+
+    def open_tenant_settings(self) -> AdminResponse:
+        """GET this env's tenant's settings page, as a browser opens it."""
+        return self.client.request("get", f"/tenant/{self._tenant_id}/settings")
+
+    def open_tenant_page(self, path: str) -> AdminResponse:
+        """GET this env's tenant's page at *path* ("" is its dashboard) as a browser opens it from no page: its headers, no ``Referer``."""
+        from tests.harness.admin_client import BROWSER_PAGE_HEADERS
+
+        return self.client.request("get", f"/tenant/{self._tenant_id}{path}", headers=dict(BROWSER_PAGE_HEADERS))
 
     def submit_tenant_form(self, tenant_id: str, path: str, form_data: dict[str, str]) -> AdminResponse:
         """POST *form_data* to *tenant_id*'s ``/tenant/<id>/<path>`` as a browser's form post from no page."""
@@ -1220,45 +1652,29 @@ class AdminAccountEnv:
 
         return calls_to(self._gam_stand_in, service, method)
 
-    # FIXME(#2800): realize the Broadstreet failure on e2e through a stand-in Broadstreet origin.
-    @realize_e2e(_NO_BROADSTREET_STAND_IN_ON_E2E)
-    def serve_broadstreet_failure(self, http_status: int | None) -> None:
-        """Every Broadstreet API call fails at the egress seam, until ``__exit__``.
-
-        With *http_status* Broadstreet answered that status; with ``None`` it was never
-        reached. Broadstreet is a third party at a fixed host, so the stand-in is the seam's
-        ``send`` its client calls through (``src/adapters/vendor_http.py``).
-        """
-        from unittest.mock import patch
-
-        from src.core.security.outbound_http import OutboundDeliveryFailed
-
-        failure = OutboundDeliveryFailed(attempts=1, http_status=http_status)
-        self._in_process_cleanups.enter_context(patch("src.adapters.vendor_http.send", side_effect=failure))
-
-    def post_broadstreet_connection_test(self, network_id: str, api_key: str) -> AdminResponse:
-        """POST *network_id* and *api_key* to this tenant's Broadstreet connection test, as the adapter page does."""
-        body = {"network_id": network_id, "api_key": api_key}
-        return self.fetch("post", f"/api/tenant/{self._tenant_id}/adapters/broadstreet/test-connection", body)
-
     # FIXME(#2755): realize the OAuth client on e2e from GAM_SUITE_OAUTH_* settings.
     @realize_e2e(_NO_GAM_OAUTH_CLIENT_ON_E2E)
     def serve_gam_oauth_client(self) -> None:
         """The deployment has a GAM OAuth client, and Google accepts every refresh token for it, until ``__exit__``.
 
-        Patches the client id and secret onto this process's settings and stands in for
-        googleads' ``GoogleRefreshTokenClient``, so ``Refresh()`` calls nobody.
+        Injects the client id and secret into this process's settings and stands in for
+        googleads' ``GoogleRefreshTokenClient``, so ``Refresh()`` calls nobody. The injection
+        composes the app first, so a later first import of ``src.app`` cannot replace the
+        settings and drop the client.
         """
         from unittest.mock import patch
 
-        from src.core.config import get_settings
+        import pytest
 
-        gam_auth = get_settings().auth
-        for field, value in (
-            ("gam_oauth_client_id", "bdd-gam-oauth-client.apps.googleusercontent.com"),
-            ("gam_oauth_client_secret", "GOCSPX-bdd-gam-oauth-client-secret"),
-        ):
-            self._in_process_cleanups.enter_context(patch.object(gam_auth, field, value))
+        from tests.helpers.settings_injection import inject_auth
+
+        oauth_client = pytest.MonkeyPatch()
+        self._in_process_cleanups.callback(oauth_client.undo)
+        inject_auth(
+            oauth_client,
+            gam_oauth_client_id="bdd-gam-oauth-client.apps.googleusercontent.com",
+            gam_oauth_client_secret="GOCSPX-bdd-gam-oauth-client-secret",
+        )
         self._gam_refresh_token_client = self._in_process_cleanups.enter_context(
             patch("googleads.oauth2.GoogleRefreshTokenClient")
         )

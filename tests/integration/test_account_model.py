@@ -169,25 +169,6 @@ class TestAgentAccountAccess:
 class TestMediaBuyAccountId:
     """MediaBuy.account_id FK tests."""
 
-    def test_media_buy_account_id_nullable(self, integration_db):
-        """MediaBuy can be created without account_id (backward compatible)."""
-        from src.core.database.models import MediaBuy
-        from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
-
-        with _AccountEnv() as env:
-            tenant = TenantFactory(tenant_id="mb_acc_test")
-            principal = PrincipalFactory(tenant=tenant, principal_id="agent_mb")
-            # account_id=None EXPLICITLY, against the factory's default: this test grades
-            # that the COLUMN is nullable, so it has to write a NULL. The factory now
-            # defaults an account because a buy created by a conformant request carries one.
-            MediaBuyFactory(tenant=tenant, principal=principal, account_id=None)
-            session = env.get_session()
-
-            result = session.scalars(select(MediaBuy).filter_by(tenant_id="mb_acc_test")).first()
-
-        assert result is not None
-        assert result.account_id is None
-
     def test_media_buy_with_account_id(self, integration_db):
         """MediaBuy can reference an account via account_id FK."""
         from src.core.database.models import MediaBuy

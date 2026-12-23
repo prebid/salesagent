@@ -465,11 +465,26 @@ every variable — read it before touching credentials or auth configuration.
 
 ## Adapter support
 
-Adapters are registered in `src/adapters/__init__.py` and selected per tenant.
-Registry keys: `gam`/`google_ad_manager`, `broadstreet`, `kevel`, `triton`/`triton_digital`, `mock`.
-Maturity varies — GAM is by far the most complete. (`creative_engine` in the
-registry is a creative-processing base class, not an ad-server adapter.)
-The Broadstreet integration lives at `src/adapters/broadstreet/`.
+Adapters are registered in `src/adapters/__init__.py`. `src/core/adapter_factory.py` builds every
+adapter from the tenant's `adapter_config` record, the one source for which ad server a tenant uses.
+`get_adapter(identity, product)` is the one way to one adapter. A buy has no adapter: its packages
+book products, and `BuyAdapters` asks `get_adapter` for each product and groups the buys by the adapter
+they got (`BuyAdapters(identity, uow).of(buys)`, the rows the caller read on that unit, and `.for_products(products)` for a
+buy being created, each answering the groups and the buys no adapter reaches). The identity is resolved once
+and passed: a request has its own, and work on a stored buy with no request acts as the buy's owner
+(`BuyAdapters.as_owner(owner)`). A tenant id gives ALL its connections, never one:
+`seller_connections(tenant_id)` for a seller-wide answer (a union over them), `configured_connections(tenant_id)`
+for seller work, each connection's `seller_adapter()` acting for no buyer, and `route_connection(tenant_id)` for an
+operator route that works on one connection (it raises rather than pick one of several); each raises `TenantNotConfiguredError`
+for a seller with no ad server, an unknown one, or settings that do not validate. A single buy has
+one group until #2483 books one buy across keys: `.one()` on the answer returns it, and
+refuses a stored buy that reaches no ad server. There is no fallback to the mock adapter.
+Tests stand in for the ad server where the factory constructs an adapter only (`_instantiate`; `AdServerStandInMixin`,
+`ad_server_stand_in` in `tests/harness/_mixins.py`). Registry keys: `google_ad_manager` (`gam.ID`) and
+`mock` (`mock.ID`); a record naming any other value is refused with `CONFIGURATION_ERROR`.
+Every ad server adapter except GAM (Kevel, Triton, Broadstreet, Xandr) is temporarily removed while
+the adapter layer is refactored (#2523). None had a confirmed deployment, and each returns in its own
+pull request when the refactoring is finished. The mock stays for testing and development.
 
 ### GAM adapter
 **Supported pricing**: CPM, VCPM, CPC, FLAT_RATE

@@ -26,9 +26,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.core.database.repositories.product import ProductRepository
-from src.core.schemas import Principal
 from src.core.tools._creative_trafficking import _read_for_push
 from src.core.tools.media_buy_create import _build_adapter_asset_from_creative
 from tests.helpers.media_buy_approval import uploadable_creative
@@ -75,16 +74,13 @@ def test_the_adapter_names_the_creative_the_builder_named(bound_factory_session)
         ],
     )
 
-    adapter = MockAdServer(
-        config={},
-        principal=Principal(
+    adapter = mock.Adapter(
+        mock.Settings(),
+        PrincipalFactory.make_identity(
             principal_id=principal_row.principal_id,
-            name=principal_row.name,
+            tenant_id=tenant.tenant_id,
             platform_mappings={"mock": {"account_id": "acct_asset_contract"}},
         ),
-        tenant_id=tenant.tenant_id,
-        order_name_template=None,
-        tenant_ai_config=None,
     )
 
     statuses = adapter.add_creative_assets(

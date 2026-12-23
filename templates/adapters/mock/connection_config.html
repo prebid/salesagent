@@ -2,10 +2,10 @@
 Mock Adapter Connection Configuration Template
 
 This template is included in the settings page when the Mock adapter is selected.
-It provides form fields for MockConnectionConfig schema fields.
+It provides form fields for mock.Settings schema fields.
 
 Expected context variables:
-- adapter_config: dict with current adapter configuration
+- settings: the tenant's mock settings (mock.Settings), or None
 - scriptRoot: URL prefix for reverse proxy support
 #}
 
@@ -26,9 +26,9 @@ Expected context variables:
         </div>
 
         <div class="form-group">
-            <label for="mock_manual_approval_required">
-                <input type="checkbox" id="mock_manual_approval_required" name="mock_manual_approval_required"
-                       {% if adapter_config and adapter_config.get('manual_approval_required') %}checked{% endif %}>
+            <label for="mock_manual_approval">
+                <input type="checkbox" id="mock_manual_approval" name="mock_manual_approval"
+                       {% if settings and settings.manual_approval_required %}checked{% endif %}>
                 Require Manual Approval
             </label>
             <small class="form-text text-muted">
@@ -47,10 +47,10 @@ Expected context variables:
 <script>
 function saveMockConfig() {
     const config = {
-        manual_approval_required: document.getElementById('mock_manual_approval_required').checked
+        manual_approval_required: document.getElementById('mock_manual_approval').checked
     };
 
-    fetch(scriptRoot + '/api/adapter-config', {
+    fetch({{ url_for('adapters.save_adapter_config', tenant_id=tenant.tenant_id)|tojson }}, {
         method: 'POST',
         headers: {
             'Content-Type': 'application/json'

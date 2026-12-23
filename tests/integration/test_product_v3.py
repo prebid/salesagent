@@ -50,6 +50,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from sqlalchemy import select
 
+from src.adapters.base import AdServerAdapter
 from src.core.database.models import Tenant as TenantModel
 from src.core.database.repositories.uow import ProductUoW
 from src.core.exceptions import (
@@ -1527,7 +1528,9 @@ class TestProductRepository:
             catalog = uow.publishers.catalog(datetime.now(UTC))
             for product in products:
                 schema = convert_product_model_to_schema(
-                    product, publisher_properties=product.resolve_publisher_properties(catalog.refs)
+                    product,
+                    adapter_class=AdServerAdapter,
+                    publisher_properties=product.resolve_publisher_properties(catalog.refs),
                 )
                 assert schema.product_id == product.product_id
                 assert schema.name == product.name

@@ -62,6 +62,7 @@ from ._assets import (
 if TYPE_CHECKING:
     from src.core.database.repositories.creative import CreativeRepository
     from src.core.database.repositories.media_buy import MediaBuyRepository
+    from src.core.resolved_identity import AccountIdentity
     from src.core.schemas import Format
 
 logger = logging.getLogger(__name__)
@@ -730,7 +731,7 @@ def _refuse_change_in_active_delivery(media_buys: MediaBuyRepository, creative_i
 
 
 def _hold_at_ad_server_after_commit(
-    creative_repo: CreativeRepository, tenant_id: str, principal_id: str, ad_server_creative_id: str
+    creative_repo: CreativeRepository, identity: AccountIdentity, creative_id: str, ad_server_creative_id: str
 ) -> None:
     """Queue the ad server hold of a creative under review for when this sync commits (a dry_run never does)."""
 
@@ -739,7 +740,7 @@ def _hold_at_ad_server_after_commit(
 
         # structural-guard: nested-unit-of-work - after_commit runs this once the unit that committed has closed
         hold_creative_at_ad_server(
-            tenant_id=tenant_id, principal_id=principal_id, ad_server_creative_id=ad_server_creative_id
+            identity=identity, creative_id=creative_id, ad_server_creative_id=ad_server_creative_id
         )
 
     creative_repo.after_commit(_hold, label="creative_review_ad_server_hold")
@@ -751,11 +752,10 @@ def _update_existing_creative(
     creative_repo: CreativeRepository,
     media_buys: MediaBuyRepository,
     format_value: Any,
-    tenant: TenantContext,
+    identity: AccountIdentity,
     webhook_url: str | None,
     all_formats: list[Any],
     registry: Any,
-    principal_id: str,
     incoming_identity: CreativeFormatIdentity,
 ) -> tuple[SyncCreativeResult, bool]:
     """Update an existing creative with upsert semantics .
@@ -770,16 +770,17 @@ def _update_existing_creative(
         creative_repo: CreativeRepository for DB operations (flush, update_data).
         media_buys: MediaBuyRepository, for the buys the creative is assigned to.
         format_value: Validated FormatId from Creative schema.
-        tenant: The tenant; its approval_mode routes review (``_apply_approval_mode``).
+        identity: The sync's caller; its tenant's approval_mode routes review
+            (``_apply_approval_mode``), and the hold at the ad server runs as it.
         webhook_url: Push notification webhook URL for AI review callbacks.
         all_formats: Pre-fetched creative formats from registry.
         registry: CreativeAgentRegistry instance.
-        principal_id: Authenticated principal ID for AI review callbacks.
         incoming_identity: The identity this sync item names (``incoming_identity_of``).
 
     Returns:
         Tuple of (SyncCreativeResult, needs_approval).
     """
+    tenant, principal_id = identity.tenant, identity.principal_id
     # Update updated_at timestamp
     now = datetime.now(UTC)
     existing_creative.updated_at = now
@@ -860,7 +861,7 @@ def _update_existing_creative(
     )
     if needs_approval and "ad_server_creative_id" in data:
         # The ad server holds the old content; it must not serve it while this one is reviewed.
-        _hold_at_ad_server_after_commit(creative_repo, tenant.tenant_id, principal_id, data["ad_server_creative_id"])
+        _hold_at_ad_server_after_commit(creative_repo, identity, creative.creative_id, data["ad_server_creative_id"])
 
     # ALWAYS validate updates with creative agent
     format_obj = _dialled_format_for(creative, incoming_identity, all_formats)

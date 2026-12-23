@@ -16,10 +16,11 @@ from sqlalchemy import delete
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, PersistedMediaBuyStatus, Principal, Tenant
 from tests.factories import CreativeAssignmentFactory
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.principal import plaintext_token_for
 from tests.harness._base import BareIntegrationEnv
 from tests.integration.conftest import make_media_buy, make_package
-from tests.utils.database_helpers import delete_tenant, tenant_row_counts, vhost_for
+from tests.utils.database_helpers import delete_tenant, seed_buyer_account, tenant_row_counts, vhost_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -41,7 +42,6 @@ def tenant_a(integration_db):
             subdomain="tenant-a",
             virtual_host=vhost_for(tenant_id),
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()
@@ -60,7 +60,6 @@ def tenant_b(integration_db):
             subdomain="tenant-b",
             virtual_host=vhost_for(tenant_id),
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()
@@ -81,6 +80,7 @@ def principal_a(tenant_a):
             platform_mappings={"mock": {"advertiser_id": "adv_a"}},
         )
         session.add(principal)
+        seed_buyer_account(session, tenant_a, principal_id)
         session.commit()
     yield principal_id
 
@@ -98,6 +98,7 @@ def principal_b(tenant_b):
             platform_mappings={"mock": {"advertiser_id": "adv_b"}},
         )
         session.add(principal)
+        seed_buyer_account(session, tenant_b, principal_id)
         session.commit()
     yield principal_id
 
@@ -201,7 +202,7 @@ class TestGetByPrincipal:
 
         with get_db_session() as session:
             repo = MediaBuyRepository(session, seed_data["tenant_a"])
-            results = repo.get_by_principal(seed_data["principal_a"])
+            results = repo.get_by_principal(seed_data["principal_a"], account_id=None)
             assert len(results) == 2
             ids = {mb.media_buy_id for mb in results}
             assert ids == {"mb_a1", "mb_a2"}
@@ -211,7 +212,9 @@ class TestGetByPrincipal:
 
         with get_db_session() as session:
             repo = MediaBuyRepository(session, seed_data["tenant_a"])
-            results = repo.get_by_principal(seed_data["principal_a"], statuses=[PersistedMediaBuyStatus.ACTIVE])
+            results = repo.get_by_principal(
+                seed_data["principal_a"], account_id=None, statuses=[PersistedMediaBuyStatus.ACTIVE]
+            )
             assert len(results) == 1
             assert results[0].media_buy_id == "mb_a2"
 
@@ -220,7 +223,7 @@ class TestGetByPrincipal:
 
         with get_db_session() as session:
             repo = MediaBuyRepository(session, seed_data["tenant_a"])
-            results = repo.get_by_principal(seed_data["principal_a"], media_buy_ids=["mb_a1"])
+            results = repo.get_by_principal(seed_data["principal_a"], account_id=None, media_buy_ids=["mb_a1"])
             assert len(results) == 1
             assert results[0].media_buy_id == "mb_a1"
 
@@ -274,30 +277,6 @@ class TestGetPackage:
             assert pkg is None
 
 
-class TestGetPackagesForIds:
-    """get_packages_for_ids returns packages grouped by media_buy_id, tenant-scoped."""
-
-    def test_groups_packages_by_media_buy(self, seed_data):
-        from src.core.database.repositories import MediaBuyRepository
-
-        with get_db_session() as session:
-            repo = MediaBuyRepository(session, seed_data["tenant_a"])
-            grouped = repo.get_packages_for_ids(["mb_a1", "mb_a2"])
-            assert "mb_a1" in grouped
-            assert len(grouped["mb_a1"]) == 2
-            # mb_a2 has no packages, should be empty list or absent
-            assert len(grouped.get("mb_a2", [])) == 0
-
-    def test_excludes_other_tenant_packages(self, seed_data):
-        """Even if we pass tenant B's media_buy_id, we get nothing."""
-        from src.core.database.repositories import MediaBuyRepository
-
-        with get_db_session() as session:
-            repo = MediaBuyRepository(session, seed_data["tenant_a"])
-            grouped = repo.get_packages_for_ids(["mb_b1"])
-            assert len(grouped.get("mb_b1", [])) == 0
-
-
 class TestFindPackageWithMediaBuyPrincipalScope:
     """The lookup resolves the caller's packages and no one else's."""
 
@@ -312,7 +291,7 @@ class TestFindPackageWithMediaBuyPrincipalScope:
             MediaPackageFactory(media_buy=buy, package_id="pkg_owned")
             session = env.get_session()
             repo = MediaBuyRepository(session, "pkg_scope_own")
-            result = repo.find_package_with_media_buy("pkg_owned", "prin_owner")
+            result = repo.find_package_with_media_buy("pkg_owned", "prin_owner", account_id=buy.account_id)
 
         assert result is not None
         package, media_buy = result
@@ -332,8 +311,8 @@ class TestFindPackageWithMediaBuyPrincipalScope:
             MediaPackageFactory(media_buy=buy_a, package_id="pkg_example_a")
             session = env.get_session()
             repo = MediaBuyRepository(session, "pkg_scope_cross")
-            as_b = repo.find_package_with_media_buy("pkg_example_a", "prin_b")
-            as_a = repo.find_package_with_media_buy("pkg_example_a", "prin_a")
+            as_b = repo.find_package_with_media_buy("pkg_example_a", "prin_b", account_id=buy_a.account_id)
+            as_a = repo.find_package_with_media_buy("pkg_example_a", "prin_a", account_id=buy_a.account_id)
 
         assert as_b is None, "principal B must not resolve principal A's package"
         assert as_a is not None, "principal A still resolves their own package"
@@ -347,7 +326,7 @@ class TestFindPackageWithMediaBuyPrincipalScope:
             PrincipalFactory(tenant=tenant, principal_id="prin_missing")
             session = env.get_session()
             repo = MediaBuyRepository(session, "pkg_scope_missing")
-            result = repo.find_package_with_media_buy("pkg_absent", "prin_missing")
+            result = repo.find_package_with_media_buy("pkg_absent", "prin_missing", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert result is None
 
@@ -446,7 +425,7 @@ class TestIdempotencyKeyLookup:
 
         with get_db_session() as session:
             repo = MediaBuyRepository(session, tenant_a)
-            found = repo.find_by_idempotency_key(idem_key, principal_a)
+            found = repo.find_by_idempotency_key(idem_key, principal_a, account_id=DEFAULT_TEST_ACCOUNT_ID)
             assert found is not None
             assert found.media_buy_id == "mb_idem_1"
 
@@ -456,7 +435,9 @@ class TestIdempotencyKeyLookup:
 
         with get_db_session() as session:
             repo = MediaBuyRepository(session, tenant_a)
-            found = repo.find_by_idempotency_key("nonexistent-key-1234", principal_a)
+            found = repo.find_by_idempotency_key(
+                "nonexistent-key-1234", principal_a, account_id=DEFAULT_TEST_ACCOUNT_ID
+            )
             assert found is None
 
     def test_idempotency_key_scoped_to_tenant(self, tenant_a, tenant_b, principal_a, principal_b):
@@ -473,12 +454,12 @@ class TestIdempotencyKeyLookup:
 
         with get_db_session() as session:
             repo_a = MediaBuyRepository(session, tenant_a)
-            found_a = repo_a.find_by_idempotency_key(idem_key, principal_a)
+            found_a = repo_a.find_by_idempotency_key(idem_key, principal_a, account_id=DEFAULT_TEST_ACCOUNT_ID)
             assert found_a is not None
             assert found_a.media_buy_id == "mb_idem_a"
 
             repo_b = MediaBuyRepository(session, tenant_b)
-            found_b = repo_b.find_by_idempotency_key(idem_key, principal_b)
+            found_b = repo_b.find_by_idempotency_key(idem_key, principal_b, account_id=DEFAULT_TEST_ACCOUNT_ID)
             assert found_b is not None
             assert found_b.media_buy_id == "mb_idem_b"
 
@@ -508,6 +489,7 @@ class TestIdempotencyKeyLookup:
                 currency="USD",
                 start_time=datetime(2026, 1, 1, tzinfo=UTC),
                 end_time=datetime(2026, 12, 31, tzinfo=UTC),
+                account_id=DEFAULT_TEST_ACCOUNT_ID,
             )
             session.commit()
             assert buy.idempotency_key == idem_key
@@ -515,7 +497,7 @@ class TestIdempotencyKeyLookup:
         # Verify persisted
         with get_db_session() as session:
             repo = MediaBuyRepository(session, tenant_a)
-            found = repo.find_by_idempotency_key(idem_key, principal_a)
+            found = repo.find_by_idempotency_key(idem_key, principal_a, account_id=DEFAULT_TEST_ACCOUNT_ID)
             assert found is not None
             assert found.media_buy_id == "mb_idem_create"
 
@@ -544,9 +526,6 @@ class TestIdempotencyKeyLookup:
             assert found is not None
             assert found.media_buy_id == "mb_acct_scoped"
 
-            # The default (no account) renders IS NULL — it must NOT match the
-            # account-scoped row (the silent narrowing the threading prevents).
-            assert repo.get_by_id_or_idempotency_key(idem_key, principal_id) is None
             assert repo.get_by_id_or_idempotency_key(idem_key, principal_id, account_id="other") is None
 
 

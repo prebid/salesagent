@@ -152,7 +152,6 @@ class TestTenantIsolation:
                 name=tenant1_data["name"],
                 subdomain=tenant1_data["subdomain"],
                 is_active=True,
-                ad_server="mock",
                 auto_approve_format_ids=[],
                 human_review_required=False,
             )
@@ -161,7 +160,6 @@ class TestTenantIsolation:
                 name=tenant2_data["name"],
                 subdomain=tenant2_data["subdomain"],
                 is_active=True,
-                ad_server="mock",
                 auto_approve_format_ids=[],
                 human_review_required=False,
             )

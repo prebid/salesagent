@@ -34,10 +34,10 @@ import pytest
 from adcp.types.domains.core.package_format_snapshot import PackageFormatSnapshot
 
 from src.adapters.gam.managers.orders import GAMOrdersManager
+from src.adapters.gam.product_config import _GAM_FAMILY_BY_KIND
 from src.core.exceptions import AdCPCapabilityNotSupportedError
 from src.core.format_resolver import package_format_snapshot
 from src.core.schemas import MediaPackage
-from src.services.gam_product_config_service import _GAM_FAMILY_BY_KIND
 
 #: The slot the GAM config seeder defaults to, and therefore the value this file must never
 #: expect from a declaration: it is what a dead snapshot read answers.
@@ -403,6 +403,6 @@ def test_the_kinds_the_table_leaves_unclassified_are_exactly_the_four_recorded_o
 )
 def test_the_family_a_kind_traffics_as(kind: str, family: str | None):
     """One reader for the table, so the slot derivation and the adapter agree on a kind."""
-    from src.services.gam_product_config_service import gam_format_family
+    from src.adapters.gam.product_config import gam_format_family
 
     assert gam_format_family(kind) == family

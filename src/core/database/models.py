@@ -1,6 +1,5 @@
 """SQLAlchemy models for database schema."""
 
-import json
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -18,6 +17,7 @@ from adcp.types.domains.core.account import (
 from adcp.types.domains.core.business_entity import (
     BusinessEntity,
 )  # TODO: no stable alias in adcp.types
+from pydantic import BaseModel
 from sqlalchemy import (
     DECIMAL,
     BigInteger,
@@ -92,8 +92,8 @@ class Tenant(Base, JSONValidatorMixin):
     billing_plan: Mapped[str] = mapped_column(String(50), default="standard")
     billing_contact: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
-    # New columns from migration
-    ad_server: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    # The tenants table's ``ad_server`` column is no longer mapped: the ``adapter_config`` record is the
+    # one source for which ad server a tenant uses (``adapter_type`` below). #2890 drops the column.
     # NOTE: currency_code, max_daily_budget, min_product_spend moved to currency_limits table
     enable_axe_signals: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     authorized_emails: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
@@ -360,24 +360,13 @@ class Tenant(Base, JSONValidatorMixin):
         return canonical_agent_url(self)
 
     @property
-    def is_gam_tenant(self) -> bool:
-        """Check if this tenant is using Google Ad Manager adapter.
+    def adapter_type(self) -> str | None:
+        """The ad server this tenant uses: its ``adapter_config`` record's ``adapter_type``.
 
-        Checks both legacy ad_server field and current adapter_config.adapter_type.
-        This is the single source of truth for GAM tenant detection.
-
-        Returns:
-            bool: True if tenant is using GAM, False otherwise
+        None when the tenant has no record. The record is the one source; nothing falls back
+        to the mock adapter.
         """
-        # Check legacy ad_server field
-        if self.ad_server == "google_ad_manager":
-            return True
-
-        # Check adapter_config relationship
-        if self.adapter_config and self.adapter_config.adapter_type == "google_ad_manager":
-            return True
-
-        return False
+        return self.adapter_config.adapter_type if self.adapter_config else None
 
 
 # There is no CreativeFormat model and no formats table: creative formats are fetched from
@@ -874,15 +863,15 @@ class Principal(Base, JSONValidatorMixin):
         self.token_prefix = token_prefix(token)
         return token
 
-    def get_adapter_id(self, adapter_name: str) -> str | None:
-        """Get the adapter-specific ID for this principal.
+    def advertiser_id_on(self, adapter_id: str) -> str | None:
+        """This principal's advertiser on the ad server *adapter_id* names.
 
-        Delegates to the shared resolve_adapter_id() so ORM and Pydantic
+        Delegates to the shared resolve_advertiser_id() so ORM and Pydantic
         Principal objects use identical lookup logic.
         """
-        from src.core.platform_mappings import resolve_adapter_id
+        from src.core.platform_mappings import resolve_advertiser_id
 
-        return resolve_adapter_id(self.platform_mappings, adapter_name)
+        return resolve_advertiser_id(self.platform_mappings, adapter_id)
 
 
 class PrincipalSigningKeyid(Base):
@@ -1605,7 +1594,7 @@ class MediaBuy(Base):
     raw_request: Mapped[dict] = mapped_column(JSONType, nullable=False)
     strategy_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     is_paused: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
-    account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    account_id: Mapped[str] = mapped_column(String(100), nullable=False)
     idempotency_key: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Canonical hash of the request as hashed by the idempotency probe (see
     # src.core.idempotency_canonical). raw_request is NOT canonicalizable —
@@ -1657,7 +1646,7 @@ class MediaBuy(Base):
         ForeignKeyConstraint(
             ["tenant_id", "account_id"],
             ["accounts.tenant_id", "accounts.account_id"],
-            ondelete="SET NULL",
+            name="fk_media_buys_account",
         ),
         Index("idx_media_buys_tenant", "tenant_id"),
         Index("idx_media_buys_status", "status"),
@@ -1665,9 +1654,7 @@ class MediaBuy(Base):
         Index("idx_media_buys_account", "account_id"),
         # Dup-booking backstop, scoped per the spec's idempotency tuple
         # (agent + account + key) EXACTLY — no extra dimensions in uniqueness.
-        # NULLS NOT DISTINCT so a NULL account (no sub-account) still enforces
-        # uniqueness on the rest of the tuple; partial so keyless legacy rows
-        # stay out of the index.
+        # Partial so keyless legacy rows stay out of the index.
         Index(
             "idx_media_buys_idempotency_key",
             "tenant_id",
@@ -1884,23 +1871,15 @@ class TenantManagementConfig(Base):
 SuperadminConfig = TenantManagementConfig
 
 
-def usable_client_email(key_data: object) -> str | None:
-    """The key document's ``client_email`` if it is a usable address, stripped; else ``None``.
-
-    The single rule both the ``AdapterConfig.gam_service_account_json`` setter and the admin-UI
-    validator (``_service_account_key_issue``) apply, so the email the setter stores and the one
-    the validator accepts cannot disagree: a non-blank string, stripped. Anything else -- absent,
-    blank, null, non-string, or a document that is not a JSON object -- is ``None``.
-    """
-    if not isinstance(key_data, dict):
-        return None
-    client_email = key_data.get("client_email")
-    if isinstance(client_email, str) and client_email.strip():
-        return client_email.strip()
-    return None
-
-
 class AdapterConfig(Base):
+    """A tenant's ad server: the adapter's ``ID`` and the adapter's settings document.
+
+    The data layer stores ``adapter_type`` as a plain string and ``config_json`` as a document,
+    and knows neither: the adapter factory looks the string up in the registry and reads the
+    document with that module's ``Settings`` (``src.core.adapter_factory.settings_of``)
+    (docs/design/ad-server-boundary.md, "Adapters and their settings").
+    """
+
     __tablename__ = "adapter_config"
 
     tenant_id: Mapped[str] = mapped_column(
@@ -1910,92 +1889,13 @@ class AdapterConfig(Base):
     )
     adapter_type: Mapped[str] = mapped_column(String(50), nullable=False)
 
-    # Google Ad Manager
-    gam_network_code: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    _gam_refresh_token: Mapped[str | None] = mapped_column(
-        "gam_refresh_token",
-        Text,
-        nullable=True,
-        comment="Encrypted OAuth refresh token (OAuth auth method). A credential to the publisher's GAM network.",
-    )
-    _gam_service_account_json: Mapped[str | None] = mapped_column(
-        "gam_service_account_json",
-        Text,
-        nullable=True,
-        comment="Encrypted service account key. Required to authenticate AS the service account when calling GAM API. Partner must also add the email to their GAM for access.",
-    )
-    # The stored key's client_email, set by the gam_service_account_json setter (pasted or
-    # auto-provisioned key alike); the column comment below predates pasted keys.
-    gam_service_account_email: Mapped[str | None] = mapped_column(
-        String(255),
-        nullable=True,
-        comment="Email of auto-provisioned service account. Partner adds this to their GAM user list with appropriate permissions.",
-    )
-    gam_auth_method: Mapped[str] = mapped_column(String(50), nullable=False, server_default="oauth")
-    gam_trafficker_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    gam_network_currency: Mapped[str | None] = mapped_column(
-        String(3),
-        nullable=True,
-        comment="Primary currency code from GAM network (ISO 4217). Auto-populated on connection test.",
-    )
-    gam_secondary_currencies: Mapped[list | None] = mapped_column(
-        JSONType,
-        nullable=True,
-        comment="Secondary currency codes enabled in GAM network (ISO 4217 array). Auto-populated on connection test.",
-    )
-    gam_network_timezone: Mapped[str | None] = mapped_column(
-        String(100),
-        nullable=True,
-        comment="Timezone of the GAM network (e.g., 'America/New_York'). Auto-populated on connection test.",
-    )
-    gam_manual_approval_required: Mapped[bool] = mapped_column(Boolean, default=False)
-    gam_order_name_template: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    gam_line_item_name_template: Mapped[str | None] = mapped_column(String(500), nullable=True)
-
-    # AXE (Audience Exchange) custom targeting keys (AdCP spec requires separate keys for each purpose)
-    # These are adapter-agnostic and work with GAM, Kevel, Mock, or any other adapter
-    # Note: gam_axe_custom_targeting_key was removed - use the three separate keys below
-    axe_include_key: Mapped[str | None] = mapped_column(
-        String(100),
-        nullable=True,
-        comment="Custom targeting key for AXE include segments (axe_include_segment) - works with all adapters",
-    )
-    axe_exclude_key: Mapped[str | None] = mapped_column(
-        String(100),
-        nullable=True,
-        comment="Custom targeting key for AXE exclude segments (axe_exclude_segment) - works with all adapters",
-    )
-    axe_macro_key: Mapped[str | None] = mapped_column(
-        String(100),
-        nullable=True,
-        comment="Custom targeting key for AXE creative macro segments (enable_creative_macro) - works with all adapters",
-    )
-
-    # Custom targeting key ID mappings for GAM
-    # Maps key names → GAM custom targeting key IDs (e.g., {"axe_include_segment": "123456789"})
-    # This allows the adapter to resolve key names to IDs without additional API calls
-    custom_targeting_keys: Mapped[dict] = mapped_column(JSONType, nullable=False, server_default=text("'{}'::jsonb"))
-
-    # NOTE: gam_company_id (advertiser_id) is per-principal, stored in Principal.platform_mappings
-
-    # Kevel
-    kevel_network_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    kevel_api_key: Mapped[str | None] = mapped_column(String(100), nullable=True)
-    kevel_manual_approval_required: Mapped[bool] = mapped_column(Boolean, default=False)
-
-    # Mock
-    mock_manual_approval_required: Mapped[bool] = mapped_column(Boolean, default=False)
-
-    # Triton
-    triton_station_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
-    triton_api_key: Mapped[str | None] = mapped_column(String(100), nullable=True)
-
-    # Schema-driven configuration (coexists with legacy columns during migration)
-    config_json: Mapped[dict] = mapped_column(
+    # The adapter's settings, one document, validated by the module's Settings on read. The
+    # column is untyped here because its model differs per record.
+    config_json: Mapped[dict[str, Any] | BaseModel] = mapped_column(
         JSONType,
         nullable=False,
         server_default=text("'{}'::jsonb"),
-        comment="Schema-validated adapter configuration",
+        comment="The adapter's settings, its module's Settings",
     )
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -2007,63 +1907,6 @@ class AdapterConfig(Base):
     tenant = relationship("Tenant", back_populates="adapter_config")
 
     __table_args__ = (Index("idx_adapter_config_type", "adapter_type"),)
-
-    @property
-    def gam_service_account_json(self) -> str | None:
-        """Get decrypted GAM service account JSON."""
-        if not self._gam_service_account_json:
-            return None
-        from src.core.utils.encryption import decrypt_api_key
-
-        try:
-            return decrypt_api_key(self._gam_service_account_json)
-        except ValueError as exc:
-            raise AdCPConfigurationError(details=ConfigurationDetails(tenant_id=self.tenant_id)) from exc
-
-    @gam_service_account_json.setter
-    def gam_service_account_json(self, value: str | None) -> None:
-        """Set encrypted GAM service account JSON, and ``gam_service_account_email`` with it.
-
-        The email is the key's ``client_email``: every writer of the key (pasted in the
-        admin UI or auto-provisioned) keeps the pair in step, and clearing the key clears
-        the email, so it never names a credential that is no longer stored.
-        """
-        if not value:
-            self._gam_service_account_json = None
-            self.gam_service_account_email = None
-            return
-
-        from src.core.utils.encryption import encrypt_api_key
-
-        self._gam_service_account_json = encrypt_api_key(value)
-        try:
-            key_data = json.loads(value)
-        except json.JSONDecodeError:
-            key_data = None
-        self.gam_service_account_email = usable_client_email(key_data)
-
-    @property
-    def gam_refresh_token(self) -> str | None:
-        """Get the decrypted GAM OAuth refresh token."""
-        if not self._gam_refresh_token:
-            return None
-        from src.core.utils.encryption import decrypt_api_key
-
-        try:
-            return decrypt_api_key(self._gam_refresh_token)
-        except ValueError as exc:
-            raise AdCPConfigurationError(details=ConfigurationDetails(tenant_id=self.tenant_id)) from exc
-
-    @gam_refresh_token.setter
-    def gam_refresh_token(self, value: str | None) -> None:
-        """Set the GAM OAuth refresh token, encrypted."""
-        if not value:
-            self._gam_refresh_token = None
-            return
-
-        from src.core.utils.encryption import encrypt_api_key
-
-        self._gam_refresh_token = encrypt_api_key(value)
 
 
 class CreativeAgent(Base):

@@ -16,7 +16,7 @@ Usage:
 """
 
 from src.core.database.repositories.account import AccountRepository
-from src.core.database.repositories.adapter_config import AdapterConfigRepository, TenantNotConfiguredError
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
 from src.core.database.repositories.delivery_simulation import DeliverySimulationConfigRepository
 from src.core.database.repositories.idempotency_attempt import IdempotencyAttemptRepository
@@ -45,7 +45,6 @@ __all__ = [
     "AccountRepository",
     "AccountUoW",
     "AdapterConfigRepository",
-    "TenantNotConfiguredError",
     "CurrencyLimitRepository",
     "DeliverySimulationConfigRepository",
     "IdempotencyAttemptRepository",

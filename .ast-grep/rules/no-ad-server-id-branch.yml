@@ -1,0 +1,58 @@
+# No code outside an adapter module asks which ad server a record names (#2523).
+#
+# What an ad server does differently is its adapter's business: the factory builds the adapter
+# the record names (src/core/adapter_factory.py), and the adapter answers. A host that compares
+# the id (`tenant.adapter_type == gam.ID`) and then does GAM's work itself is a second place
+# that knows what GAM is, and the next ad server has to find every one of them.
+#
+# WHAT THIS BANS, in src/ outside src/adapters/ and the factory: comparing an ad server id with
+# ==, != or (for `.adapter_type`) in / not in. An id is `gam.ID`, `mock.ID`, a record's or
+# tenant's `.adapter_type`, or the string "google_ad_manager".
+#
+# WHAT IT LEAVES ALONE, because it is not a branch: an id as a platform_mappings key
+# (`mappings[gam.ID] = ...`, `gam.ID in platform_mappings`), as a default
+# (`request.form.get("adapter", mock.ID)`), as a call argument (`advertiser_id_on(gam.ID)`), and
+# a GAM-only job selecting GAM records (`adapter_type=gam.ID` in a repository call). Scripts
+# and tests are outside the rule's files, and so are templates: ast-grep has no Jinja grammar.
+#
+# THE SITES THAT STILL BRANCH are allowlisted where they stand, each by an
+# `# ast-grep-ignore: no-ad-server-id-branch` comment under a `# FIXME(#n)` naming the issue
+# that moves its concern into the adapter:
+#   #2930 product pages, #2931 admin views, #2932 setup and readiness,
+#   #2933 principal registration, #2934 policy.
+# The allowlist only shrinks: a new branch moves its work into the adapter instead.
+#
+# Two sibling rules refuse the same question asked another way, in src/ and scripts/:
+# no-adapter-type-check.yml (an adapter's class tested, an adapter probed for a member) and
+# no-adapter-submodule-import.yml (an adapter module's internals imported).
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: no-ad-server-id-branch
+language: Python
+severity: error
+message: >-
+  No code outside an adapter module asks which ad server a record names. Put the behavior on
+  the adapter (src/adapters/<id>/) and call it through the adapter the factory builds.
+files:
+  - "src/**/*.py"
+ignores:
+  - "src/adapters/**"
+  - "src/core/adapter_factory.py"
+rule:
+  any:
+    - pattern: $A == $M.ID
+    - pattern: $M.ID == $A
+    - pattern: $A != $M.ID
+    - pattern: $M.ID != $A
+    - pattern: $X.adapter_type == $A
+    - pattern: $A == $X.adapter_type
+    - pattern: $X.adapter_type != $A
+    - pattern: $A != $X.adapter_type
+    - pattern: $X.adapter_type in $A
+    - pattern: $X.adapter_type not in $A
+    - pattern: $A == "google_ad_manager"
+    - pattern: '"google_ad_manager" == $A'
+    - pattern: $A != "google_ad_manager"
+constraints:
+  M:
+    regex: ^(gam|mock)$

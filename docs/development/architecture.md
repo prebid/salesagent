@@ -226,9 +226,18 @@ database, and why reads are trusted rather than re-validated, are in
 
 ## Adapter pattern
 
-An adapter translates AdCP operations into one ad server's API. All adapters
-implement `AdServerAdapter` (`src/adapters/base.py`); the registry in
-`src/adapters/__init__.py` selects one per tenant.
+An adapter translates AdCP operations into one ad server's API. Each adapter is a
+package under `src/adapters/`, and the package is its interface: every package
+exposes `ID` (the adapter's id, a module constant written once), `Adapter` (its
+`AdServerAdapter` subclass) and `Settings` (its typed settings). The registry in
+`src/adapters/__init__.py` is built from the modules, `{m.ID: m for m in (gam, mock)}`,
+and typed by the `AdapterModule` protocol, so mypy checks each module against the
+interface. The factory (`src/core/adapter_factory.py`) is the only code that looks a
+tenant's stored id up in the registry, reads its settings and builds the adapter, as
+`Adapter(settings, identity)`. The data layer stores the id as a plain string and the
+settings as one document; it knows no adapter.
+[The ad-server boundary](../design/ad-server-boundary.md) states the design, the
+concerns that become generic one step at a time, and the order of the work.
 
 The seam declares types in both directions, so main-app models do not reach
 adapters and adapter internals do not reach back:
@@ -257,16 +266,13 @@ an adapter has no preview mode of its own and reads no `dry_run` flag.
 
 The registry contains the following adapters:
 
-| Registry key | Adapter | Notes |
-|--------------|---------|-------|
-| `gam`, `google_ad_manager` | Google Ad Manager | Most complete; see the [adapter documentation](../adapters/README.md) |
-| `broadstreet` | Broadstreet | |
-| `kevel` | Kevel | |
-| `triton`, `triton_digital` | Triton Digital | Audio |
-| `mock` | Mock ad server | Testing and development |
+| Module | `ID` | Notes |
+|--------|------|-------|
+| `src.adapters.gam` | `google_ad_manager` | Most complete; see the [adapter documentation](../adapters/README.md) |
+| `src.adapters.mock` | `mock` | Testing and development |
 
-(`creative_engine` in the registry is a creative-processing base class, not
-an ad-server adapter.)
+Other ad servers return as their own pull requests, each as a module that satisfies
+the interface.
 
 ## Targeting
 
@@ -381,7 +387,7 @@ The following table shows where each kind of extension goes:
 | To add | Do | Documented in |
 |--------|----|---------------|
 | An AdCP tool | Extend the library schema → write the `_impl` controller in `src/core/tools/` → add a `ToolSpec` row to `src/core/tools/registry.py` → tests. MCP, A2A, and REST all derive from the row | [Building tools](building-tools.md), root `CLAUDE.md` |
-| An ad-server adapter | Implement `AdServerAdapter`, return the carrier types, register it in `ADAPTER_REGISTRY` (`src/adapters/__init__.py`) | [Adapter documentation](../adapters/README.md) |
+| An ad-server adapter | Add a package under `src/adapters/` that exposes `ID`, `Adapter` and `Settings` (the `AdapterModule` protocol), return the carrier types, and add the module to the registry (`src/adapters/__init__.py`) | [Adapter documentation](../adapters/README.md) |
 | An error condition | An `AdCPSalesAgentError` subclass naming a code `CODE_TABLE` classifies, with a declared details class | [Error architecture](../design/error-architecture.md), [Patterns reference](patterns-reference.md) |
 | An admin page / REST route | Flask blueprint in `src/admin/`; check for route conflicts. A buyer-facing route is a registry row, not a hand-written handler | [Request lifecycle](request-lifecycle.md) |
 | A table or column | ORM model + repository + Alembic migration (`uv run alembic revision`) | root `CLAUDE.md` |

@@ -16,7 +16,7 @@
 # The delivery_reporting storyboard's get_delivery step ("media_buy_deliveries array with at
 # least one entry") runs against the Mock adapter, so the storyboard runner never reaches a
 # GAM seller. These scenarios grade that obligation for a GAM seller, with the real
-# GoogleAdManager adapter and only Google's SOAP client and report download stood in. The
+# gam.Adapter adapter and only Google's SOAP client and report download stood in. The
 # buyer observes the outcome on the get_media_buy_delivery response.
 #
 # Transports: a2a, mcp and rest. On e2e the tenant
@@ -58,3 +58,34 @@ Feature: get_media_buy_delivery reports a Google Ad Manager buy while GAM has no
     Then the response is compliant with the get_media_buy_delivery spec
     And the response errors include code "SERVICE_UNAVAILABLE" for media buy "mb-001"
     # Whether the buy is also returned in media_buy_deliveries with zero metrics (line 19) is #2404.
+
+  # A buy on a sandbox account is read from the simulating adapter, never from Google Ad Manager,
+  # whatever account the request names. docs/media-buy/advanced-topics/sandbox.mdx (AdCP 3.2.7)
+  # :11 "Sandbox is account-level, not per-request" and :232 "MUST NOT make real ad platform API
+  # calls". get_media_buy_delivery takes an optional account ("When omitted, returns data across
+  # all accessible accounts"), so a read naming none reaches buys on every account, and each buy's
+  # own account decides. :235 "MUST return realistic response shapes with simulated data": the
+  # simulator has delivered figures of its own for the buy, which no ad server holds, so only a
+  # read the simulator answered returns them. That Then reads the wire, so this scenario runs on
+  # every transport.
+  @T-UC-004-local-gam-sandbox-buy-read-from-simulator @extension
+  Scenario: A delivery read naming no account returns a buy on a sandbox account with the simulator's figures
+    Given the seller reports delivery from Google Ad Manager for the buyer's advertiser "3000001"
+    And a media buy "mb-001" owned by "buyer-001" with status "active"
+    And the media buy "mb-001" is on a sandbox account of its buyer's
+    And the seller's simulator has delivered 640 impressions and 2.56 spend for media buy "mb-001"
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001"]
+    Then the response should include "mb-001" with 640 impressions and 2.56 spend
+    And the response should not include an error for "mb-001"
+
+  # The read that does not reach GAM. GAM has reported figures for the buyer's advertiser, so a
+  # read that reached GAM would ask its report service. GAM keeps no record of the requests it
+  # served, so this runs in-process, as the other "GAM was asked nothing" scenarios do.
+  @T-UC-004-local-gam-sandbox-buy-read-naming-no-account @extension
+  Scenario: A delivery read naming no account reads a buy on a sandbox account from the simulator, and asks Google Ad Manager nothing
+    Given the seller reports delivery from Google Ad Manager, which has reported 1200 impressions and 4.80 spend so far for the buyer's advertiser "3000001"
+    And a media buy "mb-001" owned by "buyer-001" with status "active"
+    And the media buy "mb-001" is on a sandbox account of its buyer's
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001"]
+    Then the response should not include an error for "mb-001"
+    And Google Ad Manager was asked nothing after the seller sold through it

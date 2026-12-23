@@ -6,7 +6,7 @@ seller's approval, which books nothing for a package stored without its ``pricin
 the goal units following the goal type the line item type admits; each type's default
 priority; and the product's configured type and goal type, booked when GAM accepts them
 and replaced with the type's own otherwise.
-The real GoogleAdManager adapter runs, with only Google's SOAP client stood in
+The real gam.Adapter adapter runs, with only Google's SOAP client stood in
 (``GamSellerMixin.sell_through_gam``). Graded on a2a, mcp and rest.
 """
 

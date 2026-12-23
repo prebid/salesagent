@@ -5,37 +5,55 @@ import logging
 
 from flask import Blueprint, jsonify, render_template
 from google.auth.exceptions import RefreshError
-from googleads import ad_manager, oauth2
+from googleads import oauth2
 from sqlalchemy import select
 
+from src.adapters import gam
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
+from src.adapters.gam.auth import sign_in
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.client import (
     GAMCallFailed,
-    GAMClientManager,
     accessible_networks,
     current_network,
     current_network_user,
+    signed_in_client,
 )
-from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
-from src.admin.form_validation import json_object_body, parse_json_field
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
+from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
+from src.adapters.gam.settings import OAuth, ServiceAccount, usable_client_email
+from src.admin.form_validation import json_object_body
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
+from src.core.adapter_factory import AdServerConnection, route_connection
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
-from src.core.database.models import Tenant, UserRole, usable_client_email
-from src.core.database.repositories.adapter_config import AdapterConfigRepository, read_adapter_config
+from src.core.database.models import Tenant, UserRole
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.gam_order import GAMLineItemRepository, GAMOrderRepository
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.exceptions import AdCPSalesAgentError
 from src.core.operator_errors import (
+    AdServerNotConfigured,
     ConnectionTestFailed,
     FormIssue,
     InvalidFormInput,
     StateConflict,
     TenantNotFound,
 )
+from src.core.posted_settings import save_posted_settings
 
 logger = logging.getLogger(__name__)
 
@@ -54,10 +72,7 @@ def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str
     """
     if isinstance(presented, str) and presented.strip():
         return presented.strip()
-    config = read_adapter_config(tenant_id)
-    if config is None or config.gam_auth_method != "oauth":
-        return ""
-    return config.gam_refresh_token or ""
+    return route_connection(tenant_id).settings_of(gam).stored_refresh_token()
 
 
 def _refresh_or_refuse(oauth2_client: oauth2.GoogleRefreshTokenClient) -> None:
@@ -85,8 +100,8 @@ def validate_gam_network_response(network) -> tuple[bool, str | None]:
 def _service_account_key_issue(key_data: object) -> str | None:
     """What is wrong with a parsed service-account key document, or ``None`` when it can be stored.
 
-    Its ``client_email`` becomes ``gam_service_account_email`` (the ``AdapterConfig`` setter),
-    which ``tenant_status`` needs, so an empty or null one is refused rather than stored.
+    Its ``client_email`` is stored with the key (``ServiceAccount.for_key``) and shown to the
+    operator, who adds it to the network, so an empty or null one is refused rather than stored.
     """
     if not isinstance(key_data, dict):
         return "Service account JSON must be a JSON object"
@@ -100,8 +115,7 @@ def _service_account_key_issue(key_data: object) -> str | None:
     if not client_email:
         return "Service account JSON client_email must not be empty"
     if len(client_email) > 255:
-        # gam_service_account_email is String(255); refuse here with a 400 rather than let the
-        # setter store it and the commit fail with a 500.
+        # No email address is longer than 254 characters (RFC 5321); refuse with a 400.
         return "Service account JSON client_email is too long"
     return None
 
@@ -171,27 +185,16 @@ def detect_gam_network(tenant_id):
         raise InvalidFormInput(FormIssue("refresh_token", "refresh_token is required"))
 
     # Create a temporary GAM client with just the refresh token
-    from googleads import ad_manager, oauth2
-
-    # Get OAuth credentials from validated configuration
-    gam_auth = get_settings().auth
-    if not gam_auth.gam_oauth_configured:
+    if not get_settings().auth.gam_oauth_configured:
         raise GAMOAuthNotConfigured(f"GAM network detection for tenant {tenant_id}")
-    client_id = gam_auth.gam_oauth_client_id
-    client_secret = gam_auth.gam_oauth_client_secret
-
-    # Create OAuth2 client with refresh token
-    oauth2_client = oauth2.GoogleRefreshTokenClient(
-        client_id=client_id,
-        client_secret=client_secret,
-        refresh_token=refresh_token,
-    )
+    # GAM's one sign-in, with this deployment's OAuth client
+    oauth2_client = sign_in(OAuth.for_token(refresh_token))
 
     # Test if credentials are valid
     _refresh_or_refuse(oauth2_client)
 
-    # Create GAM client
-    client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent")
+    # A client on no network yet: it asks which networks the token reaches
+    client = signed_in_client(oauth2_client)
 
     # If network_code provided (user selected from multiple networks),
     # get trafficker ID and network currency for that network
@@ -283,6 +286,18 @@ def detect_gam_network(tenant_id):
     )
 
 
+#: The settings the GAM configuration form posts besides the credential; a blank one is cleared.
+_CONFIGURED_BY_THE_PAGE = (
+    "network_code",
+    "trafficker_id",
+    "order_name_template",
+    "line_item_name_template",
+    "network_currency",
+    "secondary_currencies",
+    "network_timezone",
+)
+
+
 @gam_bp.route("/configure", methods=["POST"])
 @log_admin_action("configure_gam")
 @require_tenant_access(role=UserRole.ADMIN)
@@ -296,34 +311,23 @@ def configure_gam(tenant_id):
 
     validate_gam_config(data)
 
-    # Sanitize input data
     auth_method = data.get("auth_method", "oauth")
-    network_code = str(data.get("network_code", "")).strip() if data.get("network_code") else None
-    refresh_token = data.get("refresh_token", "").strip() if auth_method == "oauth" else None
+    posted = {name: data.get(name) for name in _CONFIGURED_BY_THE_PAGE}
+    posted["secondary_currencies"] = data.get("secondary_currencies") or []
     service_account_json = data.get("service_account_json", "").strip() if auth_method == "service_account" else None
-    trafficker_id = str(data.get("trafficker_id", "")).strip() if data.get("trafficker_id") else None
-    order_name_template = data.get("order_name_template", "").strip() or None
-    line_item_name_template = data.get("line_item_name_template", "").strip() or None
-    network_currency = (
-        str(data.get("network_currency", "")).strip()[:3].upper() if data.get("network_currency") else None
-    )
-    secondary_currencies = data.get("secondary_currencies", [])
-    # Validate and sanitize secondary currencies (should be list of 3-char codes)
-    if isinstance(secondary_currencies, list):
-        secondary_currencies = [str(c).strip()[:3].upper() for c in secondary_currencies if c]
-    else:
-        secondary_currencies = []
-    network_timezone = str(data.get("network_timezone", "")).strip()[:100] if data.get("network_timezone") else None
+    if auth_method == "oauth":
+        posted["auth"] = data["refresh_token"]
+    elif service_account_json:
+        posted["auth"] = ServiceAccount.for_key(service_account_json)
 
     # Log what we received (without exposing sensitive credentials)
     logger.info(
-        f"GAM config save - auth_method: {auth_method}, network_code: {network_code}, "
-        f"trafficker_id: {trafficker_id}, network_currency: {network_currency}, "
-        f"secondary_currencies: {secondary_currencies}, network_timezone: {network_timezone}"
+        f"GAM config save - auth_method: {auth_method}, "
+        + ", ".join(f"{name}: {posted[name]}" for name in _CONFIGURED_BY_THE_PAGE)
     )
 
     # If network code or trafficker_id not provided, try to auto-detect them
-    if not trafficker_id:
+    if not posted["trafficker_id"]:
         logger.warning(f"No trafficker_id provided for tenant {tenant_id}")
 
     with get_db_session() as db_session:
@@ -333,37 +337,15 @@ def configure_gam(tenant_id):
         if not tenant:
             raise TenantNotFound(f"Tenant {tenant_id}")
 
-        # Get or create adapter config
-        from src.core.database.models import AdapterConfig
-
-        adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).first()
-
-        if not adapter_config:
-            adapter_config = AdapterConfig(tenant_id=tenant_id, adapter_type="google_ad_manager")
-            db_session.add(adapter_config)
-
-        # Update GAM configuration in adapter_config
-        adapter_config.gam_network_code = network_code
-        adapter_config.gam_auth_method = auth_method
-        adapter_config.gam_trafficker_id = trafficker_id
-        adapter_config.gam_network_currency = network_currency
-        adapter_config.gam_secondary_currencies = secondary_currencies if secondary_currencies else None
-        adapter_config.gam_network_timezone = network_timezone
-        adapter_config.gam_order_name_template = order_name_template
-        adapter_config.gam_line_item_name_template = line_item_name_template
-
-        # Update authentication credentials based on method
-        if auth_method == "oauth":
-            adapter_config.gam_refresh_token = refresh_token
-            adapter_config.gam_service_account_json = None
-        elif auth_method == "service_account":
-            # Only update service_account_json if provided (to allow network code updates without resending JSON)
-            if service_account_json:
-                adapter_config.gam_service_account_json = service_account_json
-            adapter_config.gam_refresh_token = None
-
-        # Also update tenant's ad_server field
-        tenant.ad_server = "google_ad_manager"
+        # A tenant with no ad server now runs GAM; one on another ad server is refused.
+        # A service-account save without a key keeps the stored key, and drops an OAuth token.
+        network_currency = save_posted_settings(
+            AdapterConfigRepository(db_session, tenant_id),
+            posted,
+            field=None,
+            module=gam,
+            clear_oauth=auth_method == "service_account" and not service_account_json,
+        ).network_currency
 
         # Auto-create CurrencyLimit for GAM primary currency if it doesn't exist
         if network_currency:
@@ -432,14 +414,13 @@ def get_gam_custom_targeting_keys(tenant_id):
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
-        adapter_config = AdapterConfigRepository(db_session, tenant_id).require_gam_config()
-        client = GAMClientManager.for_adapter_config(adapter_config).get_client()
-        discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
 
-        # Get custom targeting keys
-        keys = discovery.discover_custom_targeting()
+    discovery = GAMInventoryDiscovery.for_seller(tenant_id)
 
-        return jsonify({"success": True, "keys": keys})
+    # Get custom targeting keys
+    keys = discovery.discover_custom_targeting()
+
+    return jsonify({"success": True, "keys": keys})
 
 
 # Removed: /sync-inventory endpoint - use /api/tenant/<tenant_id>/inventory/sync instead
@@ -621,86 +602,52 @@ def test_gam_connection(tenant_id):
         else:
             auth_method = "service_account"
 
-    # Get OAuth credentials from the settings
-    gam_auth = get_settings().auth
-    client_id = gam_auth.gam_oauth_client_id
-    client_secret = gam_auth.gam_oauth_client_secret
-
-    oauth2_client = None
-
+    # A service account signs in on its stored network; OAuth asks with none, for every network it reaches.
+    network_code: str | None = None
     if auth_method == "oauth":
         # OAuth flow with refresh token
         if not refresh_token:
-            return jsonify({"error": "Refresh token is required for OAuth authentication"}), 400
+            raise InvalidFormInput(FormIssue("refresh_token", "Refresh token is required for OAuth authentication"))
 
-        if not gam_auth.gam_oauth_configured:
+        if not get_settings().auth.gam_oauth_configured:
             raise GAMOAuthNotConfigured(f"GAM connection test for tenant {tenant_id}")
 
-        # Test by creating credentials and making a simple API call
-        # Create GoogleAds OAuth2 client with refresh token
-        oauth2_client = oauth2.GoogleRefreshTokenClient(
-            client_id=client_id,
-            client_secret=client_secret,
-            refresh_token=refresh_token,
-        )
-
-        # Test if credentials are valid by trying to refresh
+        tested_auth: OAuth | ServiceAccount | None = OAuth.for_token(refresh_token)
+        # GAM's one sign-in, then a token refresh, which tells a token GAM refuses
+        oauth2_client = sign_in(tested_auth)
         _refresh_or_refuse(oauth2_client)
-        # The adapter config keys GAMAuthManager reads (build_gam_config_from_adapter's).
-        gam_config = {"refresh_token": refresh_token}
 
     elif auth_method == "service_account":
-        # Service account flow
-        with get_db_session() as db_session:
-            from src.core.database.models import AdapterConfig
-
-            adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).first()
-
-            if not adapter_config or not adapter_config.gam_service_account_json:
-                return (
-                    jsonify(
-                        {
-                            "error": "No service account configured for this tenant. Please configure service account credentials first."
-                        }
-                    ),
-                    400,
-                )
-
-            # Check if network code is configured (required for service account)
-            network_code = adapter_config.gam_network_code
-            if not network_code:
-                return (
-                    jsonify(
-                        {
-                            "error": "Network code is required for service account authentication. Please configure the GAM network code first."
-                        }
-                    ),
-                    400,
-                )
-
-            service_account_info = parse_json_field("gam_service_account_json", adapter_config.gam_service_account_json)
-
-            # Create credentials from service account (in-memory, no temp file needed)
-            from google.oauth2 import service_account
-
-            credentials = service_account.Credentials.from_service_account_info(
-                service_account_info,
-                scopes=["https://www.googleapis.com/auth/dfp"],
+        # Service account flow: the key stored in GAM's settings
+        stored = route_connection(tenant_id).settings_of(gam)
+        if stored.connection_summary().sign_in_method != "service_account":
+            raise AdServerNotConfigured(
+                f"GAM connection test for tenant {tenant_id}: no service account",
+                details=(
+                    "No service account configured for this tenant. "
+                    "Please configure service account credentials first.",
+                ),
             )
-            # Wrap in GoogleCredentialsClient for AdManagerClient compatibility
-            oauth2_client = oauth2.GoogleCredentialsClient(credentials)
-            gam_config = {"service_account_json": adapter_config.gam_service_account_json}
+
+        # Check if network code is configured (required for service account)
+        network_code = stored.network_code
+        if not network_code:
+            raise AdServerNotConfigured(
+                f"GAM connection test for tenant {tenant_id}: no network code",
+                details=(
+                    "Network code is required for service account authentication. "
+                    "Please configure the GAM network code first.",
+                ),
+            )
+
+        tested_auth = stored.auth
+        # GAM's one sign-in, as the adapter signs in with the stored key
+        oauth2_client = sign_in(tested_auth)
 
     else:
-        return jsonify({"error": f"Invalid auth_method: {auth_method}"}), 400
+        raise InvalidFormInput(FormIssue("auth_method", "auth_method must be one of oauth, service_account"))
 
-    # Initialize GAM client to get network info
-    # Note: For service account auth, network_code is required and retrieved from adapter_config
-    # For OAuth, we can call getAllNetworks without a network_code
-    if auth_method == "service_account":
-        client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup", network_code=network_code)
-    else:
-        client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup")
+    client = signed_in_client(oauth2_client, network_code)
 
     # Get all networks user has access to. A failed lookup raises GAMCallFailed, which the
     # error handler answers.
@@ -748,38 +695,13 @@ def test_gam_connection(tenant_id):
             network_code = networks[0]["networkCode"]
             logger.info(f"Reinitializing client with network code: {network_code}")
 
-            client = ad_manager.AdManagerClient(oauth2_client, "AdCP-Sales-Agent-Setup", network_code=network_code)
+            client = signed_in_client(oauth2_client, network_code)
 
-            # Use GoogleAdManager adapter to fetch advertisers (eliminates code duplication)
-            from src.adapters.google_ad_manager import GoogleAdManager
-            from src.core.schemas import Principal
-
-            # Create mock principal for adapter initialization (not used for get_advertisers)
-            mock_principal = Principal(
-                principal_id="system",
-                name="System",
-                platform_mappings={
-                    "google_ad_manager": {
-                        "advertiser_id": "system_temp",
-                        "advertiser_name": "System (temp)",
-                    }
-                },
-            )
-
-            # Initialize adapter with the credentials just tested
-            adapter = GoogleAdManager(
-                config=gam_config,
-                principal=mock_principal,
-                network_code=network_code,
-                advertiser_id=None,
-                trafficker_id=None,
-                tenant_id=tenant_id,
-                tenant_ai_config=None,  # names no order, so no AI configuration is read
-            )
-
-            # Fetch ALL advertisers using shared implementation (with pagination)
-            companies = adapter.get_advertisers(fetch_all=True)
-            result["companies"] = companies
+            # Every advertiser of the network, asked of the adapter built for the credentials just
+            # tested, before they are saved, acting for no buyer.
+            tested = gam.Settings(network_code=network_code, auth=tested_auth)
+            adapter = AdServerConnection.unsaved(tenant_id, tested).seller_adapter()
+            result["companies"] = [advertiser.model_dump() for advertiser in adapter.list_advertisers(fetch_all=True)]
 
             # Get current user info
             current_user = current_network_user(client)

@@ -8,11 +8,12 @@ table for activity data, eliminating dependencies on workflow_steps, tasks, etc.
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from src.adapters import gam
 from src.admin.services.business_activity_service import get_business_activities
 from src.admin.services.media_buy_readiness_service import MediaBuyReadinessService
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative, PersistedMediaBuyStatus, Product, Tenant
-from src.core.database.repositories import MediaBuyRepository
+from src.core.database.repositories import MediaBuyRepository, TenantLookupRepository
 from src.core.operator_errors import best_effort
 from src.core.schemas import CreativeStatusEnum
 
@@ -35,20 +36,19 @@ class DashboardService:
         """Get tenant object, cached for this service instance."""
         if self._tenant is None:
             with get_db_session() as db_session:
-                from sqlalchemy import select
-
-                stmt = select(Tenant).filter_by(tenant_id=self.tenant_id)
-                self._tenant = db_session.scalars(stmt).first()
+                self._tenant = TenantLookupRepository(db_session).find_by_id(self.tenant_id)
                 # Read while the row is attached: the property loads adapter_config lazily,
                 # and the row this method returns outlives its session.
-                self._uses_gam = self._tenant is not None and self._tenant.is_gam_tenant
+                # FIXME(#2932): setup and readiness ask which ad server the record names; the adapter answers instead.
+                # ast-grep-ignore: no-ad-server-id-branch
+                self._uses_gam = self._tenant is not None and self._tenant.adapter_type == gam.ID
         return self._tenant
 
     def uses_gam(self) -> bool:
-        """Whether the tenant is on Google Ad Manager (``Tenant.is_gam_tenant``).
+        """Whether the tenant's ``adapter_config`` record names Google Ad Manager (``gam.ID``).
 
         The dashboard shows its Reports link on this answer, and ``operations.reporting``
-        refuses on the same property, so the link is shown exactly when the page answers.
+        refuses on the same comparison, so the link is shown exactly when the page answers.
         """
         self.get_tenant()
         return self._uses_gam

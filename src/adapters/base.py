@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, Self, TypeVar
 
 if TYPE_CHECKING:
+    from src.core.audit_logger import AuditLogger
+    from src.core.resolved_identity import PublicIdentity
     from src.core.schemas import Snapshot, Targeting
 
 from adcp.types import BrandReference
@@ -21,11 +23,11 @@ from adcp.types.legacy import LegacyPackage as ResponsePackage
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from rich.console import Console
 
-from src.core.audit_logger import get_audit_logger
 from src.core.enum_helpers import enum_value
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import ErrorProblem
 from src.core.exceptions import AdCPConfigurationError
+from src.core.operator_errors import AdServerOperationUnsupported
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
     AffectedPackage,
@@ -154,6 +156,8 @@ class AdapterCapabilities:
     # Targeting
     supports_custom_targeting: bool = False  # Supports custom key-value targeting
     supports_geo_targeting: bool = True  # Supports geographic targeting
+    # Compiles ``targeting_overlay.property_list`` into its own targeting (``property_list_filtering``)
+    supports_property_list_filtering: bool = False
 
     # Product configuration
     supports_dynamic_products: bool = False  # Supports AI-driven product configuration
@@ -165,21 +169,152 @@ class AdapterCapabilities:
     supports_webhooks: bool = False  # Supports webhook notifications
     supports_realtime_reporting: bool = False  # Supports real-time delivery reporting
 
+    # Orders: the ad server approves a booked order (``approve_order``)
+    supports_order_approval: bool = False
     # Creatives: sync_creatives pushes an approved creative assigned to a booked package
     supports_creative_trafficking: bool = False
     # Creatives: its ad server takes an html5 creative's zip bytes, which core fetches before booking
     uploads_html5_bundles: bool = False
+    # Reporting: answers delivery by country and creative size (``format_delivery``)
+    supports_format_delivery_reporting: bool = False
+    # Delivery: simulates its buys' delivery in process (the delivery simulator restarts them)
+    supports_delivery_simulation: bool = False
 
 
-class BaseConnectionConfig(BaseModel):
-    """Base schema for adapter connection configuration."""
+class CreativeTrafficker(Protocol):
+    """The service that takes creatives onto an ad server's booked orders, and holds them from serving.
 
-    model_config = ConfigDict(extra="forbid")
+    What core calls for creative trafficking (``media_buy_create._creative_trafficker``): an
+    adapter that traffics creatives exposes one, whatever class implements it.
+    """
+
+    def add_creative_assets(
+        self,
+        media_buy_id: str,
+        assets: list[AdapterCreativeAsset],
+        today: datetime,
+        placement_targeting_map: dict[str, str] | None = None,
+    ) -> list[AssetStatus]: ...
+
+    def set_creative_serving(self, creative_id: str, /, *, serving: bool) -> None: ...
+
+
+class InventorySync(Protocol):
+    """Reads the ad server's inventory and orders into the seller's store, each call as one recorded sync job.
+
+    Each method returns the id of the sync job it recorded, which the caller reads back for the
+    job's status and summary. The arguments are keyword-only, so a limit cannot reach another
+    parameter. The methods mirror the calls the sync API makes; their data waits for the generic
+    inventory models of the products-and-inventory step.
+    """
+
+    def full(self, *, force: bool) -> str:
+        """The inventory and the orders; *force* runs it although a sync ran today."""
+        ...
+
+    def inventory(self, *, force: bool) -> str:
+        """The inventory: ad units, placements, labels, custom targeting keys, audience segments."""
+        ...
+
+    def selective(
+        self, *, kinds: Sequence[str], custom_targeting_limit: int, audience_segment_limit: int | None
+    ) -> str:
+        """Only the inventory *kinds* named, each fetched in full up to its limit.
+
+        The only sync that fetches custom targeting values or bounds audience segments, so the only
+        one that takes the limits.
+        """
+        ...
+
+    def orders(self, *, triggered_by: str, triggered_by_id: str) -> str:
+        """The orders and their line items; the job records who asked (*triggered_by*, *triggered_by_id*)."""
+        ...
+
+
+class ConnectionSummary(BaseModel):
+    """What an operator sees of a seller's connection to its ad server, whatever the ad server.
+
+    Read off the settings (``AdapterSettings.connection_summary``), so a page or a script shows
+    the connection and how the seller signs in without asking which ad server it is.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    #: What the seller's connection reaches on the ad server (GAM: the network code), or ``None`` for none.
+    network_id: str | None = None
+    #: How the seller signs in to it, or ``None`` when no credential is stored.
+    sign_in_method: Literal["oauth", "service_account"] | None = None
+
+    @property
+    def signs_in_with_oauth(self) -> bool:
+        """Whether the seller signs in with a user's OAuth refresh token, which the platform's OAuth client issued."""
+        return self.sign_in_method == "oauth"
+
+
+class AxeKeys(BaseModel):
+    """The custom-targeting keys that carry AXE audience segments on the seller's ad server.
+
+    AXE segment targeting is AdCP's (``targeting_overlay.axe_include_segment`` and its siblings);
+    each key is ``None`` until the seller sets it.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    include: str | None = None
+    exclude: str | None = None
+    macro: str | None = None
+
+
+class AdapterSettings(BaseModel):
+    """What every adapter's settings hold: the base of each module's ``Settings``.
+
+    A tenant's ``adapter_config`` record stores the settings as one document, which the adapter
+    factory reads with the module's ``Settings`` (docs/design/ad-server-boundary.md, "Adapters and
+    their settings"). Each module adds its own fields; ``extra="forbid"`` refuses a key the
+    adapter does not declare.
+    """
+
+    # validate_assignment: a writer changes a field by assigning it, and the value is checked.
+    # A validated instance is a fresh copy: the record may hold the caller's object, so the settings
+    # read back from it, and the adapter built from them, never share it with the caller.
+    model_config = ConfigDict(extra="forbid", validate_assignment=True, revalidate_instances="always")
 
     manual_approval_required: bool = Field(
         default=False,
         description="Require human approval for operations like create_media_buy",
     )
+    manual_approval_operations: list[str] = Field(
+        default_factory=lambda: ["create_media_buy", "update_media_buy", "add_creative_assets"],
+        description="The operations manual approval covers",
+    )
+
+    def connection_summary(self) -> ConnectionSummary:
+        """What an operator page or script shows of the connection these settings make.
+
+        An adapter that connects to nothing answers with nothing set.
+        """
+        return ConnectionSummary()
+
+    def axe_keys(self) -> AxeKeys:
+        """The AXE segment keys these settings hold; an adapter that holds none answers none set."""
+        return AxeKeys()
+
+    def is_configured(self) -> bool:
+        """Whether these settings hold every value the adapter's operations need.
+
+        The one readiness answer: the landing page, the setup checklist and every operator path
+        that reaches the ad server ask it (``configured_connections``). An adapter that needs no
+        value is configured.
+        """
+        return True
+
+    def without_oauth(self) -> Self:
+        """These settings with no OAuth token. An adapter that holds none answers itself."""
+        return self
+
+    def supported_currencies(self) -> frozenset[str] | None:
+        """The currencies a buy on this ad server may be in; ``None`` accepts any currency."""
+        return None
 
 
 class BaseProductConfig(BaseModel):
@@ -321,6 +456,40 @@ class AdapterUpdateResult(BaseModel):
     affected_packages: list[AffectedPackage]
 
 
+class Advertiser(BaseModel):
+    """An advertiser the ad server holds, as the principal form offers it for a buyer's registration."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str
+    name: str
+    type: str
+
+
+class ProductCustomTargeting(BaseModel):
+    """A product's custom targeting as its ad server reads it (``AdServerAdapter.read_custom_targeting``)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    #: The document ``implementation_config["custom_targeting_keys"]`` stores, in the form the
+    #: ad server writes it, which the product form's targeting widget edits.
+    stored: dict[str, Any]
+    #: The ``custom_key`` inventory ids it maps to, each once; none when it targets nothing.
+    inventory_ids: tuple[str, ...]
+
+
+class FormatDelivery(BaseModel):
+    """Delivery of one creative size in one country over a period, as the ad server reported it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    country_code: str | None
+    creative_size: str | None
+    impressions: int
+    clicks: int
+    revenue_micros: float
+
+
 class CreativeEngineAdapter(ABC):
     """Abstract base class for creative engine adapters."""
 
@@ -329,8 +498,15 @@ class CreativeEngineAdapter(ABC):
         pass
 
 
-class AdServerAdapter(ABC):
-    """Abstract base class for ad server adapters."""
+class AdServerAdapter[SettingsT: AdapterSettings](ABC):
+    """Abstract base class for ad server adapters, generic in the module's ``Settings``.
+
+    Every adapter is built as ``Adapter(settings, identity)`` (docs/design/ad-server-boundary.md,
+    "Adapters and their settings"): its typed settings, and the caller it acts for, a buyer or
+    the seller itself (``seller_identity``). An adapter serves one identity for one call, and
+    reads the caller's registration with it (the principal's ``platform_mappings`` entry under
+    the module's ``ID``) when an operation needs it, never in the constructor.
+    """
 
     # Default advertising channels supported by this adapter
     # Subclasses should override with their supported channels
@@ -344,43 +520,99 @@ class AdServerAdapter(ABC):
     # Adapter capabilities - override in subclasses
     capabilities: AdapterCapabilities = AdapterCapabilities()
 
-    # Connection config schema - override in subclasses
-    connection_config_class: type[BaseConnectionConfig] | None = BaseConnectionConfig
-
     # Product config schema - override in subclasses (optional)
     product_config_class: type[BaseProductConfig] | None = None
 
-    def __init__(
-        self,
-        config: dict[str, Any],
-        principal: Principal,
-        creative_engine: CreativeEngineAdapter | None = None,
-        tenant_id: str | None = None,
-    ):
-        if not tenant_id:
-            raise AdCPConfigurationError()
-        self.config = config
-        self.principal = principal
-        self.principal_id = principal.principal_id  # For backward compatibility
-        self.creative_engine = creative_engine
-        self.tenant_id = tenant_id
+    #: Tags each audit row with the adapter's ``ID``; each adapter builds its own.
+    audit_logger: AuditLogger
+
+    def __init__(self, settings: SettingsT, identity: PublicIdentity):
+        """*identity* is the buyer the adapter acts for, or the seller itself with no buyer
+        (``seller_identity``), for operator work."""
+        self.settings = settings
+        self.identity = identity
+        self.principal: Principal | None = identity.principal
+        self.principal_id = identity.principal_id
+        self.tenant_id = identity.tenant_id
+        # What AI the seller configured, for the order name's ``{auto_name}``.
+        self._tenant_ai_config = identity.tenant.ai_config
         self.console = Console()
 
-        # Set adapter_principal_id after initialization when adapter_name is available
-        if hasattr(self.__class__, "adapter_name"):
-            self.adapter_principal_id = principal.get_adapter_id(self.__class__.adapter_name)
-        else:
-            self.adapter_principal_id = None
+        # Manual approval mode - requires human approval for the operations it covers
+        self.manual_approval_required = settings.manual_approval_required
+        self.manual_approval_operations = set(settings.manual_approval_operations)
 
-        # Initialize audit logger with adapter name and tenant_id
-        adapter_name = getattr(self.__class__, "adapter_name", self.__class__.__name__)
-        self.audit_logger = get_audit_logger(adapter_name, tenant_id)
+    # ------------------------------------------------------------------
+    # Operator work: what the seller asks its ad server for, acting for no buyer. An adapter
+    # that does not do one refuses it (``AdServerOperationUnsupported``). A job across tenants
+    # selects its sellers by the operation's capability first: ``supports_inventory_sync`` for
+    # ``inventory_sync``, ``supports_format_delivery_reporting`` for ``format_delivery``; the buy's
+    # approval asks ``supports_order_approval`` before ``approve_order``. A page asks for
+    # ``list_advertisers`` or ``approve_order`` directly, and answers the refusal.
+    # ------------------------------------------------------------------
 
-        # Manual approval mode - requires human approval for all operations
-        self.manual_approval_required = config.get("manual_approval_required", False)
-        self.manual_approval_operations = set(
-            config.get("manual_approval_operations", ["create_media_buy", "update_media_buy", "add_creative_assets"])
+    def list_advertisers(
+        self, *, search_query: str | None = None, limit: int = 500, fetch_all: bool = False
+    ) -> list[Advertiser]:
+        """The advertisers the ad server holds, for a principal's registration; by name.
+
+        Raises:
+            AdServerOperationUnsupported: The adapter holds no advertisers.
+        """
+        raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} lists no advertisers")
+
+    def approve_order(self, order_id: str, *, wait: bool = False) -> bool:
+        """Ask the ad server to approve the booked order *order_id*; whether it did (``supports_order_approval``).
+
+        Once, or with *wait* again while the ad server is not ready to approve it yet (GAM is
+        still forecasting its line items), up to the ad server's own limit.
+
+        Raises:
+            AdServerOperationUnsupported: The adapter approves no orders.
+        """
+        raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} approves no orders")
+
+    @property
+    def creative_trafficker(self) -> CreativeTrafficker:
+        """The service that takes creatives onto this ad server's booked orders (``supports_creative_trafficking``).
+
+        Raises:
+            AdServerOperationUnsupported: The adapter traffics no creatives.
+            AdCPConfigurationError: The ad server takes creatives, but this adapter cannot
+                upload them (GAM acting for a caller with no advertiser).
+        """
+        raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} traffics no creatives")
+
+    def format_delivery(self, start: datetime, end: datetime) -> list[FormatDelivery]:
+        """Delivery by country and creative size from *start* to *end* (``supports_format_delivery_reporting``).
+
+        Raises:
+            AdServerOperationUnsupported: The adapter does not report it.
+        """
+        raise AdServerOperationUnsupported(
+            f"Tenant {self.tenant_id}: {type(self).__module__} reports no format delivery"
         )
+
+    @property
+    def inventory_sync(self) -> InventorySync:
+        """The ad server's inventory sync (``supports_inventory_sync``), built from this adapter's parts.
+
+        Raises:
+            AdServerOperationUnsupported: The adapter syncs no inventory.
+        """
+        raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} syncs no inventory")
+
+    @property
+    def buyer(self) -> Principal:
+        """The buyer this adapter acts for, whose registration with the ad server it reads.
+
+        Raises:
+            AdCPConfigurationError: The adapter acts for the seller itself, with no buyer
+                (``field="principal"``): work for a buyer cannot run on it.
+        """
+        if self.principal is None:
+            raise AdCPConfigurationError(field="principal")
+        return self.principal
 
     def _require_config(self, value: _ConfigT | None, *, field: str) -> _ConfigT:
         """Return ``value`` when present; otherwise raise ``AdCPConfigurationError``.
@@ -487,7 +719,7 @@ class AdServerAdapter(ABC):
 
         Default implementation supports only CPM. Override in subclasses.
         Staticmethod: no per-principal state, so it can be resolved from the
-        adapter CLASS alone via get_adapter_class_for_tenant() (salesagent-r9rf,
+        adapter CLASS alone, off each of the seller's connections (salesagent-r9rf,
         same INV-4 pattern as get_targeting_capabilities(), salesagent-dn2s) —
         capability data must not require a resolved Principal to read.
 
@@ -689,12 +921,59 @@ class AdServerAdapter(ABC):
         """
         pass
 
-    def validate_product_config(self, config: dict[str, Any]) -> tuple[bool, str | None]:
+    # ------------------------------------------------------------------
+    # Product configuration: what a product's ``implementation_config`` holds for this ad server.
+    # Untyped JSON until the products-and-inventory step types it (docs/design/ad-server-boundary.md,
+    # "Typed product configuration"); until then the adapter answers about the document.
+    # ------------------------------------------------------------------
+
+    @classmethod
+    def default_product_config(
+        cls,
+        delivery_type: str,
+        formats: Sequence[object] | None = None,
+        *,
+        format_options: Iterable[object] | None = None,
+    ) -> dict[str, Any] | None:
+        """The ``implementation_config`` a product with none of its own starts with on this ad server.
+
+        *delivery_type* is ``"guaranteed"`` or ``"non_guaranteed"``; *formats* and
+        *format_options* are the product's two format arms. ``None``: this ad server needs none.
         """
-        Validate product-specific configuration for this adapter.
-        Returns (is_valid, error_message)
+        return None
+
+    @classmethod
+    def creative_slot_sizes(
+        cls, formats: Iterable[object] | None, format_options: Iterable[object] | None
+    ) -> list[tuple[int, int]]:
+        """The distinct creative slots, as ``(width, height)``, a product's two format arms take on this ad server.
+
+        The sizes its delivery reporting names a product's creatives by (``format_delivery``),
+        which the dynamic pricing matches its metrics on. By default the fixed sizes the
+        declarations state (``format_slots.product_slot_sizes``); an ad server with slots of its
+        own answers them.
+        """
+        from src.core.format_slots import product_slot_sizes
+
+        return product_slot_sizes(formats, format_options)
+
+    @classmethod
+    def validate_product_config(cls, config: dict[str, Any]) -> tuple[bool, str | None]:
+        """Whether this ad server can book a product configured with *config*, and why not.
+
+        Asked of every product in a buy before it is booked. Returns (is_valid, error_message).
         """
         return True, None
+
+    @classmethod
+    def read_custom_targeting(cls, stored: object) -> ProductCustomTargeting:
+        """A product's stored custom targeting (``implementation_config["custom_targeting_keys"]``), as this ad server reads it.
+
+        Raises:
+            pydantic.ValidationError: The ad server cannot take *stored*.
+            AdServerOperationUnsupported: The ad server takes no custom targeting.
+        """
+        raise AdServerOperationUnsupported(f"{cls.__module__} takes no custom targeting")
 
     async def get_available_inventory(self) -> dict[str, Any]:
         """
@@ -726,7 +1005,7 @@ class AdServerAdapter(ABC):
 
         EVERY FORMAT MUST CARRY ``canonical``, and that is the whole reason this returns
         models rather than the dicts it used to. An adapter-served format's ``agent_url``
-        is a pseudo-URL (``broadstreet://<tenant_id>``) with no host to dial, and its id
+        is a pseudo-URL (``<adapter>://<tenant_id>``) with no host to dial, and its id
         is outside ``registries/v1-canonical-mapping.json``, so step 1 of the projection
         order in ``core/format-id.json`` -- the format's own
         ``CanonicalProjectionReference``, whose ``kind`` is required once declared -- is
@@ -739,9 +1018,9 @@ class AdServerAdapter(ABC):
         one fabricates the identity every comparison downstream keys on.
 
         A CLASSMETHOD because the catalogue is a property of the adapter and the tenant,
-        not of a configured connection: the discovery paths resolve the adapter CLASS for
-        a tenant (``get_adapter_class_for_tenant``) and have no Principal to construct one
-        with.
+        not of a configured connection: the discovery paths read the adapter CLASS off the
+        seller's connections (``adapter_factory.seller_connections``) and have no Principal to
+        construct one with.
 
         Args:
             tenant_id: the seller whose catalogue this is; it names the ``agent_url``.
@@ -750,3 +1029,24 @@ class AdServerAdapter(ABC):
             The adapter's formats, each with ``canonical.kind`` set (empty by default).
         """
         return []
+
+
+class AdapterModule[ModuleSettingsT: AdapterSettings](Protocol):
+    """What an adapter module exposes: the interface every package under ``src/adapters/`` satisfies.
+
+    An adapter is a module (``src.adapters.gam``, ``src.adapters.mock``), not a class. ``ID`` is
+    the module constant a record stores and the registry keys by; ``Adapter`` and ``Settings``
+    carry the same names in every module. The registry (``src.adapters.ADAPTERS``) is typed by
+    this protocol, so mypy checks each module against it, and the protocol is generic in the
+    module's ``Settings``, so ``connection.settings_of(gam)`` is a ``gam.Settings``. The interface
+    grows one concern at a time (docs/design/ad-server-boundary.md, "An adapter is a module").
+    """
+
+    @property
+    def ID(self) -> str: ...  # noqa: N802 -- the module constant's name
+
+    @property
+    def Adapter(self) -> type[AdServerAdapter[ModuleSettingsT]]: ...  # noqa: N802 -- the module's class
+
+    @property
+    def Settings(self) -> type[ModuleSettingsT]: ...  # noqa: N802 -- the module's class

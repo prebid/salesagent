@@ -9,6 +9,7 @@ from typing import Any
 
 from pydantic import RootModel
 
+from src.adapters import mock
 from src.core.credentials import hash_token
 from tests.factories import AdapterConfigFactory, MediaBuyFactory, PrincipalFactory, TenantFactory
 from tests.factories.principal import plaintext_token_for
@@ -46,7 +47,7 @@ class A2ATaskOwnershipEnv(BareIntegrationEnv):
             skill, parameters = "get_adcp_capabilities", {}
         else:
             account_id = self.setup_default_account().account_id
-            AdapterConfigFactory(tenant=tenant, mock_manual_approval_required=True)
+            AdapterConfigFactory(tenant=tenant, settings=mock.Settings(manual_approval_required=True))
             now = datetime.now(UTC)
             buy = MediaBuyFactory(
                 tenant=tenant,

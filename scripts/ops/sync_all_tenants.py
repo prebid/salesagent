@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Sync all GAM-enabled tenants via the sync API.
+Sync every active seller whose configured ad server syncs inventory, via the sync API.
 This script is intended to be run as a cron job.
 """
 
@@ -13,9 +13,8 @@ import requests
 # Add parent directory to path to import modules
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from src.core.adapter_factory import inventory_syncing_sellers
 from src.core.config import get_settings
-from src.core.database.database_session import get_db_session
-from src.core.database.models import AdapterConfig, Tenant
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger(__name__)
@@ -25,38 +24,28 @@ SYNC_TRIGGER_PATH = "/api/sync/trigger/{tenant_id}"
 
 
 def sync_all_gam_tenants():
-    """Sync all tenants that have Google Ad Manager configured."""
+    """Sync every active seller whose configured ad server syncs inventory."""
     # The sync API stores only a digest of a minted key, so the job sends the configured one.
     api_key = get_settings().auth.sync_api_key
     if not api_key:
         logger.error("SYNC_API_KEY is not set; the scheduled sync cannot authenticate")
         sys.exit(1)
 
-    # Get all GAM tenants from database using ORM
-    with get_db_session() as session:
-        tenants = (
-            session.query(Tenant, AdapterConfig)
-            .join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-            .filter(
-                Tenant.ad_server == "google_ad_manager",
-                Tenant.is_active,
-                AdapterConfig.gam_network_code.isnot(None),
-                AdapterConfig._gam_refresh_token.isnot(None),
-            )
-            .all()
-        )
+    # Every active seller whose configured ad server syncs inventory, and every one refused
+    sellers = inventory_syncing_sellers()
 
-    if not tenants:
-        logger.info("No GAM tenants found to sync")
+    # A refused tenant is recorded with its code, and the others still sync
+    sellers.log_refused("Scheduled inventory sync")
+
+    if not sellers.serving:
+        logger.info("No tenants found to sync")
         return
 
-    logger.info(f"Found {len(tenants)} GAM tenants to sync")
+    logger.info("Found %d tenants to sync", len(sellers.serving))
 
-    # Sync each tenant
-    for tenant, _adapter_config in tenants:
-        tenant_id = tenant.tenant_id
-        tenant_name = tenant.name
-
+    for seller in sellers.serving:
+        tenant_id = seller.tenant_id
+        tenant_name = seller.tenant_name
         logger.info(f"Syncing tenant: {tenant_name} ({tenant_id})")
 
         try:

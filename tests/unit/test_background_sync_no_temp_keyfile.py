@@ -4,7 +4,7 @@ background_sync_service.py wrote GAM service account JSON to a temp file, then
 read it with from_service_account_file. If os.unlink failed, credentials
 remained on disk. The fix uses from_service_account_info (dict, no file).
 
-Every GAM client is now built by ``GAMClientManager.for_adapter_config``, whose
+Every GAM client is now built by ``GAMClientManager`` from GAM's settings, whose
 credentials come from ``GAMAuthManager``, so that is the file this test reads.
 
 GH #1078 follow-up — security.

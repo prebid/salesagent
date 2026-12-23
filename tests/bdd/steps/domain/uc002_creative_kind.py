@@ -21,8 +21,9 @@ from pytest_bdd import given, parsers, then, when
 
 from src.core.format_resolver import registry_projects
 from src.core.schemas import FormatId
-from tests.bdd.steps._outcome_helpers import assert_refusal_problems
+from tests.bdd.steps._outcome_helpers import assert_refusal_problems, capture_created_media_buy
 from tests.bdd.steps.generic._creative_seeding import store_creative, store_package_creative
+from tests.bdd.steps.generic._dispatch import read_back
 from tests.bdd.steps.generic._table import comma_list
 from tests.bdd.steps.generic._table import rows as table_rows
 from tests.bdd.steps.generic.given_media_buy import (
@@ -438,7 +439,8 @@ def given_live_booked_buy(
         r'(?: in the reference format "(?P<unserved_format>[^"]+)", which the creative agent does not serve)?'
         r"|an html5 creative bundled by the buyer's bundle host"
         r'(?P<revised>, which the buyer revises while the seller fetches it)?, with backup image "(?P<backup_url>[^"]+)"), '
-        r'is assigned to (?:packages? "(?P<package_ids>[^"]+)" of the live media buy|the media buy awaiting approval)$'
+        r'is assigned to (?:packages? "(?P<package_ids>[^"]+)" of the live media buy|the media buy awaiting approval'
+        r"|(?P<created>the media buy it just created))$"
     )
 )
 def given_creative_assigned_to_buy(
@@ -453,6 +455,7 @@ def given_creative_assigned_to_buy(
     revised: str | None,
     backup_url: str | None,
     package_ids: str | None,
+    created: str | None,
 ) -> None:
     """A creative already assigned to a stored buy: the live one's named packages, or the held buy's one package.
 
@@ -473,6 +476,11 @@ def given_creative_assigned_to_buy(
     if package_ids is not None:
         media_buy = ctx["live_media_buy"]
         packages = comma_list(package_ids)
+    elif created is not None:
+        from src.core.database.models import MediaBuy
+
+        media_buy = env.get_one(MediaBuy, media_buy_id=capture_created_media_buy(ctx))
+        packages = [package.package_id for package in media_buy.packages]
     else:
         (media_buy,) = env.media_buys_awaiting_approval()
         packages = [package.package_id for package in media_buy.packages]
@@ -542,7 +550,7 @@ def given_hosted_agent_previews(ctx: dict, format_id: str, preview_url: str, wid
     env = ctx["env"]
     agent_url = env.host_reference_format(format_id)
     env.answer_hosted_previews(preview_url, (width, height))
-    env.set_product_format_ids(ctx["default_product"].product_id, [{"agent_url": agent_url, "id": format_id}])
+    env.set_product_columns(ctx["default_product"].product_id, format_ids=[{"agent_url": agent_url, "id": format_id}])
     ctx["hosted_agent_url"] = agent_url
     _seed_auto_approval(ctx)
 
@@ -751,22 +759,49 @@ def then_creative_manager_handed_once_per_buy(ctx: dict, creative_id: str, packa
 
 
 @then(
-    parsers.parse(
-        'the seller\'s approval of creative "{withheld}" tells the seller it was not pushed to the live media buy, '
-        'with code "{code}", and the approval of creative "{pushed}" reports nothing'
+    parsers.re(
+        r'the seller\'s approval of creative "(?P<withheld>[^"]+)" tells the seller it was not pushed to the live '
+        r'media buy, with code "(?P<code>[^"]+)"(?:, and the approval of creative "(?P<pushed>[^"]+)" reports nothing)?$'
     )
 )
-def then_seller_told_creative_withheld(ctx: dict, withheld: str, code: str, pushed: str) -> None:
-    """The Admin UI route's answer names the withheld creative, the buy and the refusal's code; the pushed one's is clean."""
+def then_seller_told_creative_withheld(ctx: dict, withheld: str, code: str, pushed: str | None) -> None:
+    """The Admin UI route's answer names the withheld creative, the buy and the refusal's code; a pushed one's is clean."""
     approvals = ctx["seller_creative_approvals"]
     buy_id = ctx["live_media_buy"].media_buy_id
     assert approvals[withheld].get("warnings") == [f"Creative {withheld} was not pushed to buy {buy_id}: {code}"], (
         f"expected the seller to be told {withheld!r} was not pushed to {buy_id!r} with {code}; "
         f"the approval answered {approvals[withheld]!r}"
     )
-    assert "warnings" not in approvals[pushed], (
-        f"the approval of {pushed!r}, which was pushed, answered {approvals[pushed]!r}"
-    )
+    if pushed is not None:
+        then_seller_approval_reports_nothing(ctx, pushed)
+
+
+@then(parsers.parse('the seller\'s approval of creative "{creative_id}" reports nothing'))
+def then_seller_approval_reports_nothing(ctx: dict, creative_id: str) -> None:
+    """The Admin UI route's answer carries no warning for the creative.
+
+    A push to a live buy that its ad server or the seller refused is reported as a warning
+    (``then_seller_told_creative_withheld``). For a buy held for its creatives the approval books
+    them instead, and a booking the ad server refused is logged, not reported, so on its own this
+    answer does not show the booking reached an ad server
+    (``then_created_buy_read_back_status`` does).
+    """
+    answer = ctx["seller_creative_approvals"][creative_id]
+    assert "warnings" not in answer, f"the approval of {creative_id!r}, which was pushed, answered {answer!r}"
+
+
+@then(parsers.parse('get_media_buys reports the media buy it just created with status "{status}"'))
+def then_created_buy_read_back_status(ctx: dict, status: str) -> None:
+    """The created buy's ``status``, read back on the get_media_buys wire on the scenario's transport.
+
+    A buy held for its creatives moves on from ``pending_creatives`` only when the seller's
+    approval booked its creatives at the ad server; an approval the ad server refused leaves it
+    where it was, or failed, and tells the seller nothing.
+    """
+    media_buy_id = ctx["created_media_buy_id"]
+    wire = read_back(ctx, "get_media_buys", {"media_buy_ids": [media_buy_id]})
+    reported = [buy.get("status") for buy in wire.get("media_buys") or [] if buy.get("media_buy_id") == media_buy_id]
+    assert reported == [status], f"get_media_buys reports media buy {media_buy_id!r} with statuses {reported!r}"
 
 
 @then("the ad server's creative manager is handed no creative")

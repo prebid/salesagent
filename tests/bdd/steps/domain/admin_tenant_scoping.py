@@ -118,10 +118,10 @@ def given_creative_on_media_buy(ctx: dict) -> None:
     _env(ctx).assign_creative_to_media_buy()
 
 
-@given(parsers.parse("the target tenant is on Google Ad Manager, named by its {setting}"))
-def given_target_on_gam(ctx: dict, setting: str) -> None:
-    """The tenant's ``ad server`` column, or its ``adapter config`` alone, names Google Ad Manager."""
-    _env(ctx).put_target_on_gam(named_by=setting)
+@given("the target tenant is on Google Ad Manager, named by its adapter config")
+def given_target_on_gam(ctx: dict) -> None:
+    """The tenant's adapter config record names Google Ad Manager."""
+    _env(ctx).put_target_on_gam()
 
 
 # ═══════════════════════════════════════════════════════════════════════════

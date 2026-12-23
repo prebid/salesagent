@@ -489,7 +489,7 @@
         <h1 style="margin: 0; font-size: 1.875rem; font-weight: 700; color: #111827;">{{ tenant.name }}</h1>
         <p style="margin: 0.25rem 0 0 0; color: #6b7280; font-size: 0.875rem;">
             Operational Dashboard ·
-            {% if tenant.ad_server %}{{ tenant.ad_server|title|replace('_', ' ') }}{% else %}No Ad Server{% endif %}
+            {% if adapter_type %}{{ adapter_type|title|replace('_', ' ') }}{% else %}No Ad Server{% endif %}
         </p>
     </div>
     <div style="display: flex; gap: 0.75rem;">
@@ -690,7 +690,7 @@
                     </div>
                 </a>
 
-                {# Set by both dashboard views from Tenant.is_gam_tenant, the property operations.reporting refuses on. #}
+                {# Set by both dashboard views from the tenant's adapter config record (DashboardService.uses_gam), the record operations.reporting refuses on. #}
                 {% if reporting_available %}
                 <a href="{{ script_name }}/tenant/{{ tenant.tenant_id }}/reporting" class="action-button">
                     <div class="action-icon reports">📈</div>

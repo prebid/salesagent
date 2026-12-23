@@ -30,9 +30,10 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
-from src.adapters.base import AdapterCreateResult
+from src.adapters.base import AdapterCapabilities, AdapterCreateResult
 from src.core.database.database_session import get_db_session, get_engine
 from src.core.database.models import MediaPackage as DBMediaPackage
+from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.gam_client import build_gam_adapter, gam_line_item, gam_tag_asset, stub_gam_client_manager
 from tests.helpers.media_buy_approval import run_approval
 
@@ -224,6 +225,15 @@ def pending_media_buy_with_two_packages(integration_db):
         session.close()
 
 
+class _ApprovingAdServer:
+    """An ad server that approves every order and takes no creatives onto them."""
+
+    capabilities = AdapterCapabilities(supports_order_approval=True)
+
+    def approve_order(self, order_id: str, *, wait: bool = False) -> bool:
+        return True
+
+
 def _run_execute_approved(media_buy_id, tenant_id, adapter_response):
     """Helper to run execute_approved_media_buy with mocked adapter."""
     with (
@@ -232,10 +242,7 @@ def _run_execute_approved(media_buy_id, tenant_id, adapter_response):
             return_value=adapter_response,
         ),
         patch("src.core.tools.media_buy_create._validate_creatives_before_adapter_call"),
-        patch(
-            "src.core.tools.media_buy_create.get_adapter",
-            return_value=type("MockAdapter", (), {"orders_manager": None})(),
-        ),
+        ad_server_stand_in(_ApprovingAdServer()),
     ):
         return run_approval(media_buy_id, tenant_id)
 
@@ -253,7 +260,7 @@ class TestExecuteApprovedPlatformIds:
         tenant_id = pending_media_buy_with_package["tenant_id"]
         package_id = pending_media_buy_with_package["package_id"]
 
-        # This is how GAM/Broadstreet adapters return the mapping.
+        # This is how the GAM adapter returns the mapping.
         adapter_response = AdapterCreateResult(
             media_buy_id=media_buy_id,
             packages=[],
@@ -266,10 +273,7 @@ class TestExecuteApprovedPlatformIds:
                 return_value=adapter_response,
             ),
             patch("src.core.tools.media_buy_create._validate_creatives_before_adapter_call"),
-            patch(
-                "src.core.tools.media_buy_create.get_adapter",
-                return_value=type("MockAdapter", (), {"orders_manager": None})(),
-            ),
+            ad_server_stand_in(_ApprovingAdServer()),
         ):
             result = run_approval(media_buy_id, tenant_id)
 
@@ -495,11 +499,11 @@ class TestExecuteApprovedEnrichesSellerConcept:
 
         # (2) ...fed through the REAL execute_approved_media_buy writeback. The adapter
         # response carries the GAM order id; the adapter itself is a stand-in whose
-        # creatives_manager returns the real producer's output.
+        # creative_trafficker returns the real producer's output.
         adapter_response = AdapterCreateResult(media_buy_id=gam_order_id, packages=[])
         mock_adapter = MagicMock()
-        mock_adapter.creatives_manager.add_creative_assets.return_value = produced
-        mock_adapter.orders_manager.approve_order.return_value = True
+        mock_adapter.creative_trafficker.add_creative_assets.return_value = produced
+        mock_adapter.approve_order.return_value = True
         valid_asset = {
             "creative_id": creative_id,
             "package_assignments": [{"package_id": fixture["package_id"], "weight": 100}],
@@ -520,12 +524,12 @@ class TestExecuteApprovedEnrichesSellerConcept:
                 "src.core.tools.media_buy_create._build_adapter_asset_from_creative",
                 return_value=(valid_asset, None),
             ),
-            patch("src.core.tools.media_buy_create.get_adapter", return_value=mock_adapter),
+            ad_server_stand_in(mock_adapter),
         ):
             result = run_approval(media_buy_id, tenant_id)
 
         assert result.ok, f"execute_approved_media_buy failed: {result.error!r}"
-        mock_adapter.creatives_manager.add_creative_assets.assert_called_once_with(gam_order_id, ANY, ANY)
+        mock_adapter.creative_trafficker.add_creative_assets.assert_called_once_with(gam_order_id, ANY, ANY)
 
         # (3) The concept is PERSISTED to the creative's data blob (the Finding 1 fix —
         # without the writeback wiring, these keys are absent).

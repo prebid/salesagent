@@ -2954,7 +2954,9 @@ class IntegrationEnv(BaseTestEnv):
         """Get-or-create a tenant + principal via factories, shaped the way production shapes them.
 
         A scenario with several tenants calls this once per tenant rather than
-        building rows itself, so every tenant carries the rows production guarantees.
+        building rows itself. The tenant comes from ``TenantFactory``, which creates it through
+        production's one way to create a tenant (``tenant_provisioning.add_tenant``), so it
+        carries every record a real tenant does.
 
         Must be called inside the ``with env:`` block (factories are bound
         to the session during ``__enter__``).
@@ -2970,32 +2972,9 @@ class IntegrationEnv(BaseTestEnv):
         tenant with model defaults, so the kwargs must win over those defaults
         regardless of which call created the row.
         """
-        from sqlalchemy import select
-
-        from src.core.database.models import AdapterConfig as DBAdapterConfig
-        from tests.factories import AdapterConfigFactory
-
         tenant = self.ensure_tenant(tenant_id, **tenant_kwargs)
 
         principal = self.ensure_principal(tenant, principal_id)
-
-        # AN ``adapter_config`` ROW, because EVERY production tenant has one and a fixture
-        # without one is state production cannot be in. Every creation path writes it --
-        # ``admin/blueprints/public.py`` (signup), the tenant management API,
-        # ``scripts/setup/setup_tenant.py`` and ``scripts/setup/init_database.py`` -- and the
-        # only ``delete(AdapterConfig)`` drops the tenant in the same transaction.
-        #
-        # ITS ABSENCE WAS A TRANSPORT DIVERGENCE. ``helpers/adapter_helpers.get_adapter``
-        # reads the row, and with none it took a different branch for a SANDBOX account than
-        # for any other, so two uc002 account-reference rows failed on e2e_rest only while
-        # passing on the three in-process transports -- which patch the adapter and so could
-        # not see it (salesagent-6d07f, salesagent-8mynh). The posture column is left at its
-        # own server default (``false``); this seeds the ROW's existence, which is the fact
-        # production guarantees, and states no policy a scenario did not ask for.
-        adapter_config = self._session.scalars(select(DBAdapterConfig).filter_by(tenant_id=tenant_id)).first()
-        if adapter_config is None:
-            AdapterConfigFactory(tenant=tenant, adapter_type="mock")
-            self._commit_factory_data()
 
         # NO account is seeded here, deliberately. Seeding one for every tenant made
         # UC-011's account-LISTING scenarios wrong -- "0 accounts visible" saw one -- which
@@ -3004,6 +2983,19 @@ class IntegrationEnv(BaseTestEnv):
         # MediaBuyCreateEnv._ensure_required_request_fields / _seed_named_account, the BDD
         # request defaults, and MediaBuyFactory.
         return tenant, principal
+
+    def map_principal_to_advertiser(self, platform_key: str, advertiser_id: str) -> None:
+        """This env's principal is *advertiser_id* at the ad server whose mapping key is *platform_key*.
+
+        The principal's ``platform_mappings`` entry the adapter reads its advertiser from
+        (``platform_mappings.resolve_advertiser_id``), committed. Other entries are kept.
+        """
+        _tenant, principal = self.setup_default_data()
+        principal.platform_mappings = {
+            **(principal.platform_mappings or {}),
+            platform_key: {"advertiser_id": advertiser_id},
+        }
+        self._commit_factory_data()
 
     def setup_default_account(self, principal_id: str | None = None) -> Any:
         """Get-or-create the default Account (plus this principal's access to it).
@@ -3041,7 +3033,12 @@ class IntegrationEnv(BaseTestEnv):
         from src.core.database.models import Account, AgentAccountAccess
         from tests.factories.account import AccountFactory, AgentAccountAccessFactory
 
-        account = self._session.scalars(select(Account).filter_by(tenant_id=self._tenant_id)).first()
+        # The default account first: a tenant may hold others (a buy moved onto an account of
+        # its own, put_buy_on_account), and an unordered first row is any of them -- on e2e,
+        # whichever the shared database's heap returned, so a request named a suspended account.
+        account = self._session.scalars(
+            select(Account).filter_by(tenant_id=self._tenant_id).order_by(Account.account_id != DEFAULT_TEST_ACCOUNT_ID)
+        ).first()
         if account is None:
             # A DETERMINISTIC id, not the factory Sequence: tests name this account by
             # literal (``{"account_id": "acct_test"}``) in ~120 request constructions, and a
@@ -3074,6 +3071,26 @@ class IntegrationEnv(BaseTestEnv):
             )
         self._commit_factory_data()
         return account
+
+    def put_buy_on_account(self, media_buy_id: str, *, status: str = "active", sandbox: bool | None = None) -> None:
+        """The buy *media_buy_id* is on a new account of its principal's, in *status*, sandbox if *sandbox*.
+
+        The account is granted to the principal as any of its accounts is; the buy row and its
+        stored request name it. The same rows on e2e: the live server reads the shared database.
+        """
+        from src.core.database.models import MediaBuy
+        from tests.helpers.account_seeding import put_buy_on_new_account
+
+        tenant, _principal = self.setup_default_data()
+        media_buy = self.get_one(MediaBuy, media_buy_id=media_buy_id)
+        put_buy_on_new_account(tenant, media_buy.principal, media_buy, status=status, sandbox=sandbox)
+        self._commit_factory_data()
+
+    def buy_account_reference(self, media_buy_id: str) -> dict[str, str]:
+        """The account the buy *media_buy_id* is on, as a request's ``account`` names it."""
+        from src.core.database.models import MediaBuy
+
+        return {"account_id": self.get_one(MediaBuy, media_buy_id=media_buy_id).account_id}
 
     def default_account_reference(self) -> Any:
         """The seeded account as the AccountReference a request field wants.

@@ -47,7 +47,6 @@ class TestWorkflowLifecycle:
                 subdomain="test",
                 virtual_host="workflow-lifecycle.adcp.test",
                 is_active=True,
-                ad_server="mock",
             )
             session.add(tenant)
 

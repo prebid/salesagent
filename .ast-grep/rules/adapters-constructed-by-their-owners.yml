@@ -1,0 +1,32 @@
+# An adapter is constructed only by the factory, and GAM's client and sign-in only by the GAM
+# module (#2523).
+#
+# The factory builds every adapter, in one line (src/core/adapter_factory.py `_instantiate`), after
+# the record read, the sandbox decision, the settings read and every refusal. An adapter
+# constructed anywhere else skips all of them. GAMClientManager and GAMAuthManager are the GAM
+# module's own: code outside src/adapters/gam reaches GAM through the adapter, or through a
+# function of the module when it holds no adapter (src/adapters/gam/client.py,
+# `GAMClientManager.for_seller` and `.for_settings`, `gam.auth.sign_in`).
+#
+# Three rules (this file, adapters-constructed-by-their-owners-in-the-factory.yml and
+# gam-sign-in-constructed-by-the-gam-module.yml), because ast-grep scopes a rule by file and the
+# factory may construct an adapter in one function only. Scripts are covered as src/ is; tests
+# are not.
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: adapters-constructed-by-their-owners
+language: Python
+severity: error
+message: >-
+  An adapter is constructed only by the factory (`_instantiate` in src/core/adapter_factory.py).
+  Ask the factory for the adapter (get_adapter, BuyAdapters, AdServerConnection.seller_adapter).
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/core/adapter_factory.py"
+rule:
+  any:
+    - pattern: Adapter($$$)
+    - pattern: $M.Adapter($$$)
+    - pattern: adapter_class($$$)

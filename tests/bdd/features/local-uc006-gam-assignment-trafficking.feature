@@ -20,7 +20,7 @@
 #   of the listed sizes; the seller picks which size to request at impression time."
 # Ungraded by the storyboard runner.
 #
-# Transports: a2a, mcp and rest with the real GoogleAdManager adapter over a stand-in SOAP
+# Transports: a2a, mcp and rest with the real gam.Adapter adapter over a stand-in SOAP
 # client. On e2e the tenant
 # sells on the GAM network the environment configures, and each GAM Then reads it back
 # (tests/harness/gam_network.py); a Given the configured network cannot be made into
@@ -243,6 +243,243 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
       | before start   | pending_start | left   |
       | paused package | active        | paused |
 
+  # A changed creative under review stops serving at the ad server, on every line item it serves
+  # on, whatever happened to the product of one of its buys: "The prior revision is not kept
+  # serving during review" (sync_creatives.mdx v3.2.7). The buy whose product the seller removed
+  # reaches no ad server, and the hold skips it without stopping: it holds the creative through
+  # the other buy, and GAM holds a creative on every line item it is associated with. A hold that
+  # stopped at the unreached buy would leave both line items serving.
+  @T-UC-006-local-gam-change-under-review-held-beside-removed-product
+  Scenario: A changed creative under review stops serving at GAM when one of its buys lost its product
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000016" in status "pending_start" whose package "pkg-kept" is line item "5000016" accepting 300x250
+    And the buyer holds a buy booked in Google Ad Manager as order "6000017" in status "pending_start" whose package "pkg-gone" is line item "5000017" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to packages "pkg-kept, pkg-gone"
+    And the seller deletes the product of package "pkg-gone"
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-kept"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000016, 5000017" as not serving
+
+  # The same obligation when the account of one of its buys is suspended. The hold acts for the
+  # buyer that sent the change, on the seller's ad server, so the state of a buy the creative is
+  # assigned to does not stop it.
+  @T-UC-006-local-gam-change-under-review-held-beside-suspended-account
+  Scenario: A changed creative under review stops serving at GAM when the account of one of its buys is suspended
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000018" in status "pending_start" whose package "pkg-kept" is line item "5000018" accepting 300x250
+    And the buyer holds a buy booked in Google Ad Manager as order "6000019" in status "pending_start" whose package "pkg-suspended" is line item "5000019" accepting 300x250
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to packages "pkg-kept, pkg-suspended"
+    And the account of the buyer's buy with package "pkg-suspended" is suspended
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-kept"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000018, 5000019" as not serving
+
+  # The same obligation when the creative's only buy reaches no ad server, or it has no buy left.
+  # GAM keeps a creative's associations until it is told otherwise, so in each state below the
+  # prior revision goes on serving. "The prior revision is not kept serving during review"
+  # (sync_creatives.mdx v3.2.7 :275) names no state that ends the obligation. The hold acts on the
+  # request's account, through its buys' products (owner ruling 2026-12-23), so each of these
+  # reaches nothing until the defect its comment names is fixed; each is a strict expected failure
+  # against that issue (tests/bdd/conftest.py _XFAIL_TAGS). The buyer sends the change alone and
+  # assigns it nowhere.
+
+  # The buy's product was deleted, so the buy reaches no adapter. #2483 archives products instead
+  # of deleting them, and the buy keeps reaching its adapter.
+  @T-UC-006-local-gam-change-under-review-held-product-deleted
+  Scenario: A changed creative under review stops serving at GAM when its only buy's product was deleted
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000031" in status "pending_start" whose package "pkg-only" is line item "5000031" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-only"
+    And the seller deletes the product of package "pkg-only"
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000031" as not serving
+
+  # The buy's account is suspended, so the buyer sends the change on another of its accounts, which
+  # holds no buy of the creative. #2924 binds a creative to the account that synced it, so the
+  # change is sent on the account whose buy serves the creative.
+  @T-UC-006-local-gam-change-under-review-held-change-on-another-account
+  Scenario: A changed creative under review stops serving at GAM when the change is sent on another account
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000031" in status "pending_start" whose package "pkg-only" is line item "5000031" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-only"
+    And the account of the buyer's buy with package "pkg-only" is suspended
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000031" as not serving
+
+  # The buyer removed the creative from its last package, so the creative has no buy. #2944 stops
+  # the creative on that line item at the ad server when the assignment is removed.
+  @T-UC-006-local-gam-change-under-review-held-assignment-removed
+  Scenario: A changed creative under review stops serving at GAM after it was removed from its last package
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000031" in status "pending_start" whose package "pkg-only" is line item "5000031" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-only"
+    And the buyer removed creative "cr-banner" from package "pkg-only"
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000031" as not serving
+
+  # The hold acts for the sync's caller on the account the request names: the creative's buys on
+  # that account, through their products' adapters (owner ruling 2026-12-23). Every piece of state
+  # "is scoped to the account that owns it" (docs/building/by-layer/L1/security.mdx v3.2.7 :280), so
+  # a buy of the creative on another of the buyer's accounts is not reached, and its line item goes
+  # on serving at GAM. The buyer sends the change alone, on its default account, and assigns it
+  # nowhere.
+  @T-UC-006-local-gam-change-under-review-held-only-on-request-account
+  Scenario: A changed creative under review is not held through a buy on another account of the buyer's
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000041" in status "pending_start" whose package "pkg-other" is line item "5000041" accepting 300x250
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-other"
+    And the account of the buyer's buy with package "pkg-other" is active
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000041" as serving
+
+  # The push of a creative assigned to a buy that reaches no ad server, because the buy's product
+  # was deleted. The push is refused and the ad server is asked nothing. The assignment committed
+  # before the push, so the request does not fail: sync-creatives-response.json (v3.2.7) :140-146,
+  # "Assignment errors by package ID", reports the package. A deleted product is the seller's
+  # configuration, CONFIGURATION_ERROR, which reaches no entry (see
+  # @T-UC-006-local-gam-refused-assignment-resent), so the package's assignment_errors message is
+  # the whole report. Interim, as on main for every push failure (#2381): the assignment row is
+  # written before the push and kept, so list_creatives reads it back; the refusal moves ahead of
+  # the write when the run re-checks the buy per task (#2903, #2904). Every Then reads the wire
+  # or the GAM network, so it runs on every transport; the -no-request sibling below grades that
+  # the push was not made at all.
+  @T-UC-006-local-gam-push-to-unreached-buy-refused
+  Scenario: A creative assigned to a buy whose product was deleted is reported in assignment_errors, and GAM creates no creative
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000020" in status "pending_start" whose package "pkg-unreached" is line item "5000020" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}, {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_html"}]}'
+    And the seller deletes the product of package "pkg-unreached"
+    And the buyer holds an approved 300x250 HTML creative "cr-html" with markup "<div>Example ad</div>", recorded with the creative agent's preview link "https://preview.example.com/cr-html" as its URL
+    When the Buyer Agent references library creative "cr-html", without resending it, assigned to package "pkg-unreached"
+    Then creative "cr-html" reports package "pkg-unreached" in assignment_errors and not in assigned_to
+    And the creatives entry for "cr-html" has action "unchanged"
+    And the creatives entry for "cr-html" omits the "errors" field
+    And Google Ad Manager created no creative
+    And list_creatives reports creative "cr-html" assigned to package "pkg-unreached" of the buy it booked
+
+  # A request reaches only the buys of the account it names. docs/building/by-layer/L1/security.mdx
+  # (v3.2.7) :280: "Every piece of state — media buys, creatives, idempotency cache entries,
+  # session IDs, governance tokens — is scoped to the account that owns it", and "the `account` on
+  # the request is what billing relationship the call is acting on. Isolation requires both
+  # checks." A package of a buy on another of the buyer's accounts is therefore not found, with the
+  # code sync_creatives.mdx :1052 gives a package it cannot find, PACKAGE_NOT_FOUND, and :286 forbids
+  # an answer that tells it from an absent one. The other account's own state does not show: a
+  # suspended one answers the same. A sandbox one matters most: the request names a production
+  # account, and sandbox.mdx :232 allows a sandbox buy no call to the live ad server.
+  #
+  # sync_creatives is atomic (sync-creatives-request.json: "'strict' fails entire sync on any
+  # validation error"), so the creative sent beside the assignment is not stored either. Ungraded
+  # by the storyboards.
+  @T-UC-006-local-gam-assignment-outside-the-requests-account
+  Scenario Outline: An assignment to a package of a buy outside the request's account is refused, and nothing is written - <buy>
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000020" in status "pending_start" whose package "pkg-elsewhere" is line item "5000020" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}, {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_html"}]}'
+    And <the buy's account>
+    And the buyer holds an approved 300x250 HTML creative "cr-html" with markup "<div>Example ad</div>", recorded with the creative agent's preview link "https://preview.example.com/cr-html" as its URL
+    When the Buyer Agent references library creative "cr-html", without resending it, assigned to package "pkg-elsewhere"
+    Then the response contains error code <code>
+    And the error recovery should be "<recovery>"
+    And Google Ad Manager created no creative
+    And list_creatives lists no creative "cr-html-unassigned"
+    And list_creatives reports creative "cr-html" assigned to no package
+
+    Examples:
+      | buy                   | the buy's account                                                                     | code                | recovery    |
+      | another account       | the account of the buyer's buy with package "pkg-elsewhere" is active                 | PACKAGE_NOT_FOUND   | correctable |
+      | a suspended account   | the account of the buyer's buy with package "pkg-elsewhere" is suspended              | PACKAGE_NOT_FOUND   | correctable |
+      | a sandbox account     | the account of the buyer's buy with package "pkg-elsewhere" is active, and a sandbox  | PACKAGE_NOT_FOUND   | correctable |
+
+  # The push that is not made. The scenarios above show the refusal on the wire. For the account
+  # rows the request is refused (PACKAGE_NOT_FOUND) and no assignment is stored, and a push
+  # follows only a stored assignment. For the deleted product the sync reports the package in
+  # assignment_errors with the entry unchanged, and a push GAM took would have assigned it; a GAM
+  # refusal the seller classifies CONFIGURATION_ERROR reads the same on the wire, as both causes
+  # share one wording. This sibling counts the requests the seller made of the in-process
+  # stand-in network, which only the in-process transports can read (a real GAM network keeps no
+  # record of the requests it served).
+  @T-UC-006-local-gam-push-to-unreached-buy-refused-no-request
+  Scenario Outline: A creative assigned to a buy the request does not reach asks GAM nothing - <cause>
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000020" in status "pending_start" whose package "pkg-unreached" is line item "5000020" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}, {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_html"}]}'
+    And <what happened to the buy>
+    And the buyer holds an approved 300x250 HTML creative "cr-html" with markup "<div>Example ad</div>", recorded with the creative agent's preview link "https://preview.example.com/cr-html" as its URL
+    When the Buyer Agent references library creative "cr-html", without resending it, assigned to package "pkg-unreached"
+    Then Google Ad Manager was asked nothing after the seller sold through it
+
+    Examples:
+      | cause             | what happened to the buy                                                             |
+      | product deleted   | the seller deletes the product of package "pkg-unreached"                            |
+      | another account   | the account of the buyer's buy with package "pkg-unreached" is active                |
+      | account suspended | the account of the buyer's buy with package "pkg-unreached" is suspended             |
+      | sandbox account   | the account of the buyer's buy with package "pkg-unreached" is active, and a sandbox |
+
+  # A creative on a buy on a sandbox account is never held at the seller's live ad server:
+  # docs/media-buy/advanced-topics/sandbox.mdx (v3.2.7) :232 "MUST NOT make real ad platform API
+  # calls". Two requests can change such a creative. One names the sandbox account, and "Once a
+  # request references a sandbox account, the entire request is treated as sandbox" (:11), so the
+  # hold reaches the simulating adapter. The other names the buyer's production account and resends
+  # the creative without assigning it: every buy of the creative is on a sandbox account, so there
+  # is nothing of it to hold at the live ad server. The creative is one GAM already holds and
+  # serves on a live line item outside the creative's buys. GAM holds a creative by
+  # deactivating every association of it (DeactivateLineItemCreativeAssociations by creative
+  # id), so a hold that reached the live ad server would leave that line item not serving it.
+  # The Then reads the association GAM holds, so it grades the hold on every transport; the
+  # -no-request siblings below grade that GAM was asked nothing at all.
+  @T-UC-006-local-gam-change-under-review-held-on-sandbox-buy
+  Scenario: A changed creative under review, sent and assigned on a sandbox account, is accepted, and GAM keeps serving it
+    Given the buyer holds a buy on a sandbox account, which the seller's simulator booked as order "sim-order-1" in status "pending_start", whose package "pkg-sandbox" is line item "sim-line-1"
+    And the buyer holds a buy booked in Google Ad Manager as order "6000030" in status "pending_start" whose package "pkg-live" is line item "5000030" accepting 300x250
+    And the buyer's 300x250 image creative "cr-banner" showing "https://prebid.org/banner.png", already held by Google Ad Manager as creative "7000001", is assigned to package "pkg-sandbox"
+    And Google Ad Manager serves creative "7000001" on line item "5000030"
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-sandbox"
+    And the request names the account of the buyer's buy with package "pkg-sandbox"
+    When the Buyer Agent syncs the creative with assignments
+    Then creative "cr-banner" is assigned to package "pkg-sandbox"
+    And Google Ad Manager still serves creative "7000001" on line item "5000030"
+
+  @T-UC-006-local-gam-change-under-review-held-only-sandbox-buys
+  Scenario: A changed creative under review whose only buy is on a sandbox account, sent on a production account, is accepted, and GAM keeps serving it
+    Given the buyer holds a buy on a sandbox account, which the seller's simulator booked as order "sim-order-1" in status "pending_start", whose package "pkg-sandbox" is line item "sim-line-1"
+    And the buyer holds a buy booked in Google Ad Manager as order "6000030" in status "pending_start" whose package "pkg-live" is line item "5000030" accepting 300x250
+    And the buyer's 300x250 image creative "cr-banner" showing "https://prebid.org/banner.png", already held by Google Ad Manager as creative "7000001", is assigned to package "pkg-sandbox"
+    And Google Ad Manager serves creative "7000001" on line item "5000030"
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
+    When the Buyer Agent syncs the creative with assignments
+    Then the creatives entry for "cr-banner" has action "updated"
+    And Google Ad Manager still serves creative "7000001" on line item "5000030"
+
+  # The hold that is not sent to GAM. It counts the requests the seller made of the in-process
+  # stand-in network, which only the in-process transports can read (a real GAM network keeps no
+  # record of the requests it served).
+  @T-UC-006-local-gam-change-under-review-held-on-sandbox-buy-no-request
+  Scenario: A changed creative under review, sent and assigned on a sandbox account, is held without asking GAM anything
+    Given the buyer holds a buy on a sandbox account, which the seller's simulator booked as order "sim-order-1" in status "pending_start", whose package "pkg-sandbox" is line item "sim-line-1"
+    And the buyer's 300x250 image creative "cr-banner" showing "https://prebid.org/banner.png", already held by Google Ad Manager as creative "7000001", is assigned to package "pkg-sandbox"
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-sandbox"
+    And the request names the account of the buyer's buy with package "pkg-sandbox"
+    When the Buyer Agent syncs the creative with assignments
+    Then creative "cr-banner" is assigned to package "pkg-sandbox"
+    And Google Ad Manager was asked nothing after the seller sold through it
+
+  @T-UC-006-local-gam-change-under-review-held-only-sandbox-buys-no-request
+  Scenario: A changed creative under review whose only buy is on a sandbox account, sent on a production account, asks GAM nothing
+    Given the buyer holds a buy on a sandbox account, which the seller's simulator booked as order "sim-order-1" in status "pending_start", whose package "pkg-sandbox" is line item "sim-line-1"
+    And the buyer's 300x250 image creative "cr-banner" showing "https://prebid.org/banner.png", already held by Google Ad Manager as creative "7000001", is assigned to package "pkg-sandbox"
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
+    When the Buyer Agent syncs the creative with assignments
+    Then the creatives entry for "cr-banner" has action "updated"
+    And Google Ad Manager was asked nothing after the seller sold through it
+
   # The same content sent again under review is not a revision: nothing enters review, and GAM
   # keeps serving it.
   @T-UC-006-local-gam-unchanged-under-review-serves
@@ -381,14 +618,6 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/banner.png"
     And Google Ad Manager associated that creative with line items "5000001"
 
-  # Broadstreet stores a line item id on each package too, and takes no creatives from the seller.
-  @T-UC-006-local-gam-other-ad-server-takes-no-creatives
-  Scenario: An ad server that takes no creatives from the seller leaves the assignment as reported
-    Given the seller's ad server is now "broadstreet", which takes no creatives from the seller
-    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-banner-a"
-    When the Buyer Agent syncs the creative with assignments
-    Then creative "cr-banner" is assigned to package "pkg-banner-a"
-
   @T-UC-006-local-gam-creative-reused
   Scenario: A creative already in GAM is placed on a second package's line item, not created again
     Given the buyer holds a buy booked in Google Ad Manager as order "6000002" whose package "pkg-banner-b" is line item "5000002" accepting 300x250
@@ -447,6 +676,31 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Then creative "cr-banner" is assigned to package "pkg-banner-a"
     And Google Ad Manager created one image creative for advertiser "3000001" showing "https://example.com/banner.png"
     And Google Ad Manager associated that creative with line items "5000005, 5000001"
+
+  # The push after the seller approves a creative acts as the buy's owner on the buy's account,
+  # through an ad server the buy reaches. A buy whose account is suspended, or whose product the
+  # seller deleted, gives it neither, so the seller refuses the push before GAM is asked
+  # (docs/design/ad-server-boundary.md, Work outside a request). The approval itself stands, and
+  # the assignment stays for a later push. The seller's answer names the creative, the buy and
+  # the refusal's code, from enums/error-code.json (AdCP 3.2.7): ACCOUNT_SUSPENDED, "Account has
+  # been suspended", and CONFIGURATION_ERROR, the seller's own configuration (a product gone from
+  # under a live buy). Every Then reads the seller's answer, the GAM network or the seller's
+  # stored creative, so it runs on every transport.
+  @T-UC-006-local-gam-approval-push-refused
+  Scenario Outline: Approving a creative held back from a live buy that reaches no ad server tells the seller it was not pushed, and GAM creates nothing - <cause>
+    Given the tenant has approval_mode "require-human"
+    And the buyer holds a buy booked in Google Ad Manager as order "6000040" in status "pending_start" whose package "pkg-live" is line item "5000040" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-live"
+    And <what happened to the buy>
+    When the seller approves creative "cr-banner"
+    Then the seller's approval of creative "cr-banner" tells the seller it was not pushed to the live media buy, with code "<code>"
+    And Google Ad Manager created no creative
+    And creative "cr-banner" is stored as approved, with no Google Ad Manager creative recorded for it
+
+    Examples:
+      | cause             | what happened to the buy                                            | code                |
+      | account suspended | the account of the buyer's buy with package "pkg-live" is suspended | ACCOUNT_SUSPENDED   |
+      | product deleted   | the seller deletes the product of package "pkg-live"                | CONFIGURATION_ERROR |
 
   # The buyer re-sends the creative it already synced, with the same assignment. GAM is asked
   # and already holds the creative on that line item, so no creative and no association is

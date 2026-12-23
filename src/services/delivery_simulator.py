@@ -14,7 +14,7 @@ DESIGN DECISION (2025-10-27):
 - Auto-restart caused webhook loops in production (multiple containers + frequent restarts)
 - Simulators now only start when explicitly requested (e.g., media buy creation)
 - If server restarts, simulators for active media buys must be manually restarted via admin UI
-- For production use cases, use real ad server adapters (GAM, Kevel) instead of mock simulator
+- For production use cases, use a real ad server adapter (GAM) instead of mock simulator
 """
 
 import atexit
@@ -26,6 +26,18 @@ from src.core.thread_registry import ThreadRegistry
 from src.services.webhook_delivery_service import webhook_delivery_service
 
 logger = logging.getLogger(__name__)
+
+
+def _simulating_sellers() -> set[str]:
+    """The sellers whose ad server simulates delivery (the factory's one cross-tenant selection).
+
+    A seller whose ad server cannot be resolved is logged with its code, and the others are kept.
+    """
+    from src.core.adapter_factory import seller_ad_servers_doing
+
+    sellers = seller_ad_servers_doing(lambda capabilities: capabilities.supports_delivery_simulation)
+    sellers.log_refused("Simulation restart")
+    return {seller.tenant_id for seller in sellers.serving}
 
 
 class DeliverySimulator:
@@ -74,9 +86,12 @@ class DeliverySimulator:
             from sqlalchemy import select
 
             from src.core.database.database_session import get_db_session
-            from src.core.database.models import MediaBuy, Product, PushNotificationConfig, Tenant
+            from src.core.database.models import MediaBuy, Product, PushNotificationConfig
 
             logger.info("🔄 Checking for active media buys to restart simulations...")
+
+            # Read before the session below opens: it reads in a session of its own.
+            simulating = _simulating_sellers()
 
             with get_db_session() as session:
                 # Find active media buys with webhook configs
@@ -122,14 +137,8 @@ class DeliverySimulator:
                     if not product:
                         continue
 
-                    # Get tenant to check adapter type (adapter is configured at tenant level, not product level)
-                    tenant_stmt = select(Tenant).where(Tenant.tenant_id == media_buy.tenant_id)
-                    tenant = session.scalars(tenant_stmt).first()
-                    if not tenant:
-                        continue
-
-                    # Only restart for mock adapter tenants (simulations only run with mock adapter)
-                    if tenant.ad_server != "mock":
+                    # Only a seller whose ad server simulates delivery runs simulations
+                    if media_buy.tenant_id not in simulating:
                         continue
 
                     # Get simulation config from product

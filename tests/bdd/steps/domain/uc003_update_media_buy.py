@@ -775,9 +775,9 @@ def given_package_update_creative_assignments(ctx: dict, datatable: list[list[st
     ctx["referenced_placement_ids"] = [pid for a in assignments for pid in (a.get("placement_ids") or [])]
 
 
-@given(parsers.parse('the package update references creative "{creative_id}" via {array}'))
-def given_package_update_references_creative(ctx: dict, creative_id: str, array: str) -> None:
-    """Reference one creative through the named ARRAY parameter, and only that one.
+@given(parsers.re(r'the package update references creatives? "(?P<creative_ids>[^"]+)" via (?P<array>\w+)$'))
+def given_package_update_references_creative(ctx: dict, creative_ids: str, array: str) -> None:
+    """Reference the comma-separated creatives through the named ARRAY parameter, and only those.
 
     ``creative_ids`` and ``creative_assignments`` are the two request members that
     name creatives, they reach the same validation helper, and the only thing that
@@ -791,17 +791,19 @@ def given_package_update_references_creative(ctx: dict, creative_id: str, array:
     if not kwargs.get("packages"):
         kwargs["packages"] = [{"package_id": "pkg_001"}]
     pkg = kwargs["packages"][0]
+    referenced = [creative_id.strip() for creative_id in creative_ids.split(",")]
     if array == "creative_ids":
-        pkg["creative_ids"] = [creative_id]
+        # A copy: the request names exactly these, whatever a later Given adds to the context's list.
+        pkg["creative_ids"] = list(referenced)
     elif array == "creative_assignments":
-        pkg["creative_assignments"] = [{"creative_id": creative_id, "weight": 1.0}]
+        pkg["creative_assignments"] = [{"creative_id": creative_id, "weight": 1.0} for creative_id in referenced]
     else:
         raise AssertionError(
             f"{array!r} is not a request member that references creatives. The two are "
             "'creative_ids' and 'creative_assignments'; a third spelling means the "
             "scenario names something update_media_buy does not accept."
         )
-    ctx["referenced_creative_ids"] = [creative_id]
+    ctx["referenced_creative_ids"] = referenced
 
 
 @given("all referenced creative_ids exist in the creative library")
@@ -1202,6 +1204,29 @@ def then_package_budget_persisted(ctx: dict, budget: int) -> None:
     )
 
 
+@given(parsers.parse('the media buy "{label}" was last modified at "{instant}"'))
+def given_media_buy_last_modified(ctx: dict, label: str, instant: str) -> None:
+    """The stored buy's row was last written at *instant*, by an earlier update."""
+    from datetime import datetime
+
+    mb = _existing_media_buy(ctx, label)
+    mb.updated_at = datetime.fromisoformat(instant.replace("Z", "+00:00"))
+    ctx["row_last_modified_at"] = mb.updated_at
+    ctx["env"]._commit_factory_data()
+
+
+@then("the response implementation_date is the instant this update took effect")
+def then_implementation_date_is_this_update(ctx: dict) -> None:
+    """update-media-buy-response.json ``implementation_date``: "ISO 8601 timestamp when changes
+    take effect". It is this update's instant, read off the wire: within minutes of now, and
+    not the earlier instant the stored row was last modified at."""
+    from datetime import UTC, datetime, timedelta
+
+    applied = datetime.fromisoformat(str(wire_field(ctx, "implementation_date")).replace("Z", "+00:00"))
+    assert applied != ctx["row_last_modified_at"], f"implementation_date is the row's earlier stamp {applied}"
+    assert abs(datetime.now(UTC) - applied) < timedelta(minutes=15), f"implementation_date {applied} is not now"
+
+
 @then("the response should contain implementation_date that is null")
 def then_implementation_date_null(ctx: dict) -> None:
     """Assert response has a null implementation_date (pending approval)."""
@@ -1246,18 +1271,59 @@ def then_implementation_date_not_null(ctx: dict) -> None:
 
 @then(parsers.parse('the response should contain affected_packages including "{package_id}"'))
 def then_affected_packages_include(ctx: dict, package_id: str) -> None:
-    """Assert affected_packages contains the specified package.
+    """Assert the wire ``affected_packages`` names the specified package, read as its negative twin reads it.
 
     `package_id` is a Gherkin label — resolve it to the real package_id
     produced by the factory before comparing against the production response.
     """
-    resp = require_payload(ctx)
-    affected = getattr(resp, "affected_packages", None) or []
-    pkg_ids = [
-        getattr(p, "package_id", None) or (p.get("package_id") if isinstance(p, dict) else None) for p in affected
-    ]
+    pkg_ids = [p["package_id"] for p in wire_field(ctx, "affected_packages")]
     resolved = _resolve_package_id(ctx, package_id)
     assert resolved in pkg_ids, f"Expected '{resolved}' (label '{package_id}') in affected_packages, got {pkg_ids}"
+
+
+@then(parsers.parse('the response\'s affected_packages are exactly "{package_ids}"'))
+def then_affected_packages_exactly(ctx: dict, package_ids: str) -> None:
+    """The wire ``affected_packages`` names exactly these packages, each once, in any order."""
+    named = sorted(p["package_id"] for p in wire_field(ctx, "affected_packages"))
+    expected = sorted(_resolve_package_id(ctx, label.strip()) for label in package_ids.split(","))
+    assert named == expected, f"affected_packages names {named}, expected exactly {expected}"
+
+
+@then(parsers.parse('get_task_status reports the task the update returned as "{status}"'))
+def then_returned_task_status(ctx: dict, status: str) -> None:
+    """The buyer polls the ``task_id`` the update answered with; the task's wire ``status`` is *status*.
+
+    get-task-status-response.json ``status`` (enums/task-status.json): the workflow step's status
+    as the buyer reads it.
+    """
+    from tests.bdd.steps.generic._dispatch import read_back
+
+    task = read_back(ctx, "get_task_status", {"task_id": wire_field(ctx, "task_id")})
+    assert task.get("status") == status, f"get_task_status answers {task.get('status')!r}: {task}"
+
+
+@then(parsers.parse('the task\'s history holds the update request, with package "{package_id}" at budget {budget:d}'))
+def then_task_history_holds_request(ctx: dict, package_id: str, budget: int) -> None:
+    """get_task_status with ``include_history`` serves the request the held task stores for its later run.
+
+    get-task-status-response.json ``history[]`` (``type`` request/response, ``data``).
+    """
+    from tests.bdd.steps.generic._dispatch import read_back
+
+    task = read_back(ctx, "get_task_status", {"task_id": wire_field(ctx, "task_id"), "include_history": True})
+    requests = [entry.get("data") or {} for entry in task.get("history") or [] if entry.get("type") == "request"]
+    held = [(p.get("package_id"), p.get("budget")) for data in requests for p in data.get("packages") or []]
+    assert held == [(_resolve_package_id(ctx, package_id), budget)], f"the task's stored request holds {held}"
+
+
+@then(parsers.parse('list_tasks reports the Buyer Agent\'s one update_media_buy task as "{status}"'))
+def then_update_task_listed(ctx: dict, status: str) -> None:
+    """The buyer lists its update_media_buy tasks; exactly one exists, in *status* (#1041: never stuck in working)."""
+    from tests.bdd.steps.generic._dispatch import read_back
+
+    listed = read_back(ctx, "list_tasks", {"filters": {"task_types": ["update_media_buy"]}})
+    statuses = [task.get("status") for task in listed.get("tasks") or []]
+    assert statuses == [status], f"list_tasks lists update_media_buy tasks in {statuses}"
 
 
 @then("the response should list no affected packages")
@@ -1311,54 +1377,18 @@ def then_affected_packages_present(ctx: dict) -> None:
 
 @then(parsers.parse("the affected package should show the updated budget of {budget:d}"))
 def then_affected_package_budget(ctx: dict, budget: int) -> None:
-    """Assert the specific affected package shows the updated budget value.
+    """The wire ``affected_packages`` entry of the updated package carries *budget*.
 
-    Step text: "the affected package should show the updated budget of {budget}"
-    Contract: the AffectedPackage matching ctx["existing_package"].package_id
-    MUST echo the requested budget. If production doesn't echo budget, that's
-    a SPEC-PRODUCTION GAP (xfail the scenario).
+    update-media-buy-response.json (v3.2.7) affected_packages: "Array of full Package objects
+    showing complete post-update state ... sellers MUST NOT return package_id-only stubs", so a
+    stub with no budget fails here.
     """
-    resp = require_payload(ctx)
-    # Guard: this step only makes sense on a success response
-    assert "error" not in ctx, f"Response is an error ({ctx.get('error')}) — cannot check budget on error"
-    affected = getattr(resp, "affected_packages", None) or []
     existing_pkg = ctx.get("existing_package")
-    assert existing_pkg is not None, (
-        "Test harness did not register ctx['existing_package'] — cannot identify which affected package to check"
-    )
-    expected_pkg_id = getattr(existing_pkg, "package_id", None)
-    assert expected_pkg_id is not None, f"existing_package has no package_id (type: {type(existing_pkg).__name__})"
-    # Locate the specific package we updated — not just "the first one".
-    pkg = next(
-        (
-            p
-            for p in affected
-            if (getattr(p, "package_id", None) or (p.get("package_id") if isinstance(p, dict) else None))
-            == expected_pkg_id
-        ),
-        None,
-    )
-    assert pkg is not None, (
-        f"Expected package '{expected_pkg_id}' in affected_packages, got "
-        f"{[getattr(p, 'package_id', None) or (p.get('package_id') if isinstance(p, dict) else None) for p in affected]}"
-    )
-    actual_budget = getattr(pkg, "budget", None)
-    if actual_budget is None and isinstance(pkg, dict):
-        actual_budget = pkg.get("budget")
-    # Step text claims "updated budget of {budget}" unconditionally — hard assert.
-    # If production doesn't echo budget, the SCENARIO should be xfailed in conftest.py.
-    #
-    assert actual_budget is not None, (
-        f"affected package '{expected_pkg_id}' budget is None — step text claims "
-        f"'updated budget of {budget}' unconditionally"
-    )
-    # actual_budget is not None — validate type and value
-    assert isinstance(actual_budget, (int, float)), (
-        f"Expected budget to be numeric, got {type(actual_budget).__name__}: {actual_budget!r}"
-    )
-    assert float(actual_budget) == float(budget), (
-        f"Expected budget {budget} on affected package '{expected_pkg_id}', got {actual_budget}"
-    )
+    assert existing_pkg is not None, "the Background registered no existing package to look the update up by"
+    entries = {p["package_id"]: p for p in wire_field(ctx, "affected_packages")}
+    entry = entries.get(existing_pkg.package_id)
+    assert entry is not None, f"affected_packages names {sorted(entries)}, not {existing_pkg.package_id!r}"
+    assert entry.get("budget") == budget, f"affected package {existing_pkg.package_id!r} carries {entry}"
 
 
 @then("the response envelope should include a sandbox flag")
@@ -2534,7 +2564,7 @@ def given_tenant_approval_mode(ctx: dict, approval_mode: str) -> None:
 
     Delegates to the shared tenant-approval writers, which configure EVERY adapter the env
     exposes plus the identity's tenant and the live server's adapter row. The update
-    path's approval gate reads its own adapter (``env.mock['update_adapter']``), which the
+    path's approval gate reads the env's one adapter (``env.mock['adapter']``), which the
     body this replaced never touched, so its 'manual' row ran the auto path in process.
     """
     from tests.bdd.steps.generic.given_media_buy import (
@@ -2565,19 +2595,19 @@ def given_adapter_result(ctx: dict, adapter_result: str) -> None:
     which is a separate step for approval workflow partition/boundary scenarios.
 
     The adapter configured is the one the UPDATE path calls (``update_media_buy`` on
-    ``env.mock['update_adapter']``). This used to set ``update_order`` -- a method no
+    ``env.mock['adapter']``, MediaBuyDualEnv). This used to set ``update_order`` -- a method no
     adapter has -- on the create-module mock, so in process the error row never failed.
     The error is the ad server's outage class, ``AdCPAdapterError``: SERVICE_UNAVAILABLE,
     the code the rows expect and the class the live server's mock adapter raises.
     """
     from src.core.exceptions import AdCPAdapterError
     from tests.bdd.steps.generic.given_media_buy import set_update_adapter_outcome
+    from tests.harness.media_buy_dual import MediaBuyDualEnv
 
     stripped = adapter_result.strip()
     env = ctx["env"]
-    assert "update_adapter" in env.mock, (
-        f"Step claims 'the adapter {stripped}' but the env registers no update-path adapter "
-        f"(env.mock['update_adapter']); {type(env).__name__} does not drive update_media_buy."
+    assert isinstance(env, MediaBuyDualEnv), (
+        f"Step claims 'the adapter {stripped}' but {type(env).__name__} does not drive update_media_buy."
     )
 
     if stripped == "returns success":
@@ -2765,8 +2795,7 @@ def given_package_update_budget_and_catalogs(ctx: dict, kind: str) -> None:
 @then("the ad server received no update call")
 def then_ad_server_no_update_call(ctx: dict) -> None:
     """Read from the ad server's own record, on every transport (``adapter_update_actions``)."""
-    actions = ctx["env"].adapter_update_actions()
-    assert actions == [], f"the ad server was handed {actions} for a request the seller refused"
+    _assert_adapter_updates(ctx, [])
 
 
 @then(parsers.parse('the stored media buy "{label}" is still "{status}"'))
@@ -2778,22 +2807,47 @@ def then_stored_buy_status(ctx: dict, label: str, status: str) -> None:
     assert [row.status for row in rows] == [status], f"the stored media buy reads {[r.status for r in rows]}"
 
 
-def _assert_adapter_update_actions(ctx: dict, expected: list[str]) -> None:
-    """The ad server was handed exactly *expected*, in order, read from its own record (``adapter_update_actions``)."""
-    actions = ctx["env"].adapter_update_actions()
-    assert actions == expected, f"the ad server was handed {actions}, expected {expected}"
+def _assert_adapter_updates(ctx: dict, expected: list, *, with_packages: bool = False) -> None:
+    """The ad server was handed exactly *expected*, in order, read from its own record on every transport.
+
+    *expected* lists actions, or ``(action, package_id)`` pairs when *with_packages*.
+    """
+    env = ctx["env"]
+    handed = env.adapter_update_calls() if with_packages else env.adapter_update_actions()
+    assert handed == expected, f"the ad server was handed {handed}, expected {expected}"
+
+
+@then(parsers.parse('the ad server received "{action}" for packages "{package_ids}"'))
+def then_ad_server_received_action_for_packages(ctx: dict, action: str, package_ids: str) -> None:
+    """The ad server was handed *action* once per package, for exactly these packages, in order.
+
+    Read from the ad server's own record on every transport (``adapter_update_calls``).
+    """
+    expected = [(action, _resolve_package_id(ctx, label.strip())) for label in package_ids.split(",")]
+    _assert_adapter_updates(ctx, expected, with_packages=True)
+
+
+@given(
+    parsers.re(
+        r'the product of package "(?P<package_id>[^"]+)" (?P<allows>allows|does not allow) property-list targeting$'
+    )
+)
+def given_package_product_property_targeting(ctx: dict, package_id: str, allows: str) -> None:
+    """The product the package books has ``property_targeting_allowed`` as stated (core/product.json)."""
+    _budget, config = _stored_package(ctx, package_id)
+    ctx["env"].set_product_columns(config["product_id"], property_targeting_allowed=allows == "allows")
 
 
 @then("the ad server received an update_package_budget call")
 def then_ad_server_budget_call(ctx: dict) -> None:
     """The control: this request does reach the ad server, so the no-call Then can fail."""
-    _assert_adapter_update_actions(ctx, ["update_package_budget"])
+    _assert_adapter_updates(ctx, ["update_package_budget"])
 
 
 @then(parsers.parse('the ad server received the updates "{actions}"'))
 def then_ad_server_received_updates(ctx: dict, actions: str) -> None:
     """The ad server was handed the comma-separated *actions*, in order: a refusal before the first cannot pass."""
-    _assert_adapter_update_actions(ctx, [action.strip() for action in actions.split(",")])
+    _assert_adapter_updates(ctx, [action.strip() for action in actions.split(",")])
 
 
 @given(parsers.parse('the update sets its "{member}" member'))
@@ -3393,12 +3447,16 @@ def _name_account(ctx: dict, *, sandbox: bool) -> None:
 
     ``_seed_account_for_principal`` seeds the row and the caller's access to it; the
     reference is then written in the dict spelling the update bag uses, into the bag when
-    one exists and into ``ctx["account_ref"]`` for a bag built later.
+    one exists and into ``ctx["account_ref"]`` for a bag built later. The Background's buy is on
+    that account: ``account`` is the "Account that owns this media buy" (update_media_buy.mdx
+    v3.2.7 :231), and an update naming another one finds no buy.
     """
     from tests.bdd.steps.generic.given_auth import _seed_account_for_principal
 
     _seed_account_for_principal(ctx, sandbox=sandbox)
     ref = {"account_id": ctx["account_ref"].account_id}
+    ctx["existing_media_buy"].account_id = ref["account_id"]
+    ctx["env"]._commit_factory_data()
     ctx["account_ref"] = ref
     if "update_kwargs" in ctx:
         ctx["update_kwargs"]["account"] = ref
@@ -3835,6 +3893,13 @@ def then_readback_package_paused(ctx: dict, label: str, paused: str) -> None:
     assert reported is expected, (
         f"get_media_buys reports package {label!r} with paused {reported!r}, expected {expected}"
     )
+
+
+@then(parsers.parse('get_media_buys reports media buy "{label}" with status "{status}"'))
+def then_readback_status(ctx: dict, label: str, status: str) -> None:
+    """The buy's ``status`` on the get_media_buys wire is *status*."""
+    reported = _wire_media_buy(ctx, label).get("status")
+    assert reported == status, f"get_media_buys reports media buy {label!r} with status {reported!r}, expected {status}"
 
 
 @then(parsers.parse('get_media_buys reports media buy "{label}" at a revision greater than {floor:d}'))

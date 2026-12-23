@@ -1,7 +1,7 @@
 """Unit tests for shared helper functions extracted during DRY refactoring.
 
 Covers:
-- resolve_adapter_id() in src/adapters/constants.py
+- resolve_advertiser_id() in src/core/platform_mappings.py
 - _build_package_responses() and _build_create_success() in src/adapters/base.py
 
 """
@@ -10,129 +10,68 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import MagicMock
 
-from src.adapters.constants import _OLD_FIELD_MAP, ADAPTER_PLATFORM_MAP, resolve_adapter_id
+from src.adapters import gam, mock
+from src.core.platform_mappings import resolve_advertiser_id
 from src.core.schemas import MediaPackage
+from tests.factories.principal import PrincipalFactory
 
 # ---------------------------------------------------------------------------
-# resolve_adapter_id
+# resolve_advertiser_id
 # ---------------------------------------------------------------------------
 
 
-class TestResolveAdapterId:
-    """Tests for resolve_adapter_id() — maps adapter name + platform_mappings to ID."""
+class TestResolveAdvertiserFromMappings:
+    """Tests for resolve_advertiser_id() — maps an adapter id + platform_mappings to an advertiser ID."""
 
     def test_gam_nested_advertiser_id(self):
-        """GAM adapter resolves advertiser_id from nested google_ad_manager dict."""
+        """GAM resolves advertiser_id from the mapping under its id."""
         mappings = {"google_ad_manager": {"advertiser_id": "12345"}}
-        assert resolve_adapter_id(mappings, "gam") == "12345"
-
-    def test_gam_alias_google_ad_manager(self):
-        """'google_ad_manager' adapter name also resolves correctly."""
-        mappings = {"google_ad_manager": {"advertiser_id": "99"}}
-        assert resolve_adapter_id(mappings, "google_ad_manager") == "99"
-
-    def test_kevel_nested_advertiser_id(self):
-        """Kevel adapter resolves advertiser_id from nested kevel dict."""
-        mappings = {"kevel": {"advertiser_id": "kv-001"}}
-        assert resolve_adapter_id(mappings, "kevel") == "kv-001"
-
-    def test_triton_nested_advertiser_id(self):
-        """Triton adapter resolves advertiser_id from nested triton dict."""
-        mappings = {"triton": {"advertiser_id": "tri-100"}}
-        assert resolve_adapter_id(mappings, "triton") == "tri-100"
-
-    def test_broadstreet_nested_advertiser_id(self):
-        """Broadstreet adapter resolves advertiser_id from nested broadstreet dict."""
-        mappings = {"broadstreet": {"advertiser_id": "bs-42"}}
-        assert resolve_adapter_id(mappings, "broadstreet") == "bs-42"
+        assert resolve_advertiser_id(mappings, gam.ID) == "12345"
 
     def test_mock_nested_advertiser_id(self):
         """Mock adapter resolves advertiser_id from nested mock dict."""
         mappings = {"mock": {"advertiser_id": "mock-1"}}
-        assert resolve_adapter_id(mappings, "mock") == "mock-1"
+        assert resolve_advertiser_id(mappings, mock.ID) == "mock-1"
 
     def test_nested_id_field_fallback(self):
         """When advertiser_id is absent, falls back to 'id' field."""
-        mappings = {"kevel": {"id": "fallback-id"}}
-        assert resolve_adapter_id(mappings, "kevel") == "fallback-id"
+        mappings = {"mock": {"id": "fallback-id"}}
+        assert resolve_advertiser_id(mappings, mock.ID) == "fallback-id"
 
     def test_nested_company_id_field_fallback(self):
         """When advertiser_id and id are absent, falls back to 'company_id'."""
-        mappings = {"kevel": {"company_id": "comp-77"}}
-        assert resolve_adapter_id(mappings, "kevel") == "comp-77"
+        mappings = {"mock": {"company_id": "comp-77"}}
+        assert resolve_advertiser_id(mappings, mock.ID) == "comp-77"
 
     def test_nested_field_priority_order(self):
         """advertiser_id takes priority over id and company_id."""
         mappings = {"mock": {"advertiser_id": "first", "id": "second", "company_id": "third"}}
-        assert resolve_adapter_id(mappings, "mock") == "first"
+        assert resolve_advertiser_id(mappings, mock.ID) == "first"
 
     def test_id_takes_priority_over_company_id(self):
         """id takes priority over company_id when advertiser_id is absent."""
         mappings = {"mock": {"id": "second", "company_id": "third"}}
-        assert resolve_adapter_id(mappings, "mock") == "second"
-
-    def test_old_field_name_fallback_gam(self):
-        """Falls back to legacy gam_advertiser_id field."""
-        mappings = {"gam_advertiser_id": "legacy-gam-99"}
-        assert resolve_adapter_id(mappings, "gam") == "legacy-gam-99"
-
-    def test_old_field_name_fallback_kevel(self):
-        """Falls back to legacy kevel_advertiser_id field."""
-        mappings = {"kevel_advertiser_id": "legacy-kevel-1"}
-        assert resolve_adapter_id(mappings, "kevel") == "legacy-kevel-1"
-
-    def test_old_field_name_fallback_triton(self):
-        """Falls back to legacy triton_advertiser_id field."""
-        mappings = {"triton_advertiser_id": "legacy-triton-5"}
-        assert resolve_adapter_id(mappings, "triton") == "legacy-triton-5"
-
-    def test_old_field_name_fallback_broadstreet(self):
-        """Falls back to legacy broadstreet_advertiser_id field."""
-        mappings = {"broadstreet_advertiser_id": "legacy-bs-3"}
-        assert resolve_adapter_id(mappings, "broadstreet") == "legacy-bs-3"
-
-    def test_old_field_name_fallback_mock(self):
-        """Falls back to legacy mock_advertiser_id field."""
-        mappings = {"mock_advertiser_id": "legacy-mock-7"}
-        assert resolve_adapter_id(mappings, "mock") == "legacy-mock-7"
-
-    def test_nested_takes_priority_over_old_field(self):
-        """Nested format is preferred over legacy flat field."""
-        mappings = {"google_ad_manager": {"advertiser_id": "nested-1"}, "gam_advertiser_id": "legacy-2"}
-        assert resolve_adapter_id(mappings, "gam") == "nested-1"
-
-    def test_unknown_adapter_returns_none(self):
-        """Unknown adapter name returns None immediately."""
-        mappings = {"google_ad_manager": {"advertiser_id": "123"}}
-        assert resolve_adapter_id(mappings, "unknown_adapter") is None
+        assert resolve_advertiser_id(mappings, mock.ID) == "second"
 
     def test_empty_platform_mappings(self):
         """Empty platform_mappings dict returns None."""
-        assert resolve_adapter_id({}, "gam") is None
+        assert resolve_advertiser_id({}, gam.ID) is None
 
     def test_platform_key_present_but_empty_dict(self):
         """Platform key exists but contains an empty dict; returns None."""
         mappings = {"google_ad_manager": {}}
-        assert resolve_adapter_id(mappings, "gam") is None
+        assert resolve_advertiser_id(mappings, gam.ID) is None
 
     def test_none_advertiser_id_returns_none(self):
         """If advertiser_id is explicitly None, returns None."""
-        mappings = {"kevel": {"advertiser_id": None}}
-        assert resolve_adapter_id(mappings, "kevel") is None
+        mappings = {"mock": {"advertiser_id": None}}
+        assert resolve_advertiser_id(mappings, mock.ID) is None
 
     def test_integer_advertiser_id_coerced_to_string(self):
         """Integer values are coerced to string."""
         mappings = {"mock": {"advertiser_id": 42}}
-        assert resolve_adapter_id(mappings, "mock") == "42"
-
-    def test_adapter_platform_map_covers_all_old_field_map_keys(self):
-        """Every adapter in _OLD_FIELD_MAP must also be in ADAPTER_PLATFORM_MAP."""
-        for adapter_name in _OLD_FIELD_MAP:
-            assert adapter_name in ADAPTER_PLATFORM_MAP, (
-                f"Adapter '{adapter_name}' in _OLD_FIELD_MAP but missing from ADAPTER_PLATFORM_MAP"
-            )
+        assert resolve_advertiser_id(mappings, mock.ID) == "42"
 
 
 # ---------------------------------------------------------------------------
@@ -178,20 +117,18 @@ def _make_media_package(
 def _make_adapter_instance() -> Any:
     """Instantiate a concrete AdServerAdapter subclass for testing base methods.
 
-    Uses MockAdServer since it's the simplest concrete subclass.
+    Uses mock.Adapter since it's the simplest concrete subclass.
     We only need the base class methods, so we mock the Principal.
     """
-    from src.adapters.mock_ad_server import MockAdServer
+    from src.adapters import mock
 
-    principal = MagicMock()
-    principal.principal_id = "test-principal"
-    principal.get_adapter_id.return_value = "mock-adv-1"
-    return MockAdServer(
-        config={"enabled": True},
-        principal=principal,
-        tenant_id="test-tenant",
-        order_name_template=None,
-        tenant_ai_config=None,
+    return mock.Adapter(
+        mock.Settings(),
+        PrincipalFactory.make_identity(
+            principal_id="test-principal",
+            tenant_id="test-tenant",
+            platform_mappings={"mock": {"advertiser_id": "mock-adv-1"}},
+        ),
     )
 
 

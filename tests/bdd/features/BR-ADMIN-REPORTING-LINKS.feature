@@ -6,11 +6,11 @@ Feature: BR-ADMIN-REPORTING-LINKS A link to a reporting page is shown only when 
   I want every reporting and campaign link on my pages to open a page that answers
   So that I am not sent to a page that refuses my tenant
 
-  # GAM reporting answers only for a tenant on Google Ad Manager, and Tenant.is_gam_tenant
-  # says which tenant that is: its ad server column, or the adapter its adapter config names.
-  # Both pages that render the dashboard show the Reports link on that property
-  # (DashboardService.uses_gam), and operations.reporting refuses on it, so the link is
-  # shown exactly when the page answers.
+  # GAM reporting answers only for a tenant on Google Ad Manager, and the tenant's adapter
+  # config record says which tenant that is (#2523: the record is the one source for the ad
+  # server; the tenants.ad_server column is no longer read). Both pages that render the
+  # dashboard show the Reports link on that record (DashboardService.uses_gam), and
+  # operations.reporting refuses on it, so the link is shown exactly when the page answers.
   #
   # Transports (both run here, chosen at collection like BR-ADMIN-ACCOUNTS):
   #   - integration: Flask test_client (in-process, no Docker)
@@ -21,7 +21,7 @@ Feature: BR-ADMIN-REPORTING-LINKS A link to a reporting page is shown only when 
 
   @T-ADMIN-REPORTLINK-001 @main-flow
   Scenario Outline: A tenant on Google Ad Manager is offered GAM reporting, and the page answers
-    Given the target tenant is on Google Ad Manager, named by its <setting>
+    Given the target tenant is on Google Ad Manager, named by its adapter config
     And the caller is an active member of the target tenant
     When the caller sends GET to the <page> of the target tenant
     Then the page returns status 200
@@ -29,11 +29,9 @@ Feature: BR-ADMIN-REPORTING-LINKS A link to a reporting page is shown only when 
     And the GAM reporting page of the target tenant answers the caller with status 200
 
     Examples:
-      | setting        | page             |
-      | ad server      | dashboard        |
-      | adapter config | dashboard        |
-      | ad server      | advertisers page |
-      | adapter config | advertisers page |
+      | page             |
+      | dashboard        |
+      | advertisers page |
 
   # The Background's tenant runs the mock adapter.
   @T-ADMIN-REPORTLINK-002 @edge-case
@@ -42,7 +40,7 @@ Feature: BR-ADMIN-REPORTING-LINKS A link to a reporting page is shown only when 
     When the caller sends GET to the <page> of the target tenant
     Then the page returns status 200
     And the page has no link to the GAM reporting page of the target tenant
-    And the GAM reporting page of the target tenant answers the caller with status 400
+    And the GAM reporting page of the target tenant answers the caller with status 409
 
     Examples:
       | page             |

@@ -17,6 +17,7 @@ from pytest_bdd import given, parsers, then, when
 
 from src.core.schemas._base import GetMediaBuysRequest
 from tests.bdd.steps._outcome_helpers import (
+    assert_wire_snapshot_complete,
     capture_created_media_buy,
     parked_media_buy,
     payload_or_none,
@@ -117,21 +118,13 @@ def _make_test_snapshot() -> Any:
     )
 
 
-def _patch_adapter_with_snapshot(ctx: dict, snapshot_data: dict) -> None:
-    """Patch get_adapter to return a mock adapter with the given snapshot data."""
-    from unittest.mock import MagicMock, patch
-
-    adapter_mock = MagicMock()
-    adapter_mock.capabilities.supports_realtime_reporting = True
-    adapter_mock.get_packages_snapshot.return_value = snapshot_data
-
-    patcher = patch(
-        "src.core.tools.media_buy_list.get_adapter",
-        return_value=adapter_mock,
-    )
-    patcher.start()
-    ctx.setdefault("_patchers", []).append(patcher)
+def _stand_in_snapshot_adapter(
+    ctx: dict, snapshot_data: dict, *, realtime: bool = True, exists_only: bool = False
+) -> None:
+    """The tenant's ad server answers *snapshot_data*, with or without realtime reporting (``MediaBuyListEnv``)."""
     ctx["adapter_snapshot_data"] = snapshot_data
+    ctx["adapter_snapshot_realtime"] = realtime
+    ctx["env"].stand_in_snapshot_adapter(realtime=realtime, snapshots=snapshot_data, exists_only=exists_only)
 
 
 def _seed_package(ctx: dict, media_buy: Any, pkg_id: str, *, budget: float, **config: Any) -> None:
@@ -779,51 +772,32 @@ def given_no_snapshot_for_package(ctx: dict, pkg_id: str) -> None:
 
 @given("the ad platform adapter supports realtime reporting")
 def given_adapter_supports_reporting(ctx: dict) -> None:
-    """Configure the adapter mock to support realtime reporting for snapshots.
+    """Stand in for the ad server with an adapter that supports realtime reporting and has no data yet.
 
-    FIXME: When the harness supports full adapter capability
-    configuration, this step should also set up mock reporting endpoints that
-    return test data (impressions, spend, etc.).
+    The same stand-in as the short-form Givens, at the factory's builders. A later
+    ``snapshot data is available for package`` Given adds the package's snapshot to it.
     """
-    env = ctx["env"]
-    assert "adapter" in env.mock, (
-        "Step claims 'the ad platform adapter supports realtime reporting' "
-        "but no adapter mock is configured in the test environment"
-    )
-    adapter_mock = env.mock["adapter"].return_value
-    adapter_mock.supports_realtime_reporting = True
-
-
-@given("the ad platform adapter does not support realtime reporting")
-def given_adapter_no_reporting(ctx: dict) -> None:
-    """Configure the adapter to NOT support realtime reporting."""
-    env = ctx["env"]
-    assert "adapter" in env.mock, (
-        "Step claims 'the ad platform adapter does not support realtime reporting' "
-        "but no adapter mock is configured in the test environment"
-    )
-    adapter_mock = env.mock["adapter"].return_value
-    adapter_mock.supports_realtime_reporting = False
-
-
-@given(parsers.parse("the ad platform adapter exists"))
-def given_adapter_exists(ctx: dict) -> None:
-    """Confirm adapter exists (default state in harness)."""
-    env = ctx["env"]
-    assert "adapter" in env.mock, (
-        "Step claims 'the ad platform adapter exists' but no adapter mock is configured in the test environment"
-    )
+    _stand_in_snapshot_adapter(ctx, {})
 
 
 @given(parsers.parse("the adapter supports realtime reporting and data is available"))
 def given_adapter_reporting_with_data(ctx: dict) -> None:
-    """Adapter supports reporting AND snapshot data is available.
+    """Adapter supports reporting AND snapshot data is available for every seeded package."""
+    _stand_in_seeded_snapshots(ctx)
 
-    Patches get_adapter in the media_buy_list module to return a mock adapter
-    whose get_packages_snapshot returns realistic snapshot data keyed by the
-    packages created in earlier Given steps.
+
+@given("the ad platform adapter exists")
+def given_adapter_exists(ctx: dict) -> None:
+    """The tenant's ad server exists: the stand-in answers snapshots for every seeded package all the same.
+
+    So a row that does not request snapshots is graded against an ad server that would answer
+    them. On e2e the live server's own ad server is the one that exists.
     """
+    _stand_in_seeded_snapshots(ctx, exists_only=True)
 
+
+def _stand_in_seeded_snapshots(ctx: dict, *, exists_only: bool = False) -> None:
+    """Stand in an ad server with realtime reporting and a realistic snapshot for every seeded package."""
     snapshot_data: dict[str, dict] = {}
     seeded = ctx.get("seeded_media_buys", {})
     env = ctx["env"]
@@ -838,7 +812,7 @@ def given_adapter_reporting_with_data(ctx: dict) -> None:
             for pkg in pkgs:
                 snapshot_data.setdefault(real_id, {})[pkg.package_id] = _make_test_snapshot()
 
-    _patch_adapter_with_snapshot(ctx, snapshot_data)
+    _stand_in_snapshot_adapter(ctx, snapshot_data, exists_only=exists_only)
 
 
 @given(parsers.parse("the adapter supports realtime reporting but no data for {pkg_id}"))
@@ -869,7 +843,7 @@ def given_adapter_reporting_no_data(ctx: dict, pkg_id: str) -> None:
         first_mb = next(iter(seeded.values()))
         snapshot_data[first_mb.media_buy_id] = {}
 
-    _patch_adapter_with_snapshot(ctx, snapshot_data)
+    _stand_in_snapshot_adapter(ctx, snapshot_data)
 
 
 @given(parsers.parse("the adapter supports reporting, data for {pkg1} but not {pkg2}"))
@@ -903,31 +877,14 @@ def given_adapter_reporting_mixed(ctx: dict, pkg1: str, pkg2: str) -> None:
         first_mb = next(iter(seeded.values()))
         snapshot_data[first_mb.media_buy_id] = {pkg1: _make_test_snapshot()}
 
-    _patch_adapter_with_snapshot(ctx, snapshot_data)
+    _stand_in_snapshot_adapter(ctx, snapshot_data)
 
 
 @given(parsers.parse("the adapter does not support realtime reporting"))
+@given("the ad platform adapter does not support realtime reporting")
 def given_adapter_no_realtime(ctx: dict) -> None:
-    """Configure adapter to NOT support realtime reporting (short form).
-
-    Patches get_adapter in the media_buy_list module so the returned adapter
-    has supports_realtime_reporting=False. Unlike the "ad platform adapter does
-    not support realtime reporting" step (which uses env.mock["adapter"]), this
-    step patches the module-level get_adapter — suitable for MediaBuyListEnv
-    which has no EXTERNAL_PATCHES.
-    """
-    from unittest.mock import MagicMock, patch
-
-    adapter_mock = MagicMock()
-    adapter_mock.capabilities.supports_realtime_reporting = False
-    adapter_mock.get_packages_snapshot.return_value = {}
-
-    patcher = patch(
-        "src.core.tools.media_buy_list.get_adapter",
-        return_value=adapter_mock,
-    )
-    patcher.start()
-    ctx.setdefault("_patchers", []).append(patcher)
+    """The tenant's ad server reports no realtime delivery (``MediaBuyListEnv.stand_in_snapshot_adapter``)."""
+    _stand_in_snapshot_adapter(ctx, {}, realtime=False)
 
 
 @given(parsers.parse('an authenticated principal "{principal_id}" who owns {count:d} media buys'))
@@ -1058,9 +1015,9 @@ def given_principal_owns_mb_simple(ctx: dict, principal_id: str, mb_id: str) -> 
 def given_snapshot_available(ctx: dict, pkg_id: str) -> None:
     """Ensure snapshot data will be returned for a specific package.
 
-    Patches get_adapter in the media_buy_list module so that the adapter
-    returns snapshot data for the specified package. If a patcher already
-    exists (from given_adapter_reporting_with_data), update its return data.
+    Stands in for the ad server at the factory's builders with an adapter that returns
+    snapshot data for the specified package. If an earlier Given already stood one in (a
+    snapshot or a no-realtime one), its realtime reporting is kept and its mapping extended.
     """
     test_snapshot = _make_test_snapshot()
     ctx.setdefault("expected_snapshots", {})[pkg_id] = test_snapshot
@@ -1087,9 +1044,8 @@ def given_snapshot_available(ctx: dict, pkg_id: str) -> None:
         snapshot_data.setdefault(target_mb_id, {})[pkg_id] = test_snapshot
     ctx["adapter_snapshot_data"] = snapshot_data
 
-    # If no adapter patcher exists yet, create one
-    if not any(getattr(p, "attribute", "") == "get_adapter" for p in ctx.get("_patchers", [])):
-        _patch_adapter_with_snapshot(ctx, snapshot_data)
+    # The ad server stated again, keeping what an earlier Given said of its realtime reporting.
+    _stand_in_snapshot_adapter(ctx, snapshot_data, realtime=ctx.get("adapter_snapshot_realtime", True))
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -1124,8 +1080,16 @@ def _dispatch_query(ctx: dict, **extra_kwargs: Any) -> None:
 
 @when("the Buyer Agent sends a get_media_buys request with include_snapshot true")
 def when_query_with_snapshot(ctx: dict) -> None:
-    """Send get_media_buys with include_snapshot=True."""
-    _dispatch_query(ctx, include_snapshot=True)
+    """Send get_media_buys with include_snapshot=True, as a typed request.
+
+    Typed, so an env that dispatches more than one tool sends it to get_media_buys
+    (``MediaBuyListDispatchMixin.is_list_request``).
+    """
+    from src.core.schemas import GetMediaBuysRequest
+
+    if ctx.get("error") is not None:
+        return
+    dispatch_request(ctx, req=GetMediaBuysRequest(**{**ctx.get("query_kwargs", {}), "include_snapshot": True}))
 
 
 @when("the Buyer Agent sends a get_media_buys request with no filters")
@@ -1137,21 +1101,6 @@ def when_query_with_snapshot(ctx: dict) -> None:
 def when_query_no_filters(ctx: dict, principal_id: str | None = None) -> None:
     """Send get_media_buys with default parameters (no extra kwargs)."""
     _dispatch_query(ctx)
-
-
-@when(
-    parsers.re(
-        r"the Buyer Agent sends a get_media_buys request with no status_filter and media_buy_ids (?P<ids>\[.+\])"
-    )
-)
-def when_query_no_filter_with_ids(ctx: dict, ids: str) -> None:
-    """No status_filter but explicit media_buy_ids — the by-ID path returns every
-    matching buy regardless of status (status filter is skipped for explicit IDs).
-    """
-    import json
-
-    real_ids = _resolve_media_buy_ids(ctx, json.loads(ids))
-    _dispatch_query(ctx, media_buy_ids=real_ids)
 
 
 @when("the Buyer Agent sends a get_media_buys request without authentication")
@@ -1172,15 +1121,25 @@ def when_query_no_auth(ctx: dict) -> None:
     _dispatch_query(ctx)
 
 
+@when(
+    parsers.re(
+        r"the Buyer Agent sends a get_media_buys request with no status_filter and media_buy_ids (?P<ids>\[.+\])"
+    )
+)
 @when(parsers.parse("the Buyer Agent sends a get_media_buys request for media_buy_ids {ids}"))
 @when(parsers.parse("the Buyer Agent sends a get_media_buys request with media_buy_ids {ids}"))
-def when_query_for_ids(ctx: dict, ids: str) -> None:
-    """Send get_media_buys filtered by media_buy_ids."""
-    import json
+@when(
+    parsers.parse(
+        'the Buyer Agent sends a get_media_buys request naming media_buy_ids {ids} and status_filter "{status}"'
+    )
+)
+def when_query_for_ids(ctx: dict, ids: str, status: str | None = None) -> None:
+    """Send get_media_buys naming these labelled buys, with the status_filter when the sentence names one.
 
-    parsed_labels = json.loads(ids)
-    real_ids = _resolve_media_buy_ids(ctx, parsed_labels)
-    _dispatch_query(ctx, media_buy_ids=real_ids)
+    With no status_filter, the by-ID path returns every matching buy regardless of status.
+    """
+    filters = {"status_filter": [status]} if status is not None else {}
+    _dispatch_query(ctx, media_buy_ids=_resolve_media_buy_ids(ctx, json.loads(ids)), **filters)
 
 
 @when(parsers.parse("the Buyer Agent sends a get_media_buys request with include_snapshot false"))
@@ -1304,10 +1263,12 @@ def _get_media_buys(ctx: dict) -> list:
     if resp is None and "error" in ctx:
         raise AssertionError(f"Expected a response but got error: {ctx['error']}")
     assert resp is not None, "Expected a response"
-    buys = getattr(resp, "media_buys", None)
-    if buys is None and hasattr(resp, "model_dump"):
-        buys = resp.model_dump().get("media_buys", [])
-    return buys or []
+    return getattr(resp, "media_buys", None) or []
+
+
+def _returned_media_buy_ids(ctx: dict) -> list[str]:
+    """The ``media_buy_id`` of every buy in the buyer's wire ``media_buys``, in order."""
+    return [buy["media_buy_id"] for buy in wire_field(ctx, "media_buys")]
 
 
 @then(parsers.parse('the response should include media buy "{mb_id}" with status "{status}"'))
@@ -1456,54 +1417,42 @@ def then_buyer_campaign_ref_for_correlation(ctx: dict) -> None:
 
 @then(parsers.parse('the response should include media buys "{mb1}" and "{mb2}"'))
 def then_response_includes_two(ctx: dict, mb1: str, mb2: str) -> None:
-    """Assert response includes both specified media buys."""
+    """Assert the buyer's wire document carries both specified media buys."""
     real_id1 = _resolve_media_buy_id(ctx, mb1)
     real_id2 = _resolve_media_buy_id(ctx, mb2)
-    buys = _get_media_buys(ctx)
-    ids = {getattr(b, "media_buy_id", None) for b in buys}
+    ids = _returned_media_buy_ids(ctx)
     assert real_id1 in ids, f"Expected '{mb1}' (real_id={real_id1}) in response, got {ids}"
     assert real_id2 in ids, f"Expected '{mb2}' (real_id={real_id2}) in response, got {ids}"
 
 
 @then(parsers.parse('the response should not include media buy "{mb_id}"'))
 def then_response_excludes(ctx: dict, mb_id: str) -> None:
-    """Assert response does not include the specified media buy."""
+    """Assert the buyer's wire document does not carry the specified media buy."""
     real_id = _resolve_media_buy_id(ctx, mb_id)
-    buys = _get_media_buys(ctx)
-    ids = {getattr(b, "media_buy_id", None) for b in buys}
+    ids = _returned_media_buy_ids(ctx)
     assert real_id not in ids, f"Expected '{mb_id}' (real_id={real_id}) NOT in response, but it was present"
 
 
 @then(parsers.parse('the response should include media buy "{mb_id}"'))
 def then_response_includes_one(ctx: dict, mb_id: str) -> None:
-    """Assert response includes the specified media buy."""
+    """Assert the buyer's wire document carries the specified media buy."""
     real_id = _resolve_media_buy_id(ctx, mb_id)
-    buys = _get_media_buys(ctx)
-    ids = {getattr(b, "media_buy_id", None) for b in buys}
+    ids = _returned_media_buy_ids(ctx)
     assert real_id in ids, f"Expected '{mb_id}' (real_id={real_id}) in response, got {ids}"
 
 
 @then("the snapshot should include as_of, staleness_seconds, impressions, and spend")
 def then_snapshot_fields(ctx: dict) -> None:
-    """Assert snapshot has all 4 claimed fields: as_of, staleness_seconds, impressions, spend.
+    """Every package that carries a snapshot on the wire carries all four required fields.
 
     Must check ALL packages with snapshots, not just the first one found.
     """
-    required_fields = ("as_of", "staleness_seconds", "impressions", "spend")
-    buys = _get_media_buys(ctx)
     checked_any = False
-    for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            snapshot = getattr(pkg, "snapshot", None)
-            if snapshot is not None:
+    for buy in wire_field(ctx, "media_buys"):
+        for pkg in buy.get("packages", []):
+            if "snapshot" in pkg:
                 checked_any = True
-                for field in required_fields:
-                    val = getattr(snapshot, field, None)
-                    if val is None and isinstance(snapshot, dict):
-                        val = snapshot.get(field)
-                    assert val is not None, (
-                        f"Snapshot on package '{getattr(pkg, 'package_id', '?')}' missing required field '{field}'"
-                    )
+                assert_wire_snapshot_complete(pkg)
     assert checked_any, "No snapshots found — this step requires at least one snapshot to verify"
 
 
@@ -2084,13 +2033,12 @@ def then_response_count_scoped(ctx: dict, count: int, principal_id: str) -> None
     Step text claims 'scoped to {principal_id}' — scoping MUST be verified,
     not just the count.
     """
-    buys = _get_media_buys(ctx)
-    assert len(buys) == count, f"Expected {count} media buys for '{principal_id}', got {len(buys)}"
+    returned_ids = _returned_media_buy_ids(ctx)
+    assert len(returned_ids) == count, f"Expected {count} media buys for '{principal_id}', got {len(returned_ids)}"
     # Verify scoping: all returned buys should belong to the claimed principal
     seeded = ctx.get("seeded_media_buys", {})
     # Build reverse map: real_id → ORM object
     real_id_to_mb = {mb_obj.media_buy_id: mb_obj for mb_obj in seeded.values()}
-    returned_ids = {getattr(b, "media_buy_id", None) for b in buys}
     resolved = _resolve_principal_id(ctx, principal_id)
     scoping_checked = 0
     for real_id in returned_ids:
@@ -2309,23 +2257,24 @@ def then_error_code_with_suggestion(ctx: dict, code: str) -> None:
 
 @then(parsers.parse("no snapshot or snapshot_unavailable_reason on any package"))
 def then_no_snapshot_fields(ctx: dict) -> None:
-    """Assert no snapshot-related fields on any package.
+    """No package on the wire carries a ``snapshot`` or ``snapshot_unavailable_reason`` key.
 
-    Step text: 'no snapshot or snapshot_unavailable_reason on any package'.
+    Step text: 'no snapshot or snapshot_unavailable_reason on any package'. The claim is the
+    keys' absence, so it is read off the buyer's wire: a key sent as null is a violation too.
     Violations are collected across ALL packages before reporting.
     """
-
-    buys = _get_media_buys(ctx)
+    checked: list[str] = []
     snapshot_violations: list[str] = []
-    for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            pkg_id = getattr(pkg, "package_id", "?")
-            snapshot = getattr(pkg, "snapshot", None)
-            reason = getattr(pkg, "snapshot_unavailable_reason", None)
-            if snapshot is not None:
-                snapshot_violations.append(f"{pkg_id}: has snapshot={snapshot!r}")
-            if reason is not None:
-                snapshot_violations.append(f"{pkg_id}: has snapshot_unavailable_reason='{reason}'")
+    for buy in wire_field(ctx, "media_buys"):
+        for package in buy.get("packages") or []:
+            checked.append(package.get("package_id", "?"))
+            snapshot_violations.extend(
+                f"{package.get('package_id', '?')}: has {key}={package[key]!r}"
+                for key in ("snapshot", "snapshot_unavailable_reason")
+                if key in package
+            )
+    seeded = set(ctx["seeded_packages"])
+    assert seeded <= set(checked), f"the response left out seeded packages {sorted(seeded - set(checked))}"
     # Violation path: snapshot fields ARE present when they should NOT be
     assert not snapshot_violations, (
         f"{len(snapshot_violations)} snapshot field violation(s) found when not requested: "
@@ -2370,9 +2319,10 @@ def then_package_snapshot_with_fields(ctx: dict, pkg_id: str) -> None:
 def then_package_includes_snapshot(ctx: dict, pkg_id: str) -> None:
     """Assert package includes a snapshot.
 
-    Step text: 'should include a snapshot'. Missing snapshot is a spec gap.
+    Step text: 'should include a snapshot'. Missing snapshot is a spec gap. *pkg_id* is the
+    scenario's label, which the env maps to the package it stands for (``package_id``).
     """
-
+    pkg_id = ctx["env"].package_id(pkg_id)
     buys = _get_media_buys(ctx)
     for buy in buys:
         for pkg in getattr(buy, "packages", []) or []:
@@ -2952,14 +2902,13 @@ def when_query_captured_media_buy_id(ctx: dict) -> None:
 def then_media_buys_include_created_buy(ctx: dict) -> None:
     """Assert the polled document carries exactly the buy that was just created.
 
-    Reads the buyer-visible wire via ``wire_dict``, which raises rather than
+    Reads the buyer-visible wire via ``wire_field``, which raises rather than
     falling back to a re-serialized payload on a wire transport — the same
     document the schema-valid Then grades, with a guard against the fallback
     turning this into a tautology.
     """
     media_buy_id = ctx["created_media_buy_id"]
-    document = wire_dict(ctx)
-    returned_ids = [buy.get("media_buy_id") for buy in document.get("media_buys", [])]
+    returned_ids = _returned_media_buy_ids(ctx)
     assert media_buy_id in returned_ids, (
         f"get_media_buys did not return the freshly-created buy {media_buy_id!r}; media_buys carried {returned_ids!r}"
     )
@@ -3498,25 +3447,6 @@ def then_package_creative_deadline_overrides_buy(ctx: dict, pkg_id: str, timesta
     assert _parse_iso8601(buy_deadline) != _parse_iso8601(timestamp), (
         f"the buy-level creative_deadline {buy_deadline!r} equals the package's {timestamp!r}, so no "
         "override is observable"
-    )
-
-
-@then(
-    parsers.parse(
-        'response.errors[] should carry exactly {count:d} advisories with code "{code}" and recovery "{recovery}"'
-    )
-)
-def then_advisory_count_and_classification(ctx: dict, count: int, code: str, recovery: str) -> None:
-    """Assert the whole advisory array, grading code AND recovery off the wire for every advisory.
-
-    AdCP 3.2.7 L3/error-handling.mdx: 3.2 producers MUST populate recovery on every error; the
-    expected recovery comes from the scenario (local seller policy), never from production.
-    """
-    advisories = wire_advisory_errors(ctx)
-    assert len(advisories) == count, f"expected {count} advisories on the wire, got {len(advisories)}: {advisories!r}"
-    actual = [(advisory.get("code"), advisory.get("recovery")) for advisory in advisories]
-    assert actual == [(code, recovery)] * count, (
-        f"expected every advisory to carry (code, recovery) == {(code, recovery)!r}, got {actual!r}"
     )
 
 

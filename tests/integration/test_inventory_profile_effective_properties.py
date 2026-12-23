@@ -33,7 +33,6 @@ def test_tenant(integration_db):
             subdomain="test",
             virtual_host="test-tenant.adcp.test",
             is_active=True,
-            ad_server="gam",
             auto_approve_format_ids=[],
             human_review_required=False,
             authorized_emails=["test@example.com"],

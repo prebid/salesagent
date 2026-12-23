@@ -217,20 +217,22 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
   @T-ADMIN-SCOPE-013 @auth @main-flow
   Scenario Outline: An active member reaches the GAM reporting handlers
     # The target runs the mock adapter, so each handler's first answer is its own refusal
-    # to report: an answer only a caller the guard let through can see.
+    # to report: an answer only a caller the guard let through can see. All six handlers
+    # ask the ad server first (GAMReportingService.for_seller), the two principal handlers
+    # before they look up the principal's GAM advertiser ID.
     Given the caller is an active member of the target tenant
     When the caller sends GET to the <route> of the target tenant
-    Then the page returns status 400
-    And the JSON response has "error" as "<error>"
+    Then the page returns status 409
+    And the JSON error is the "AdServerOperationUnsupported" refusal
 
     Examples:
-      | route                       | error                                                               |
-      | GAM reporting API           | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM advertiser summary API  | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM principal reporting API | Principal does not have a GAM advertiser ID configured              |
-      | GAM country breakdown API   | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM ad unit breakdown API   | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM principal summary API   | Principal does not have a GAM advertiser ID configured              |
+      | route                       |
+      | GAM reporting API           |
+      | GAM advertiser summary API  |
+      | GAM country breakdown API   |
+      | GAM ad unit breakdown API   |
+      | GAM principal reporting API |
+      | GAM principal summary API   |
 
   @T-ADMIN-SCOPE-014 @auth @main-flow
   Scenario Outline: A super admin of another tenant reaches the GAM reporting handlers
@@ -240,17 +242,17 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     # T-ADMIN-SCOPE-003 refuses the same caller without the grant.
     Given the caller is a super admin of a different tenant with no membership in the target tenant
     When the caller sends GET to the <route> of the target tenant
-    Then the page returns status 400
-    And the JSON response has "error" as "<error>"
+    Then the page returns status 409
+    And the JSON error is the "AdServerOperationUnsupported" refusal
 
     Examples:
-      | route                       | error                                                               |
-      | GAM reporting API           | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM advertiser summary API  | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM principal reporting API | Principal does not have a GAM advertiser ID configured              |
-      | GAM country breakdown API   | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM ad unit breakdown API   | GAM reporting is only available for tenants using Google Ad Manager |
-      | GAM principal summary API   | Principal does not have a GAM advertiser ID configured              |
+      | route                       |
+      | GAM reporting API           |
+      | GAM advertiser summary API  |
+      | GAM country breakdown API   |
+      | GAM ad unit breakdown API   |
+      | GAM principal reporting API |
+      | GAM principal summary API   |
 
   # The media buys page names the products each buy's packages name. The buyer chose those
   # ids, so the page looks them up in the target tenant's catalogue alone

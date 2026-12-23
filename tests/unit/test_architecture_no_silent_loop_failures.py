@@ -434,13 +434,8 @@ SILENT_ADVISORY_HANDLER_ALLOWLIST: set[tuple[str, str, int]] = {
     # FIXME(#1566): ONE handler left, response-degrading, with a FIXME at the source:
     # it drops the creative-agent referrals with nothing but a log line, so the buyer
     # reads "this seller federates to no creative agents" off a failed lookup.
-    #
-    # It used to be TWO. The sibling at ordinal 0 wrapped the inline Broadstreet
-    # format-building block, which is GONE: the adapter declares its own catalogue and
-    # the registry serves it to discovery and to sync alike (salesagent-zthsk), so the
-    # lookup that could silently degrade no longer happens in this function. The
-    # referral handler moves down to ordinal 0 -- ordinals are positional within the
-    # function, which is the property that makes a NEW third violation visible here.
+    # Ordinals are positional within the function, which is what makes a NEW violation
+    # visible here.
     #
     # (The other two handlers in this function -- the event-loop retry and the cursor
     # reset -- are silent fallbacks the detector exempts, and `_create_media_buy_impl`

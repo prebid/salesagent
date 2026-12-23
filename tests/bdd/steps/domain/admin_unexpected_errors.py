@@ -116,7 +116,12 @@ def given_another_gam_tenant(ctx: dict) -> None:
 
 @given("another tenant of this seller, with no ad server chosen")
 def given_another_tenant_without_ad_server(ctx: dict) -> None:
-    ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(ad_server=None)
+    ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(adapter_type=None)
+
+
+@given(parsers.parse('another tenant of this seller, whose record names the "{adapter_type}" ad server'))
+def given_another_tenant_naming_ad_server(ctx: dict, adapter_type: str) -> None:
+    ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(adapter_type=adapter_type)
 
 
 def script_accept(accept: str) -> str | None:
@@ -182,7 +187,7 @@ def when_sync_api_syncs_inventory(ctx: dict) -> None:
 
 @then("the JSON error is that tenant's inventory sync failure with a reference")
 def then_json_error_is_sync_failure(ctx: dict) -> None:
-    # The context recording_failure's caller names (GAMSyncManager.sync_inventory).
+    # The context recording_job_failure's caller names (GAMSyncManager.inventory).
     _assert_json_error_is_logged_failure(ctx, f"Inventory sync failed for tenant {_other_tenant_id(ctx)}")
 
 

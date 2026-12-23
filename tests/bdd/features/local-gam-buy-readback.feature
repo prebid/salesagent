@@ -15,7 +15,7 @@
 # presence of `media_buy_deliveries` and `totals.spend`, and that `by_package[*].package_id`
 # contains both packages the create returned (DR-0001). It runs against the Mock adapter and
 # reads no package's figures, and no storyboard reads `by_package[].rate`. These scenarios grade
-# the ids and the figures for a GAM seller, with the real GoogleAdManager adapter and only
+# the ids and the figures for a GAM seller, with the real gam.Adapter adapter and only
 # Google's SOAP client and report download stood in. The buyer observes the outcome on the
 # get_media_buy_delivery response.
 #
@@ -63,3 +63,15 @@ Feature: get_media_buy_delivery reports each package of a Google Ad Manager buy 
       | package     | impressions | spend | pricing_model | rate  | currency |
       | leaderboard | 1000        | 10.00 | cpm           | 10.00 | USD      |
       | rectangle   | 0           | 0.00  | cpm           | 12.00 | USD      |
+
+  # get_media_buys with snapshots reads a GAM package's snapshot by the line item the package was
+  # booked as. GAM's snapshot comes from the seller's cache of its line items' stats, which the
+  # background orders sync keeps (GAMLineItem), not from a call to the network: the package's
+  # line item id is what selects the cached stats, so a wrong id reads none.
+  # get-media-buys-response.json (v3.2.7): a package's snapshot carries impressions.
+  @T-UC-019-local-gam-snapshot-line-item @extension
+  Scenario: A GAM package's snapshot reports the impressions synced for its own line item
+    Given the buyer holds a buy booked in Google Ad Manager as order "8100001" in status "active" whose package "pkg-live" is line item "9100001" accepting 300x250
+    And the seller's last sync of Google Ad Manager line item "9100001" recorded 4200 impressions
+    When the Buyer Agent requests the buyer's booked media buy with its package snapshots
+    Then package "pkg-live" of the booked media buy carries a snapshot of 4200 impressions

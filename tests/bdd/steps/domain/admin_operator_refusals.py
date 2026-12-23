@@ -98,6 +98,11 @@ def given_tenant_on_gam_with_service_account(ctx: dict, email: str) -> None:
     _env(ctx).onboard_gam(service_account_email=email)
 
 
+@given(parsers.parse('the tenant\'s ad-server record names Google Ad Manager "{spelling}"'))
+def given_record_spells_gam(ctx: dict, spelling: str) -> None:
+    _env(ctx).run_ad_server(spelling)
+
+
 @given(parsers.parse('the tenant\'s inventory sync "{sync_id}" is running'))
 def given_inventory_sync_running(ctx: dict, sync_id: str) -> None:
     _env(ctx).seed_running_inventory_sync(sync_id)
@@ -458,6 +463,16 @@ def when_test_gam_connection_with_service_account(ctx: dict) -> None:
     ctx["admin_page"] = _env(ctx).fetch_tenant_route(_other_tenant_id(ctx), "gam/test-connection", body)
 
 
+@when(
+    parsers.parse(
+        'the settings page tests that tenant\'s GAM connection with the auth method "{auth_method}" and no refresh token'
+    )
+)
+def when_test_gam_connection_with_auth_method(ctx: dict, auth_method: str) -> None:
+    body = {"auth_method": auth_method}
+    ctx["admin_page"] = _env(ctx).fetch_tenant_route(_other_tenant_id(ctx), "gam/test-connection", body)
+
+
 @then(parsers.parse('the JSON details are the logged failure "{context}" with a reference'))
 def then_json_details_are_logged_failure(ctx: dict, context: str) -> None:
     """The one detail is what ``safe_error_message`` returns for *context*, with the reference it logged under."""
@@ -491,9 +506,9 @@ def given_another_tenant_on_gam_without_credentials(ctx: dict) -> None:
     env.onboard_gam(tenant_id=ctx["admin_other_tenant_id"], connected=False)
 
 
-#: For each request that needs the tenant's GAM connection, as a page's script sends it:
+#: For each request that needs the tenant's ad server, as a page's script sends it:
 #: (method, path, JSON body). ``{tenant}`` is the scenario's other tenant.
-_GAM_REQUESTS: dict[str, tuple[str, str, dict[str, str] | None]] = {
+_AD_SERVER_REQUESTS: dict[str, tuple[str, str, dict[str, str] | None]] = {
     "the GAM custom targeting keys": ("get", "/tenant/{tenant}/gam/api/custom-targeting-keys", None),
     "an orders sync": ("post", "/api/tenant/{tenant}/sync/orders", {}),
     "an inventory sync": ("post", "/api/tenant/{tenant}/inventory/sync", {"mode": "incremental"}),
@@ -506,13 +521,57 @@ _GAM_REQUESTS: dict[str, tuple[str, str, dict[str, str] | None]] = {
     ),
     "the GAM country breakdown": ("get", "/api/tenant/{tenant}/gam/reporting/countries?date_range=today", None),
     "the GAM ad unit breakdown": ("get", "/api/tenant/{tenant}/gam/reporting/ad-units?date_range=today", None),
+    # {principal} is the principal the request names; a request naming none names one the tenant
+    # does not have (_ABSENT_PRINCIPAL).
+    "a principal's GAM reporting": (
+        "get",
+        "/api/tenant/{tenant}/principals/{principal}/gam/reporting?date_range=today",
+        None,
+    ),
+    "a principal's GAM summary": (
+        "get",
+        "/api/tenant/{tenant}/principals/{principal}/gam/reporting/summary?date_range=today",
+        None,
+    ),
+    "a GAM service account": ("post", "/tenant/{tenant}/gam/create-service-account", {}),
+    "a GAM connection test": ("post", "/tenant/{tenant}/gam/test-connection", {"auth_method": "service_account"}),
+    "the ad server analysis": ("get", "/tenant/{tenant}/analyze-ad-server", None),
 }
+
+
+#: The principal a request about a principal names when its scenario names none: one no tenant has,
+#: so a refusal that comes before the principal is read is the only answer it can get.
+_ABSENT_PRINCIPAL = "bdd_absent_principal"
+
+
+def _ask_for_ad_server_request(ctx: dict, request: str, principal_id: str) -> None:
+    method, path, body = _AD_SERVER_REQUESTS[request]
+    ctx["admin_page"] = _env(ctx).fetch(method, path.format(tenant=_other_tenant_id(ctx), principal=principal_id), body)
 
 
 @when(parsers.parse("a page's script asks for {request} of that tenant"))
 def when_script_asks_for_gam_request(ctx: dict, request: str) -> None:
-    method, path, body = _GAM_REQUESTS[request]
-    ctx["admin_page"] = _env(ctx).fetch(method, path.format(tenant=_other_tenant_id(ctx)), body)
+    _ask_for_ad_server_request(ctx, request, _ABSENT_PRINCIPAL)
+
+
+@when(parsers.parse("a page's script asks for {request} of that tenant's advertiser \"{principal_id}\""))
+def when_script_asks_for_principal_gam_request(ctx: dict, request: str, principal_id: str) -> None:
+    _ask_for_ad_server_request(ctx, request, principal_id)
+
+
+@given(parsers.parse('that tenant has an advertiser "{principal_id}" registered with no Google Ad Manager advertiser'))
+def given_other_tenant_advertiser_without_gam(ctx: dict, principal_id: str) -> None:
+    """An advertiser of that tenant whose platform mappings name the mock's advertiser alone."""
+    _env(ctx).seed_principal(
+        principal_id, platform_mappings={"mock": {"advertiser_id": principal_id}}, tenant_id=_other_tenant_id(ctx)
+    )
+
+
+@when("the settings page starts an orders sync of this tenant")
+def when_script_starts_own_orders_sync(ctx: dict) -> None:
+    method, path, body = _AD_SERVER_REQUESTS["an orders sync"]
+    env = _env(ctx)
+    ctx["admin_page"] = env.fetch(method, path.format(tenant=env.tenant_id), body)
 
 
 @when(parsers.re(r"the sync API is asked for (?P<sync>an inventory sync|an orders sync) of that tenant"))
@@ -522,6 +581,15 @@ def when_sync_api_asked_for_gam_sync(ctx: dict, sync: str) -> None:
         ctx["admin_page"] = env.trigger_sync_by_api(tenant_id, {"sync_type": "inventory"})
     else:
         ctx["admin_page"] = env.sync_orders_by_api(tenant_id)
+
+
+@given("another tenant of this seller, on a GAM service account with no network code")
+def given_another_tenant_on_gam_service_account_without_network(ctx: dict) -> None:
+    env = _env(ctx)
+    ctx["admin_other_tenant_id"] = env.seed_tenant()
+    env.onboard_gam(
+        tenant_id=ctx["admin_other_tenant_id"], service_account_json=service_account_json(), network_code=None
+    )
 
 
 #: The project of the GAM service account a scenario seeds; its ``client_email`` follows from it.
@@ -548,7 +616,7 @@ def then_token_requested_as_service_account(ctx: dict) -> None:
 
 @then("the JSON error is that tenant's orders sync failure with a reference")
 def then_json_error_is_orders_sync_failure(ctx: dict) -> None:
-    # The context GAMOrdersService.sync_tenant_orders_as_job gives recording_failure.
+    # The context GAM's orders sync (GAMSyncManager._sync_orders) gives recording_job_failure.
     _assert_json_error_is_logged_failure(ctx, f"Orders sync failed for tenant {_other_tenant_id(ctx)}")
 
 
@@ -657,20 +725,3 @@ def when_settings_form_adds_authorized_domain(ctx: dict, domain: str) -> None:
 def then_tenant_authorizes_only(ctx: dict, domain: str) -> None:
     stored = _env(ctx).authorized_domains_of(_other_tenant_id(ctx))
     assert stored == [domain], f"Expected the tenant to authorize only {domain!r}, it authorizes {stored!r}"
-
-
-@given(parsers.parse("the Broadstreet API answers every call with HTTP {status:d}"))
-def given_broadstreet_answers_with_status(ctx: dict, status: int) -> None:
-    _env(ctx).serve_broadstreet_failure(status)
-
-
-@given("the Broadstreet API cannot be reached")
-def given_broadstreet_unreachable(ctx: dict) -> None:
-    _env(ctx).serve_broadstreet_failure(None)
-
-
-@when(
-    parsers.parse('the adapter page tests a Broadstreet connection to network "{network_id}" with the API key "{key}"')
-)
-def when_test_broadstreet_connection(ctx: dict, network_id: str, key: str) -> None:
-    ctx["admin_page"] = _env(ctx).post_broadstreet_connection_test(network_id, key)

@@ -22,11 +22,12 @@ from unittest.mock import patch
 
 import pytest
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
+from src.adapters.gam.product_config import GAMProductConfigService
 from src.core.schemas import CreateMediaBuyRequest
-from src.services.gam_product_config_service import GAMProductConfigService
 from tests.factories import PricingOptionFactory, ProductFactory
 from tests.factories.core import PropertyTagFactory
+from tests.harness._mixins import answer_product_config_as
 from tests.harness.media_buy_create import MediaBuyCreateEnv
 
 _TENANT_ID = "gam-autocfg-tenant"
@@ -87,8 +88,9 @@ def _auto_configure(product_id: str, **product_columns: Any) -> dict[str, Any]:
         )
         PricingOptionFactory(product=product, pricing_model="cpm", currency="USD", is_fixed=True)
 
-        # Enter the GAM auto-config branch (guarded by adapter class name).
-        env.mock["adapter"].return_value.__class__ = GoogleAdManager
+        # The stand-in answers the product configuration as GAM's adapter does: it seeds a
+        # product with none (``default_product_config``) and checks it before booking.
+        answer_product_config_as(env.mock["adapter"].return_value, gam)
 
         with patch.object(GAMProductConfigService, "generate_default_config", side_effect=_spy):
             env.call_impl(req=_make_request(product_id))

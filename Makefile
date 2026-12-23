@@ -23,6 +23,7 @@ quality-ci:
 	uv run ruff check --config ruff-egress.toml --ignore-noqa --no-respect-gitignore src/ scripts/
 	uv run ruff check --config ruff-boundary.toml --no-respect-gitignore src/ scripts/
 	uv run ruff check --config ruff-ownership.toml --no-respect-gitignore src/ scripts/
+	uv run ruff check --config ruff-layers.toml --ignore-noqa --no-respect-gitignore src/core/database/
 	uv run ruff check --config ruff-serialization.toml --no-respect-gitignore src/ scripts/
 	uv run ruff check --config ruff-environment.toml --no-respect-gitignore src/ scripts/
 	# Structural rules, for the checks ruff cannot express. TID251 bans imports and
@@ -63,6 +64,7 @@ quality-ci:
 	uv run python .pre-commit-hooks/check_mypy_untyped_defs_count.py
 	uv run python .pre-commit-hooks/check_fixme_citation_count.py
 	uv run python .pre-commit-hooks/check_admin_raw_session_count.py
+	uv run python .pre-commit-hooks/check_ad_server_id_branch_count.py
 	uv run python .pre-commit-hooks/check_docs_links.py
 	uv run python .pre-commit-hooks/check_hardcoded_urls.py $$(find templates static -type f \( -name '*.html' -o -name '*.js' \) 2>/dev/null)
 

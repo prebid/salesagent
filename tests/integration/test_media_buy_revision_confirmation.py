@@ -143,6 +143,7 @@ def _create_from_request(repo: MediaBuyRepository, media_buy: MediaBuy) -> Media
         end_time=datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=8),
         status="active",
         created_at=_PAST,
+        account_id=media_buy.account_id,
     )
 
 
@@ -192,39 +193,13 @@ def _write_package_fields(repo, media_buy, package):
     return repo.update_package_fields(media_buy.media_buy_id, package.package_id, budget=Decimal("7500.00"))
 
 
-def _write_new_package(repo, media_buy, package):
-    return repo.create_package(
-        media_buy.media_buy_id,
-        "pkg_created",
-        {"package_id": "pkg_created", "product_id": "prod_001"},
-    )
-
-
-def _write_packages_bulk(repo, media_buy, package):
-    from tests.factories import MediaPackageFactory
-
-    return repo.create_packages_bulk(
-        media_buy.media_buy_id,
-        # Pass the real parent, not media_buy=None. Setting the relationship to None
-        # while hand-setting media_buy_id builds a contradictory row: the child is
-        # explicitly disassociated from the parent, yet carries the FK that forms half
-        # of its own composite PK. That state is inert only while the parent stays
-        # clean — once the parent is legitimately dirty (which is exactly what this
-        # test grades), SQLAlchemy's dependency processor honors the disassociation
-        # and tries to blank the PK column. No production caller builds it that way.
-        [MediaPackageFactory.build(media_buy=media_buy, package_id="pkg_bulk")],
-    )
-
-
-# Every public repository method that persists a package. A package write changes
-# what the buyer sees on the parent media buy, so each one moves the parent's
-# concurrency token — and each is graded, so folding the bump into one of them
-# cannot be mistaken for covering all four.
+# Every public repository method that changes a package of an existing buy. A package
+# write changes what the buyer sees on the parent media buy, so each one moves the
+# parent's concurrency token — and each is graded, so folding the bump into one of them
+# cannot be mistaken for covering both.
 _PACKAGE_WRITERS = {
-    "create_package": _write_new_package,
     "set_package_config_keys": _write_package_config,
     "update_package_fields": _write_package_fields,
-    "create_packages_bulk": _write_packages_bulk,
 }
 
 
@@ -480,6 +455,7 @@ class TestConfirmedAtStamp:
                     start_time=datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1),
                     end_time=datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=8),
                     status=_UNRECOGNISED_STATUS,
+                    account_id=media_buy.account_id,
                 )
             else:
                 from tests.factories import MediaBuyFactory

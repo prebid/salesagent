@@ -1,0 +1,153 @@
+"""Ad-server settings an operator posts: merged into the tenant's settings, validated, stored.
+
+The one way posted values become an adapter's ``Settings`` and reach the settings store
+(``adapter_factory.store_settings``), for every writer: the settings page, the GAM page, the
+create-tenant form, signup, the tenant management API and the setup command. It knows no web
+framework, so a command-line writer uses it as a route does. A refused value is an
+:class:`~src.core.operator_errors.InvalidFormInput` naming the field the caller posted it under.
+"""
+
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from typing import Any, overload
+
+from pydantic import BaseModel, ValidationError
+
+from src.adapters.base import AdapterModule, AdapterSettings
+from src.core.adapter_factory import UnknownAdServerError, default_settings, settings_for_edit, store_settings
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.operator_errors import FormIssue, InvalidFormInput
+
+#: The names the settings page, the create-tenant form, signup and the tenant management API post
+#: ad-server settings under, with the setting each one is. They stay until the admin views are
+#: rendered from the settings themselves (#2529); a name that is not here is the setting's own.
+POSTED_SETTINGS = {
+    "gam_network_code": "network_code",
+    "gam_trafficker_id": "trafficker_id",
+    "gam_refresh_token": "auth",
+    "gam_manual_approval_required": "manual_approval_required",
+    "gam_manual_approval": "manual_approval_required",
+    "mock_manual_approval": "manual_approval_required",
+}
+
+#: The name an OAuth token is posted under. Posted empty, it removes the stored token alone.
+OAUTH_TOKEN = "gam_refresh_token"
+
+
+def validated_form_document[M: BaseModel](
+    model: type[M], field: str | None, document: object, *, posted_as: Mapping[str, str] | None = None
+) -> M:
+    """*document*, the value submitted as *field*, validated as *model*, or refused for *field*.
+
+    The refusal carries one issue per error pydantic found (:meth:`FormIssue.from_validation_error`,
+    which says what no *field* and *posted_as* mean): each names its location, never the
+    submitted value.
+    """
+    try:
+        return model.model_validate(document)
+    except ValidationError as e:
+        raise InvalidFormInput(*FormIssue.from_validation_error(field, e, document, posted_as=posted_as)) from e
+
+
+def posted_settings(current: AdapterSettings, posted: Mapping[str, object], *, field: str | None) -> AdapterSettings:
+    """*current* once *posted* is applied and validated, not stored.
+
+    *posted* is merged setting by setting, so one it does not name keeps its value, and the
+    adapter's ``Settings`` say what each may be. *field* is the field that held *posted*, or None
+    when its names are fields of the request itself.
+
+    Raises:
+        InvalidFormInput: A value is refused, named as it was posted.
+    """
+    posted_as = {POSTED_SETTINGS.get(name, name): name for name in posted}
+    changes = {POSTED_SETTINGS.get(name, name): value for name, value in posted.items()}
+    return validated_form_document(type(current), field, {**dict(current), **changes}, posted_as=posted_as)
+
+
+def chosen_defaults(tenant_id: str, chosen: object, *, chosen_field: str = "adapter") -> AdapterSettings:
+    """The defaults of the ad server the operator posted as *chosen_field*, for a tenant being created.
+
+    Raises:
+        InvalidFormInput: *chosen* names no ad server this seller runs.
+    """
+    with _refusing_unknown(chosen_field):
+        return default_settings(tenant_id, str(chosen))
+
+
+def new_tenant_settings(tenant_id: str, chosen: object, posted: Mapping[str, object]) -> AdapterSettings | None:
+    """A tenant being created's settings: the defaults of the ad server *chosen*, with *posted* applied.
+
+    *chosen* is the id posted as ``ad_server``. None when it is None: the tenant configures an ad
+    server in its settings later.
+
+    Raises:
+        InvalidFormInput: *chosen* names no ad server this seller runs, or a value is refused.
+    """
+    if chosen is None:
+        return None
+    return posted_settings(chosen_defaults(tenant_id, chosen, chosen_field="ad_server"), posted, field=None)
+
+
+@overload
+def save_posted_settings[SettingsT: AdapterSettings](
+    adapter_configs: AdapterConfigRepository,
+    posted: Mapping[str, object],
+    *,
+    field: str | None,
+    module: AdapterModule[SettingsT],
+    clear_oauth: bool = False,
+) -> SettingsT: ...
+@overload
+def save_posted_settings(
+    adapter_configs: AdapterConfigRepository,
+    posted: Mapping[str, object],
+    *,
+    field: str | None,
+    chosen: object = None,
+    chosen_field: str = "adapter",
+    clear_oauth: bool = False,
+) -> AdapterSettings: ...
+def save_posted_settings(
+    adapter_configs: AdapterConfigRepository,
+    posted: Mapping[str, object],
+    *,
+    field: str | None,
+    module: AdapterModule[Any] | None = None,
+    chosen: object = None,
+    chosen_field: str = "adapter",
+    clear_oauth: bool = False,
+) -> AdapterSettings:
+    """Store the settings *posted* for the tenant of *adapter_configs*, and answer them all. The caller commits.
+
+    The tenant's settings are read once, locked (``adapter_factory.settings_for_edit``, which says
+    what each case means and refuses): the ad server the tenant runs, unless *module* names the one
+    whose own route this is, or *chosen* is the id the operator posted as *chosen_field*. Then
+    :func:`posted_settings`, then, with *clear_oauth*, the stored OAuth token goes and any other
+    credential stays (``without_oauth``), and the one store.
+
+    Raises:
+        InvalidFormInput: *chosen* names no ad server this seller runs, or a value is refused.
+    """
+    if chosen is not None:
+        with _refusing_unknown(chosen_field):
+            current = settings_for_edit(adapter_configs, chosen=str(chosen))
+    elif module is not None:
+        current = settings_for_edit(adapter_configs, module)
+    else:
+        current = settings_for_edit(adapter_configs)
+    settings = posted_settings(current, posted, field=field)
+    if clear_oauth:
+        # An ad server with no OAuth token has no such setting, and refuses its name as any other.
+        posted_settings(current, {OAUTH_TOKEN: None}, field=field)
+        settings = settings.without_oauth()
+    store_settings(adapter_configs, settings)
+    return settings
+
+
+@contextmanager
+def _refusing_unknown(chosen_field: str) -> Iterator[None]:
+    """An ad server id the operator posted as *chosen_field* that no adapter runs, refused for that field."""
+    try:
+        yield
+    except UnknownAdServerError as e:
+        raise InvalidFormInput(FormIssue(chosen_field, f"{chosen_field}: names no ad server this seller runs")) from e

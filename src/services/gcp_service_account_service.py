@@ -18,7 +18,7 @@ Security Model - Two-Factor Control:
     └────────────────────────────────────────────────────────────────┘
 
 Why We Store the Service Account Key:
-    We need the private key (stored as gam_service_account_json) to authenticate AS the
+    We need the private key (stored as GAM's service-account credential) to authenticate AS the
     service account when making GAM API calls on behalf of the tenant. Without it, we
     cannot access the partner's GAM even if they've added the email to their user list.
 
@@ -56,20 +56,18 @@ from google.api_core.exceptions import NotFound
 from google.cloud import iam_admin_v1
 from google.cloud.iam_admin_v1 import types
 from google.oauth2 import service_account
-from sqlalchemy import select
 
+from src.adapters import gam
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
+from src.adapters.gam.settings import ServiceAccount
+from src.core.adapter_factory import edited_settings, route_connection
 from src.core.config import get_settings
-from src.core.database.database_session import get_db_session
-from src.core.database.models import AdapterConfig
+from src.core.database.repositories.uow import TenantConfigUoW
 from src.core.operator_errors import ServerNotConfigured, StateConflict, safe_error_message
 
 logger = logging.getLogger(__name__)
-
-
-class TenantAdapterConfigMissing(StateConflict):
-    """The tenant has no adapter config to attach a service account to."""
-
-    MESSAGE = "This tenant has no ad server configuration yet"
 
 
 class ServiceAccountAlreadyExists(StateConflict):
@@ -130,23 +128,17 @@ class GCPServiceAccountService:
         logger.warning("No explicit GCP credentials provided - relying on Application Default Credentials")
         return None
 
-    def _adapter_config_ready_for_an_account(
-        self, tenant_id: str, adapter_config: AdapterConfig | None
-    ) -> AdapterConfig:
-        """*adapter_config*, when a service account can be created for it; otherwise the refusal, before any GCP call.
+    def _refuse_unless_ready_for_an_account(self, tenant_id: str) -> None:
+        """Refuse a tenant no service account can be created for, before any GCP call.
 
-        In this order: the tenant's own state, which the operator can see and fix, then this
-        deployment's GCP project.
+        In this order: the tenant's own state, which the operator can see and fix (no record,
+        an unknown one, or another than GAM; an account already there), then this deployment's
+        GCP project.
         """
-        if not adapter_config:
-            raise TenantAdapterConfigMissing(f"Tenant {tenant_id} not found or has no adapter config")
-        if adapter_config.gam_service_account_email:
-            raise ServiceAccountAlreadyExists(
-                f"Tenant {tenant_id} already has a service account: {adapter_config.gam_service_account_email}"
-            )
+        if email := self.get_service_account_email(tenant_id):
+            raise ServiceAccountAlreadyExists(f"Tenant {tenant_id} already has a service account: {email}")
         if not self.gcp_project_id:
             raise GCPProjectNotConfigured(f"No GCP project to create a service account for tenant {tenant_id}")
-        return adapter_config
 
     def create_service_account_for_tenant(self, tenant_id: str, display_name: str | None = None) -> tuple[str, str]:
         """Create a service account for a tenant and store credentials.
@@ -162,100 +154,99 @@ class GCPServiceAccountService:
             Tuple of (service_account_email, service_account_json)
 
         Raises:
-            TenantAdapterConfigMissing: If the tenant has no adapter config
+            TenantNotConfiguredError: If the tenant has no ad server, or an unknown one
+            AdServerOperationUnsupported: If the tenant's ad server is not GAM
             ServiceAccountAlreadyExists: If the tenant already has a service account
             Exception: If service account creation fails
         """
-        with get_db_session() as session:
-            # Get adapter config
-            stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-            adapter_config = self._adapter_config_ready_for_an_account(tenant_id, session.scalars(stmt).first())
+        self._refuse_unless_ready_for_an_account(tenant_id)
 
-            # Generate account ID from tenant ID (must be 6-30 chars, lowercase, numbers, hyphens)
-            # Format: adcp-sales-{tenant_id}
-            # GCP service account IDs must match: [a-zA-Z][a-zA-Z\d\-]*[a-zA-Z\d]
-            # - No underscores allowed (replace with hyphens)
-            # - Must start with letter, end with letter or digit
-            sanitized_tenant_id = tenant_id.replace("_", "-")
-            account_id = f"adcp-sales-{sanitized_tenant_id}".lower()
+        # Generate account ID from tenant ID (must be 6-30 chars, lowercase, numbers, hyphens)
+        # Format: adcp-sales-{tenant_id}
+        # GCP service account IDs must match: [a-zA-Z][a-zA-Z\d\-]*[a-zA-Z\d]
+        # - No underscores allowed (replace with hyphens)
+        # - Must start with letter, end with letter or digit
+        sanitized_tenant_id = tenant_id.replace("_", "-")
+        account_id = f"adcp-sales-{sanitized_tenant_id}".lower()
 
-            # Ensure account_id doesn't end with hyphen (GCP requirement)
-            account_id = account_id.rstrip("-")
+        # Ensure account_id doesn't end with hyphen (GCP requirement)
+        account_id = account_id.rstrip("-")
 
-            if len(account_id) > 30:
-                # Truncate if too long, but ensure we don't end with hyphen after truncation
-                account_id = account_id[:30].rstrip("-")
+        if len(account_id) > 30:
+            # Truncate if too long, but ensure we don't end with hyphen after truncation
+            account_id = account_id[:30].rstrip("-")
 
-            # Expected service account email format
-            expected_email = f"{account_id}@{self.gcp_project_id}.iam.gserviceaccount.com"
+        # Expected service account email format
+        expected_email = f"{account_id}@{self.gcp_project_id}.iam.gserviceaccount.com"
 
-            # Check if service account already exists in GCP
-            logger.info(f"Checking if service account {expected_email} already exists in GCP")
-            existing_account = self._get_service_account_if_exists(expected_email)
+        # Check if service account already exists in GCP
+        logger.info(f"Checking if service account {expected_email} already exists in GCP")
+        existing_account = self._get_service_account_if_exists(expected_email)
 
-            service_account_was_created = False  # Track if we created it (for cleanup on failure)
+        service_account_was_created = False  # Track if we created it (for cleanup on failure)
 
-            if existing_account:
-                logger.info(
-                    f"Service account {expected_email} already exists in GCP - likely from previous failed attempt. Will reuse it."
-                )
-                service_account_email = existing_account.email
-            else:
-                # Create service account
-                logger.info(f"Creating new service account with account_id='{account_id}' for tenant {tenant_id}")
-                try:
-                    service_account = self._create_service_account(
-                        account_id=account_id, display_name=display_name or f"Prebid Sales Agent - {tenant_id}"
-                    )
-                    service_account_email = service_account.email
-                    service_account_was_created = True
-                    logger.info(f"Successfully created service account: {service_account_email}")
-                except Exception as e:
-                    logger.error(f"Failed to create service account for tenant {tenant_id}: {e}", exc_info=True)
-                    raise
-
-                # Verify service account was created (helps catch propagation issues)
-                try:
-                    self._verify_service_account_exists(service_account_email)
-                except Exception as e:
-                    logger.warning(f"Service account verification failed, but continuing: {e}")
-
-            # Create key for service account (whether new or existing)
+        if existing_account:
+            logger.info(
+                f"Service account {expected_email} already exists in GCP - likely from previous failed attempt. Will reuse it."
+            )
+            service_account_email = existing_account.email
+        else:
+            # Create service account
+            logger.info(f"Creating new service account with account_id='{account_id}' for tenant {tenant_id}")
             try:
-                logger.info(f"Creating key for service account: {service_account_email}")
-                service_account_json = self._create_service_account_key(service_account_email)
-                logger.info(f"Successfully created service account key for: {service_account_email}")
-
-                # Store in database
-                # The setter also stores the key's client_email as gam_service_account_email
-                adapter_config.gam_service_account_json = service_account_json
-                adapter_config.gam_auth_method = "service_account"
-                session.commit()
-
-                logger.info(f"Stored service account credentials for tenant {tenant_id}")
-
-                return service_account_email, service_account_json
-
+                service_account = self._create_service_account(
+                    account_id=account_id, display_name=display_name or f"Prebid Sales Agent - {tenant_id}"
+                )
+                service_account_email = service_account.email
+                service_account_was_created = True
+                logger.info(f"Successfully created service account: {service_account_email}")
             except Exception as e:
-                logger.error(f"Failed to create key or store credentials for tenant {tenant_id}: {e}", exc_info=True)
-
-                # Cleanup: If we just created the service account and then failed to create the key,
-                # delete the service account from GCP to avoid leaving orphaned accounts
-                if service_account_was_created:
-                    logger.warning(
-                        f"Attempting to clean up newly created service account {service_account_email} after failure"
-                    )
-                    try:
-                        self._delete_service_account_from_gcp(service_account_email)
-                        logger.info(f"Successfully cleaned up service account {service_account_email}")
-                    except Exception as cleanup_error:
-                        logger.error(
-                            f"Failed to cleanup service account {service_account_email}: {cleanup_error}",
-                            exc_info=True,
-                        )
-                        # Don't fail the whole operation because cleanup failed - the original error is more important
-
+                logger.error(f"Failed to create service account for tenant {tenant_id}: {e}", exc_info=True)
                 raise
+
+            # Verify service account was created (helps catch propagation issues)
+            try:
+                self._verify_service_account_exists(service_account_email)
+            except Exception as e:
+                logger.warning(f"Service account verification failed, but continuing: {e}")
+
+        # Create key for service account (whether new or existing)
+        try:
+            logger.info(f"Creating key for service account: {service_account_email}")
+            service_account_json = self._create_service_account_key(service_account_email)
+            logger.info(f"Successfully created service account key for: {service_account_email}")
+
+            # GAM's credential: the key, with its client_email. The settings are read here, after
+            # GCP answered, so what was saved meanwhile is kept.
+            with TenantConfigUoW(tenant_id) as uow:
+                assert uow.adapter_configs is not None
+                with edited_settings(uow.adapter_configs, gam) as settings:
+                    settings.auth = ServiceAccount.for_key(service_account_json)
+
+            logger.info(f"Stored service account credentials for tenant {tenant_id}")
+
+            return service_account_email, service_account_json
+
+        except Exception as e:
+            logger.error(f"Failed to create key or store credentials for tenant {tenant_id}: {e}", exc_info=True)
+
+            # Cleanup: If we just created the service account and then failed to create the key,
+            # delete the service account from GCP to avoid leaving orphaned accounts
+            if service_account_was_created:
+                logger.warning(
+                    f"Attempting to clean up newly created service account {service_account_email} after failure"
+                )
+                try:
+                    self._delete_service_account_from_gcp(service_account_email)
+                    logger.info(f"Successfully cleaned up service account {service_account_email}")
+                except Exception as cleanup_error:
+                    logger.error(
+                        f"Failed to cleanup service account {service_account_email}: {cleanup_error}",
+                        exc_info=True,
+                    )
+                    # Don't fail the whole operation because cleanup failed - the original error is more important
+
+            raise
 
     def _create_service_account(self, account_id: str, display_name: str) -> types.ServiceAccount:
         """Create a service account in GCP.
@@ -410,14 +401,7 @@ class GCPServiceAccountService:
         Returns:
             Service account email or None if not created
         """
-        with get_db_session() as session:
-            stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-            adapter_config = session.scalars(stmt).first()
-
-            if not adapter_config:
-                return None
-
-            return adapter_config.gam_service_account_email
+        return route_connection(tenant_id).settings_of(gam).service_account_email()
 
     def _delete_service_account_from_gcp(self, service_account_email: str) -> None:
         """Delete a service account from GCP (helper method).
@@ -445,28 +429,28 @@ class GCPServiceAccountService:
             True if deleted, False if no service account existed
 
         Raises:
+            TenantNotConfiguredError: The tenant has no ad server, or an unknown one.
+            AdServerOperationUnsupported: The tenant's ad server is not GAM.
             Exception: If deletion fails
         """
-        with get_db_session() as session:
-            stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-            adapter_config = session.scalars(stmt).first()
+        service_account_email = self.get_service_account_email(tenant_id)
+        if not service_account_email:
+            return False
 
-            if not adapter_config or not adapter_config.gam_service_account_email:
-                return False
+        try:
+            # Delete from GCP
+            self._delete_service_account_from_gcp(service_account_email)
 
-            service_account_email = adapter_config.gam_service_account_email
+            # Clear the deleted account's key; a credential saved meanwhile is another one, and stays.
+            with TenantConfigUoW(tenant_id) as uow:
+                assert uow.adapter_configs is not None
+                with edited_settings(uow.adapter_configs, gam) as settings:
+                    if settings.service_account_email() == service_account_email:
+                        settings.auth = None
 
-            try:
-                # Delete from GCP
-                self._delete_service_account_from_gcp(service_account_email)
+            logger.info(f"Cleared service account for tenant {tenant_id}")
+            return True
 
-                # Clear from database (the setter clears gam_service_account_email with the key)
-                adapter_config.gam_service_account_json = None
-                session.commit()
-
-                logger.info(f"Cleared service account for tenant {tenant_id}")
-                return True
-
-            except Exception as e:
-                logger.error(f"Failed to delete service account for tenant {tenant_id}: {e}", exc_info=True)
-                raise
+        except Exception as e:
+            logger.error(f"Failed to delete service account for tenant {tenant_id}: {e}", exc_info=True)
+            raise

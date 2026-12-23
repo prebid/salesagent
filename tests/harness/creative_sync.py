@@ -87,7 +87,9 @@ from src.core.schemas import Format, FormatId, SyncCreativesRequest, SyncCreativ
 from tests.e2e.webhook_capture_service import PEER_BUILD_TOOL, PEER_PREVIEW_TOOL
 from tests.factories.mint import mint
 from tests.harness._base import IntegrationEnv
+from tests.harness._mixins import AdServerRecordMixin
 from tests.harness._realize import e2e_unsupported, realize_e2e
+from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
 from tests.harness.media_buy_create import OMIT_ACCOUNT, OMIT_IDEMPOTENCY_KEY
 from tests.harness.peer_agent import PeerCreativeAgentMixin
@@ -459,7 +461,7 @@ def creative_fingerprint(creative: Any) -> tuple[str, str]:
     return (creative.status, repr(creative.data))
 
 
-class CreativeSyncEnv(GamSellerMixin, PeerCreativeAgentMixin, IntegrationEnv):
+class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, PeerCreativeAgentMixin, IntegrationEnv):
     """Integration test environment for _sync_creatives_impl.
 
     Only mocks external services (creative agent registry, async runner,

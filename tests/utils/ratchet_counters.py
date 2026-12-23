@@ -96,6 +96,12 @@ FAST_RATCHETS = (
         lambda hook, root: hook.count_raw_session_usage(root),
     ),
     RatchetCounter(
+        "ad-server-id-branch-no-regression",
+        "check_ad_server_id_branch_count",
+        ".ad-server-id-branch-baseline",
+        lambda hook, root: hook.count_id_branches(root),
+    ),
+    RatchetCounter(
         "ruff-complexity-no-regression",
         "check_ruff_complexity_count",
         ".ruff-complexity-baseline",

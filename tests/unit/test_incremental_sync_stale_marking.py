@@ -10,8 +10,7 @@ from unittest.mock import MagicMock, patch
 # Imported at collection, before tests/unit/conftest.py's autouse fixture replaces
 # database_session.get_db_session with its blanket mock: the sync module and the unit of
 # work it opens must bind the real one, which draws from the stand-in below. Imported
-# under that fixture instead, they bind the blanket mock, whose adapter config names no
-# adapter, and the sync stops at "GAM not configured" before it writes anything.
+# under that fixture instead, they bind the blanket mock, and the sync reads nothing below.
 from src.services.background_sync_service import _run_sync_thread
 
 
@@ -94,12 +93,6 @@ def _run_sync_with_mode(sync_mode, mocks):
         mocks: Dict from _setup_mock_dependencies()
     """
     mock_tenant = MagicMock()
-    mock_adapter_config = MagicMock()
-    mock_adapter_config.adapter_type = "google_ad_manager"
-    mock_adapter_config.gam_network_code = "12345"
-    mock_adapter_config.gam_auth_method = "oauth"
-    mock_adapter_config.gam_refresh_token = "fake-token"
-    mock_adapter_config.gam_service_account_json = None
 
     # For incremental mode, we need a previous successful sync
     mock_last_sync = MagicMock()
@@ -115,10 +108,8 @@ def _run_sync_with_mode(sync_mode, mocks):
             # First call: Tenant lookup
             result.first.return_value = mock_tenant
         else:
-            # All subsequent calls: return adapter_config (covers repository's
-            # get_by_tenant which may be called multiple times, plus any
-            # incremental sync last-sync lookup returns adapter_config harmlessly)
-            result.first.return_value = mock_adapter_config
+            # The incremental sync's last-sync lookup, and any other read
+            result.first.return_value = mock_last_sync
         return result
 
     scalar_return = 0 if sync_mode == "incremental" else None
@@ -132,7 +123,7 @@ def _run_sync_with_mode(sync_mode, mocks):
                 return_value=mock_scoped_session,
             ),
             patch(
-                "src.adapters.gam_inventory_discovery.GAMInventoryDiscovery",
+                "src.adapters.gam.inventory_discovery.GAMInventoryDiscovery.for_seller",
                 return_value=mocks["discovery"],
             ),
             patch(
@@ -145,8 +136,6 @@ def _run_sync_with_mode(sync_mode, mocks):
                 sync_id=f"sync-{sync_mode}",
                 sync_mode=sync_mode,
                 sync_types=None,
-                custom_targeting_limit=None,
-                audience_segment_limit=None,
             )
     finally:
         _cleanup_mocked_modules(added_modules)

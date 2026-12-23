@@ -17,7 +17,7 @@ from src.core.database.models import Principal, Tenant
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from tests.factories.principal import plaintext_token_for
 from tests.integration.conftest import make_media_buy, make_package
-from tests.utils.database_helpers import delete_tenant
+from tests.utils.database_helpers import delete_tenant, seed_buyer_account
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -38,7 +38,6 @@ def tenant_a(integration_db):
             subdomain="write-a",
             virtual_host="write-a.adcp.test",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()
@@ -57,7 +56,6 @@ def tenant_b(integration_db):
             subdomain="write-b",
             virtual_host="write-b.adcp.test",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()
@@ -78,6 +76,7 @@ def principal_a(tenant_a):
             platform_mappings={"mock": {"advertiser_id": "adv_write_a"}},
         )
         session.add(principal)
+        seed_buyer_account(session, tenant_a, principal_id)
         session.commit()
     yield principal_id
 
@@ -95,6 +94,7 @@ def principal_b(tenant_b):
             platform_mappings={"mock": {"advertiser_id": "adv_write_b"}},
         )
         session.add(principal)
+        seed_buyer_account(session, tenant_b, principal_id)
         session.commit()
     yield principal_id
 
@@ -297,86 +297,6 @@ class TestUpdateFields:
 
 
 # ---------------------------------------------------------------------------
-# MediaPackage.create_package — roundtrip and tenant isolation
-# ---------------------------------------------------------------------------
-
-
-class TestCreatePackage:
-    """Repository.create_package() creates a package for a tenant-scoped media buy."""
-
-    def test_roundtrip_create_package(self, tenant_a, principal_a):
-        """Create a package and read it back."""
-        with MediaBuyUoW(tenant_a) as uow:
-            mb = make_media_buy(tenant_a, principal_a, "mb_pkg_create")
-            uow.media_buys.create(mb)
-
-        with MediaBuyUoW(tenant_a) as uow:
-            pkg = uow.media_buys.create_package(
-                media_buy_id="mb_pkg_create",
-                package_id="pkg_1",
-                package_config={"name": "Test Package", "product_id": "prod_1"},
-                budget=Decimal("1000.00"),
-                bid_price=Decimal("5.50"),
-                pacing="even",
-            )
-            assert pkg.package_id == "pkg_1"
-            assert pkg.budget == Decimal("1000.00")
-
-        # Read back
-        with get_db_session() as session:
-            repo = MediaBuyRepository(session, tenant_a)
-            fetched = repo.get_package("mb_pkg_create", "pkg_1")
-            assert fetched is not None
-            assert fetched.package_id == "pkg_1"
-            assert fetched.package_config == {"name": "Test Package", "product_id": "prod_1"}
-            assert fetched.budget == Decimal("1000.00")
-            assert fetched.bid_price == Decimal("5.50")
-            assert fetched.pacing == "even"
-
-    def test_create_package_nonexistent_media_buy_raises(self, tenant_a, principal_a):
-        """Creating a package for a nonexistent media buy raises ValueError."""
-        with pytest.raises(ValueError, match="not found"):
-            with MediaBuyUoW(tenant_a) as uow:
-                uow.media_buys.create_package(
-                    media_buy_id="nonexistent_mb",
-                    package_id="pkg_x",
-                    package_config={"test": True},
-                )
-
-    def test_create_package_other_tenant_media_buy_raises(self, tenant_a, tenant_b, principal_a, principal_b):
-        """Creating a package for another tenant's media buy raises ValueError."""
-        # Create media buy in tenant B
-        with MediaBuyUoW(tenant_b) as uow:
-            mb = make_media_buy(tenant_b, principal_b, "mb_other_tenant_pkg")
-            uow.media_buys.create(mb)
-
-        # Try to create package from tenant A
-        with pytest.raises(ValueError, match="not found"):
-            with MediaBuyUoW(tenant_a) as uow:
-                uow.media_buys.create_package(
-                    media_buy_id="mb_other_tenant_pkg",
-                    package_id="pkg_cross",
-                    package_config={"test": True},
-                )
-
-    def test_create_package_with_no_optional_fields(self, tenant_a, principal_a):
-        """Create a package with only required fields (no budget/bid_price/pacing)."""
-        with MediaBuyUoW(tenant_a) as uow:
-            mb = make_media_buy(tenant_a, principal_a, "mb_pkg_minimal")
-            uow.media_buys.create(mb)
-
-        with MediaBuyUoW(tenant_a) as uow:
-            pkg = uow.media_buys.create_package(
-                media_buy_id="mb_pkg_minimal",
-                package_id="pkg_min",
-                package_config={"name": "Minimal"},
-            )
-            assert pkg.budget is None
-            assert pkg.bid_price is None
-            assert pkg.pacing is None
-
-
-# ---------------------------------------------------------------------------
 # MediaPackage.set_package_config_keys
 # ---------------------------------------------------------------------------
 
@@ -388,14 +308,8 @@ class TestSetPackageConfigKeys:
         """Update package_config and read back."""
         with MediaBuyUoW(tenant_a) as uow:
             mb = make_media_buy(tenant_a, principal_a, "mb_upd_cfg")
+            mb.packages = [make_package("mb_upd_cfg", "pkg_cfg", package_config={"version": 1})]
             uow.media_buys.create(mb)
-
-        with MediaBuyUoW(tenant_a) as uow:
-            uow.media_buys.create_package(
-                media_buy_id="mb_upd_cfg",
-                package_id="pkg_cfg",
-                package_config={"version": 1},
-            )
 
         new_config = {"version": 2, "extra_field": "new"}
         with MediaBuyUoW(tenant_a) as uow:
@@ -428,14 +342,8 @@ class TestSetPackageConfigKeys:
 
         with MediaBuyUoW(tenant_a) as uow:
             mb = make_media_buy(tenant_a, principal_a, "mb_cfg_iso")
+            mb.packages = [make_package("mb_cfg_iso", "pkg_cfg_iso", package_config={"original": True})]
             uow.media_buys.create(mb)
-
-        with MediaBuyUoW(tenant_a) as uow:
-            uow.media_buys.create_package(
-                media_buy_id="mb_cfg_iso",
-                package_id="pkg_cfg_iso",
-                package_config={"original": True},
-            )
 
         with pytest.raises(AdCPPackageNotFoundError):
             with MediaBuyUoW(tenant_b) as uow:
@@ -460,15 +368,10 @@ class TestUpdatePackageFields:
         """Update package fields and verify persistence."""
         with MediaBuyUoW(tenant_a) as uow:
             mb = make_media_buy(tenant_a, principal_a, "mb_pkg_fields")
+            mb.packages = [
+                make_package("mb_pkg_fields", "pkg_fld", package_config={"test": True}, budget=Decimal("500.00"))
+            ]
             uow.media_buys.create(mb)
-
-        with MediaBuyUoW(tenant_a) as uow:
-            uow.media_buys.create_package(
-                media_buy_id="mb_pkg_fields",
-                package_id="pkg_fld",
-                package_config={"test": True},
-                budget=Decimal("500.00"),
-            )
 
         with MediaBuyUoW(tenant_a) as uow:
             result = uow.media_buys.update_package_fields(
@@ -503,91 +406,9 @@ class TestUpdatePackageFields:
         """Updating a nonexistent package attribute raises ValueError."""
         with MediaBuyUoW(tenant_a) as uow:
             mb = make_media_buy(tenant_a, principal_a, "mb_pkg_bad_attr")
+            mb.packages = [make_package("mb_pkg_bad_attr", "pkg_bad", package_config={"test": True})]
             uow.media_buys.create(mb)
-
-        with MediaBuyUoW(tenant_a) as uow:
-            uow.media_buys.create_package(
-                media_buy_id="mb_pkg_bad_attr",
-                package_id="pkg_bad",
-                package_config={"test": True},
-            )
 
         with pytest.raises(ValueError, match="has no attribute"):
             with MediaBuyUoW(tenant_a) as uow:
                 uow.media_buys.update_package_fields("mb_pkg_bad_attr", "pkg_bad", fake_field="x")
-
-
-# ---------------------------------------------------------------------------
-# create_packages_bulk — batch creation
-# ---------------------------------------------------------------------------
-
-
-class TestCreatePackagesBulk:
-    """Repository.create_packages_bulk() creates multiple packages atomically."""
-
-    def test_roundtrip_bulk_create(self, tenant_a, principal_a):
-        """Bulk create packages and read them all back."""
-        with MediaBuyUoW(tenant_a) as uow:
-            mb = make_media_buy(tenant_a, principal_a, "mb_bulk")
-            uow.media_buys.create(mb)
-
-        packages = [
-            make_package("mb_bulk", "pkg_bulk_1", budget=Decimal("100.00")),
-            make_package("mb_bulk", "pkg_bulk_2", budget=Decimal("200.00")),
-            make_package("mb_bulk", "pkg_bulk_3"),
-        ]
-
-        with MediaBuyUoW(tenant_a) as uow:
-            result = uow.media_buys.create_packages_bulk("mb_bulk", packages)
-            assert len(result) == 3
-
-        # Read back
-        with get_db_session() as session:
-            repo = MediaBuyRepository(session, tenant_a)
-            fetched = repo.get_packages("mb_bulk")
-            assert len(fetched) == 3
-            pkg_ids = {p.package_id for p in fetched}
-            assert pkg_ids == {"pkg_bulk_1", "pkg_bulk_2", "pkg_bulk_3"}
-
-    def test_bulk_create_nonexistent_media_buy_raises(self, tenant_a, principal_a):
-        """Bulk creating packages for nonexistent media buy raises ValueError."""
-        packages = [make_package("nonexistent_mb", "pkg_x")]
-        with pytest.raises(ValueError, match="not found"):
-            with MediaBuyUoW(tenant_a) as uow:
-                uow.media_buys.create_packages_bulk("nonexistent_mb", packages)
-
-    def test_bulk_create_media_buy_id_mismatch_raises(self, tenant_a, principal_a):
-        """Bulk creating with mismatched media_buy_id raises ValueError."""
-        with MediaBuyUoW(tenant_a) as uow:
-            mb = make_media_buy(tenant_a, principal_a, "mb_bulk_mismatch")
-            uow.media_buys.create(mb)
-
-        packages = [
-            make_package("mb_bulk_mismatch", "pkg_ok"),
-            make_package("wrong_mb_id", "pkg_bad"),
-        ]
-
-        with pytest.raises(ValueError, match="media_buy_id"):
-            with MediaBuyUoW(tenant_a) as uow:
-                uow.media_buys.create_packages_bulk("mb_bulk_mismatch", packages)
-
-    def test_bulk_create_empty_list(self, tenant_a, principal_a):
-        """Bulk creating with empty list succeeds and returns empty."""
-        with MediaBuyUoW(tenant_a) as uow:
-            mb = make_media_buy(tenant_a, principal_a, "mb_bulk_empty")
-            uow.media_buys.create(mb)
-
-        with MediaBuyUoW(tenant_a) as uow:
-            result = uow.media_buys.create_packages_bulk("mb_bulk_empty", [])
-            assert result == []
-
-    def test_bulk_create_tenant_isolation(self, tenant_a, tenant_b, principal_a, principal_b):
-        """Cannot bulk create packages via another tenant's repository."""
-        with MediaBuyUoW(tenant_b) as uow:
-            mb = make_media_buy(tenant_b, principal_b, "mb_bulk_iso")
-            uow.media_buys.create(mb)
-
-        packages = [make_package("mb_bulk_iso", "pkg_iso")]
-        with pytest.raises(ValueError, match="not found"):
-            with MediaBuyUoW(tenant_a) as uow:
-                uow.media_buys.create_packages_bulk("mb_bulk_iso", packages)

@@ -4183,12 +4183,6 @@ mappings:
       upstream_refs: ["BR-RULE-035"]
       business_rules: ["BR-RULE-035"]
       status: new
-    - adcp_scenario_id: "T-UC-006-rule-035-inv2"
-      adcp_feature: "BR-UC-006-sync-creatives.feature"
-      obligation_id: null
-      upstream_refs: ["BR-RULE-035"]
-      business_rules: ["BR-RULE-035"]
-      status: new
     - adcp_scenario_id: "T-UC-006-rule-036-inv1"
       adcp_feature: "BR-UC-006-sync-creatives.feature"
       obligation_id: null

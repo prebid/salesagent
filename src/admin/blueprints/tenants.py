@@ -15,17 +15,19 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, session, url_for
 from sqlalchemy import func, select
 
+from src.adapters import gam
 from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
 from src.admin.utils import get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
+from src.core.adapter_factory import registered_adapter_ids, seller_ad_servers
 from src.core.config import get_settings
 from src.core.config_loader import is_single_tenant_mode
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.uow import TenantConfigUoW
-from src.core.operator_errors import ConnectionTestFailed, StateConflict, best_effort_call
+from src.core.operator_errors import ConnectionTestFailed, StateConflict
 from src.services.ai.factory import tenant_ai_enabled
 from src.services.setup_checklist_service import SetupChecklistService
 from src.services.slack_notifier import SlackNotifier
@@ -56,11 +58,6 @@ def get_available_currencies():
     return currencies
 
 
-def _setup_status_tile(tenant_id: str) -> dict | None:
-    """The setup checklist widget's data, or None so the page still renders when it cannot be built."""
-    return best_effort_call("Failed to load setup checklist", SetupChecklistService(tenant_id).get_setup_status)
-
-
 @tenants_bp.route("/<tenant_id>")
 @require_tenant_access()
 def dashboard(tenant_id):
@@ -87,13 +84,16 @@ def dashboard(tenant_id):
     features = config.get("features", {})
 
     # Get setup checklist status
-    # Show widget always (users can access recommended tasks even after critical complete)
-    setup_status = _setup_status_tile(tenant_id)
+    # Show widget always (users can access recommended tasks even after critical complete). A
+    # seller with no ad server, or an unknown one, is refused: the operator sees the refusal,
+    # which links to the ad-server settings (owner ruling 2026-12-20).
+    setup_status = SetupChecklistService(tenant_id).get_setup_status()
 
     return render_template(
         "tenant_dashboard.html",
         tenant=tenant,
         tenant_id=tenant_id,
+        adapter_type=tenant.adapter_type,
         # Legacy template variables (calculated by service)
         active_campaigns=metrics["live_buys"],
         total_spend=metrics["total_revenue"],
@@ -159,17 +159,23 @@ def tenant_settings(tenant_id, section=None):
         # Get adapter config
         adapter_config_obj = tenant.adapter_config
 
-        # Get active adapter - this was missing!
-        active_adapter = None
-        if tenant.ad_server:
-            active_adapter = tenant.ad_server
-        elif adapter_config_obj and adapter_config_obj.adapter_type:
-            active_adapter = adapter_config_obj.adapter_type
+        active_adapter = tenant.adapter_type
+        # Whether the record names GAM: the template branches on this, never on the stored string.
+        # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
+        is_gam = tenant.adapter_type == gam.ID
 
-        # Get OAuth status for GAM
-        oauth_configured = False
-        if adapter_config_obj and adapter_config_obj.adapter_type == "google_ad_manager":
-            oauth_configured = bool(adapter_config_obj._gam_refresh_token)
+        # The adapter's typed settings, which the adapter's own template renders. A seller with no
+        # ad server, an unknown one, or settings that do not validate has none: the page shows its
+        # refusal above the ad-server chooser instead, so the record can be repaired here.
+        sellers = seller_ad_servers([(tenant_id, tenant.name, adapter_config_obj)])
+        serving = sellers.serving_of(tenant_id)
+        settings = serving.connection.settings if serving is not None else None
+        ad_server_refusal = sellers.refusal_of(tenant_id)
+        ad_server_currencies = settings.supported_currencies() if settings is not None else None
+
+        # Whether the seller signs in to its ad server with an OAuth token
+        oauth_configured = settings is not None and settings.connection_summary().signs_in_with_oauth
 
         # Check if GAM OAuth credentials are configured
         gam_oauth_configured = get_settings().auth.gam_oauth_configured
@@ -185,7 +191,7 @@ def tenant_settings(tenant_id, section=None):
         from src.core.database.models import SyncJob
 
         running_sync = None
-        if active_adapter == "google_ad_manager":
+        if is_gam:
             stmt = (
                 select(SyncJob)
                 .filter_by(tenant_id=tenant_id, status="running", sync_type="inventory")
@@ -196,7 +202,7 @@ def tenant_settings(tenant_id, section=None):
         # Get last sync time from most recently updated inventory item
         last_sync_time = None
         print(f"DEBUG: Checking last sync time - active_adapter: {active_adapter}")
-        if active_adapter == "google_ad_manager":
+        if is_gam:
             stmt = (
                 select(GAMInventory.updated_at)
                 .filter_by(tenant_id=tenant_id)
@@ -221,21 +227,6 @@ def tenant_settings(tenant_id, section=None):
                     last_sync_time = f"{hours} hour{'s' if hours != 1 else ''} ago"
                 else:
                     last_sync_time = last_updated.strftime("%b %d, %Y at %I:%M %p")
-
-        # Convert adapter_config to dict format for template compatibility
-        adapter_config_dict = {}
-        if adapter_config_obj:
-            adapter_config_dict = {
-                "network_code": adapter_config_obj.gam_network_code or "",
-                # Whether one is stored, never the token: the page must not be able to render it
-                "refresh_token": bool(adapter_config_obj._gam_refresh_token),
-                "trafficker_id": adapter_config_obj.gam_trafficker_id or "",
-                "application_name": getattr(adapter_config_obj, "gam_application_name", "") or "",
-                "service_account_email": adapter_config_obj.gam_service_account_email or "",
-                "network_currency": adapter_config_obj.gam_network_currency or "",
-                "secondary_currencies": adapter_config_obj.gam_secondary_currencies or [],
-                "network_timezone": adapter_config_obj.gam_network_timezone or "",
-            }
 
         # Get environment info for URL generation
         runtime = get_settings().runtime
@@ -305,8 +296,8 @@ def tenant_settings(tenant_id, section=None):
         current_provider = ai_config.get("provider", "")
         current_model = ai_config.get("model", "")
 
-        # Get setup checklist status
-        setup_status = _setup_status_tile(tenant_id)
+        # Get setup checklist status; a refused seller's is its refusal, shown above the chooser
+        setup_status = SetupChecklistService(tenant_id).get_setup_status() if ad_server_refusal is None else None
 
         script_name = request.script_root or request.environ.get("SCRIPT_NAME", "")
 
@@ -322,7 +313,11 @@ def tenant_settings(tenant_id, section=None):
             tenant_id=tenant_id,
             section=section or "general",
             active_adapter=active_adapter,
-            adapter_config=adapter_config_dict,  # Use dict format
+            ad_servers=sorted(registered_adapter_ids()),
+            is_gam=is_gam,
+            settings=settings,
+            ad_server_refusal=ad_server_refusal,
+            ad_server_currencies=sorted(ad_server_currencies) if ad_server_currencies else None,
             oauth_configured=oauth_configured,
             gam_oauth_configured=gam_oauth_configured,  # Environment check for GAM OAuth
             last_sync_time=last_sync_time,

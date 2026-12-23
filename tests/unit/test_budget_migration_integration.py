@@ -127,7 +127,7 @@ class TestBudgetMigrationInAdapters:
     def test_mock_adapter_budget_validation_with_float(self):
         """Test Mock adapter budget validation with float budget (v1.8.0)."""
 
-        # Simulate the logic from mock_ad_server.py lines 321-328
+        # Simulate the logic from mock/adapter.py lines 321-328
         class MockRequest:
             budget = 5000.0
             currency = "USD"
@@ -163,7 +163,7 @@ class TestBudgetMigrationInAdapters:
     def test_gam_adapter_order_creation_with_float(self):
         """Test GAM adapter order creation with float budget (v1.8.0)."""
 
-        # Simulate the logic from google_ad_manager.py lines 419-422
+        # Simulate the logic from gam/adapter.py lines 419-422
         class MockRequest:
             budget = 15000.0
             currency = "USD"

@@ -7,28 +7,43 @@ how the platform selects one per tenant, see
 [Adapter pattern](../development/architecture.md#adapter-pattern) in the
 architecture guide.
 
-## Subclass the base class
+## An adapter is a module
 
-Every adapter subclasses `AdServerAdapter` in
-[`src/adapters/base.py`](../../src/adapters/base.py) and declares its
-identity and capabilities as class attributes:
+Every adapter is a package under `src/adapters/` (`src/adapters/gam/`,
+`src/adapters/mock/`), and the package is its interface. Its `__init__.py`
+exposes the same three names in every package, typed by the `AdapterModule`
+protocol in [`src/adapters/base.py`](../../src/adapters/base.py):
 
-- `adapter_name` — the identifier the platform uses to look up per-principal
-  ad server IDs (`principal.get_adapter_id(adapter_name)`) and to tag audit
-  logs.
+- `ID` — the adapter's identity, a module constant written once, before the
+  package's imports: `ID: Final = "myplatform"`. `Final` gives it a literal
+  type. It is the `adapter_type` a tenant's `adapter_config` record names the
+  adapter by, the key of the registry, the key of a principal's ad server IDs
+  and the tag of the audit logs. Code names it as `myplatform.ID`, never as a
+  string.
+- `Adapter` — the adapter class, a subclass of `AdServerAdapter`.
+- `Settings` — the adapter's settings model, a subclass of
+  `AdapterSettings`.
+
+The class names are `Adapter` and `Settings` in every package; code refers to
+them as `myplatform.Adapter` and `myplatform.Settings`. The `Adapter` class
+declares its capabilities as class attributes:
+
 - `capabilities` — an `AdapterCapabilities` instance describing what the
   adapter supports.
-- `connection_config_class` and `product_config_class` — Pydantic schemas
-  for tenant connection settings and product settings, subclassing
-  `BaseConnectionConfig` and `BaseProductConfig`.
+- `product_config_class` — the Pydantic schema for product settings,
+  subclassing `BaseProductConfig`.
 - `default_channels` — the advertising channels the adapter supports.
 - `default_delivery_measurement` — the delivery measurement provider for
   products this adapter creates. AdCP requires `delivery_measurement` on
   every product.
 
-The base constructor takes `(config, principal, creative_engine, tenant_id)`
-and requires `tenant_id` — every adapter operation is tenant-scoped
-(`AdServerAdapter.__init__` in `src/adapters/base.py`). There is no `dry_run`
+The base constructor takes `(settings, identity)`: the module's typed
+`Settings` and the `ResolvedIdentity` the adapter acts for, so every adapter
+operation is tenant-scoped (`AdServerAdapter.__init__` in
+`src/adapters/base.py`). `AdServerAdapter` is generic in the settings type. The
+adapter reads the caller's registration (its `platform_mappings` entry under
+the module's `ID`) when an operation needs it, never in the constructor, and
+builds its own audit logger tagged with its `ID`. There is no `dry_run`
 parameter: a preview is a unit of work that rolls back rather than an adapter
 mode, as
 [Rules that bind every adapter](#rules-that-bind-every-adapter) restates.
@@ -37,14 +52,25 @@ Validate required configuration in your `__init__` with
 missing field attached:
 
 ```python
+# src/adapters/myplatform/__init__.py
+from typing import Final
+
+ID: Final = "myplatform"
+
+from src.adapters.myplatform.adapter import Adapter  # noqa: E402
+from src.adapters.myplatform.settings import Settings  # noqa: E402
+
+# src/adapters/myplatform/adapter.py
 from src.adapters.base import AdServerAdapter
+from src.adapters.myplatform import ID
+from src.adapters.myplatform.settings import Settings
+from src.core.audit_logger import get_audit_logger
 
-class MyPlatformAdapter(AdServerAdapter):
-    adapter_name = "myplatform"
-
-    def __init__(self, config, principal, creative_engine=None, tenant_id=None):
-        super().__init__(config, principal, creative_engine, tenant_id)
-        self.api_key = self._require_config(config.get("api_key"), field="api_key")
+class Adapter(AdServerAdapter[Settings]):
+    def __init__(self, settings: Settings, identity: ResolvedIdentity):
+        super().__init__(settings, identity)
+        self.audit_logger = get_audit_logger(ID, self.tenant_id)
+        self.api_key = self._require_config(settings.api_key, field="api_key")
 ```
 
 ## Implement the abstract methods
@@ -109,11 +135,13 @@ under-report your platform:
 
 ## Register the adapter
 
-Add the class to `ADAPTER_REGISTRY` in
+Add the module to the tuple `ADAPTERS` is built from in
 [`src/adapters/__init__.py`](../../src/adapters/__init__.py). The registry
-key is the adapter type stored in tenant configuration; `get_adapter()`
-instantiates the class from it, and `get_adapter_schemas()` exposes the
-declared config schemas and capabilities to the admin UI.
+key is the module's `ID`, the adapter type stored in the tenant's
+`adapter_config` record, in that one spelling. The
+adapter factory ([`src/core/adapter_factory.py`](../../src/core/adapter_factory.py))
+reads the record's settings with the module's `Settings` (`settings_of`) and
+builds `module.Adapter(settings, identity)`.
 
 ## Translate targeting
 
@@ -164,7 +192,7 @@ in `src/admin/blueprints/adapters.py`.
   `self.audit_logger` scoped to the adapter and tenant; log operations
   through it rather than constructing your own.
 - **Document the security boundary.** Each adapter carries a security note
-  alongside its code (for example `src/adapters/kevel_security.md`);
+  alongside its code;
   [`src/adapters/SECURITY_OVERVIEW.md`](../../src/adapters/SECURITY_OVERVIEW.md)
   describes the shared model.
 

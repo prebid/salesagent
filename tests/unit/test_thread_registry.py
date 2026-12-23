@@ -42,25 +42,6 @@ def test_dead_thread_reaped_on_contains():
     assert reg.contains("dead") is False
 
 
-def test_contains_substring_partial_match():
-    """contains_substring() finds keys by partial match (is_approval_task_running)."""
-    reg = ThreadRegistry()
-    t, release = _live_thread()
-    try:
-        reg.add("approval_order_42_xyz", t)
-        assert reg.contains_substring("order_42") is True
-        assert reg.contains_substring("order_99") is False
-    finally:
-        _release(t, release)
-
-
-def test_contains_substring_reaps_dead():
-    """contains_substring() reaps dead entries before matching."""
-    reg = ThreadRegistry()
-    reg.add("approval_order_7", _dead_thread())
-    assert reg.contains_substring("order_7") is False
-
-
 def test_remove_is_idempotent():
     """remove(key) does not raise on a missing key."""
     reg = ThreadRegistry()

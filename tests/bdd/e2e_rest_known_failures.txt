@@ -133,7 +133,7 @@ tests/bdd/test_uc011_manage_accounts.py::test_push_notification_for_async_status
 # (_seed_auto_approval) makes both xpass in-network (innet_050726_2030).
 # ext-q GRADUATED (#1430, upload mock-fidelity): the Given now seeds a REAL
 # reference-catalog format (display_300x250_image, asset_id banner_image),
-# MockAdServer.add_creative_assets honors a DB-injected fail_on_upload flag
+# mock.Adapter.add_creative_assets honors a DB-injected fail_on_upload flag
 # (shared _raise_injected_failure with fail_on_create/fail_on_update), and
 # _get_format_spec_sync uses run_async_in_sync_context so server-side format
 # resolution works inside the async transports at all (it previously ALWAYS
@@ -154,7 +154,7 @@ tests/bdd/test_uc011_manage_accounts.py::test_push_notification_for_async_status
 # The block's UC-004 clause named the wrong mechanism: set_adapter_response is no
 # longer a mock the live server cannot see. #1418 gave it an e2e realization
 # (@realize_e2e(_persist_simulation_config)) that writes a DeliverySimulationConfig
-# row the deployed server's MockAdServer reads, so the seeded by_geo / by_device_type
+# row the deployed server's mock.Adapter reads, so the seeded by_geo / by_device_type
 # entries reach production over real HTTP. Each scenario's Then reads the real body
 # through require_payload and compares VALUES, not presence: the truncation rows
 # assert the literal false / true (the field's own default is None, so a missing flag
@@ -249,10 +249,11 @@ tests/bdd/test_uc011_manage_accounts.py::test_push_notification_for_async_status
 #     then gave it the same write-through (get_adapter_channels_override).
 # All three reads were deleted by a1b79d22d ("remove the testing-hook channel"),
 # and the deletion was right: they were test-only control surfaces in src/core/,
-# which is what prebid/salesagent#1891 questions. Two facts confirm test_behavior
-# never belonged in that column at all -- it is absent from MockConnectionConfig,
-# which is extra="forbid", and save_adapter_config replaces config_json wholesale,
-# so an operator saving mock config through the admin UI silently deletes it.
+# which is what prebid/salesagent#1891 questions. Two facts confirmed then that
+# test_behavior did not belong in that column -- it was absent from the mock's
+# connection config, which was extra="forbid", and save_adapter_config replaced
+# config_json wholesale, so an operator saving mock config through the admin UI
+# silently deleted it.
 # The Givens then landed nowhere over e2e and 8 UC-010 scenarios graded the mock
 # adapter's class defaults while still passing in-process against a MagicMock.
 #
@@ -262,8 +263,8 @@ tests/bdd/test_uc011_manage_accounts.py::test_push_notification_for_async_status
 #     applies per product. Product.channels is a real per-tenant column, so the
 #     Given seeds ordinary catalog data in BOTH worlds -- one mechanism, no
 #     @realize_e2e branch.
-#   - degradation: an adapter_type outside ADAPTER_REGISTRY is real operator
-#     misconfiguration and get_adapter_class already refuses it. No new code.
+#   - degradation: an adapter_type outside ADAPTERS is real operator
+#     misconfiguration and the adapter factory already refuses it. No new code.
 #   - targeting granularity: no per-tenant surface exists and none is being added.
 #     The three rows below record that.
 

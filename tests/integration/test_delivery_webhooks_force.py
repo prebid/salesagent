@@ -14,6 +14,7 @@ from tests.integration.test_delivery_webhooks_integration import (
     _create_basic_media_buy_with_webhook,
     _create_test_tenant_and_principal,
 )
+from tests.utils.database_helpers import seed_buyer_account
 
 
 @pytest.mark.requires_db
@@ -215,6 +216,7 @@ async def test_trigger_report_fails_gracefully_no_webhook(integration_db):
         media_buy = MediaBuy(
             media_buy_id="mb_no_webhook",
             tenant_id=tenant_id,
+            account_id=seed_buyer_account(session, tenant_id),
             principal_id=principal_id,
             order_name="Test Order No Webhook",
             advertiser_name="Test Advertiser",
