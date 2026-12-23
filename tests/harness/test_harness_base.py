@@ -458,6 +458,23 @@ class TestIsE2EProperty:
         assert env.is_e2e is False
 
 
+class TestPrincipalIdDefault:
+    """An omitted principal_id gets a default; an explicit None stays anonymous."""
+
+    def test_omitted_principal_id_is_the_default_principal(self):
+        from tests.harness._base import BaseTestEnv
+
+        assert BaseTestEnv()._principal_id == "test_principal"
+
+    def test_explicit_none_principal_id_stays_anonymous(self):
+        from tests.harness._base import BaseTestEnv
+        from tests.harness.transport import E2EConfig
+
+        assert BaseTestEnv(principal_id=None)._principal_id is None
+        e2e = E2EConfig(base_url="http://unused", postgres_url="postgresql://x/y")
+        assert BaseTestEnv(principal_id=None, e2e_config=e2e)._principal_id is None
+
+
 class TestPartialEnterUnwind:
     """A failed ``__enter__`` must leave the process exactly as it found it.
 

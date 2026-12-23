@@ -41,7 +41,7 @@ each arm DOES with it differs by transport and is stated on the arm itself.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from tests.harness.transport import (
@@ -83,47 +83,10 @@ if TYPE_CHECKING:
 #   - ``has_wire`` is declared PER CONSTRUCTION SITE (required and keyword-only
 #     on TransportResult), True only downstream of an actual send/receive; a
 #     catch-all branch that may fire before anything was sent declares False.
-#     Re-attaching a refusal's raw HTTP response (``_carrying_refusal_response``
-#     below) does NOT change that declaration: ``replace()`` preserves the
+#     Re-attaching a refusal's raw HTTP response (``client.unwrap_error``)
+#     does NOT change that declaration: ``replace()`` preserves the
 #     ``has_wire=False`` the shared unwrap declared, because a refusal caught as
 #     an exception still cannot prove bytes moved before it was raised.
-
-
-def _refusal_response(exc: Exception) -> Any | None:
-    """The raw HTTP response a JSON-RPC leg was refused with, if it was.
-
-    The ``/a2a`` and ``/mcp`` legs read an ENVELOPE, and an envelope is not the
-    whole refusal: ``WWW-Authenticate: Signature error="<code>"`` is a HEADER, and
-    the verifier's bodyless 401 has no envelope at all. Both harness carriers hold
-    the response for that reason — ``WireRefusal`` (no envelope existed) and
-    ``WireError`` (one did, on a response worth keeping). Every other exception
-    yields ``None``, which ``assert_signature_challenge`` reports as "no raw HTTP
-    response" rather than passing for want of evidence.
-
-    Matched on the CARRIER TYPES, not on ``getattr(exc, "response", None)``: a
-    duck-typed read would also pick up whatever an httpx or SDK exception happens to
-    hang off that name, and a response this harness never saw put on the wire is not
-    evidence of the refusal under test.
-    """
-    from tests.harness._base import WireError, WireRefusal
-
-    return exc.response if isinstance(exc, WireRefusal | WireError) else None
-
-
-def _carrying_refusal_response(result: TransportResult, exc: Exception) -> TransportResult:
-    """*result*, with the refusal's raw HTTP response re-attached when there is one.
-
-    The error unwraps live in ``client.py`` and are shared with
-    ``AdCPTestClient`` — they know about ENVELOPES, which is the right thing for
-    them to know. A signature refusal's challenge is not in the envelope, so its
-    evidence is the response the carrier holds; it is re-attached here
-    rather than inside the shared unwrap because it is a fact about the
-    EXCEPTION, not about the transport family. One helper, every error arm: a leg
-    that dropped the response would be graded "no wire to read" instead of as the
-    refusal — or the acceptance — it actually is.
-    """
-    response = _refusal_response(exc)
-    return result if response is None else replace(result, raw_response=response)
 
 
 def _refuse_signed_generic_client(signed: SignatureRealization, transport: Transport) -> None:
@@ -163,12 +126,12 @@ def _refuse_signed_generic_client(signed: SignatureRealization, transport: Trans
 
 def a2a_transport_result(call: Callable[[], TransportResult]) -> TransportResult:
     """Return captured A2A evidence; capture only exceptions preceding a result."""
-    from tests.harness.a2a_wire import unwrap_delivery_error
+    from tests.harness.client import unwrap_error
 
     try:
         return call()
     except Exception as exc:
-        return _carrying_refusal_response(unwrap_delivery_error(exc, Transport.A2A), exc)
+        return unwrap_error(exc, Transport.A2A)
 
 
 class A2ADispatcher:
@@ -217,7 +180,7 @@ class RestDispatcher:
     """
 
     def dispatch(self, env: BaseTestEnv, *, signed: SignatureRealization = False, **kwargs: Any) -> TransportResult:
-        from tests.harness.client import unwrap_rest_error, unwrap_rest_response
+        from tests.harness.client import unwrap_error, unwrap_rest_response
 
         try:
             endpoint = env.REST_ENDPOINT  # type: ignore[attr-defined]
@@ -228,7 +191,7 @@ class RestDispatcher:
             # because an exception here means no HTTP body, hence no AdCP
             # envelope, ever existed. Re-attaching the refusal response does not
             # revise that declaration.
-            return _carrying_refusal_response(unwrap_rest_error(exc, Transport.REST), exc)
+            return unwrap_error(exc, Transport.REST)
         # unwrap_rest_response owns the status-code branching, the envelope tag,
         # the #1417 pristine-wire deepcopy rule, the per-site has_wire declaration
         # (True on every branch it returns: a response — 2xx or >=400 — means
@@ -257,7 +220,7 @@ class McpDispatcher:
         try:
             delivered = env.deliver_mcp(**kwargs)
         except Exception as exc:
-            from tests.harness.client import unwrap_mcp_error
+            from tests.harness.client import unwrap_error
 
             # ONE MCP error unwrap for both dispatch paths (client.py) — it owns
             # the raw-ToolError unwrap, the REAL-wire-only envelope rule (never
@@ -267,9 +230,9 @@ class McpDispatcher:
             # delegation and not a copy. The refusal's raw response is
             # re-attached on top: a bodyless 401 leaves that unwrap no envelope
             # to recover.
-            return _carrying_refusal_response(unwrap_mcp_error(exc, Transport.MCP), exc)
-        if delivered.error is not None:
-            return _carrying_refusal_response(delivered, delivered.error)
+            return unwrap_error(exc, Transport.MCP)
+        # The shared core's error path (client.unwrap_error) already re-attached
+        # any refusal response to a captured failure.
         return delivered
 
 
