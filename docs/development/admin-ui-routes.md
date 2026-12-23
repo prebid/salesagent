@@ -141,7 +141,6 @@ Each table has the following columns:
 | `/api/formats/agents` | GET | `src.admin.utils.helpers.require_auth(admin_only=False)` | - | `format_search.list_creative_agents` |
 | `/api/formats/list` | GET | `src.admin.utils.helpers.require_auth(admin_only=False)` | - | `format_search.list_all_formats` |
 | `/api/formats/search` | GET | `src.admin.utils.helpers.require_auth(admin_only=False)` | - | `format_search.search_formats` |
-| `/api/formats/templates` | GET | `src.admin.utils.helpers.require_auth(admin_only=False)` | - | `format_search.get_format_templates` |
 
 ## `src/admin/blueprints/gam.py`
 
