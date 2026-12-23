@@ -344,7 +344,12 @@ waits for its own step.
 No code outside an adapter module asks which adapter a record names. Until each concern's step
 lands, the sites that still compare the id are allowlisted by the ast-grep rule
 `no-ad-server-id-branch`, each with a `FIXME` naming its concern issue (#2930 to #2934); the
-allowlist can only shrink. Host code that does an ad server's own work with that ad server's configuration (inventory and orders sync, order
+allowlist can only shrink. Two sibling rules refuse the same question asked another way.
+`no-adapter-type-check` refuses a test of an adapter module's class and a probe of an adapter
+for a member, and allowlists nothing. `no-adapter-submodule-import` refuses an import of an
+adapter module's submodules; it allowlists only GAM's feature code outside the GAM module, each
+import with a `FIXME` naming the issue that moves it (#2941, and #2529 for the GAM inventory
+repository), and that allowlist can only shrink too. Host code that does an ad server's own work with that ad server's configuration (inventory and orders sync, order
 approval, the format metrics job, the admin pages and operator scripts that build a client) is
 that ad server's code in the wrong place. The work moves into the adapter module, behind an
 operation on the adapter. The host gets the tenant's adapter from the factory and calls the
