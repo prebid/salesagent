@@ -143,7 +143,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         settings = _adapter_settings(args, setup.resolved_tenant_id)
     except InvalidFormInput as refusal:
-        parser.error(f"--adapter {args.adapter}: " + "; ".join(issue.text for issue in refusal.issues))
+        parser.error("; ".join(issue.text for issue in refusal.issues))
     if not settings.is_configured():
         print(f"Warning: {args.adapter} is not configured; configure it in the Admin UI.")
 
