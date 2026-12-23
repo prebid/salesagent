@@ -75,10 +75,12 @@ Work on a buy goes through one entry, `BuyAdapters`, opened on the request's uni
 a buy being created, it answers from the products the request names. For stored buys, it loads
 each buy's products, calls `get_adapter` for each with the identity its caller passes, and groups
 the buys by the adapter they got. A request that names an account reaches only that account's buys,
-so they are all sandbox or all live (`sandbox.mdx` :11, v3.2.7: "Sandbox is account-level, not
-per-request"). A `get_media_buys` or `get_media_buy_delivery` read that names no account reaches
-every account the caller can use (`get_media_buys.mdx` :28, `get_media_buy_delivery.mdx` :41), so
-each buy's own account decides: its sandbox buys reach the simulator and the rest their adapters.
+and a sandbox account makes the whole request sandbox (`sandbox.mdx` :11, v3.2.7). A
+`get_media_buys` or `get_media_buy_delivery` read that names no account returns the buys of every
+account the caller can use (`get_media_buys.mdx` :28, `get_media_buy_delivery.mdx` :41), sandbox and
+live together. The spec leaves that combination open; by owner decision (2026-12-24) the read
+returns all of them, and each buy's own account decides: its sandbox buys reach the simulator and
+the rest their adapters.
 A request passes its own identity; work with no request passes the
 identity of the buy's owner, resolved where that work starts (see
 [Work outside a request](#work-outside-a-request)). A buy sits on one ad-server connection, the tenant's, until #2483 books one buy
