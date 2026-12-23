@@ -1032,15 +1032,22 @@ class AdminAccountEnv(AdServerRecordMixin):
         """An advertiser the network of :meth:`onboard_gam_on_a_network_it_reaches` holds: its company id."""
         return STAND_IN_ADVERTISER_ID
 
-    def store_unreadable_settings(self) -> None:
-        """This env's tenant runs GAM, with a stored settings document GAM's ``Settings`` refuse.
+    def store_unreadable_settings(self, tenant_id: str | None = None) -> None:
+        """*tenant_id* (this env's tenant by default) runs GAM, with a stored settings document GAM's ``Settings`` refuse.
 
         It holds a setting GAM doesn't declare, the state a record left by a newer or older build
         would be in. Written past the settings store, which only stores settings that validate.
+        Another tenant is one this env seeded for the scenario, so nothing restores its record.
         """
         from src.adapters import gam
+        from tests.factories import AdapterConfigFactory
 
-        self._store_ad_server_record(gam.ID, {"no_such_setting": True})
+        unreadable = {"no_such_setting": True}
+        if tenant_id is None:
+            self._store_ad_server_record(gam.ID, unreadable)
+            return
+        with self._seeding(tenant_id) as (_session, tenant):
+            AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID, settings=unreadable)
 
     @contextmanager
     def _record_seeding(self) -> Iterator[tuple[Session, Tenant]]:

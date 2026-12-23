@@ -602,10 +602,19 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | on Google Ad Manager with a credential and no network code | shows         |
       | on Google Ad Manager with a network code and a credential  | does not show |
 
+  # The landing page of a tenant the factory refuses shows that refusal, one per record state, as the
+  # admin pages do (T-ADMIN-ADSETTINGS-006): stored settings that do not validate are an ad server
+  # not configured (owner ruling 2026-12-23), where the page answered 500.
   @T-ADMIN-ADSETTINGS-027
-  Scenario: A tenant whose record names an ad server this seller doesn't run shows the refusal on its landing page
+  Scenario Outline: A tenant with <record> shows the refusal on its landing page
     Given the deployment serves many tenants
-    And another tenant of this seller named "Readiness Publisher", whose ad server is "__no_such_ad_server__"
+    And another tenant of this seller named "Readiness Publisher", <state>
     When a visitor opens that tenant's landing page
     Then the page returns status 409
-    And the landing page shows the "AdServerNotAvailable" refusal
+    And the landing page shows the "<refusal>" refusal
+
+    Examples:
+      | record               | state                                                  | refusal               |
+      | an unknown ad server | whose ad server is "__no_such_ad_server__"             | AdServerNotAvailable  |
+      | no ad-server record  | with no ad server                                      | AdServerNotChosen     |
+      | unreadable settings  | whose stored ad-server settings do not validate        | AdServerNotConfigured |

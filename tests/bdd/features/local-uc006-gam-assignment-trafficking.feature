@@ -299,6 +299,23 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
       | account suspended  | the account of the buyer's buy with package "pkg-only" is suspended |
       | assignment removed | the buyer removed creative "cr-banner" from package "pkg-only"      |
 
+  # The hold acts for the sync's caller on the account the request names: the creative's buys on
+  # that account, through their products' adapters (owner ruling 2026-12-23). Every piece of state
+  # "is scoped to the account that owns it" (docs/building/by-layer/L1/security.mdx v3.2.7 :280), so
+  # a buy of the creative on another of the buyer's accounts is not reached, and its line item goes
+  # on serving at GAM. The buyer sends the change alone, on its default account, and assigns it
+  # nowhere.
+  @T-UC-006-local-gam-change-under-review-held-only-on-request-account
+  Scenario: A changed creative under review is not held through a buy on another account of the buyer's
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000041" in status "pending_start" whose package "pkg-other" is line item "5000041" accepting 300x250
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-other"
+    And the account of the buyer's buy with package "pkg-other" is active
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000041" as serving
+
   # The push of a creative assigned to a buy that reaches no ad server, because the buy's product
   # was deleted. The push is refused and the ad server is asked nothing. The assignment committed
   # before the push, so the request does not fail: sync-creatives-response.json (v3.2.7) :140-146,

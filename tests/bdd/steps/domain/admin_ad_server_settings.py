@@ -197,6 +197,18 @@ def given_named_tenant_with_ad_server(ctx: dict, name: str, adapter_type: str) -
     ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(adapter_type=adapter_type, name=name)
 
 
+@given(parsers.parse('another tenant of this seller named "{name}", with no ad server'))
+def given_named_tenant_with_no_ad_server(ctx: dict, name: str) -> None:
+    ctx["admin_other_tenant_id"] = _env(ctx).seed_tenant(adapter_type=None, name=name)
+
+
+@given(parsers.parse('another tenant of this seller named "{name}", whose stored ad-server settings do not validate'))
+def given_named_tenant_with_unreadable_settings(ctx: dict, name: str) -> None:
+    env = _env(ctx)
+    ctx["admin_other_tenant_id"] = env.seed_tenant(name=name)
+    env.store_unreadable_settings(ctx["admin_other_tenant_id"])
+
+
 #: GAM's settings a tenant holds, by the half of the configuration the scenario names.
 _GAM_HALVES = {
     "a network code and no credential": {"auth": None},
