@@ -127,7 +127,7 @@ def test_the_setup_command_refuses_a_flag_its_ad_server_has_no_setting_for(bound
 
     assert exited.value.code == 2
     refusal = capsys.readouterr().err
-    assert "--adapter mock: --gam-refresh-token: This field is not accepted here." in refusal
+    assert "error: --gam-refresh-token: This field is not accepted here." in refusal
     assert "cli-token" not in refusal
     assert _counts(bound_factory_session) == before
 
@@ -140,7 +140,7 @@ def test_the_setup_command_refuses_an_ad_server_this_seller_doesnt_run(bound_fac
         setup_main(["Unknown", "--virtual-host", "unknown.adcp.test", "--adapter", "__no_such_ad_server__"])
 
     assert exited.value.code == 2
-    assert "--adapter __no_such_ad_server__: names no ad server this seller runs" in capsys.readouterr().err
+    assert "error: --adapter: names no ad server this seller runs" in capsys.readouterr().err
     assert _counts(bound_factory_session) == before
 
 
