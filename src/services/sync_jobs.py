@@ -93,3 +93,15 @@ def job_answer(job: SyncJob) -> dict[str, Any]:
     if job.error_message:
         answer["error"] = job.error_message
     return answer
+
+
+def recorded_job_answer(tenant_id: str, sync_id: str) -> dict[str, Any]:
+    """The job *sync_id* as a sync recorded it, read in a unit of work of its own: a trigger route's answer once the sync returns.
+
+    Raises the job repository's ``NOT_FOUND`` when no such job is recorded for *tenant_id*.
+    """
+    from src.core.database.repositories.uow import SyncJobUoW
+
+    with SyncJobUoW(tenant_id) as uow:
+        assert uow.sync_jobs is not None
+        return job_answer(uow.sync_jobs.require(uow.sync_jobs.get, sync_id))
