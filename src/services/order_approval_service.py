@@ -14,9 +14,12 @@ from typing import Any
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.core.adapter_factory import SELLER_REFUSALS, BuyAdapters, seller_refusal
+from src.core.adapter_factory import SELLER_REFUSALS, Adapter, get_adapter, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
+from src.core.database.repositories.uow import ProductUoW
+from src.core.errors.details import ProductRefDetails
+from src.core.exceptions import AdCPProductNotFoundError
 from src.core.operator_errors import safe_error_message
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.security.webhook_egress import deliver_webhook
@@ -86,6 +89,8 @@ def start_order_approval_background(
     order_id: str,
     media_buy_id: str,
     identity: ResolvedIdentity,
+    *,
+    product_id: str,
     webhook_url: str | None = None,
     max_attempts: int = 12,
     poll_interval_seconds: int = 10,
@@ -97,6 +102,7 @@ def start_order_approval_background(
         media_buy_id: Associated media buy ID
         identity: The buyer the order was booked for, as its request resolved it: the approval
             runs as it, and its principal's webhook registration authenticates the notification
+        product_id: A product of the order, whose adapter approves it
         webhook_url: Optional webhook URL to notify on completion
         max_attempts: Maximum polling attempts (default: 12 = 2 minutes)
         poll_interval_seconds: Seconds between polling attempts (default: 10)
@@ -159,6 +165,7 @@ def start_order_approval_background(
             order_id,
             media_buy_id,
             identity,
+            product_id,
             webhook_url,
             max_attempts,
             poll_interval_seconds,
@@ -175,11 +182,27 @@ def start_order_approval_background(
     return approval_id
 
 
+def _approving_adapter(identity: ResolvedIdentity, product_id: str) -> Adapter:
+    """The adapter that serves *product_id*, acting for *identity*: the one that approves its order.
+
+    Raises:
+        TenantNotConfiguredError: The product's connection is refused.
+        AdCPProductNotFoundError: The seller no longer holds the product.
+    """
+    with ProductUoW(identity.tenant_id) as uow:
+        assert uow.products is not None
+        product = uow.products.get_by_id(product_id)
+        if product is None:
+            raise AdCPProductNotFoundError(details=ProductRefDetails(product_id=product_id))
+        return get_adapter(identity, product)
+
+
 def _run_approval_thread(
     approval_id: str,
     order_id: str,
     media_buy_id: str,
     identity: ResolvedIdentity,
+    product_id: str,
     webhook_url: str | None,
     max_attempts: int,
     poll_interval_seconds: int,
@@ -194,12 +217,10 @@ def _run_approval_thread(
     try:
         logger.info(f"[{approval_id}] Starting order approval polling for order {order_id}")
 
-        # The buyer's adapter for the buy's products, built in this thread: the adapter that
-        # booked the order does not cross into it.
         try:
-            adapter = BuyAdapters.stored(identity, media_buy_id).adapter
-        except SELLER_REFUSALS as error:
-            message = seller_refusal(error).MESSAGE
+            adapter = _approving_adapter(identity, product_id)
+        except (*SELLER_REFUSALS, AdCPProductNotFoundError) as error:
+            message = error.message if isinstance(error, AdCPProductNotFoundError) else seller_refusal(error).MESSAGE
             _mark_approval_failed(approval_id, message, webhook_url, tenant_id, principal_id, media_buy_id)
             return
 

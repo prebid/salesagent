@@ -55,12 +55,13 @@ _GATED_WEBHOOK_URL = "https://approval-callbacks.invalid/order-approval"
 @dataclass
 class _ApprovalEnv:
     tenant_id: str
+    product_id: str
     session: SASession
 
 
 @pytest.fixture
 def approval_env(bound_factory_session):
-    """A committed tenant carrying no AdapterConfig row, plus the session that wrote it.
+    """A committed tenant carrying no AdapterConfig row and one product, plus the session that wrote it.
 
     Committed, not just flushed: the approval worker runs on its own connection and
     would not see an open transaction's writes. The session is handed to the test so
@@ -75,10 +76,11 @@ def approval_env(bound_factory_session):
     rather than ``integration_db`` also keeps the ordering guarantee: that fixture
     takes ``integration_db`` itself, so factories still bind after the engine swap.
     """
-    from tests.factories import TenantFactory
+    from tests.factories import ProductFactory, TenantFactory
 
     tenant = TenantFactory(tenant_id="approval_tenant", ad_server=None)
-    yield _ApprovalEnv(tenant_id=tenant.tenant_id, session=bound_factory_session)
+    product = ProductFactory(tenant=tenant)
+    yield _ApprovalEnv(tenant_id=tenant.tenant_id, product_id=product.product_id, session=bound_factory_session)
 
 
 def _join_worker(approval_id: str, *, require_found: bool) -> None:
@@ -134,6 +136,7 @@ def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_con
         order_id="12345",
         media_buy_id="mb_123",
         identity=PrincipalFactory.make_identity(tenant_id=approval_env.tenant_id, principal_id="principal_1"),
+        product_id=approval_env.product_id,
         # No webhook_url: this test drives the failure path, and _mark_approval_failed
         # POSTs to ANY truthy URL (order_approval_service.py:320 ->
         # _post_approval_webhook_with_retries:359-408, up to 3 httpx posts). Only the
@@ -213,6 +216,7 @@ def test_start_approval_persists_running_row_with_webhook_url_before_worker_runs
             order_id="12345",
             media_buy_id="mb_123",
             identity=PrincipalFactory.make_identity(tenant_id=approval_env.tenant_id, principal_id="principal_1"),
+            product_id=approval_env.product_id,
             webhook_url=_GATED_WEBHOOK_URL,
         )
         try:

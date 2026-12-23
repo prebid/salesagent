@@ -758,6 +758,7 @@ class Adapter(AdServerAdapter[Settings]):
                             order_id=order_id,
                             media_buy_id=order_id,  # In automatic mode, media_buy_id = order_id
                             identity=self.identity,
+                            product_id=cast(str, products_map[packages[0].package_id]["product_id"]),
                             webhook_url=webhook_url,
                             max_attempts=12,  # 2 minutes with 10 second intervals
                             poll_interval_seconds=10,
