@@ -456,12 +456,16 @@ def stub_gam_client_manager(
 
     ``get_client()`` returns the client and ``get_service(name)`` resolves through its
     ``GetService``, so both of the adapter's access paths reach the same per-service
-    stand-ins.
+    stand-ins. ``get_statement_builder()`` is Google's own ``StatementBuilder``, so the
+    stand-ins receive the PQL statement production sends.
     """
+    from googleads import ad_manager
+
     client = stub_gam_client(line_items=line_items, custom_targeting_values=custom_targeting_values)
     client_manager = MagicMock()
     client_manager.get_client.return_value = client
     client_manager.get_service.side_effect = client.GetService
+    client_manager.get_statement_builder.side_effect = ad_manager.StatementBuilder
     return client_manager
 
 
