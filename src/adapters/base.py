@@ -985,7 +985,7 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
 
         EVERY FORMAT MUST CARRY ``canonical``, and that is the whole reason this returns
         models rather than the dicts it used to. An adapter-served format's ``agent_url``
-        is a pseudo-URL (``broadstreet://<tenant_id>``) with no host to dial, and its id
+        is a pseudo-URL (``<adapter>://<tenant_id>``) with no host to dial, and its id
         is outside ``registries/v1-canonical-mapping.json``, so step 1 of the projection
         order in ``core/format-id.json`` -- the format's own
         ``CanonicalProjectionReference``, whose ``kind`` is required once declared -- is

@@ -1,8 +1,7 @@
 """Approximated vendor client (TLS/domain-routing proxy).
 
-Every other operator-configured vendor this repo talks to (Kevel, Triton,
-Xandr, GAM) routes through ``src/adapters/`` or a service, never a Flask
-blueprint. Approximated was the one exception: new code built fresh inside
+Every other operator-configured vendor this repo talks to (GAM) routes through
+``src/adapters/`` or a service, never a Flask blueprint. Approximated was the one exception: new code built fresh inside
 ``src/admin/blueprints/settings.py``. Moved here so the layer choice matches
 every other vendor, and so the vendor-specific status-code interpretation
 (404 meaning "not registered", 409 meaning "already registered") lives beside

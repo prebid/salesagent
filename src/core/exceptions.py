@@ -986,11 +986,11 @@ class AdCPNotFoundError[D: ErrorDetails](AdCPSalesAgentError[D]):
 class AdCPAdapterResourceNotFoundError(AdCPNotFoundError[AdapterFailureDetails]):
     """An ad server says a resource it owns does not exist (404, REFERENCE_NOT_FOUND).
 
-    A GAM ad unit, order or line item; a Broadstreet advertiser or campaign. The
-    resource belongs to the SELLER's ad server, so none of the entity-specific
-    not-found codes (account, media buy, package, product, creative, format, task)
-    describes it and the pin forbids minting a new one: error-handling.mdx says a
-    type "without a dedicated code" MUST fall back to ``REFERENCE_NOT_FOUND``.
+    A GAM ad unit, order or line item. The resource belongs to the SELLER's ad
+    server, so none of the entity-specific not-found codes (account, media buy,
+    package, product, creative, format, task) describes it and the pin forbids
+    minting a new one: error-handling.mdx says a type "without a dedicated code"
+    MUST fall back to ``REFERENCE_NOT_FOUND``.
 
     Distinct from the base ``AdCPNotFoundError`` only in carrying a typed identity,
     which is what the no-base-raise guard exists to require, and in taking
@@ -1698,9 +1698,8 @@ class AdCPBulkUpdateError(AdCPAdapterError):
     """A bulk update partially failed — N operations attempted, M failed (PARTIAL_FAILURE, 502).
 
     Unifies the cross-adapter partial-failure event under one class and one
-    status so REST clients filtering on HTTP status don't fork by adapter
-    (previously broadstreet raised 502, GAM raised 503 for the same semantic
-    event). Carries the PARTIAL_FAILURE taxonomy as the class
+    status so REST clients filtering on HTTP status don't fork by adapter.
+    Carries the PARTIAL_FAILURE taxonomy as the class
     identity; per-operation detail (failed IDs, counts) belongs in ``details``
     as data.
 

@@ -463,9 +463,8 @@ def keyword_duplicate_pairs(targeting: AnyTargeting) -> list[dict[str, str]]:
 #: ``src/adapters`` that turns it into ad-server targeting, or that refuses it for that adapter.
 #: GAM applies the geo pairs, ``device_type_any_of`` / ``device_platform`` through
 #: ``Targeting.device_form_factors``, ``media_type_any_of``, ``custom`` and the AXE segments;
-#: Kevel adds keywords and audiences, and Triton content categories; GAM and the mock refuse
-#: ``os_any_of``, ``browser_any_of``, ``content_cat_any_of``, ``keywords_any_of``, the postal
-#: pair and audiences with their own UNSUPPORTED_FEATURE, which stays theirs. ``property_list``
+#: GAM and the mock refuse ``os_any_of``, ``browser_any_of``, ``content_cat_any_of``,
+#: ``keywords_any_of``, the postal pair and audiences with their own UNSUPPORTED_FEATURE, which stays theirs. ``property_list``
 #: and ``store_catchments`` have their own gates below.
 #:
 #: NOT the capabilities builder (``src/services/seller_capabilities.py``), which declares four

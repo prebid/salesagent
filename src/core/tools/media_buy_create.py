@@ -462,7 +462,7 @@ def _determine_media_buy_status(
 ) -> PersistedMediaBuyStatus:
     """Centralized media buy status determination logic.
 
-    This ensures consistent status across all adapters (GAM, Mock, Kevel, etc.).
+    This ensures consistent status across all adapters.
 
     Status Priority (highest to lowest) - ALL SPEC-COMPLIANT:
     1. completed: Past end date
@@ -632,7 +632,7 @@ def _execute_adapter_media_buy_creation(
     """Execute adapter's create_media_buy call.
 
     This function is shared between auto-approval and manual approval flows
-    to ensure consistent adapter behavior across all adapters (GAM, Mock, Kevel, etc.).
+    to ensure consistent adapter behavior across all adapters.
 
     Args:
         request: The buy to place, as the adapters read it. The buyer's DTO does not
@@ -917,7 +917,7 @@ def execute_approved_media_buy(
     This function is called after a media buy has been manually approved
     (either via media buy approval or creative approval). It reconstructs
     the original request from the database and calls the adapter to create
-    the order/line items in the external ad server (GAM, Kevel, etc.).
+    the order/line items in the external ad server.
 
     This ensures the same adapter logic runs for both auto-approved and
     manually approved media buys.
@@ -1141,10 +1141,9 @@ def execute_approved_media_buy(
                     # BOTH ARMS, AND THE LEGACY ONE CARRIES DIMENSIONS. Stage 7 briefly
                     # dropped the dimension merge here on the reasoning that the canonical arm
                     # had superseded it. It had, FOR GAM. This carrier goes to every adapter
-                    # and GAM is the only one reading the snapshot, so for the mock, Kevel,
-                    # Triton and Broadstreet the legacy arm is still the only channel a
-                    # dimension has -- approving a parked buy handed the ad server
-                    # ``[(None, None)]``, and the scenario grading it
+                    # and GAM is the only one reading the snapshot, so for the mock the legacy
+                    # arm is still the only channel a dimension has -- approving a parked buy
+                    # handed the ad server ``[(None, None)]``, and the scenario grading it
                     # (``BR-UC-FORMAT-SATISFACTION``, "approving a parked buy executes the
                     # recorded snapshot") went red on all four transports. The projection is
                     # deletable when the LAST adapter reads the snapshot, not when the first
@@ -1570,7 +1569,7 @@ def _creative_trafficker(adapter: Adapter, *, skip_unavailable_as: str | None = 
     """The service that takes creatives onto *adapter*'s booked orders, or None when it takes none.
 
     The one place core decides creative trafficking, for the approval's upload, the push and
-    the hold. An ad server that takes no creatives onto its orders (the mock, Kevel) answers
+    the hold. An ad server that takes no creatives onto its orders (the mock) answers
     None, and the caller has nothing to do. A sandbox account's simulator carries the fact of
     the ad server it stands in for (``adapter_factory._build``).
 
