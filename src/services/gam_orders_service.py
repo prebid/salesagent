@@ -16,7 +16,13 @@ from sqlalchemy import create_engine, or_, select
 from sqlalchemy.orm import Session, joinedload, scoped_session, sessionmaker
 
 from src.adapters import gam
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.client import GAMClientManager
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.orders_discovery import GAMOrdersDiscovery, LineItem, Order
 from src.core.database.db_config import DatabaseConfig
 from src.core.database.integrity import resolve_or_write

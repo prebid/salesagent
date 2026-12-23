@@ -9,7 +9,13 @@ from googleads import oauth2
 from sqlalchemy import select
 
 from src.adapters import gam
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.auth import sign_in
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.client import (
     GAMCallFailed,
     accessible_networks,
@@ -17,7 +23,13 @@ from src.adapters.gam.client import (
     current_network_user,
     signed_in_client,
 )
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.settings import OAuth, ServiceAccount, usable_client_email
 from src.admin.form_validation import json_object_body
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
@@ -64,8 +76,7 @@ def _presented_or_stored_refresh_token(tenant_id: str, presented: object) -> str
     """
     if isinstance(presented, str) and presented.strip():
         return presented.strip()
-    auth = seller_ad_server(tenant_id).settings_of(gam).auth
-    return auth.refresh_token.reveal() if isinstance(auth, OAuth) else ""
+    return seller_ad_server(tenant_id).settings_of(gam).stored_refresh_token()
 
 
 def _refresh_or_refuse(oauth2_client: oauth2.GoogleRefreshTokenClient) -> None:
@@ -605,7 +616,7 @@ def test_gam_connection(tenant_id):
         if not get_settings().auth.gam_oauth_configured:
             raise GAMOAuthNotConfigured(f"GAM connection test for tenant {tenant_id}")
 
-        tested_auth: OAuth | ServiceAccount = OAuth.for_token(refresh_token)
+        tested_auth: OAuth | ServiceAccount | None = OAuth.for_token(refresh_token)
         # GAM's one sign-in, then a token refresh, which tells a token GAM refuses
         oauth2_client = sign_in(tested_auth)
         _refresh_or_refuse(oauth2_client)
@@ -613,7 +624,7 @@ def test_gam_connection(tenant_id):
     elif auth_method == "service_account":
         # Service account flow: the key stored in GAM's settings
         stored = seller_ad_server(tenant_id).settings_of(gam)
-        if not isinstance(stored.auth, ServiceAccount):
+        if stored.connection_summary().sign_in_method != "service_account":
             raise AdServerNotConfigured(
                 f"GAM connection test for tenant {tenant_id}: no service account",
                 details=(

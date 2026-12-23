@@ -22,6 +22,10 @@
 #   #2933 principal registration, #2934 policy.
 # The allowlist only shrinks: a new branch moves its work into the adapter instead.
 #
+# Two sibling rules refuse the same question asked another way, in src/ and scripts/:
+# no-adapter-type-check.yml (an adapter's class tested, an adapter probed for a member) and
+# no-adapter-submodule-import.yml (an adapter module's internals imported).
+#
 # Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
 id: no-ad-server-id-branch
 language: Python

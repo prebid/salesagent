@@ -867,6 +867,9 @@ def gam_callback():
     # Store refresh token in tenant's adapter config
     with get_db_session() as db_session:
         from src.adapters import gam
+
+        # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+        # ast-grep-ignore: no-adapter-submodule-import
         from src.adapters.gam.settings import OAuth
 
         tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()

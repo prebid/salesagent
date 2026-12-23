@@ -132,6 +132,14 @@ class Settings(AdapterSettings):
         """The network code, and how the credential signs in."""
         return ConnectionSummary(network_id=self.network_code, sign_in_method=self.auth.method if self.auth else None)
 
+    def stored_refresh_token(self) -> str:
+        """The OAuth refresh token on file, revealed; ``""`` when the seller signs in otherwise."""
+        return self.auth.refresh_token.reveal() if isinstance(self.auth, OAuth) else ""
+
+    def service_account_email(self) -> str | None:
+        """The email of the service account these settings hold, or ``None`` when they hold none."""
+        return self.auth.client_email if isinstance(self.auth, ServiceAccount) else None
+
     def is_configured(self) -> bool:
         """A network code and a credential."""
         return bool(self.network_code) and self.auth is not None

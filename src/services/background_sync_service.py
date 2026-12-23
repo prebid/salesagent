@@ -169,6 +169,8 @@ def _run_sync_thread(
         logger.info(f"[{sync_id}] Starting inventory sync for {tenant_id}")
 
         # Import here to avoid circular dependencies
+        # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+        # ast-grep-ignore: no-adapter-submodule-import
         from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
         from src.core.database.models import Tenant
         from src.services.gam_inventory_service import GAMInventoryService

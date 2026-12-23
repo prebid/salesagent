@@ -58,6 +58,9 @@ from google.cloud.iam_admin_v1 import types
 from google.oauth2 import service_account
 
 from src.adapters import gam
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.settings import ServiceAccount
 from src.core.adapter_factory import edited_settings, seller_ad_server
 from src.core.config import get_settings
@@ -65,11 +68,6 @@ from src.core.database.repositories.uow import TenantConfigUoW
 from src.core.operator_errors import ServerNotConfigured, StateConflict, safe_error_message
 
 logger = logging.getLogger(__name__)
-
-
-def _service_account_email(settings: gam.Settings) -> str | None:
-    """The email of the service account GAM's *settings* hold, or ``None`` when they hold none."""
-    return settings.auth.client_email if isinstance(settings.auth, ServiceAccount) else None
 
 
 class ServiceAccountAlreadyExists(StateConflict):
@@ -403,7 +401,7 @@ class GCPServiceAccountService:
         Returns:
             Service account email or None if not created
         """
-        return _service_account_email(seller_ad_server(tenant_id).settings_of(gam))
+        return seller_ad_server(tenant_id).settings_of(gam).service_account_email()
 
     def _delete_service_account_from_gcp(self, service_account_email: str) -> None:
         """Delete a service account from GCP (helper method).
@@ -447,7 +445,7 @@ class GCPServiceAccountService:
             with TenantConfigUoW(tenant_id) as uow:
                 assert uow.adapter_configs is not None
                 with edited_settings(uow.adapter_configs, gam) as settings:
-                    if _service_account_email(settings) == service_account_email:
+                    if settings.service_account_email() == service_account_email:
                         settings.auth = None
 
             logger.info(f"Cleared service account for tenant {tenant_id}")

@@ -54,6 +54,9 @@ def onboarded_settings(network: GamSuiteNetwork) -> "gam.Settings":
     encrypted as the stored settings hold it, so ``ENCRYPTION_KEY`` must be set.
     """
     from src.adapters import gam
+
+    # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+    # ast-grep-ignore: no-adapter-submodule-import
     from src.adapters.gam.settings import ServiceAccount
 
     return gam.Settings(network_code=network.network_code, auth=ServiceAccount.for_key(network.service_account_json))
@@ -96,6 +99,8 @@ def check_suite_network(*, skip: bool) -> int:
     # The one fact about the credential that may be shown: that this process has it, and its size.
     print(f"  credential: present, {len(network.service_account_json)} characters")
 
+    # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+    # ast-grep-ignore: no-adapter-submodule-import
     from src.adapters.gam.utils.health_check import HealthStatus
 
     try:

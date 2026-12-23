@@ -9,6 +9,15 @@ concern's issue (#2930 to #2934). ast-grep counts nothing, so an added comment w
 new branch with nothing failing. This counts the comments, and the templates' comparisons of
 ``'google_ad_manager'``, which the rule cannot read (ast-grep has no Jinja grammar).
 
+It counts the other boundary rules' comments the same way, under src/ and scripts/, which
+those rules cover:
+
+- ``gam_feature_module_ignores``: ``no-adapter-submodule-import``'s allowlist, GAM's feature
+  code outside the GAM module, each under a ``FIXME(#2941)`` (#2529 for the GAM inventory
+  repository);
+- ``unlisted_ignores``: comments naming a rule that allowlists nothing
+  (``no-adapter-type-check``, ``gam-sign-in-constructed-by-the-gam-module``). Its baseline is 0.
+
 - Fail only when a count increases
 - Auto-lower the baseline when a count decreases
 - Compares each baseline key against origin/main once the file exists there. Upstream source is
@@ -34,22 +43,32 @@ from count_ratchet import (
 )
 
 BASELINE_FILE = ".ad-server-id-branch-baseline"
-KEYS = ("src_ignores", "template_comparisons")
+KEYS = ("src_ignores", "template_comparisons", "gam_feature_module_ignores", "unlisted_ignores")
 
 _IGNORE_COMMENT = re.compile(r"#\s*ast-grep-ignore:\s*no-ad-server-id-branch\b")
+_SUBMODULE_IMPORT_IGNORE = re.compile(r"#\s*ast-grep-ignore:\s*no-adapter-submodule-import\b")
+_UNLISTED_IGNORE = re.compile(
+    r"#\s*ast-grep-ignore:.*\b(?:no-adapter-type-check|gam-sign-in-constructed-by-the-gam-module)\b"
+)
 _TEMPLATE_COMPARISON = re.compile(r"""(?:==|!=)\s*['"]google_ad_manager['"]|['"]google_ad_manager['"]\s*(?:==|!=)""")
 
 
+def _count(pattern: re.Pattern[str], *roots: Path) -> int:
+    """How often *pattern* occurs in the Python sources under *roots*."""
+    return sum(len(pattern.findall(text)) for root in roots for _path, text in iter_python_sources(root))
+
+
 def count_id_branches(repo_root: Path) -> dict[str, int]:
-    """Count the rule's allowlist comments under src/, and the templates' id comparisons."""
+    """Count the boundary rules' allowlist comments, and the templates' id comparisons."""
+    host = (repo_root / "src", repo_root / "scripts")
     return {
-        "src_ignores": sum(
-            len(_IGNORE_COMMENT.findall(text)) for _path, text in iter_python_sources(repo_root / "src")
-        ),
+        "src_ignores": _count(_IGNORE_COMMENT, repo_root / "src"),
         "template_comparisons": sum(
             len(_TEMPLATE_COMPARISON.findall(path.read_text(encoding="utf-8")))
             for path in sorted((repo_root / "templates").rglob("*.html"))
         ),
+        "gam_feature_module_ignores": _count(_SUBMODULE_IMPORT_IGNORE, *host),
+        "unlisted_ignores": _count(_UNLISTED_IGNORE, *host),
     }
 
 
@@ -68,12 +87,15 @@ def main() -> int:
         write_baseline=write_baseline,
         increase_header="Ad server id branch count increased!",
         increase_hints=(
-            "Host code must not ask which ad server a record names (no-ad-server-id-branch).",
+            "Host code must not ask which ad server a record names (no-ad-server-id-branch), test",
+            "an adapter's class (no-adapter-type-check), import an adapter module's submodules",
+            "(no-adapter-submodule-import) or build GAM's clients (gam-sign-in-constructed-by-the-gam-module).",
             "Put the behavior on the adapter and call it through the adapter the factory builds;",
             "do not allowlist a new site.",
             "",
             "To inspect:",
             "  uv run ast-grep scan --config sgconfig.yml --filter no-ad-server-id-branch",
+            "  grep -rn 'ast-grep-ignore' src scripts",
             "  uv run python .pre-commit-hooks/check_ad_server_id_branch_count.py --update-baseline",
         ),
     )

@@ -15,6 +15,7 @@ from src.core.database.models import GAMInventory
 if TYPE_CHECKING:
     # FIXME(#2529): the GAM inventory service moves behind the access by connection key (PR 3).
     # Exempt from ruff-layers.toml's ban by its per-file-ignores.
+    # ast-grep-ignore: no-adapter-submodule-import
     from src.adapters.gam.inventory_discovery import (
         CustomTargetingKey,
         CustomTargetingValue,

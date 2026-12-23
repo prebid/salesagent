@@ -18,6 +18,9 @@ import pytz
 from flask import Blueprint, jsonify, request
 
 from src.adapters import gam
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.reporting_service import GAMReportingService
 from src.admin.utils import require_tenant_access
 from src.core.database.repositories.uow import PrincipalUoW

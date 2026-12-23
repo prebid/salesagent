@@ -15,9 +15,14 @@ from typing import Any
 from sqlalchemy import Engine, String, and_, delete, func, or_, select, text
 from sqlalchemy.orm import Session, scoped_session, sessionmaker
 
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.inventory_discovery import (
     GAMInventoryDiscovery,
 )
+
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.product_config import product_gam_slots
 from src.core.database.database_session import get_engine
 from src.core.database.integrity import resolve_or_write
@@ -67,6 +72,8 @@ class GAMInventoryService:
         logger.info(f"Starting streaming inventory sync for tenant {tenant_id}")
 
         # Create discovery instance for streaming sync
+        # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+        # ast-grep-ignore: no-adapter-submodule-import
         from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
         discovery = GAMInventoryDiscovery(gam_client, tenant_id)
@@ -349,6 +356,8 @@ class GAMInventoryService:
         """
         from sqlalchemy.exc import DBAPIError, OperationalError
 
+        # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+        # ast-grep-ignore: no-adapter-submodule-import
         from src.adapters.gam.utils.timeout_handler import timeout
         from src.core.exceptions import AdCPServiceUnavailableError
 

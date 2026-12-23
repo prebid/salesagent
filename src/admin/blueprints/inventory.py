@@ -204,6 +204,8 @@ def get_targeting_values(tenant_id, key_id):
 
     # Query GAM in real-time for values
     logger.info(f"Fetching targeting values for tenant={tenant_id}, key_id={key_id}")
+    # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+    # ast-grep-ignore: no-adapter-submodule-import
     from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
     gam_client = GAMInventoryDiscovery.for_seller(tenant_id)
@@ -532,6 +534,8 @@ def sync_inventory(tenant_id):
     # by the entry that code signs in through: each state of the record is refused as a conflict,
     # as the sync API refuses it, and an ad server other than GAM doesn't do this work. Nothing is
     # built but the client's settings.
+    # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+    # ast-grep-ignore: no-adapter-submodule-import
     from src.adapters.gam.client import GAMClientManager
 
     GAMClientManager.for_seller(tenant_id)

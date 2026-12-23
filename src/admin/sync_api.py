@@ -384,6 +384,7 @@ def get_tenant_orders(tenant_id: str) -> tuple[Response, int]:
     try:
         db_session.remove()  # Start fresh
 
+        # FIXME(#2941): GAM's order reads are GAM feature code outside the GAM module; they move with it.
         from src.services.gam_orders_service import GAMOrdersService
 
         # Validate tenant_id
@@ -444,6 +445,7 @@ def get_order_details(tenant_id: str, order_id: str) -> tuple[Response, int]:
         if not order_id or len(order_id) > 50:
             return jsonify({"error": "Invalid order_id"}), 400
 
+        # FIXME(#2941): GAM's order reads are GAM feature code outside the GAM module; they move with it.
         from src.services.gam_orders_service import GAMOrdersService
 
         service = GAMOrdersService(db_session())
@@ -465,6 +467,7 @@ def get_tenant_line_items(tenant_id: str) -> tuple[Response, int]:
     try:
         db_session.remove()  # Start fresh
 
+        # FIXME(#2941): GAM's order reads are GAM feature code outside the GAM module; they move with it.
         from src.services.gam_orders_service import GAMOrdersService
 
         # Parse filters from query params

@@ -1,10 +1,16 @@
 # Part of the constructor rules; their reasons are in adapters-constructed-by-their-owners.yml.
+#
+# Also googleads' own client and sign-in classes (`ad_manager.AdManagerClient` and the `oauth2`
+# clients), which only the GAM module builds (src/adapters/gam/client.py and auth.py). No site
+# is allowlisted: an `ast-grep-ignore` naming this rule is counted by
+# .pre-commit-hooks/check_ad_server_id_branch_count.py (`unlisted_ignores`, baseline 0).
 id: gam-sign-in-constructed-by-the-gam-module
 language: Python
 severity: error
 message: >-
-  GAMClientManager and GAMAuthManager are constructed only in src/adapters/gam. Call the GAM
-  module's function for the work (GAMClientManager.for_seller or .for_settings, gam.auth.sign_in).
+  GAMClientManager, GAMAuthManager, googleads' AdManagerClient and its oauth2 clients are
+  constructed only in src/adapters/gam. Call the GAM module's function for the work
+  (GAMClientManager.for_seller or .for_settings, gam.auth.sign_in).
 files:
   - "src/**/*.py"
   - "scripts/**/*.py"
@@ -16,3 +22,10 @@ rule:
     - pattern: $M.GAMClientManager($$$)
     - pattern: GAMAuthManager($$$)
     - pattern: $M.GAMAuthManager($$$)
+    # googleads' client, by its constructor or its LoadFromStorage / LoadFromString, and its
+    # oauth2 sign-in clients, bare or qualified (`ad_manager.`, `oauth2.`, `googleads.oauth2.`)
+    - all:
+        - kind: call
+        - has:
+            field: function
+            regex: ^(\w+\.)*(AdManagerClient(\.LoadFrom\w+)?|GoogleOAuth2Client|GoogleRefreshableOAuth2Client|GoogleRefreshTokenClient|GoogleServiceAccountClient|GoogleCredentialsClient|GoogleAccessTokenClient)$
