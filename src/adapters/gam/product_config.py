@@ -9,10 +9,9 @@ the adapter: ``Adapter.default_product_config``, ``Adapter.validate_product_conf
 import json
 import logging
 from collections.abc import Iterable, Sequence
-from typing import Any
+from typing import Any, NamedTuple, Protocol
 
-from src.core.format_satisfaction import product_declarations
-from src.core.format_slots import declaration_sizes, legacy_sizes
+from src.core.format_slots import declaration_sizes, declared_slots, product_slots
 
 logger = logging.getLogger(__name__)
 
@@ -76,8 +75,47 @@ def gam_placeholder(width: int, height: int, *, is_native: bool = False) -> dict
     return {"width": int(width), "height": int(height), "expected_creative_count": 1, "is_native": is_native}
 
 
+class _GamSlot(NamedTuple):
+    """One GAM slot: a size, and whether it is GAM's native slot."""
+
+    width: int
+    height: int
+    is_native: bool = False
+
+
+class _Declaration(Protocol):
+    """A format declaration, of either pinned class :func:`declared_gam_slots` names."""
+
+    @property
+    def format_kind(self) -> object: ...
+
+
+def _gam_slots_of(declaration: _Declaration) -> list[_GamSlot]:
+    """The GAM slots one declaration yields: a native slot for a native kind, else its fixed sizes.
+
+    A native kind is GAM's 1x1 native slot, whose creative template decides the rendered size;
+    every other kind yields the fixed sizes it states (:func:`format_slots.declaration_sizes`),
+    and a kind stating only a range yields none.
+    """
+    kind = str(declaration.format_kind)
+    if gam_format_family(kind) == "native":
+        return [_GamSlot(1, 1, is_native=True)]
+    sizes = declaration_sizes(declaration)
+    if not sizes:
+        logger.warning(
+            "Format declaration of kind %r states no fixed slot size, so it contributes no GAM creative placeholder.",
+            kind,
+        )
+    return [_GamSlot(width, height) for width, height in sizes]
+
+
+def _placeholders(slots: Iterable[_GamSlot]) -> list[dict[str, Any]]:
+    """One GAM creative placeholder per slot."""
+    return [gam_placeholder(slot.width, slot.height, is_native=slot.is_native) for slot in slots]
+
+
 def declared_gam_slots(declarations: Iterable[Any]) -> list[dict[str, Any]]:
-    """The distinct GAM slots *declarations* state: a native slot for a native kind, else its fixed sizes.
+    """The placeholders for the distinct GAM slots *declarations* state (:func:`format_slots.declared_slots`).
 
     The CANONICAL arm, read as a first-class input. ``format_kind`` is the identity every
     layer of this seller shares, and ``core/product-format-declaration.json`` (AdCP) makes
@@ -85,67 +123,31 @@ def declared_gam_slots(declarations: Iterable[Any]) -> list[dict[str, Any]]:
 
     TWO CALLERS, TWO DIFFERENT PINNED CLASSES, read by attribute for the reason
     :func:`format_slots.declaration_sizes` states: the product seeder hands it
-    ``ProductFormatDeclaration`` arms (via :func:`product_declarations`), and the GAM order
+    ``ProductFormatDeclaration`` arms (via ``format_satisfaction.product_declarations``), and the GAM order
     manager hands it ``PackageFormatSnapshot`` arms off a package's recorded
     ``formats_to_provide`` (``salesagent-ol033.8``).
 
-    A native kind is GAM's 1x1 native slot, whose creative template decides the rendered size;
-    every other kind contributes the fixed sizes it states (:func:`format_slots.declaration_sizes`),
-    and a kind stating only a range contributes none. DEDUPLICATED, because two declarations
-    reaching one size are one slot: see :func:`_one_per_slot`.
+    Each slot is placed once: ``expected_creative_count`` is 1 per placeholder, so a slot
+    emitted twice tells GAM to wait for two creatives there, the "X out of Y expected" state
+    ``managers/orders.py`` filters for on the media-buy side.
     """
-    slots: list[dict[str, Any]] = []
-    for declaration in declarations:
-        kind = str(declaration.format_kind)
-        if gam_format_family(kind) == "native":
-            slots.append(gam_placeholder(1, 1, is_native=True))
-            continue
-
-        sizes = declaration_sizes(declaration)
-        if sizes:
-            slots.extend(gam_placeholder(width, height) for width, height in sizes)
-            continue
-
-        logger.warning(
-            "Format declaration of kind %r states no fixed slot size, so it contributes no GAM creative placeholder.",
-            kind,
-        )
-    return _one_per_slot(slots)
-
-
-def _one_per_slot(placeholders: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
-    """*placeholders* with each distinct slot kept once, in declared order.
-
-    Two declarations reaching the same size is ordinary -- ``display_728x90_image`` and a
-    picker-parameterized ``display_image`` at 728x90 are one slot -- and emitting it twice
-    tells GAM to wait for two creatives there, since ``expected_creative_count`` is 1 per
-    placeholder. That is the "X out of Y expected" state ``managers/orders.py`` already
-    filters for on the media-buy side.
-    """
-    by_slot: dict[tuple[int, int, bool], dict[str, Any]] = {}
-    for placeholder in placeholders:
-        by_slot.setdefault(
-            (placeholder["width"], placeholder["height"], placeholder["is_native"]),
-            placeholder,
-        )
-    return list(by_slot.values())
+    return _placeholders(declared_slots(declarations, _gam_slots_of))
 
 
 def product_gam_slots(
     formats: Iterable[object] | None, format_options: Iterable[object] | None
 ) -> list[dict[str, Any]]:
-    """The distinct GAM slots a product's two format arms STATE, and nothing invented.
+    """The placeholders for the distinct GAM slots a product's two format arms STATE, and nothing invented.
 
-    The canonical arm answers when it yields a slot, and the deprecated arm is read only when
-    it yields none, as :func:`format_slots.product_slot_sizes` reads them; GAM adds its native
-    slot for a native kind. EMPTY IS A REAL ANSWER and the caller decides what it means, which
+    The arms are read as :func:`format_slots.product_slots` reads them; GAM adds its native slot
+    for a native kind. EMPTY IS A REAL ANSWER and the caller decides what it means, which
     is why the seeding default lives in :func:`_creative_placeholders` and not here: the config
     seeder answers with a correctable default because ``validate_config`` refuses a config with
     no placeholder, while ``gam_inventory_service``'s ad-unit scorer must score on NO size
     signal rather than on an invented 300x250 that would match real inventory.
     """
-    return declared_gam_slots(product_declarations(format_options)) or _one_per_slot(
-        gam_placeholder(width, height) for width, height in legacy_sizes(formats)
+    return _placeholders(
+        product_slots(formats, format_options, slots_of=_gam_slots_of, legacy_slot=lambda size: _GamSlot(*size))
     )
 
 

@@ -2,12 +2,13 @@
 
 A slot is a fixed ``(width, height)``. The canonical arm (``format_options[]``) answers when it
 states a size; the deprecated arm (``format_ids[]``) is read only when it states none. An ad
-server with slots of its own adds them on top (GAM's native slot, ``src/adapters/gam/product_config``);
+server with slots of its own (GAM's native slot, ``src/adapters/gam/product_config``) reads the
+arms through :func:`product_slots` with its own reading of a declaration;
 ``AdServerAdapter.creative_slot_sizes`` is the question core asks.
 """
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Callable, Hashable, Iterable
 from typing import Any
 
 from pydantic import ValidationError
@@ -79,15 +80,39 @@ def legacy_sizes(formats: Any) -> list[Size]:
     return sizes
 
 
-def product_slot_sizes(formats: Iterable[object] | None, format_options: Iterable[object] | None) -> list[Size]:
+def declared_slots[S: Hashable](declarations: Iterable[Any], slots_of: Callable[[Any], Iterable[S]]) -> list[S]:
+    """The distinct slots *declarations* yield through *slots_of*, in declared order.
+
+    Two declarations reaching one slot are one slot: ``display_728x90_image`` and a
+    picker-parameterized ``display_image`` at 728x90 are the same 728x90 slot.
+    """
+    return list(dict.fromkeys(slot for declaration in declarations for slot in slots_of(declaration)))
+
+
+def product_slots[S: Hashable](
+    formats: Iterable[object] | None,
+    format_options: Iterable[object] | None,
+    *,
+    slots_of: Callable[[Any], Iterable[S]],
+    legacy_slot: Callable[[Size], S],
+) -> list[S]:
     """The distinct slots a product's two format arms STATE, in declared order, and nothing invented.
 
-    THE CANONICAL ARM ANSWERS WHEN IT STATES A SIZE. ``core/product-format-declaration.json``
+    *slots_of* says which slots one canonical declaration yields (:func:`declaration_sizes`, or
+    an ad server's reading with slots of its own); *legacy_slot* is the slot a size the
+    deprecated arm implies is.
+
+    THE CANONICAL ARM ANSWERS WHEN IT YIELDS A SLOT. ``core/product-format-declaration.json``
     makes ``format_options[]`` "the closed set of accepted formats for this product" and says
     legacy named formats "MUST be normalized to canonical declarations before comparison", so
     the two arms are not unioned. The deprecated arm is consulted when the canonical one yields
     nothing, which covers a legacy-only product AND a canonical declaration stating only a
     range. EMPTY IS A REAL ANSWER, and the caller decides what it means.
     """
-    declared = [size for declaration in product_declarations(format_options) for size in declaration_sizes(declaration)]
-    return list(dict.fromkeys(declared or legacy_sizes(formats)))
+    declared = declared_slots(product_declarations(format_options), slots_of)
+    return declared or list(dict.fromkeys(map(legacy_slot, legacy_sizes(formats))))
+
+
+def product_slot_sizes(formats: Iterable[object] | None, format_options: Iterable[object] | None) -> list[Size]:
+    """The distinct slot sizes a product's two format arms state (:func:`product_slots`)."""
+    return product_slots(formats, format_options, slots_of=declaration_sizes, legacy_slot=lambda size: size)
