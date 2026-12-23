@@ -12,8 +12,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from sqlalchemy.orm import Session
-
 from src.core.database.models import SyncJob
 from src.core.operator_errors import RecordedFailure, best_effort, safe_error_message
 
@@ -73,25 +71,6 @@ def recording_job_failure(tenant_id: str, sync_id: str, context: str) -> Iterato
         with best_effort(f"Recording sync {sync_id}'s failure failed"):
             record_sync_failure(tenant_id, sync_id, operator_message)
         raise SyncFailed(sync_id, operator_message) from e
-
-
-@contextmanager
-def recording_failure(db_session: Session, sync_job: SyncJob, context: str) -> Iterator[None]:
-    """Keep the session-based guard usable while callers migrate to sequential units.
-
-    Capture the job's identity before the work can abort its session. On failure,
-    release that transaction and its locks before the shared guard records the
-    failure in its own unit. Successful work leaves the caller's session untouched;
-    on failure the separate failure unit manages its own session lifecycle.
-    """
-    tenant_id, sync_id = sync_job.tenant_id, sync_job.sync_id
-    try:
-        yield
-    except Exception:  # noqa: BLE001 - release the caller's aborted transaction before recording its failure
-        db_session.rollback()
-        with recording_job_failure(tenant_id, sync_id, context):
-            raise
-        raise
 
 
 def job_answer(job: SyncJob) -> dict[str, Any]:
