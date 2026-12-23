@@ -6,6 +6,37 @@ This guide surfaces the repository-specific rules for the Prebid Sales Agent cod
 
 **Never push directly to main.** Commits and PR titles use Conventional Commits prefixes — `feat` / `fix` / `docs` / `refactor` / `perf` / `chore` — enforced by `.github/workflows/pr-title-check.yml`; release-please builds the changelog from them, so an unprefixed commit ships undocumented.
 
+`AGENTS.md` is a link to this file, so every coding agent reads the same guide.
+
+### Contents
+
+- [Keep pull requests small](#keep-pull-requests-small) — a pointer to the scope rules, the self-check, and notes for coding agents
+- [Common task patterns](#common-task-patterns), [Key files](#key-files-to-know), [DRY](#dry-dont-repeat-yourself-one-source-of-truth-for-each-rule), [Structural guards](#structural-guards-automated-architecture-enforcement)
+- [AdCP spec version](#adcp-spec-version) and the spec-grounding gate
+- [Critical architecture patterns](#-critical-architecture-patterns) 1–11
+- [Project overview](#project-overview), [Common operations](#common-operations), [Testing guidelines](#testing-guidelines)
+- [What reviewers check](#what-reviewers-check) — per area
+- [Before you open a pull request](#before-you-open-a-pull-request) — the checklist and commands
+- [Configuration](#configuration), [Adapter support](#adapter-support), [Documentation](#documentation), [Language and register](#language-and-register)
+
+### Keep pull requests small
+
+Over-scoped pull requests are the most common and most expensive problem in review here: large PRs take several times longer to merge, collect most of the review comments, and are the ones most often asked to split. The rules, how to split work into a sequence, and the soft size target are in [engineering-standards.md § Keep the change to that outcome](docs/development/engineering-standards.md#keep-the-change-to-that-outcome). Reviews grade that scope and nothing outside it ([§ Review the change](docs/development/engineering-standards.md#review-the-change)). Read both before opening a PR; the self-check and the agent rules below apply them.
+
+**Self-check before you open the PR (and after each review round)**
+
+1. `git diff --stat main...HEAD`. For every file, write one line saying why this outcome needs it. Remove any file you can't justify (`git restore --source="$(git merge-base main HEAD)" -- <path>`), or move it to its own branch.
+2. `git diff main...HEAD -- pyproject.toml uv.lock` is empty unless the outcome needs the dependency change.
+3. `git diff -w --stat main...HEAD` lists the same files as step 1. A file that appears only without `-w` carries whitespace-only changes.
+4. `git log --oneline main..HEAD` holds only this PR's commits, each fitting the title's type.
+5. The description's "Out of scope" names everything you noticed and left, each with an issue link. For a PR over about 10 files, put the step 1 file list in the description.
+
+**For coding agents**
+
+- After running a fixer (`make lint-fix`, `ruff check --fix`), check `git status` and revert anything outside your change.
+- When addressing review, fix the findings inside the change's scope. For the rest, reply with a one-line reason and a follow-up issue, and tell the user.
+- Before you report the work done, run the self-check above and include the file list with one line per file.
+
 ### Common task patterns
 - **Adding a new AdCP tool**: Extend library schema → Add `_impl()` controller → Add a `ToolSpec` row to `src/core/tools/registry.py` → Add tests. MCP registration, the A2A card and the REST route are all generated from the row.
 - **Fixing a route issue**: Check for conflicts with `grep -r "@.*route.*your/path"` → Use `url_for()` in Python, `scriptRoot` in JavaScript
@@ -448,6 +479,91 @@ Follow these rules:
 3. **Start the right infrastructure.** If a test needs Docker (integration, e2e, admin), start Docker. The tooling exists — the decision tree in `.claude/rules/patterns/testing-patterns.md` § Test Integrity says which command starts what. When in doubt, `./run_all_tests.sh`.
 4. **If infrastructure is broken, STOP.** Do not skip tests and report success. Tell the user the infrastructure is broken and either fix it or ask the user to fix it.
 5. **Test results are saved as JSON** in `test-results/<ddmmyy_HHmm>/`. Review these instead of re-running the full suite. Background processes may crash and lose output — the JSON reports are the resilient record.
+
+## What reviewers check
+
+These are the points reviewers raise most often on merged PRs, by area. Each one applies to the code the change writes ([§ Keep pull requests small](#keep-pull-requests-small)); the standards behind them are in [engineering-standards.md](docs/development/engineering-standards.md).
+
+**Every PR**
+- The diff matches one outcome, and the self-check holds: no unrelated files, no dependency or lockfile changes the outcome doesn't need, no other branch's commits.
+- The description matches the head commit: the goal in the issue's terms, where the solution lives, "Out of scope" with an issue per item, the spec citation, and how you verified. Reviewers re-read it each round, and a stale description is a finding.
+- Comments and docstrings describe the code at the head. Stale counts, wording from an earlier design, and comments that contradict the line below them are findings.
+- Committed files never cite gitignored paths, local review notes or local tracker ids, and living docs name code by symbol, never by line number (`test_architecture_docs_no_line_numbers.py` enforces it).
+
+**Tests**
+- A test fails when the change is reverted. Reviewers revert the hunk, or change one line, and run the suite; if it stays green, the test is a finding. Say in the description how you checked.
+- Assertions are exact: no `sorted(a) == sorted(b)` where order matters, no checks that hold for any input, no `assert_called_once()` without the arguments.
+- A double never stubs the property the change depends on. Stubs check their arguments, and a test of a flag sets the flag in CI.
+- Data comes from `tests/factories/`, with no `session.add()` or `get_db_session()` in test bodies.
+
+**BDD scenarios**
+- Every changed behavior is graded by a scenario that runs on all transports, dispatched through the harness and asserted with the generic wire Then steps.
+- Reuse the steps in `tests/bdd/steps/generic/` and existing outline rows; a second step with the same body is a finding. `tests/bdd/CLAUDE.md` says how steps are written.
+- If a scenario can't pass, the harness or production is wrong: fix it, or file an issue and cite it. Don't bring back unit tests that grade nothing in its place.
+- Removing a `known_failures` or xfail entry goes with the scenario actually passing. Prove a new or changed scenario executes, as rule 5 ("Prove it executes") of [tests/CLAUDE.md § BDD authoring discipline](tests/CLAUDE.md#bdd-authoring-discipline-the-five-rules) says.
+
+**Spec and storyboard compliance**
+- Protocol behavior cites the spec section at the pinned version and the storyboard step, or "ungraded" ([§ Spec-grounding gate](#spec-grounding-gate-mandatory-before-implementing-protocol-behavior)).
+- Status, error-code and enum values exist in the pinned spec's enum definitions ([engineering-standards.md § Ground protocol behavior in the spec](docs/development/engineering-standards.md#ground-protocol-behavior-in-the-spec)). A field the pinned schema requires is never refused.
+- Storyboard ledgers and the comments describing them agree with each other and with the code.
+
+**Errors on the wire**
+- Raise the code's `AdCPSalesAgentError` subclass ([pattern 10](#10-errors-one-subclass-per-code-one-declared-details-class)); assert each changed error path with `assert_envelope_shape` (or `assert_wire_rejection` in BDD steps), `recovery` included.
+- Buyer-visible answers never carry exception text, module paths, issue numbers or database constraint names.
+- No broad `except Exception` that swallows a lost connection or turns a defect into success; narrow a catch around a provider call to the provider's error.
+
+**Duplication and layering**
+- New code that repeats existing logic is routed through the existing helper. "This is the second copy of X" is the most frequent recent finding.
+- Each persisted state has one writer; a second writer that can drift is a finding.
+- Data access goes through repositories and Units of Work, controllers call services rather than other controllers, and serialization happens only at the edges ([patterns 3–5](#3-database-repository-pattern--orm-first)).
+
+**Allowlists, baselines and FIXMEs**
+- Allowlists and baselines only shrink; every allowlisted site carries `FIXME(#<issue>)`. A baseline drop that only corrects a stale value is not presented as a reduction.
+
+**Database and migrations**
+- One Alembic head after merging `main`: re-point `down_revision` when needed. Edit a revision that has not shipped instead of stacking a fix on it ([§ Database migrations](#database-migrations)).
+- Migration tests assert exact results, and cover the data shapes the upgrade transforms (nulls, legacy values), not only the schema.
+
+**Ad-server adapters (GAM)**
+- Credentials are read and written through the model's property and setter; a value is derived once in the adapter's manager rather than per entry point.
+- A PR that doesn't touch GAM is not held on live-GAM failures; those are tracked separately.
+
+**Admin UI**
+- Routes keep tenant scoping for every method, `HEAD` included; templates and JavaScript use `url_for()` and `scriptRoot` ([pattern 6](#6-javascript-use-requestscript_root)).
+- One tenant's unreadable row never breaks a listing or aggregation for every tenant.
+
+**Security**
+- Outbound HTTP goes only through `outbound_http.py` ([pattern 9](#9-outbound-http-the-application-implements-no-ssrf-protection)); credentials are never echoed.
+
+**CI workflows**
+- Least-privilege `permissions` per job: a job that only reads doesn't hold `contents: write`; split pick and publish steps into separate jobs.
+- Validate `workflow_dispatch` inputs before acting on them, and use the shared `.github/actions/_setup-env` action.
+
+## Before you open a pull request
+
+Run these, in this order, and fix what they report (the full list is [engineering-standards.md § Verify the change](docs/development/engineering-standards.md#verify-the-change)):
+
+```bash
+make lint-fix             # ruff format + ruff check --fix; then check git status for files outside your change
+make quality              # quality-ci (format check, ruff incl. egress/boundary/ownership/serialization/environment
+                          # configs, ast-grep, mypy, ratchets, route/migration/duplication/docs-link checks)
+                          # + unit and harness tests; this is what the CI quality gate runs
+uv run pytest tests/unit/test_adcp_contract.py                 # schema changes
+scripts/run-test.sh tests/integration/test_foo.py -x           # one integration test (starts Postgres)
+make test-bdd TARGET=tests/bdd/ ARGS="-k uc004"                # the scenarios you changed
+tox -e integration        # refactors
+./run_all_tests.sh        # protocol or schema changes (make quality-full = make quality + ./run_all_tests.sh ci)
+```
+
+`make lint` and `make typecheck` run ruff and mypy alone. CI also runs the e2e, BDD, storyboard-conformance, admin UI and migration-roundtrip jobs in `.github/workflows/ci.yml`.
+
+Then check:
+
+- [ ] The [self-check](#keep-pull-requests-small) holds: every file justified, no dependency changes the outcome doesn't need, no whitespace-only files, only this PR's commits.
+- [ ] The title uses a Conventional Commits prefix, and the description fills every section of `.github/pull_request_template.md`: `Closes #`, Goal, Out of scope (an issue per item), Spec, Verification.
+- [ ] Each changed behavior has a scenario on all transports; after touching step files you ran the slice and read the output (rule 5 of [tests/CLAUDE.md § BDD authoring discipline](tests/CLAUDE.md#bdd-authoring-discipline-the-five-rules)); and you confirmed each new test fails without the change.
+- [ ] No allowlist, baseline, xfail or `known_failures` entry was added (`git diff main...HEAD` over those files shows removals only).
+- [ ] Docs and guide text whose rule the change alters are updated in the same PR, without restating a rule that already has a home.
 
 ## Configuration
 
