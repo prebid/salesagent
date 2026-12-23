@@ -5,7 +5,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, Self, TypeVar
 
 if TYPE_CHECKING:
     from src.core.audit_logger import AuditLogger
@@ -242,9 +242,8 @@ class ConnectionSummary(BaseModel):
 
     #: What the seller's connection reaches on the ad server (GAM: the network code), or ``None`` for none.
     network_id: str | None = None
-    #: How the seller signs in to it (GAM: ``"oauth"`` or ``"service_account"``), or ``None``
-    #: when no credential is stored.
-    sign_in_method: str | None = None
+    #: How the seller signs in to it, or ``None`` when no credential is stored.
+    sign_in_method: Literal["oauth", "service_account"] | None = None
 
     @property
     def signs_in_with_oauth(self) -> bool:
