@@ -27,6 +27,7 @@ import csv
 import gzip
 import io
 import itertools
+import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -56,6 +57,16 @@ class SoapObject(dict):
 def _bound(statement: Mapping[str, Any]) -> dict[str, str]:
     """The bind variables of a PQL *statement* GAM was sent, by name, each value as text."""
     return {v["key"]: str(v["value"]["value"]) for v in statement.get("values") or []}
+
+
+def _paged(held: Sequence[SoapObject], statement: Mapping[str, Any] | None) -> SoapObject:
+    """A ``get*ByStatement`` answer: *held* from the PQL *statement*'s ``OFFSET`` on, each a copy.
+
+    A reader that pages (``offset += len(results)`` until no results) therefore ends. No other
+    PQL is evaluated.
+    """
+    offset = re.search(r"\bOFFSET (\d+)", (statement or {}).get("query") or "")
+    return SoapObject(results=[SoapObject(item) for item in held[int(offset[1]) if offset else 0 :]])
 
 
 def _update_held(held: list[SoapObject], objects: list[Any], *, readonly: tuple[str, ...] = ()) -> list[SoapObject]:
@@ -234,6 +245,9 @@ def stub_gam_client(
       read at call time: ``client.line_items`` (seeded from ``line_items``; a test adds held
       line items there), then the line items it created. Each answer is a copy, as a real
       network's is: a caller that edits it changes nothing the network holds.
+    * ``OrderService.getOrdersByStatement`` answers the orders the network holds,
+      ``client.orders`` (none; a test adds held orders there), read at call time, each a copy.
+      Not the orders it created.
     * ``LineItemService.updateLineItems`` replaces each sent line item's fields on the one it holds by ``id``
       (an id it does not hold raises ``gam_fault``), except ``status``:
       ``LineItemSummary.status`` is "readonly" (Ad Manager API v202608).
@@ -270,8 +284,9 @@ def stub_gam_client(
 
     Ceilings:
 
-    * ``getLineItemsByStatement`` and ``getLineItemCreativeAssociationsByStatement`` answer
-      every line item and every association the network holds; they do not evaluate PQL.
+    * ``getLineItemsByStatement`` and ``getOrdersByStatement`` answer from the statement's
+      ``OFFSET`` on, so a reader that pages ends, and evaluate no other PQL;
+      ``getLineItemCreativeAssociationsByStatement`` answers every association the network holds.
     * A refused in-request approval starts the adapter's background approval thread
       (``gam/adapter.py``), which polls for minutes and can construct a client after the test
       has released the patch. The ``numChanges: 1`` answer keeps the approval on its success
@@ -287,6 +302,7 @@ def stub_gam_client(
     )(id=int(current_user_id), name="Stand-in trafficker", email="trafficker@stand-in.example")
     client = MagicMock()
     client.line_items = list(line_items)
+    client.orders = []
     client.refused_line_items = {}
     client.creative_update_fault = None
     client.order_approval_faults = []
@@ -330,16 +346,20 @@ def stub_gam_client(
     services: dict[str, MagicMock] = {
         "LineItemService": MagicMock(
             getLineItemsByStatement=MagicMock(
-                side_effect=lambda *_args: SoapObject(
-                    results=[
-                        *(SoapObject(item) for item in client.line_items),
+                side_effect=lambda statement=None, *_args: _paged(
+                    [
+                        *client.line_items,
                         *(_read_back(item) for item in created.get(("LineItemService", "createLineItems"), [])),
-                    ]
+                    ],
+                    statement,
                 )
             ),
             updateLineItems=MagicMock(side_effect=_update_line_items),
         ),
-        "OrderService": MagicMock(performOrderAction=MagicMock(side_effect=_order_action)),
+        "OrderService": MagicMock(
+            performOrderAction=MagicMock(side_effect=_order_action),
+            getOrdersByStatement=MagicMock(side_effect=lambda statement=None, *_args: _paged(client.orders, statement)),
+        ),
         "NetworkService": MagicMock(
             getCurrentNetwork=MagicMock(
                 return_value=SoapObject(

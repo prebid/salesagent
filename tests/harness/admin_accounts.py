@@ -1374,6 +1374,28 @@ class AdminAccountEnv(AdServerRecordMixin):
             return self.sync_orders_by_api(tenant_id)
         return self.fetch("post", f"/api/tenant/{tenant_id}/sync/orders", {})
 
+    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
+    def complete_full_sync(self, tenant_id: str) -> AdminResponse:
+        """*tenant_id*'s full sync, the inventory and then the orders, run to completion by the sync API
+        on the stand-in network."""
+        return self.trigger_sync_by_api(tenant_id, {"sync_type": "full", "force": True})
+
+    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
+    def hold_gam_order(self, *, order_id: str, line_item_id: str) -> None:
+        """The stand-in network holds the approved order *order_id*, with the one standard line item *line_item_id*."""
+        from tests.helpers.gam_client import SoapObject
+
+        self._gam_stand_in.orders.append(SoapObject(id=int(order_id), name=f"Order {order_id}", status="APPROVED"))
+        self._gam_stand_in.line_items.append(
+            SoapObject(
+                id=int(line_item_id),
+                orderId=int(order_id),
+                name=f"Line item {line_item_id}",
+                status="READY",
+                lineItemType="STANDARD",
+            )
+        )
+
     def sync_orders_by_api(self, tenant_id: str) -> AdminResponse:
         """POST the sync API's orders sync for *tenant_id*, as its scripted callers do."""
         return self.client.request(
@@ -1386,6 +1408,14 @@ class AdminAccountEnv(AdServerRecordMixin):
     def open_page(self, path: str) -> AdminResponse:
         """GET *path* as a browser opens a page from its address bar, so it names no page to go back to."""
         return self.client.request("get", path)
+
+    def order_by_api(self, tenant_id: str, order_id: str) -> AdminResponse:
+        """GET the stored order *order_id* of *tenant_id*, with its stored line items, from the sync API."""
+        return self.client.request(
+            "get",
+            f"/api/sync/tenant/{tenant_id}/orders/{order_id}",
+            headers={"X-API-Key": self._stored_api_key("api_key")},
+        )
 
     def sync_status_by_api(self, sync_id: str) -> AdminResponse:
         """GET the sync job *sync_id* from the sync API's status route."""
