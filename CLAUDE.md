@@ -469,7 +469,8 @@ buy being created, each answering the groups and the buys no adapter reaches). T
 and passed: a request has its own, and work on a stored buy with no request acts as the buy's owner
 (`BuyAdapters.as_owner(owner)`). A tenant id gives ALL its connections, never one:
 `seller_connections(tenant_id)` for a seller-wide answer (a union over them), `configured_connections(tenant_id)`
-for seller work, each connection's `seller_adapter()` acting for no buyer; either raises `TenantNotConfiguredError`
+for seller work, each connection's `seller_adapter()` acting for no buyer, and `route_connection(tenant_id)` for an
+operator route that works on one connection (it raises rather than pick one of several); each raises `TenantNotConfiguredError`
 for a seller with no ad server, an unknown one, or settings that do not validate. A single buy has
 one group until #2483 books one buy across keys: `.one()` on the answer returns it, and
 refuses a stored buy that reaches no ad server. There is no fallback to the mock adapter.
