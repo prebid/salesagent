@@ -18,6 +18,7 @@ from zeep.helpers import serialize_object
 
 from src.adapters.gam.utils.error_handler import quota_retrying_client, with_retry
 from src.adapters.gam.utils.logging import GAMOperation, log_gam_operation, logger
+from src.core.database.models import GAMLineItem, GAMOrder
 
 
 def safe_parse_gam_datetime(dt_obj, field_name="datetime", logger_name="gam_orders_discovery"):
@@ -166,6 +167,10 @@ class Order:
             data["last_modified_date"] = self.last_modified_date.isoformat()
         return data
 
+    def row(self) -> GAMOrder:
+        """This order as the ``gam_orders`` row an orders sync stores; each field is named as its column."""
+        return GAMOrder(**{**vars(self), "status": self.status.value})
+
     @classmethod
     def from_gam_object(cls, gam_order: dict[str, Any]) -> "Order":
         """Create from GAM API response."""
@@ -240,6 +245,10 @@ class Order:
         )
 
 
+#: The line item stats GAM reports, each stored as the ``stats_<name>`` column.
+_LINE_ITEM_STATS = ("impressions", "clicks", "ctr", "video_completions", "video_starts", "viewable_impressions")
+
+
 @dataclass
 class LineItem:
     """Represents a GAM line item."""
@@ -300,6 +309,18 @@ class LineItem:
         if self.creation_date:
             data["creation_date"] = self.creation_date.isoformat()
         return data
+
+    def row(self) -> GAMLineItem:
+        """This line item as the ``gam_line_items`` row an orders sync stores; each field is named as its column.
+
+        Its ``stats`` are the ``stats_*`` columns, carried only when GAM reports stats, so a sync
+        that reads none keeps the stats stored before.
+        """
+        columns = {**vars(self), "status": self.status.value}
+        stats = columns.pop("stats")
+        if stats:
+            columns.update({f"stats_{name}": stats.get(name) for name in _LINE_ITEM_STATS})
+        return GAMLineItem(**columns)
 
     @classmethod
     def _safe_serialize(cls, obj: Any, field_name: str, line_item_id: str) -> dict[str, Any] | None:

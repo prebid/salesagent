@@ -23,7 +23,7 @@ from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.services.gam_inventory_service import db_session as gam_db_session
-from src.services.sync_jobs import job_answer
+from src.services.sync_jobs import job_answer, recorded_job_answer
 
 logger = logging.getLogger(__name__)
 
@@ -151,9 +151,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
             # "inventory", and "targeting", which maps to an inventory sync for now
             sync_id = inventory_sync.inventory(force=force)
 
-        db_session.remove()  # the sync wrote the job in units of its own
-        jobs = SyncJobRepository(db_session(), tenant_id)
-        return jsonify(job_answer(jobs.require(jobs.get, sync_id))), 200
+        return jsonify(recorded_job_answer(tenant_id, sync_id)), 200
 
     finally:
         db_session.remove()
@@ -370,8 +368,7 @@ def sync_tenant_orders(tenant_id: str) -> tuple[Response, int]:
         # job failed and raises SyncFailed, which the admin error handler answers with the text the
         # job stores.
         sync_id = seller_inventory_sync(tenant_id).orders(triggered_by="api", triggered_by_id="tenant_management_api")
-        jobs = SyncJobRepository(db_session(), tenant_id)
-        return jsonify(job_answer(jobs.require(jobs.get, sync_id))), 200
+        return jsonify(recorded_job_answer(tenant_id, sync_id)), 200
 
     finally:
         db_session.remove()

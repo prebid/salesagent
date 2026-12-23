@@ -15,11 +15,10 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.gam_order import GAMOrderRepository
 from src.core.database.repositories.principal import PrincipalRepository
-from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.services.background_sync_service import start_inventory_sync_background
 from src.services.setup_checklist_service import seller_axe_keys
-from src.services.sync_jobs import job_answer
+from src.services.sync_jobs import recorded_job_answer
 
 logger = logging.getLogger(__name__)
 
@@ -307,9 +306,7 @@ def sync_orders(tenant_id):
         tenants.require(tenants.get_tenant)
 
     sync_id = seller_inventory_sync(tenant_id).orders(triggered_by="admin_ui", triggered_by_id="system")
-    with get_db_session() as db_session:
-        jobs = SyncJobRepository(db_session, tenant_id)
-        return jsonify(job_answer(jobs.require(jobs.get, sync_id)))
+    return jsonify(recorded_job_answer(tenant_id, sync_id))
 
 
 @inventory_bp.route("/api/tenant/<tenant_id>/orders", methods=["GET"])

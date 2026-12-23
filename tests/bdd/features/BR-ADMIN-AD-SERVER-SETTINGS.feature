@@ -553,6 +553,20 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     Then the page returns status 200
     And the JSON answer is that tenant's completed orders sync job, triggered by "admin_ui", as the status route answers it
 
+  # A full sync runs the inventory sync and then the orders sync, and its recorded job's summary
+  # carries what the orders sync read: the orders and line items the ad server holds, each stored
+  # for the order reads. The stand-in network holds one order with one line item. Graded in process
+  # only, as the orders sync routes are: the configured network's orders sync doesn't finish within
+  # the admin client's read timeout (complete_full_sync).
+  @T-ADMIN-ADSETTINGS-037 @json @sync-api @gam
+  Scenario: A full sync's recorded job carries the orders the ad server returned
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    And that tenant's network holds order "7100001" with line item "7200001"
+    When the sync API runs that tenant's full sync to completion
+    Then the page returns status 200
+    And the JSON answer is that tenant's completed full sync job, its orders summary counting 1 order and 1 line item
+    And the sync API answers that tenant's stored order "7100001" with the one line item "7200001"
+
   # The chooser shows each ad server this seller runs as that ad server's own card
   # (adapters/<id>/chooser_card.html), and marks the one the seller's record names.
   @T-ADMIN-ADSETTINGS-033
