@@ -3011,7 +3011,12 @@ class IntegrationEnv(BaseTestEnv):
         from src.core.database.models import Account, AgentAccountAccess
         from tests.factories.account import AccountFactory, AgentAccountAccessFactory
 
-        account = self._session.scalars(select(Account).filter_by(tenant_id=self._tenant_id)).first()
+        # The default account first: a tenant may hold others (a buy moved onto an account of
+        # its own, put_buy_on_account), and an unordered first row is any of them -- on e2e,
+        # whichever the shared database's heap returned, so a request named a suspended account.
+        account = self._session.scalars(
+            select(Account).filter_by(tenant_id=self._tenant_id).order_by(Account.account_id != DEFAULT_TEST_ACCOUNT_ID)
+        ).first()
         if account is None:
             # A DETERMINISTIC id, not the factory Sequence: tests name this account by
             # literal (``{"account_id": "acct_test"}``) in ~120 request constructions, and a
