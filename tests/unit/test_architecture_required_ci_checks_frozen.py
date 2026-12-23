@@ -18,9 +18,10 @@ REQUIRED_RENDERED_CHECKS = {
     "CI / Quickstart",
     "CI / Smoke Tests",
     "CI / Unit Tests",
-    # The windows-latest row of the unit-tests matrix. It gates merges through
-    # Summary (which needs `unit-tests`, whose result covers every row), so no
-    # branch-protection edit is needed for it to block.
+    # The windows-latest unit run, its own job so that it reports this name
+    # even when skipped. It runs on pushes, manual dispatches and release-please
+    # pull requests and is skipped on other pull requests; Summary requires it
+    # to pass everywhere but a skipped pull-request run.
     "CI / Unit Tests (Windows)",
     "CI / Integration (creative)",
     "CI / Integration (product)",
