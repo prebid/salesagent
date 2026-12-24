@@ -40,12 +40,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from scripts.audit import ledger, storyboard_coverage_map, storyboard_spec  # noqa: E402
 
-COMPLY_TEST_CONTROLLER = "comply_test_controller"
-
 # The EDITORIAL half of the comply_test_controller triage, and only that half.
 #
 # WHETHER a storyboard is ungradable is not stored here -- it is derived from
-# the storyboard's own `required_tools` (see `build_row_status_fields`). This
+# the storyboard's own `requires:` gate (see `build_row_status_fields`). This
 # table once doubled as that membership test, and measured against the 3.1.1
 # pin it was a strict SUBSET of the storyboards declaring the tool: 20 typed in
 # against 29 declaring it, so 9 -- 4 of them on-path -- rendered as "no ledger
@@ -84,6 +82,34 @@ _COMPLY_TEST_CONTROLLER_DIVERGENCE: dict[str, str] = {
 }
 
 
+#: The gap kinds. The first two are the lists render() publishes: graded storyboards no
+#: BDD scenario claims, split by whether an issue already tracks them. The other two are
+#: storyboards a scenario claims that no live scenario grades: the run showed the claim
+#: is not live (``CLAIMED-ONLY``), or no BDD run was joined (``NOT-MEASURED``).
+GAP_UNTRACKED = "untested_untracked"
+GAP_TRACKED = "untested_tracked"
+GAP_NOT_LIVE = "claimed_not_live"
+GAP_NOT_MEASURED = "claim_not_measured"
+
+
+def gap(row: dict[str, Any]) -> str | None:
+    """Which gap kind *row* belongs to, or None when a LIVE scenario grades it.
+
+    A tag claim alone is not coverage: a storyboard whose only scenario never executes is
+    still a gap. One owner for the rule, shared by render() and the published storyboard
+    scoreboard (scripts/audit/storyboard_scoreboard.py), so the docs page and this
+    document cannot list different storyboards under the same heading.
+    """
+    coverage = row["coverage"]
+    if coverage == storyboard_coverage_map.COVERAGE_LIVE:
+        return None
+    if coverage == storyboard_coverage_map.COVERAGE_CLAIMED:
+        return GAP_NOT_LIVE
+    if coverage == storyboard_coverage_map.COVERAGE_NOT_MEASURED:
+        return GAP_NOT_MEASURED
+    return GAP_TRACKED if row["tracking_issues"] else GAP_UNTRACKED
+
+
 def check_issue_map_complete(repo: Path, on_path: list[str]) -> list[str]:
     """Return the on-path storyboards absent from the issue map.
 
@@ -98,23 +124,44 @@ def check_issue_map_complete(repo: Path, on_path: list[str]) -> list[str]:
 def build_row_status_fields(stem: str, text: str) -> dict[str, Any]:
     """The two status-bearing fields for one storyboard: ungradability + its kind.
 
-    `requires_controller` is DERIVED from the storyboard's own `required_tools`
-    — never from membership in the editorial table above, which is a strict
-    subset of the storyboards the tree gates and so silently misses whatever
-    nobody typed in. Deriving also handles the off-path ones for free, so they
-    stay correct if the coverage gate ever brings them on-path.
+    `requires_controller` is DERIVED from the storyboard itself through
+    `storyboard_spec.requires_controller` -- its `requires:` gate names `controller`, or
+    one of its steps calls `comply_test_controller` -- never from membership in the
+    editorial table above, which silently misses whatever nobody typed in. The check
+    index applies the same rule per step, so the two reports cannot disagree about a
+    storyboard. Deriving also handles the off-path ones, so they stay correct if the
+    coverage gate ever brings them on-path.
 
     `divergence` is the editorial kind: the triaged label where one exists,
     `UNTRIAGED` where the tool is required but no triage was recorded (a real
     answer — ungradable, kind unknown — rather than a blank cell sitting next
     to a Status that says otherwise), and None where the tool is irrelevant.
     """
-    requires_controller = COMPLY_TEST_CONTROLLER in storyboard_spec.required_tools(text)
+    requires_controller = storyboard_spec.requires_controller(text)
     label = _COMPLY_TEST_CONTROLLER_DIVERGENCE.get(stem)
     return {
         "requires_controller": requires_controller,
         "divergence": (label or "UNTRIAGED") if requires_controller else None,
     }
+
+
+STATUS_FAILING = "failing"
+STATUS_UNGRADABLE = "ungradable"
+STATUS_NO_FAILURES = "no_failures"
+
+
+def status(row: dict[str, Any]) -> str:
+    """One storyboard's ledgered state: failing, ungradable, or no failures.
+
+    The rule behind the Status column (see ``_status_cell``). Ledgered failures outrank
+    ungradability. The published storyboard scoreboard reuses the three names but takes
+    its status from the run (``storyboard_scoreboard._verdict``).
+    """
+    if row["ledgered_failures"]:
+        return STATUS_FAILING
+    if row["requires_controller"]:
+        return STATUS_UNGRADABLE
+    return STATUS_NO_FAILURES
 
 
 def _status_cell(row: dict[str, Any]) -> str:
@@ -130,9 +177,10 @@ def _status_cell(row: dict[str, Any]) -> str:
     proof the job DID reach the assertions, so reporting "ungradable" there
     would throw away a real measurement.
     """
-    if failures := row["ledgered_failures"]:
-        return f"**FAILING** — {len(failures)} ledgered"
-    if row["requires_controller"]:
+    kind = status(row)
+    if kind == STATUS_FAILING:
+        return f"**FAILING** — {len(row['ledgered_failures'])} ledgered"
+    if kind == STATUS_UNGRADABLE:
         return "ungradable (comply_test_controller)"
     return "no ledger entries"
 
@@ -175,8 +223,9 @@ def _ledgered_failures(repo: Path) -> dict[str, list[str]]:
     return failures
 
 
-def build(repo: Path, adcp: Path) -> dict[str, Any]:
-    coverage = storyboard_coverage_map.build(repo, adcp)
+def build(repo: Path, adcp: Path, *, liveness: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The roadmap rows; ``liveness`` is passed through to ``storyboard_coverage_map.build``."""
+    coverage = storyboard_coverage_map.build(repo, adcp, liveness=liveness)
     dist = storyboard_spec.dist_root(adcp, coverage["pinned_version"])
     issue_map = ledger.load_issue_map(repo)
     ledgered = _ledgered_failures(repo)
@@ -255,7 +304,7 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
             ),
             "scenario_live": sum(1 for r in rows if r["coverage"] == storyboard_coverage_map.COVERAGE_LIVE),
             "no_ticket": sum(1 for r in rows if not r["tracking_issues"]),
-            "no_scenario_no_ticket": sum(1 for r in rows if not r["scenarios"] and not r["tracking_issues"]),
+            "no_scenario_no_ticket": sum(1 for r in rows if gap(r) == GAP_UNTRACKED),
             "distinct_issues": len({i for r in rows for i in r["tracking_issues"]}),
             "failing": sum(1 for r in rows if r["ledgered_failures"]),
             "ledgered_checks": sum(len(r["ledgered_failures"]) for r in rows),
@@ -299,7 +348,8 @@ def render(result: dict[str, Any]) -> str:
             f"- of the {result['totals']['on_path'] - result['totals']['no_scenario']} that ARE claimed: "
             f"**{result['totals']['scenario_live']} graded by a live scenario**, "
             f"{result['totals']['scenario_not_live']} claim-only (tagged, steps not bound or harness "
-            "not wired). A claim is a `@storyboard-v3.1` TAG; only the first number is coverage."
+            "not wired). A claim is a `@storyboard-v3.1` tag or an `@source` phase/step citation; only the "
+            "first number is coverage."
             if result["totals"]["liveness_measured"]
             else (
                 f"- of the {result['totals']['on_path'] - result['totals']['no_scenario']} that ARE claimed: "
@@ -321,7 +371,8 @@ def render(result: dict[str, Any]) -> str:
         "",
         "Reading the cells:",
         "",
-        "- **Scenario** — an id means a `@storyboard-v3.1` scenario CLAIMS this storyboard; "
+        "- **Scenario** — an id means a BDD scenario CLAIMS this storyboard, through a "
+        "`@storyboard-v3.1` tag or an `@source` line citing one of its phases or steps; "
         "**NO SCENARIO** means none does. The parenthesis is the claim's liveness, joined from a "
         "real `pytest tests/bdd` run plus the `ENV_ROUTES` registry: `LIVE` is the only one that "
         "is coverage, `claim only` means the scenario is tagged but its steps are not bound or its "
@@ -331,8 +382,9 @@ def render(result: dict[str, Any]) -> str:
         "- **Ticket** — `#N (partial)` is an EXISTING issue to reuse, covering some of this "
         "storyboard's checks; the map's `note:` says what it leaves out. **TO FILE** means "
         "nothing in the tracker covers it.",
-        "- **Divergence** — a storyboard whose `required_tools` name "
-        "`comply_test_controller` is permanently ungradable here by design: that tool "
+        "- **Divergence** — a storyboard whose `requires:` gate names `controller`, or one "
+        "of whose steps calls `comply_test_controller`, is permanently ungradable here by "
+        "design: that tool "
         "will not be implemented (it is a production test-control backdoor). Status says "
         "so for every such storyboard, derived from the pinned tree rather than from a "
         "list someone maintains. This column says which KIND of divergence it is — "
@@ -366,7 +418,7 @@ def render(result: dict[str, Any]) -> str:
         "|---|---|---|",
     ]
     for r in result["rows"]:
-        if r["scenarios"] or r["tracking_issues"]:
+        if gap(r) != GAP_UNTRACKED:
             continue
         total = sum(r["checks"].values())
         note = (r["tracking_note"] or "—").replace("\n", " ").strip()
@@ -383,7 +435,7 @@ def render(result: dict[str, Any]) -> str:
         "|---|---|---|---|",
     ]
     for r in result["rows"]:
-        if r["scenarios"] or not r["tracking_issues"]:
+        if gap(r) != GAP_TRACKED:
             continue
         total = sum(r["checks"].values())
         refs = ", ".join(f"#{n}" for n in r["tracking_issues"])

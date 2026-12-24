@@ -137,6 +137,7 @@ def classify(
     """
     return classify_gates(
         rel,
+        has_phases=bool(storyboard_spec.phases(text)),
         required_tools=storyboard_spec.required_tools(text),
         requires_capability=storyboard_spec.requires_capability(text),
         decl=decl,
@@ -147,6 +148,8 @@ def classify(
 
 def classify_gates(
     rel: str,
+    *,
+    has_phases: bool,
     required_tools: set[str],
     requires_capability: tuple[str, str, str] | None,
     decl: dict[str, set[str]],
@@ -175,6 +178,13 @@ def classify_gates(
     storyboard"), not an exhaustive list of what applies — treating it as one
     wrongly excludes scenarios that are graded on their own applicability.
     """
+    # A file with no phases is an index or placeholder, not a storyboard the runner
+    # executes (at 3.2.7: universal/governance.yaml, "Non-executable index", which no
+    # run lists in bundle_results; specialisms/sponsored-intelligence/index.yaml,
+    # `phases: []`). Grading us on it would publish a gap nothing can close.
+    if not has_phases:
+        return "OFF-PATH", "declares no phases — a non-executable index, not a graded storyboard"
+
     # Reachability first: if every index that pulls this scenario in is behind a
     # gate we fail, the scenario is unreachable regardless of its own directory.
     owners = (required_by or {}).get(storyboard_spec.storyboard_key(rel), [])
@@ -272,6 +282,7 @@ def statuses_from_vendored_index(repo: Path, index: dict[str, Any]) -> dict[str,
         capability = entry.get("requires_capability")
         status, _ = classify_gates(
             rel,
+            has_phases=bool(entry.get("phases")),
             required_tools=set(entry.get("required_tools", [])),
             requires_capability=_index_capability(capability),
             decl=declared,
@@ -293,22 +304,38 @@ def on_path_from_vendored_index(repo: Path, index: dict[str, Any]) -> set[str]:
 
 
 def covered_storyboards(repo: Path) -> dict[str, list[str]]:
-    """Storyboard stems our @storyboard-v3.1 scenarios claim, by scenario identifier."""
-    claims: dict[str, list[str]] = {}
-    for scenario in storyboard_spec.tagged_scenarios(repo / "tests" / "bdd" / "features"):
+    """Storyboard stems our BDD scenarios claim, by scenario identifier.
+
+    Two kinds of claim. A ``@storyboard-v3.1`` scenario claims the storyboards it names
+    itself and the one its first ``@source`` footer cites. Any identified scenario, tagged
+    or not, also claims every storyboard an ``@source`` line of its cites by phase or step
+    (``phase=``, ``step=`` or ``pointer=phases/...``).
+    """
+    features = repo / "tests" / "bdd" / "features"
+    claims: dict[str, set[str]] = {}
+
+    def claim(rel: str, identifier: str) -> None:
+        key = storyboard_spec.storyboard_key(storyboard_spec.normalize_cited_path(rel))
+        claims.setdefault(key, set()).add(identifier)
+
+    for scenario in storyboard_spec.tagged_scenarios(features):
         if scenario.identifier is None:
             continue  # without a stable identity, its claim cannot be joined to liveness
         # Prefer the scenario's self-declared storyboard name over its (often wrong) @source.
         for name in scenario.self_declared_names:
-            claims.setdefault(name, []).append(scenario.identifier)
+            claims.setdefault(name, set()).add(scenario.identifier)
         try:
             footer = storyboard_spec.parse_source_footer(scenario.block)
         except storyboard_spec.SourceFooterError:
             continue  # malformed footer -- reported by the make quality guard, not this map
         if footer and "schemas" not in footer.path:
-            rel = storyboard_spec.normalize_cited_path(footer.path)
-            claims.setdefault(storyboard_spec.storyboard_key(rel), []).append(scenario.identifier)
-    return claims
+            claim(footer.path, scenario.identifier)
+    for scenario in storyboard_spec.tagged_scenarios(features, tag="@"):
+        if scenario.identifier is None:
+            continue
+        for citation in storyboard_spec.storyboard_citations(scenario.block):
+            claim(citation.path, scenario.identifier)
+    return {key: sorted(ids) for key, ids in claims.items()}
 
 
 #: The four coverage verdicts one on-path storyboard can hold. ``CLAIMED`` and
@@ -359,7 +386,8 @@ def coverage_totals(rows: list[dict[str, Any]], *, liveness_measured: bool) -> d
     }
 
 
-def build(repo: Path, adcp: Path) -> dict[str, Any]:
+def build(repo: Path, adcp: Path, *, liveness: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
+    """The coverage map; ``liveness`` is a merged liveness map to join in place of the artifact file."""
     version = storyboard_spec.pinned_version(repo)
     dist = storyboard_spec.dist_root(adcp, version)
     if not dist.is_dir():
@@ -371,17 +399,16 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
 
     # The join `storyboard_check_index` already performs, performed HERE so that this
     # map and the roadmap built on it stop publishing a tag CLAIM under a heading that
-    # reads as coverage. `covered_by` is presence of a `@storyboard-v3.1` tag plus a
-    # `@source` footer and nothing more — a tagged scenario with zero bound steps has
-    # counted as coverage since this map was written.
-    liveness = scenario_liveness_join.build_index({s for ids in claims.values() for s in ids})
-    liveness_measured = any(f.measured_this_run for f in liveness.values())
+    # reads as coverage. `covered_by` is a claim and nothing more (see
+    # covered_storyboards) — a claiming scenario with zero bound steps is not coverage.
+    joined = scenario_liveness_join.build_index({s for ids in claims.values() for s in ids}, records=liveness)
+    liveness_measured = any(f.measured_this_run for f in joined.values())
 
     rows: list[dict[str, Any]] = []
     for sb in storyboard_spec.storyboards(dist):
         status, reason = classify(sb.rel, sb.text, decl, ADVERTISED_TOOLS, required_by)
         covered_by = sorted(set(claims.get(sb.stem, [])))
-        live = sorted(s for s in covered_by if liveness[s].graded_by_live_scenario)
+        live = sorted(s for s in covered_by if joined[s].graded_by_live_scenario)
         rows.append(
             {
                 "storyboard": sb.rel,
@@ -458,8 +485,8 @@ def render(result: dict[str, Any]) -> str:
         f"- storyboards examined: **{totals['storyboards']}** — on path **{on_path}**, "
         f"gated {totals['gated']}, off path {totals['off_path']}, "
         f"**UNCLASSIFIED {totals['unknown']}**",
-        f"- claimed by a `@storyboard-v3.1` scenario: **{on_path - totals['on_path_uncovered']} of {on_path}** "
-        "on-path storyboards. A claim is a TAG, not coverage:",
+        f"- claimed by a BDD scenario: **{on_path - totals['on_path_uncovered']} of {on_path}** "
+        "on-path storyboards. A claim is a tag or citation, not coverage:",
         live_line,
         f"- **on-path with NO scenario at all: {totals['on_path_uncovered']} of {on_path}**",
         f"- off-path/gated but claimed by a scenario: **{totals['off_path_but_claimed']}**",

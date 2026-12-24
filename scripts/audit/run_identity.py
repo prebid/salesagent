@@ -83,7 +83,7 @@ import pathlib
 import socket
 import subprocess
 import sys
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 #: Written beside the per-suite reports. NOT a dotfile, and not left to glob
 #: semantics to hide: ``pathlib.Path.glob("*.json")`` matches ``.meta.json``
@@ -325,6 +325,55 @@ def newest_run(results: pathlib.Path, holding: str) -> pathlib.Path | None:
         and identity.started is not None
     ]
     return max(dated)[1] if dated else None
+
+
+def provenance(
+    *,
+    commit: str | None,
+    run_id: str | None,
+    repository: str | None,
+    server_url: str = "https://github.com",
+    now: datetime.datetime | None = None,
+) -> dict[str, Any]:
+    """The stamp every published board carries: when, from which commit, from which CI run.
+
+    One owner for the boards published side by side on the ``coverage-scoreboard`` branch
+    (``coverage_scoreboard.py`` and ``storyboard_scoreboard.py``), so a reader can check
+    that the two name the same run.
+    """
+    repo_url = f"{server_url}/{repository}" if repository else None
+    return {
+        "generated_at": (now or datetime.datetime.now(datetime.UTC)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "repository": repository,
+        "commit": commit,
+        "commit_url": f"{repo_url}/commit/{commit}" if repo_url and commit else None,
+        "run_id": run_id,
+        "run_url": f"{repo_url}/actions/runs/{run_id}" if repo_url and run_id else None,
+    }
+
+
+def provenance_line(board: dict[str, Any]) -> str:
+    """The rendered :func:`provenance` stamp, for a published board's Markdown header."""
+    source = board["run_url"] or board["run_id"] or "local artifacts"
+    return f"Commit `{board['commit'] or 'unknown'}`, run {source}, generated {board['generated_at']}."
+
+
+def add_publish_args(parser: argparse.ArgumentParser) -> None:
+    """The flags every published board takes: where to write it and the stamp to put on it."""
+    parser.add_argument("--out", type=pathlib.Path, default=pathlib.Path("test-results") / "coverage-scoreboard")
+    parser.add_argument("--commit", help="commit sha the run was produced from")
+    parser.add_argument("--run-id", help="CI run id the run came from")
+    parser.add_argument("--repository", help="owner/name, for links")
+    parser.add_argument("--markdown", action="store_true", help="also print the markdown to stdout")
+
+
+def publish(out: pathlib.Path, stem: str, board: dict[str, Any], markdown: str, *, echo: bool) -> None:
+    """Write ``<stem>.json`` (compact, as the docs site parses it) and ``<stem>.md`` under *out*."""
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{stem}.json").write_text(json.dumps(board, separators=(",", ":")) + "\n", encoding="utf-8")
+    (out / f"{stem}.md").write_text(markdown, encoding="utf-8")
+    if echo:
+        sys.stdout.write(markdown)
 
 
 def _short(commit: str | None) -> str:
