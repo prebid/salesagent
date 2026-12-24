@@ -86,6 +86,39 @@ def _label(inventory_id: str, name: str, *, is_active: bool = True, description:
     )
 
 
+class TestAncestorsOf:
+    """``ancestors_of`` walks the ad unit tree: ``uq_gam_inventory`` lets another type hold an ad unit's GAM id."""
+
+    def test_reads_only_ad_units_under_a_parents_gam_id(self, factory_session):
+        tenant = TenantFactory()
+        root = GAMInventoryFactory(tenant=tenant, inventory_type="ad_unit", inventory_id="100", name="Root")
+        parent = GAMInventoryFactory(
+            tenant=tenant,
+            inventory_type="ad_unit",
+            inventory_id="200",
+            name="Parent",
+            inventory_metadata={"parent_id": "100"},
+        )
+        child = GAMInventoryFactory(
+            tenant=tenant,
+            inventory_type="ad_unit",
+            inventory_id="300",
+            name="Child",
+            inventory_metadata={"parent_id": "200"},
+        )
+        # Other types under the same GAM ids as the two ancestors, and another tenant's ad unit.
+        GAMInventoryFactory(tenant=tenant, inventory_type="placement", inventory_id="200", name="Placement 200")
+        GAMInventoryFactory(tenant=tenant, inventory_type="label", inventory_id="100", name="Label 100")
+        GAMInventoryFactory(inventory_type="ad_unit", inventory_id="200", name="Their 200")
+
+        ancestors = GAMInventoryRepository(factory_session, tenant.tenant_id).ancestors_of([child])
+
+        assert [(item.inventory_type, item.name) for item in ancestors] == [
+            ("ad_unit", parent.name),
+            ("ad_unit", root.name),
+        ]
+
+
 class TestPickerItems:
     """The limit of the inventory picker's read: no scenario seeds the 500 items the route cuts its list at."""
 

@@ -434,6 +434,18 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Then the page returns status 200
     And the inventory list names the target tenant's items "au_archive, au_homepage, pl_retired", in that order, with their total
 
+  # The admin keeps a built list for five minutes, by type and status. A request that names
+  # items by GAM id is never answered from it: the list the caller loaded first holds neither
+  # "pl_retired" nor "au_archive", and has no total.
+  @T-ADMIN-SCOPE-034 @auth @main-flow
+  Scenario: The inventory list names items by GAM id after the list of the same type and status was loaded
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    And the caller has loaded the inventory list of the target tenant
+    When the caller sends GET to the inventory list API of the target tenant with the query "ids=au_homepage,pl_retired,au_archive,lb_other"
+    Then the page returns status 200
+    And the inventory list names the target tenant's items "au_archive, au_homepage, pl_retired", in that order, with their total
+
   # The admin keeps a built inventory tree for five minutes. An inventory sync of the tenant
   # that completes after the tree was built makes the next request build it again, so the tree
   # shows what that sync brought in. Without that, the request below would answer the tree built

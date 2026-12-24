@@ -381,14 +381,15 @@ class GAMInventoryRepository:
         """Every item above *units* in the ad unit tree that *units* does not already name, whatever its status.
 
         Walks up one level per query: the parents of *units*, then their parents, until a
-        level names no item not already read.
+        level names no item not already read. Only ad units are read: another type may hold
+        the same GAM id (``uq_gam_inventory`` includes the type) and is no part of the tree.
         """
         seen = {unit.inventory_id for unit in units}
         ancestors: list[GAMInventory] = []
         level: Sequence[GAMInventory] = units
         while to_fetch := {parent for unit in level if (parent := _parent_id(unit))} - seen:
             level = self._session.scalars(
-                select(GAMInventory).where(*self._scope(), GAMInventory.inventory_id.in_(to_fetch))
+                select(GAMInventory).where(*self._scope("ad_unit"), GAMInventory.inventory_id.in_(to_fetch))
             ).all()
             ancestors.extend(level)
             seen |= to_fetch

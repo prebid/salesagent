@@ -103,6 +103,13 @@ def given_target_holds_default_product(ctx: dict, product_id: str) -> None:
     _env(ctx).seed_target_product(product_id)
 
 
+@given("the caller has loaded the inventory list of the target tenant")
+def given_caller_loaded_inventory_list(ctx: dict) -> None:
+    """One request for the default list, which the admin then keeps for that type and status."""
+    response = _env(ctx).send("GET", "inventory list API")
+    assert response.status_code == 200, f"the inventory list answered {response.status_code}"
+
+
 @given("the caller is a super admin of a different tenant with no membership in the target tenant")
 def given_caller_super_admin_elsewhere(ctx: dict) -> None:
     """Logged in as a super admin at another tenant; the target holds no User row for the caller."""

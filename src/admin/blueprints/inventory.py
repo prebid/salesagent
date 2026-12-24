@@ -981,10 +981,12 @@ def get_inventory_list(tenant_id: str) -> Response:
     ids_list = [inventory_id.strip() for inventory_id in request.args.get("ids", "").split(",") if inventory_id.strip()]
     named_types = (inventory_type,) if inventory_type else ()
 
-    # Use cache if available and no search term (5 minute TTL)
+    # Use cache if available and no search term (5 minute TTL). A request that names ids is
+    # never answered from it: the key holds the type and status alone, and that answer has
+    # another body.
     cache = getattr(current_app, "cache", None)
     cache_key = f"inventory_list:{tenant_id}:{inventory_type or 'all'}:{status}"
-    if cache and not search:
+    if cache and not search and not ids_list:
         cached_result = cache.get(cache_key)
         if cached_result:
             logger.info(f"Returning cached inventory list for tenant: {tenant_id}")
