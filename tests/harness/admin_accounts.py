@@ -173,6 +173,13 @@ class AdminAccountEnv:
         # failure in _setup would strand the admin client for the rest of
         # the process. __exit__ is None-safe, so calling it here is what releases it.
         try:
+            # Compose the app before a Given patches the settings, as BaseTestEnv does.
+            # ``src.app`` calls ``load_settings()`` the first time a process imports it,
+            # which replaces the settings object. ``serve_gam_network`` reaches that import
+            # (``stand_in_quota_wait``), so a setting patched before it sits on an object
+            # nothing reads. Not on e2e: the server there is another process.
+            if not self.is_e2e:
+                import src.app  # noqa: F401
             self._client = AdminClient(self._base_url if self._mode == "e2e" else None)
             self._setup()
         except BaseException:
