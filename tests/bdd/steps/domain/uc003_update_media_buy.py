@@ -349,6 +349,31 @@ def given_media_buy_status(ctx: dict, status: str) -> None:
     env._commit_factory_data()
 
 
+@given("the media buy is paused at buy level")
+def given_media_buy_paused_at_buy_level(ctx: dict) -> None:
+    """Set precondition: the buyer paused the existing buy with ``paused: true``.
+
+    A buy-level pause is stored the way update_media_buy stores it: ``is_paused`` is set and
+    the stored status stays where it was, so get_media_buys reports the buy ``paused``
+    through the overlay in ``_media_buy_status.paused_overlay``.
+    """
+    mb = _existing_media_buy(ctx)
+    mb.is_paused = True
+    ctx["env"]._commit_factory_data()
+
+
+@then(parsers.re(r'the stored media buy "(?P<label>[^"]+)" is (?P<state>paused|not paused) at buy level'))
+def then_stored_buy_paused_state(ctx: dict, label: str, state: str) -> None:
+    """Read the persisted row: the buy's ``is_paused`` is what the scenario says."""
+    from src.core.database.models import MediaBuy
+
+    rows = ctx["env"].query(MediaBuy, media_buy_id=_resolve_media_buy_id(ctx, label))
+    expected = state == "paused"
+    assert [row.is_paused for row in rows] == [expected], (
+        f"the stored media buy reads is_paused {[row.is_paused for row in rows]}, expected {expected}"
+    )
+
+
 @given(parsers.parse('the existing media buy has start_time "{start_time}" and end_time "{end_time}"'))
 def given_existing_mb_start_end_time(ctx: dict, start_time: str, end_time: str) -> None:
     """Set start_time and end_time on the existing media buy ORM model.

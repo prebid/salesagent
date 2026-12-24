@@ -122,6 +122,11 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         _default_mb = MagicMock()
         _default_mb.status = "active"
         _default_mb.name = None
+        # Real values where production reads the row for the buyer's status: a MagicMock
+        # is truthy as ``is_paused`` and cannot be compared with a date.
+        _default_mb.is_paused = False
+        _default_mb.start_time = _default_mb.end_time = None
+        _default_mb.start_date = _default_mb.end_date = None
         self._uow_instance.media_buys.get_by_id.return_value = _default_mb
 
         # The *_or_raise repository helpers delegate to the plain getters and raise
@@ -286,6 +291,7 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         mb = MagicMock()
         mb.media_buy_id = media_buy_id
         mb.name = None
+        mb.is_paused = False
         mb.currency = currency
         mb.status = status
         mb.start_time = start_time
