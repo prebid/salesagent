@@ -1960,6 +1960,103 @@ Feature: BR-UC-006 Sync Creative Assets
     # @source repo=adcp ref=v3.2.7 path=docs/creative/specification.mdx section="Creative Status Lifecycle"
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/creative-action.json
 
+  @T-UC-006-tags-readback @schema-v3.2
+  Scenario: A creative synced with tags is listed back with those tags
+    Given the Buyer is authenticated
+    And the buyer syncs a creative identified by canonical kind "image" with a product-scope format_option_ref
+    And the creative carries tags ["q1", "brand"]
+    When the Buyer Agent syncs the creative
+    Then the response is compliant with the sync_creatives success spec
+    And the response should include the creative with action "created"
+    And listing the library returns the creative with tags ["q1", "brand"]
+
+    # core/creative-asset.json, the sync_creatives item, declares tags: "User-defined tags
+    # for organization and searchability". list-creatives-response.json declares
+    # creatives[].tags with the same description. The sync response carries no tags, so the
+    # listing is where the buyer observes that the seller stored them.
+    # Conformance storyboards (dist/compliance, v3.2.7): ungraded -- none sends tags.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/creative-asset.json pointer=/properties/tags
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/creative/list-creatives-response.json pointer=/properties/creatives/items/properties/tags
+
+  @T-UC-006-tags-filter-after-sync @schema-v3.2
+  Scenario Outline: A creative synced with tags is matched by the list_creatives tag filters - <case>
+    Given the Buyer is authenticated
+    And the buyer syncs a creative identified by canonical kind "image" with a product-scope format_option_ref
+    And the creative carries tags ["q1", "brand"]
+    When the Buyer Agent syncs the creative
+    Then the response should include the creative with action "created"
+    And listing the library by <filter> <values> <outcome> the creative
+
+    # core/creative-filters.json: tags, "Filter by creative tags (all tags must match)", and
+    # tags_any, "Filter by creative tags (any tag must match)". The two counter rows hold
+    # the filter to its semantics: a seller that ignored the filter would return the
+    # creative on them.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/creative-filters.json pointer=/properties/tags
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/creative-filters.json pointer=/properties/tags_any
+
+    Examples:
+      | case                     | filter   | values             | outcome         |
+      | tags all match           | tags     | ["q1", "brand"]    | returns         |
+      | tags one missing         | tags     | ["q1", "summer"]   | does not return |
+      | tags_any one matches     | tags_any | ["summer", "brand"] | returns         |
+      | tags_any none matches    | tags_any | ["summer", "sale"] | does not return |
+
+  @T-UC-006-retagged-resync-keeps-review @schema-v3.2
+  Scenario: A resync that only changes the tags of an approved creative is updated and keeps its approval
+    Given the Buyer is authenticated
+    And the tenant has approval_mode "auto-approve"
+    And the buyer syncs a creative identified by canonical kind "image" with a product-scope format_option_ref
+    And the creative carries tags ["q1"]
+    And the creative already exists with identical data
+    And the tenant has approval_mode "require-human"
+    And the creative carries tags ["q2", "brand"]
+    When the Buyer Agent syncs the creative
+    Then the response is compliant with the sync_creatives success spec
+    And the response should include the creative with action "updated"
+    And the per-creative result should list "tags" as its only change
+    And the per-creative result should carry advisory status "approved"
+    And listing the library returns the creative with tags ["q2", "brand"]
+
+    # Tags are metadata, not revision content. docs/creative/specification.mdx
+    # § Creative revision identity excludes "the explicit operational/metadata fields
+    # `name`, `tags`, `status`, `weight`, `placement_refs`, and `placement_ids`" from
+    # revision content, and says "a metadata-only mutation may still return `updated`".
+    # The resync therefore answers "updated", names the field it modified
+    # (sync-creatives-response.json changes: "Field names that were modified (only present
+    # when action='updated')"), and stays "approved" under the require-human mode now in
+    # force: § Creative Status Lifecycle allows approved -> pending_review for a
+    # buyer-initiated revision update or a seller-initiated re-review, and a retag is neither.
+    # @source repo=adcp ref=v3.2.7 path=docs/creative/specification.mdx section="Creative revision identity"
+    # @source repo=adcp ref=v3.2.7 path=docs/creative/specification.mdx section="Creative Status Lifecycle"
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/creative/sync-creatives-response.json pointer=/oneOf/0/properties/creatives/items/properties/changes
+
+  @T-UC-006-untagged-resync-clears-tags @schema-v3.2
+  Scenario: A resync that omits the tags of an approved creative clears them and keeps its approval
+    Given the Buyer is authenticated
+    And the tenant has approval_mode "auto-approve"
+    And the buyer syncs a creative identified by canonical kind "image" with a product-scope format_option_ref
+    And the creative carries tags ["q1"]
+    And the creative already exists with identical data
+    And the tenant has approval_mode "require-human"
+    And the resync omits the creative's tags
+    When the Buyer Agent syncs the creative
+    Then the response is compliant with the sync_creatives success spec
+    And the response should include the creative with action "updated"
+    And the per-creative result should list "tags" as its only change
+    And the per-creative result should carry advisory status "approved"
+    And listing the library returns the creative with no tags
+
+    # The pin states no omission rule for tags. sync-creatives-request.json describes the
+    # task as "syncing creative assets with upsert semantics", and the one field the pin
+    # lets an omission preserve says so explicitly (sync_creatives.mdx, localization:
+    # "Omission preserves existing localization only when source assets are exactly
+    # unchanged"). Tags carry no such sentence, so the item the buyer sends is the
+    # creative's whole state and a resync without tags leaves the creative without tags.
+    # The change is to a metadata field, so the review state is kept as above.
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/creative/sync-creatives-request.json pointer=/description
+    # @source repo=adcp ref=v3.2.7 path=docs/creative/task-reference/sync_creatives.mdx section="Creative Asset"
+    # @source repo=adcp ref=v3.2.7 path=docs/creative/specification.mdx section="Creative revision identity"
+
   @T-UC-006-representation-selection-readback @schema-v3.2 @format-kind @representation-selection
   Scenario: A creative synced with its representation_selection is listed back with that exact lineage
     Given the Buyer is authenticated
