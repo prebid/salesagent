@@ -621,7 +621,9 @@ def f(c, cid, p, session):
     w = w.where(User.is_active)
     x = select(User)
     y = x.where(User.is_active)
+    session.scalars(x.limit(1))
     x = x.order_by(User.email)
+    session.scalars(x.limit(2))
 """
 
 
@@ -645,6 +647,15 @@ def test_fold_name_folds_rebinds_in_source_order_and_marks_what_it_cannot_read()
     # binding first.
     assert read("x") == ("select(User)", ["order_by"], False)
     assert read("y") == ("select(User)", ["where"], True)
+
+    # A read bound to no name follows the same rule: the first ``x.limit`` is written before
+    # ``x`` gains its ``order_by`` and holds none of it; the second holds it.
+    reads = {
+        ast.unparse(query.calls[0]): ([call_callee_name(call) for call in query.calls], query.opaque)
+        for query in iter_queries(tree, "src/x.py")
+        if query.calls and call_callee_name(query.calls[0]) == "limit"
+    }
+    assert reads == {"x.limit(1)": (["limit"], True), "x.limit(2)": (["limit", "order_by"], False)}
     assert read("c") is None  # a parameter
 
 

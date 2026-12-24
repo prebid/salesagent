@@ -283,9 +283,12 @@ root addresses: `select(M)`, `select(M.column)`, `select(models.M)` or a legacy
 - A chain is walked only through the `Select` methods in `SELECT_CHAIN_METHODS`, which
   keep the entity; `with_only_columns`, `subquery` and any other method ends it.
 - A local name resolves through `fold_name` only when its plain assignments hold one
-  statement, `stmt = stmt.where(...)` folded onto it. When a read of the name may see
-  another statement (a second statement bound in a branch, or a rebind the fold cannot
-  read), a site reached through the name is skipped, never guessed.
+  statement, `stmt = stmt.where(...)` folded onto it. A read of the name holds what the
+  name held where the read is written: a call the name gains on a later line is not
+  read back into it. When a read of the name may see another statement (a second
+  statement bound in a branch, a rebind the fold cannot read, or the name bound again
+  after the read, which a loop may run first), a site reached through the name is
+  skipped, never guessed.
 
 Only the installed mapper (`orm_classes`) is consulted, so the inventory of models and
 attributes cannot go stale. The scan runs through `scan_rows` over `src/` and
@@ -721,7 +724,7 @@ the function that holds the site (`function`) and carry that function's `def` (`
   the set it is given (`SELECT_CHAIN_METHODS`, `SELECT_FILTER_METHODS`,
   `SELECT_JOIN_METHODS`).
 - `fold_name()` — the statement a local name holds, folded from its plain
-  assignments.
+  assignments; given a position, the statement a read written there sees.
 - `statement_root()` and `statement_entity()` — where a statement starts
   (`select(...)` or a legacy `session.query(...)`) and the class it addresses.
 - `orm_references()` — which mapped class a node denotes: a class imported from

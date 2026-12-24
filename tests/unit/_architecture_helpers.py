@@ -833,7 +833,13 @@ def statement_entity(root: ast.Call, bindings: QueryBindings) -> str | None:
     return select_entity(root, bindings)
 
 
-def fold_name(name: str, assigned: Mapping[str, list[ast.expr]], bindings: QueryBindings) -> Fold | None:
+def fold_name(
+    name: str,
+    assigned: Mapping[str, list[ast.expr]],
+    bindings: QueryBindings,
+    *,
+    before: tuple[int, int] | None = None,
+) -> Fold | None:
     """The statement local *name* holds, folded from its bindings in source order, else None.
 
     *assigned* is the scope's :func:`scope_bindings`, *bindings* the imports it sees
@@ -841,16 +847,21 @@ def fold_name(name: str, assigned: Mapping[str, list[ast.expr]], bindings: Query
     (:func:`statement_root`) starts the fold, and so does one that starts at another name
     holding one (``stmt = base.where(...)``); ``name = name.<chain>`` folds its calls onto the
     earlier ones.
-    A name made from another holds what that name held where it was made: a generative call
-    leaves the earlier statement as it was, so ``q = s.where(...)`` folds the bindings of
-    ``s`` written before it and none after.
-    The fold is ``opaque`` when a read of *name* may see a statement other than the one
-    returned: after a rebind it cannot read (``s = wrap(s)``), whose calls folded so far are
-    kept, when the name holds a second statement (bound in a branch, or reused), or when the
-    name it was made from is bound again after it (a loop may run that binding first). What
-    opaque means is each guard's decision. None when no binding starts a statement.
+
+    With no *before* the fold is every binding: the statement the name ends up holding. A read
+    of the name written at *before* (line, column) holds what the name held there: a generative
+    call leaves the earlier statement as it was, so the fold is the bindings written ahead of
+    the read and none after. That is how a name made from another is read
+    (``q = s.where(...)`` folds the bindings of ``s`` written before it), and how a chain on
+    the name is (:func:`iter_queries`).
+
+    The fold is ``opaque`` when the read may see a statement other than the one returned:
+    after a rebind it cannot read (``s = wrap(s)``), whose calls folded so far are kept, when
+    the name holds a second statement (bound in a branch, or reused), or when the name is
+    bound again after the read (a loop may run that binding first). What opaque means is each
+    guard's decision. None when no binding ahead of the read starts a statement.
     """
-    return _fold(name, assigned, bindings, frozenset(), before=None)
+    return _fold(name, assigned, bindings, frozenset(), before=before)
 
 
 def _fold(
@@ -861,7 +872,7 @@ def _fold(
     *,
     before: tuple[int, int] | None,
 ) -> Fold | None:
-    """:func:`fold_name` for *name*; *before* (line, column) keeps only the bindings written ahead of it."""
+    """:func:`fold_name`; *resolving* holds the names the fold is already being read for."""
     if name in resolving:
         return None  # a = b.where(...); b = a.where(...)
     values = assigned.get(name, ())
@@ -879,7 +890,7 @@ def _fold(
         if (root := statement_root(base, bindings)) is not None:
             start = Fold(root, calls, opaque=False)
         elif isinstance(base, ast.Name) and (
-            other := _fold(base.id, assigned, bindings, resolving | {name}, before=(value.lineno, value.col_offset))
+            other := _fold(base.id, assigned, bindings, resolving | {name}, before=(base.lineno, base.col_offset))
         ):
             start = Fold(other.root, calls + other.calls, other.opaque)
         else:
@@ -1131,14 +1142,17 @@ class Query(NamedTuple):
 
 
 def _chain_statement(
-    base: ast.expr, calls: list[ast.Call], view: QueryBindings, folds: Mapping[str, Fold]
+    base: ast.expr, calls: list[ast.Call], view: QueryBindings, assigned: Mapping[str, list[ast.expr]]
 ) -> Fold | None:
     """The statement a chain of *calls* on *base* builds: on a statement root, the chain's own;
-    on a local name *folds* reads, the fold's with *calls* on top. Else None."""
+    on a local name, what the name holds where the chain reads it (:func:`fold_name`), with
+    *calls* on top. Else None."""
     if (root := statement_root(base, view)) is not None:
         return Fold(root, calls, opaque=False)
-    if isinstance(base, ast.Name) and (fold := folds.get(base.id)) is not None:
-        return Fold(fold.root, calls + fold.calls, fold.opaque)
+    if isinstance(base, ast.Name):
+        fold = fold_name(base.id, assigned, view, before=(base.lineno, base.col_offset))
+        if fold is not None:
+            return Fold(fold.root, calls + fold.calls, fold.opaque)
     return None
 
 
@@ -1151,7 +1165,7 @@ def _scope_statements(scope: ast.AST, view: QueryBindings) -> Iterator[Fold]:
         id(value)
         for name, fold in folds.items()
         for value in assigned[name]
-        if (statement := _chain_statement(*select_chain(value, SELECT_CHAIN_METHODS), view, folds)) is not None
+        if (statement := _chain_statement(*select_chain(value, SELECT_CHAIN_METHODS), view, assigned)) is not None
         and statement.root is fold.root
     }
     chains = [
@@ -1162,7 +1176,7 @@ def _scope_statements(scope: ast.AST, view: QueryBindings) -> Iterator[Fold]:
     for node, base, calls in chains:
         if id(node) in walked_through or id(node) in read_by_a_fold:
             continue
-        if (statement := _chain_statement(base, calls, view, folds)) is not None:
+        if (statement := _chain_statement(base, calls, view, assigned)) is not None:
             yield statement
 
 
@@ -1173,10 +1187,11 @@ def iter_queries(tree: ast.Module, relpath: str) -> Iterator[Query]:
     no part of a chain is read again on its own. It starts at a statement root
     (:func:`statement_root`), or at a local name whose statement :func:`fold_name` reads, and
     then its calls go on top of the fold's: ``session.scalars(stmt.where(...))`` is read with
-    every filter ``stmt`` holds. A name the scope builds by plain assignment is one query on
-    its whole fold, so ``stmt = select(M)`` and each later ``stmt = stmt.where(...)`` are read
-    together and a binding the fold reads is not read again; a binding it does not read (a
-    statement the name held before it was rebound) is a query of its own.
+    every filter ``stmt`` holds where the chain is written, and none it gains afterwards. A
+    name the scope builds by plain assignment is one query on its whole fold, so
+    ``stmt = select(M)`` and each later ``stmt = stmt.where(...)`` are read together and a
+    binding the fold reads is not read again; a binding it does not read (a statement the
+    name held before it was rebound) is a query of its own.
     """
     references = orm_references(tree, relpath)
     for scope in iter_scopes(tree, relpath):

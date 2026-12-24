@@ -28,9 +28,11 @@ closed-world, on the helpers every ORM guard shares (``tests/unit/_architecture_
 - A local name resolves through ``fold_name``, the fold the creative-lookup guard reads
   too: only when every binding of it in the scope is a plain ``name = value`` statement
   (``scope_bindings``) and together they hold one statement, ``stmt = stmt.where(...)``
-  folded onto it. A parameter, a loop or ``with`` target, ``+=``, an annotated or walrus
-  assignment leave it unresolved, and so does an opaque fold: a second statement bound to
-  the name, or a rebind the fold cannot read (``s = wrap(s)``). Functions, lambdas,
+  folded onto it. A site reads what the name held where the site is written, not what the
+  name gains afterwards. A parameter, a loop or ``with`` target, ``+=``, an annotated or
+  walrus assignment leave it unresolved, and so does an opaque fold: a second statement
+  bound to the name, a rebind the fold cannot read (``s = wrap(s)``), or the name bound
+  again after the site reads it, which a loop may run first. Functions, lambdas,
   classes and comprehensions are scopes (``iter_scopes``); a nested scope does not read
   the enclosing one's local names, and a name it or an enclosing function binds shadows
   the import of the same spelling.
@@ -256,6 +258,17 @@ _TABLE: dict[str, tuple[str, set[tuple[str, str]]]] = {
     ),
     "extended-after-an-alias-with-a-phantom": (
         "def f():\n    s = select(User)\n    q = s.filter_by(subdomain='x')\n    s = s.join(Tenant)\n    return q, s\n",
+        set(),
+    ),
+    # The same for a read that is bound to no name: it holds what ``s`` held where it is written.
+    "extended-after-a-read": (
+        "def f(session):\n    s = select(User)\n    session.scalars(s.filter_by(email='x'))\n"
+        "    s = s.join(Tenant)\n    return s\n",
+        set(),
+    ),
+    "extended-after-a-read-with-a-phantom": (
+        "def f(session):\n    s = select(User)\n    session.scalars(s.filter_by(subdomain='x'))\n"
+        "    s = s.join(Tenant)\n    return s\n",
         set(),
     ),
     "rebound-after-use": (
