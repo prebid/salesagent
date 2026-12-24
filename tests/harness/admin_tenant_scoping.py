@@ -363,6 +363,12 @@ OTHER_TENANT_INVENTORY: tuple[SyncedItem, ...] = (
     _item("label", "lb_other", "Label of another tenant", "STALE", -1, description="Another tenant's label"),
 )
 
+#: A placement of the target tenant under the GAM id its Homepage ad unit has: ``uq_gam_inventory``
+#: includes the type, so two types may share an id. It is no part of the ad unit tree.
+HOMEPAGE_ID_PLACEMENT = _item(
+    "placement", "au_homepage", "Homepage Package", "ACTIVE", 1, description="Homepage ad units"
+)
+
 #: The root ad unit a later inventory sync of the target tenant brings in, created and synced
 #: two days after ``LATEST_SYNC``.
 RESYNCED_ROOT = _ad_unit("au_newsroom", "Newsroom", "ACTIVE", created=-2, synced=-2)
@@ -808,6 +814,11 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 for tenant, rows in ((target, target_rows), (other, other_rows)):
                     for row in rows:
                         factory(tenant=tenant, **row._asdict())
+
+    def seed_placement_under_homepage_id(self) -> None:
+        """``HOMEPAGE_ID_PLACEMENT`` in the target tenant: another type under the GAM id of its Homepage ad unit."""
+        with self._seeding(self.target.tenant_id) as (_, target):
+            GAMInventoryFactory(tenant=target, **HOMEPAGE_ID_PLACEMENT._asdict())
 
     def seed_completed_resync(self) -> None:
         """An inventory sync of the target tenant that completed just now, having brought in ``RESYNCED_ROOT``.

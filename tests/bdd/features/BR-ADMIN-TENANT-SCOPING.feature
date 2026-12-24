@@ -396,6 +396,18 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Then the page returns status 200
     And the inventory tree nests Top Banner, the target tenant's one match, under the target tenant's Homepage
 
+  # A GAM id names one item of each inventory type, so a placement may share the id of an ad
+  # unit. A search reads a match's ancestors by GAM id among ad units alone: the placement
+  # below shares Homepage's id, is no part of the tree, and changes nothing in the answer.
+  @T-ADMIN-SCOPE-035 @auth @main-flow
+  Scenario: An inventory tree search reads a match's ancestor among ad units, not among other types under the same GAM id
+    Given the caller is an active member of the target tenant
+    And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
+    And the target tenant holds a placement under the GAM id of its Homepage ad unit
+    When the caller sends GET to the inventory tree API of the target tenant with the query "search=top"
+    Then the page returns status 200
+    And the inventory tree nests Top Banner, the target tenant's one match, under the target tenant's Homepage
+
   # The inventory picker lists ad units and placements by type and then name: the ACTIVE ones
   # unless the request names a status, where ALL is every status. A type narrows the list to
   # that type, and a search term to the items whose name or path contains it, whatever its case.

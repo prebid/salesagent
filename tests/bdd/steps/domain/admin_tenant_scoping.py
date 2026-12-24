@@ -155,6 +155,12 @@ def given_target_holds_synced_inventory(ctx: dict) -> None:
     _env(ctx).seed_synced_inventory()
 
 
+@given("the target tenant holds a placement under the GAM id of its Homepage ad unit")
+def given_target_holds_placement_under_homepage_id(ctx: dict) -> None:
+    """``HOMEPAGE_ID_PLACEMENT``: a second inventory type under the id a search reads Homepage by."""
+    _env(ctx).seed_placement_under_homepage_id()
+
+
 @given("the caller has loaded the inventory tree of the target tenant")
 def given_caller_loaded_inventory_tree(ctx: dict) -> None:
     """One request for the tree, which builds it; the admin keeps a built tree for five minutes."""
