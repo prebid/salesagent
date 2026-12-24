@@ -118,7 +118,12 @@ services:
       # server's scheduler can flip the unpoisoned siblings first, and the scenario
       # then reports "1 updated, 1 errors". A day keeps that loop out of the run.
       MEDIA_BUY_STATUS_CHECK_INTERVAL: "86400"
-      FLASK_SECRET_KEY: "${FLASK_SECRET_KEY:-adcp-test-stack-session-signing-key}"
+      # The key the suites sign their admin session cookie with: TEST_FLASK_SECRET_KEY in
+      # tests/helpers/admin_session.py. A literal, with no ${...} around it: a key from the
+      # developer's .env would reach this server and not the suite, and the server would
+      # refuse every session a test states. tests/unit/test_architecture_compose_signing_key.py
+      # compares the two, so they change together.
+      FLASK_SECRET_KEY: "adcp-test-stack-session-signing-key"
       # ─── Outbound egress escape hatch — TEST STACK ONLY ─────────────────────
       # The seam (src/core/security/outbound_http.py) refuses non-https schemes
       # (unconditionally, no hatch — GH #1757) and reserved/private
@@ -836,7 +841,6 @@ services:
       # (the bare `-n auto` would otherwise spawn ~17 app-loading workers -> OOM).
       PYTEST_XDIST_AUTO_NUM_WORKERS: "${PYTEST_XDIST_AUTO_NUM_WORKERS:-1}"
       ADCP_TESTING: "true"
-      FLASK_SECRET_KEY: "${FLASK_SECRET_KEY:-adcp-test-stack-session-signing-key}"
       # ─── Outbound egress escape hatch — TEST STACK ONLY ─────────────────────
       # Same reason as the adcp-server entry above, for the calls the RUNNER
       # makes itself: http://proxy:8000 (E2E_BASE_URL, the e2e_rest transport)

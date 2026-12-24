@@ -84,7 +84,7 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     # TenantLookupRepository.list_active / count_active
     ("src/admin/blueprints/creative_agents.py", "add_creative_agent"): {"Tenant"},
     ("src/admin/blueprints/creative_agents.py", "delete_creative_agent"): {"CreativeAgent"},
-    ("src/admin/blueprints/creative_agents.py", "edit_creative_agent"): {"CreativeAgent", "Tenant"},
+    ("src/admin/blueprints/creative_agents.py", "edit_creative_agent"): {"CreativeAgent"},
     ("src/admin/blueprints/creative_agents.py", "list_creative_agents"): {"CreativeAgent", "Tenant"},
     ("src/admin/blueprints/creative_agents.py", "test_creative_agent"): {"CreativeAgent"},
     ("src/admin/blueprints/gam.py", "configure_gam"): {"AdapterConfig", "CurrencyLimit", "Tenant"},
@@ -115,13 +115,13 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/admin/blueprints/operations.py", "approve_media_buy"): {"PushNotificationConfig", "WorkflowStep"},
     ("src/admin/blueprints/operations.py", "media_buy_detail"): {"CreativeAssignment", "Product", "WorkflowStep"},
     ("src/admin/blueprints/operations.py", "reporting"): {"Tenant"},
-    ("src/admin/blueprints/principals.py", "create_principal"): {"Tenant"},
+    # create_principal / edit_principal removed — each form page reads the tenant through
+    # TenantConfigRepository.get_tenant(), and the submit views use PrincipalRepository
     # delete_principal removed — the lookup goes through PrincipalRepository.get()
     # delete_webhook / register_webhook / toggle_webhook removed — rewired onto
     # PushNotificationConfigRepository via PushNotificationConfigUoW (salesagent-tayg;
     # both sides removed these independently). manage_webhooks below deliberately KEEPS
     # its raw select — it must list INACTIVE rows, which list_active_by_principal cannot.
-    ("src/admin/blueprints/principals.py", "edit_principal"): {"Tenant"},
     ("src/admin/blueprints/principals.py", "get_gam_advertisers"): {"Tenant"},
     ("src/admin/blueprints/principals.py", "list_principals"): {"Tenant"},
     ("src/admin/blueprints/principals.py", "manage_webhooks"): {"PushNotificationConfig"},
@@ -170,7 +170,7 @@ ALLOWLIST: dict[tuple[str, str], set[str]] = {
     ("src/admin/blueprints/settings.py", "update_business_rules"): {"Tenant"},
     ("src/admin/blueprints/settings.py", "update_general"): {"CurrencyLimit", "Tenant"},
     ("src/admin/blueprints/signals_agents.py", "add_signals_agent"): {"Tenant"},
-    ("src/admin/blueprints/signals_agents.py", "edit_signals_agent"): {"SignalsAgent", "Tenant"},
+    ("src/admin/blueprints/signals_agents.py", "edit_signals_agent"): {"SignalsAgent"},
     ("src/admin/blueprints/signals_agents.py", "list_signals_agents"): {"SignalsAgent", "Tenant"},
     ("src/admin/blueprints/signals_agents.py", "test_signals_agent"): {"SignalsAgent"},
     ("src/admin/blueprints/tenants.py", "deactivate_tenant"): {"Tenant"},

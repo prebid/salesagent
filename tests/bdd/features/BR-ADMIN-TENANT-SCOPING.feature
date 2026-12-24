@@ -1,5 +1,5 @@
 # Hand-authored feature — not compiled from adcp-req
-# Admin UI BDD scenarios for tenant scoping of admin routes (prebid/salesagent#2203, #2204, #2692)
+# Admin UI BDD scenarios for tenant scoping of admin routes (prebid/salesagent#2203, #2204, #2692, #2293)
 
 Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
   As a publisher operating one tenant
@@ -181,7 +181,7 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
 
   # A default product the tenant already holds is marked as created, matched on its whole
   # product id. The route used to compare the first character of each stored id.
-  @T-ADMIN-SCOPE-019 @auth @main-flow
+  @T-ADMIN-SCOPE-032 @auth @main-flow
   Scenario: The product suggestions mark the default product the tenant already holds
     Given the caller is an active member of the target tenant
     And the target tenant holds a product under the default product id "run_of_site_display"
@@ -307,6 +307,24 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Then the page returns status 200
     And the policy page says the tenant has saved no policy, with policy checks off
 
+  # The test-credential login is gone (#2191), and no key its session carried may reach a
+  # tenant (#2293): such a session is anonymous, and beside a real sign-in it adds nothing.
+  @T-ADMIN-SCOPE-019 @auth @edge-case
+  Scenario: A session that carries only test-credential keys is anonymous
+    Given the caller's session carries only test-credential keys naming a super admin of the target tenant
+    When the caller sends GET to the revenue chart API of the target tenant
+    Then the page returns status 401
+    And the JSON response has "error" as "Authentication required"
+    And the target tenant's stored data is unchanged
+
+  @T-ADMIN-SCOPE-020 @auth @edge-case
+  Scenario: Test-credential keys do not widen a member of another tenant
+    Given the caller is an active member of a different tenant, whose session also carries test-credential keys naming a super admin of the target tenant
+    When the caller sends GET to the revenue chart API of the target tenant
+    Then the page returns status 403
+    And the JSON response has "error" as "Access denied"
+    And the target tenant's stored data is unchanged
+
   # The five inventory views read the tenant's synced copy of its GAM inventory, and the sync
   # status reads its sync jobs too. The seeded inventory holds every type the views count in
   # three statuses, ACTIVE, INACTIVE and STALE, so a count of ACTIVE items differs from a count
@@ -317,7 +335,7 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
   # after both. Another tenant holds an ACTIVE ad unit and a STALE label synced, and an
   # inventory sync started, after every one of the target tenant's. Each Then compares the
   # whole body with the one tests/harness/admin_tenant_scoping.py pins beside the seeded rows.
-  @T-ADMIN-SCOPE-020 @auth @main-flow
+  @T-ADMIN-SCOPE-033 @auth @main-flow
   Scenario: The inventory sync check reports when the tenant last synced, not when its newest item was created
     Given the caller is an active member of the target tenant
     And the target tenant holds synced GAM inventory and sync jobs, and another tenant synced after it
