@@ -36,10 +36,11 @@ class TestBlueprintSQLAlchemyImports:
         """Validate inventory.py has required SQLAlchemy imports."""
         from src.admin.blueprints import inventory
 
-        # These imports were missing and caused production bug
-        assert hasattr(inventory, "or_"), "Missing required import: or_ from sqlalchemy"
-        assert hasattr(inventory, "String"), "Missing required import: String from sqlalchemy"
+        # or_() and String left inventory.py when the picker's search moved into
+        # GAMInventoryRepository.picker_items; func and select are the SQLAlchemy names
+        # the module still calls.
         assert hasattr(inventory, "func"), "Missing required import: func from sqlalchemy"
+        assert hasattr(inventory, "select"), "Missing required import: select from sqlalchemy"
 
     def test_public_blueprint_imports(self):
         """Validate public.py has required SQLAlchemy imports."""
@@ -152,60 +153,3 @@ class TestCriticalAPIEndpoints:
         from src.admin.blueprints.auth import login
 
         assert callable(login), "login should be callable"
-
-
-class TestImportRegressionPrevention:
-    """Document and prevent regression of known import issues."""
-
-    def test_inventory_search_imports_fixed(self):
-        """Regression test: Inventory search requires or_ and String.
-
-        Original bug: Missing imports caused NameError when search was used.
-        Symptoms:
-        - 404 on /api/tenant/{id}/inventory-list with search parameter
-        - "Failed to fetch inventory" in UI
-        - Unable to configure GAM products with inventory targeting
-
-        This test ensures the fix stays in place.
-        """
-        # Verify these are the actual SQLAlchemy objects
-        from sqlalchemy import String as SQLAlchemyString
-        from sqlalchemy import func as SQLAlchemyFunc
-        from sqlalchemy import or_ as SQLAlchemyOr
-
-        from src.admin.blueprints.inventory import String, func, or_
-
-        assert or_ is SQLAlchemyOr, "or_ import is not the correct SQLAlchemy function"
-        assert String is SQLAlchemyString, "String import is not the correct SQLAlchemy type"
-        assert func is SQLAlchemyFunc, "func import is not the correct SQLAlchemy module"
-
-    def test_other_blueprints_with_or_operator(self):
-        """Every blueprint that CALLS or_ imports it — whichever blueprints those are.
-
-        The subject is derived from the tree rather than named here. It was named:
-        creatives.py, then public.py, and each stopped calling ``or_`` in turn (creatives
-        when CreativeFormat was dropped, public when its tenant-uniqueness check moved into
-        ``TenantLookupRepository``), leaving the test asserting an import that was correctly
-        absent. A declared subject goes stale; a derived one cannot.
-        """
-        import ast
-        import importlib
-        from pathlib import Path
-
-        from sqlalchemy import or_ as SQLAlchemyOr
-
-        blueprints = Path("src/admin/blueprints")
-        callers = []
-        for path in sorted(blueprints.glob("*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            calls_or = any(
-                isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "or_"
-                for node in ast.walk(tree)
-            )
-            if calls_or:
-                callers.append(path.stem)
-
-        assert callers, "No admin blueprint calls or_ — this check has no subject left; delete it"
-        for name in callers:
-            module = importlib.import_module(f"src.admin.blueprints.{name}")
-            assert getattr(module, "or_", None) is SQLAlchemyOr, f"{name}.py calls or_ without importing it"

@@ -32,6 +32,7 @@ import ast
 import pytest
 
 from tests.unit._architecture_helpers import (
+    REPOSITORIES_DIR,
     assert_detector_catches_ast_snippets,
     format_failure,
     parse_module,
@@ -39,9 +40,6 @@ from tests.unit._architecture_helpers import (
     repo_root,
     src_python_files,
 )
-
-# The repository package is the ONLY place allowed to write these fields.
-REPOSITORY_DIR = "src/core/database/repositories/"
 
 # Fields whose value is owned by MediaBuyRepository, by construction.
 GUARDED_FIELDS = frozenset({"revision", "confirmed_at"})
@@ -135,7 +133,7 @@ def _scan_src(*, inside_repositories: bool) -> list[str]:
     hits: list[str] = []
     for path in src_python_files(repo):
         rel_path = rel(path, repo)
-        if rel_path.startswith(REPOSITORY_DIR) is not inside_repositories:
+        if rel_path.startswith(REPOSITORIES_DIR) is not inside_repositories:
             continue
         hits.extend(f"{rel_path}:{lineno}" for lineno in find_media_buy_write_seam_violations(parse_module(path)))
     return sorted(hits)
@@ -177,13 +175,13 @@ def test_detector_finds_the_real_repository_writes() -> None:
     scan reaches real ``src/`` code.
     """
     seam_writes = _scan_src(inside_repositories=True)
-    assert seam_writes, "Detector found no guarded-field write inside " + REPOSITORY_DIR
+    assert seam_writes, "Detector found no guarded-field write inside " + REPOSITORIES_DIR
 
     repo = repo_root()
     written_fields = {
         attr.attr
         for path in src_python_files(repo)
-        if rel(path, repo).startswith(REPOSITORY_DIR)
+        if rel(path, repo).startswith(REPOSITORIES_DIR)
         for node in ast.walk(parse_module(path))
         for attr in _attribute_targets(node)
         if attr.attr in GUARDED_FIELDS

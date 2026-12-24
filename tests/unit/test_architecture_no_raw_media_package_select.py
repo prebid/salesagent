@@ -1,94 +1,45 @@
-"""Guard: No raw select(MediaPackage) outside the repository module.
+"""Guard: among the modules the raw-select ban leaves to query, only media_buy.py selects MediaPackage.
 
-All MediaPackage data access in production code must go through
-MediaBuyRepository. Direct select() calls bypass tenant isolation
-and violate the repository pattern.
-
-Integration tests are excluded — they need direct DB access for assertions.
-
+All MediaPackage access goes through MediaBuyRepository. Outside the data-access layer that
+is the raw-select ban's rule (``test_architecture_no_raw_select.py``): it grades every module
+there for every mapped class, MediaPackage included, and its allowlist names the one function
+that still selects MediaPackage raw. The ban skips the data-access layer whole (the
+repositories package and the session modules, ``in_data_access_layer``), so this guard states
+the rule the ban does not: within that layer, only the module that owns MediaPackage selects it.
 """
 
-from pathlib import Path
+from collections.abc import Callable
 
 import pytest
 
-from tests.unit._architecture_helpers import assert_violations_match_allowlist, find_raw_select_violations
+from tests.unit._architecture_helpers import REPOSITORIES_DIR, find_raw_select_violations, in_data_access_layer
 
-ROOT = Path(__file__).resolve().parents[2]
-
-# The repository module is the ONLY allowed location for raw select(MediaPackage)
-REPOSITORY_FILE = "src/core/database/repositories/media_buy.py"
-
-# Model names that represent MediaPackage in select() calls
-MEDIA_PACKAGE_MODELS = {"MediaPackage", "DBMediaPackage", "MediaPackageModel"}
-
-# Pre-existing violations: (file_path, function_name)
-# These existed before the guard was created. Allowlist shrinks as they're fixed.
-# FIXME(#1119): these should be migrated to repository calls
-ALLOWLIST = {
-    # media_buy_create.py — raw select missed by UoW migration
-    ("src/core/tools/media_buy_create.py", "execute_approved_media_buy"),
-}
-
-EXPECTED_VIOLATION_COUNT = len(ALLOWLIST)
+#: The one module in the data-access layer that selects MediaPackage.
+REPOSITORY_FILE = REPOSITORIES_DIR + "media_buy.py"
 
 
-def _find_raw_media_package_selects() -> list[tuple[str, str, int]]:
-    """Find select(MediaPackage/DBMediaPackage/MediaPackageModel) calls in src/.
-
-    Returns list of (file_path, function_name, line_number).
-    Skips the repository module itself and non-production code.
-    """
-    return [
-        (rel_path, func_name, lineno)
-        for rel_path, func_name, _model, lineno in find_raw_select_violations(
-            skip=lambda rel_path: rel_path == REPOSITORY_FILE,
-            model_names=MEDIA_PACKAGE_MODELS,
-        )
-    ]
+def _media_package_selects(in_scope: Callable[[str], bool]) -> list[tuple[str, str, str, int]]:
+    """``(path, function, model, line)`` per raw ``select`` on MediaPackage, the class resolved
+    by import under any alias, in the data-access modules *in_scope* names."""
+    return find_raw_select_violations(
+        skip=lambda relpath: not (in_data_access_layer(relpath) and in_scope(relpath)),
+        models={"MediaPackage"},
+    )
 
 
-class TestNoRawMediaPackageSelect:
-    """No raw select(MediaPackage) outside the repository module."""
+@pytest.mark.arch_guard
+def test_only_the_media_buy_repository_selects_media_package() -> None:
+    found = _media_package_selects(lambda relpath: relpath != REPOSITORY_FILE)
+    assert found == [], (
+        "A data-access module other than media_buy.py selects MediaPackage:\n"
+        + "\n".join(f"  {path}:{line} in {function}()" for path, function, _, line in found)
+        + "\nUse MediaBuyRepository.get_package() or get_packages() instead. See CLAUDE.md Pattern #3."
+    )
 
-    @pytest.mark.arch_guard
-    def test_no_new_raw_media_package_select(self):
-        """New raw select(MediaPackage) calls fail immediately."""
-        all_violations = _find_raw_media_package_selects()
 
-        new_violations = [(f, fn, line) for f, fn, line in all_violations if (f, fn) not in ALLOWLIST]
-
-        if new_violations:
-            msg_lines = [
-                "New raw select(MediaPackage) calls found outside repository:",
-                "",
-            ]
-            for f, fn, line in new_violations:
-                msg_lines.append(f"  {f}:{line} in {fn}()")
-            msg_lines.append("")
-            msg_lines.append(
-                "Fix: Use MediaBuyRepository.get_package() or get_packages() instead. "
-                "See CLAUDE.md Pattern #3 for the repository pattern."
-            )
-            raise AssertionError("\n".join(msg_lines))
-
-    @pytest.mark.arch_guard
-    def test_allowlist_entries_still_exist(self):
-        """Every allowlisted violation must still exist (stale entry detection)."""
-        all_violations = {(f, fn) for f, fn, _line in _find_raw_media_package_selects()}
-        assert_violations_match_allowlist(
-            all_violations,
-            ALLOWLIST,
-            fix_hint="Remove fixed entries from ALLOWLIST.",
-        )
-
-    @pytest.mark.arch_guard
-    def test_violation_count_matches(self):
-        """Total violations match expected count (catches undocumented additions)."""
-        all_violations = _find_raw_media_package_selects()
-        actual = len(all_violations)
-        assert actual == EXPECTED_VIOLATION_COUNT, (
-            f"Expected {EXPECTED_VIOLATION_COUNT} allowlisted violations, "
-            f"found {actual}. If you fixed a violation, remove it from ALLOWLIST. "
-            f"If you added one, DON'T — use the repository instead."
-        )
+@pytest.mark.arch_guard
+def test_the_scan_reads_the_selects_in_the_media_buy_repository() -> None:
+    """The same scan, pointed at the module it leaves out: it reports that module's selects, so
+    an empty result for the rest of the package is a clean package and not a blind scan."""
+    found = _media_package_selects(lambda relpath: relpath == REPOSITORY_FILE)
+    assert found and {path for path, _, _, _ in found} == {REPOSITORY_FILE}

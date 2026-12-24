@@ -5,8 +5,9 @@ that are too complex for inline code or used across multiple modules.
 """
 
 from datetime import UTC, datetime, timedelta
+from typing import NamedTuple
 
-from sqlalchemy import select
+from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
 from src.core.database.models import Creative, CreativeReview
@@ -280,3 +281,20 @@ def get_ai_accuracy_metrics(
         "agreement_rate": 0.0,  # 0% since all reviews in query have human_override=True
         "by_policy": by_policy,
     }
+
+
+class LimitedResult(NamedTuple):
+    """Result of a limited query — rows plus a truncation flag."""
+
+    rows: list
+    truncated: bool
+
+
+def execute_limited(db_session: Session, stmt: Select, limit: int) -> LimitedResult:
+    """Execute *stmt* with a row limit and report whether the result was truncated.
+
+    Returns ``LimitedResult(rows, truncated)`` where *truncated* is ``True``
+    when the database returned exactly *limit* rows (meaning more may exist).
+    """
+    rows = list(db_session.scalars(stmt.limit(limit)).all())
+    return LimitedResult(rows=rows, truncated=len(rows) >= limit)

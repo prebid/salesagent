@@ -7,15 +7,13 @@ and losing progress on container restarts.
 
 import logging
 import threading
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack, suppress
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
-
-from src.core.database.database_session import get_db_session
-from src.core.database.models import SyncJob
-from src.core.database.repositories.uow import SyncJobUoW
+from src.core.database.repositories.gam_inventory import DiscoveredInventoryType
+from src.core.database.repositories.uow import GAMInventoryUoW, SyncJobUoW
 from src.core.operator_errors import GAMNotConnected, StateConflict
 from src.core.thread_registry import ThreadRegistry
 from src.services.sync_jobs import SyncFailed, recording_job_failure
@@ -177,19 +175,12 @@ def _run_sync_thread(
         # Import here to avoid circular dependencies
         from src.adapters.gam.client import GAMClientManager
         from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
-        from src.core.database.models import Tenant
-        from src.services.gam_inventory_service import GAMInventoryService
 
-        # Get tenant and adapter config (fresh session per thread)
-        with get_db_session() as db:
-            tenant = db.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-            if not tenant:
-                raise SyncFailed(sync_id, "Tenant not found")
-
-            from src.core.database.repositories.adapter_config import AdapterConfigRepository
-
+        # The GAM client is built from the adapter config inside this unit, so nothing reads the row after it closes.
+        with GAMInventoryUoW(tenant_id) as uow:
+            assert uow.adapter_config is not None
             try:
-                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
+                adapter_config = uow.adapter_config.require_gam_config()
             except GAMNotConnected as e:
                 raise SyncFailed(sync_id, GAMNotConnected.MESSAGE) from e
 
@@ -198,18 +189,9 @@ def _run_sync_thread(
         # Get last successful sync time for incremental mode
         last_sync_time = None
         if sync_mode == "incremental":
-            with get_db_session() as db:
-                from sqlalchemy import desc
-
-                last_successful_sync = db.scalars(
-                    select(SyncJob)
-                    .where(
-                        SyncJob.tenant_id == tenant_id,
-                        SyncJob.sync_type == "inventory",
-                        SyncJob.status == "completed",
-                    )
-                    .order_by(desc(SyncJob.completed_at))
-                ).first()
+            with GAMInventoryUoW(tenant_id) as uow:
+                assert uow.sync_jobs is not None
+                last_successful_sync = uow.sync_jobs.latest_completed("inventory")
 
                 if last_successful_sync and last_successful_sync.started_at:
                     # Use started_at (not completed_at) to avoid missing items modified during the sync
@@ -233,6 +215,7 @@ def _run_sync_thread(
         # Helper function to update progress
         def update_progress(phase: str, phase_num: int, count: int = 0):
             _update_sync_progress(
+                tenant_id,
                 sync_id,
                 {
                     "phase": phase,
@@ -246,162 +229,103 @@ def _run_sync_thread(
         # Phase 0: Full reset - delete all existing inventory (only for full sync)
         if sync_mode == "full":
             update_progress("Deleting Existing Inventory", 1)
-            with get_db_session() as db:
-                from sqlalchemy import delete
+            with GAMInventoryUoW(tenant_id) as uow:
+                assert uow.inventory is not None
+                uow.inventory.delete_all()
+            logger.info("[%s] Full reset: deleted all existing inventory for tenant %s", sync_id, tenant_id)
 
-                from src.core.database.models import GAMInventory
+        sync_time = datetime.now(UTC)
 
-                stmt = delete(GAMInventory).where(GAMInventory.tenant_id == tenant_id)
-                db.execute(stmt)
-                db.commit()
-                logger.info(f"[{sync_id}] Full reset: deleted all existing inventory for tenant {tenant_id}")
+        def sync_type(
+            label: str, phase_num: int, inventory_type: DiscoveredInventoryType, discover: Callable[[], Sequence[Any]]
+        ) -> int:
+            """Discover one type from GAM, then write it in a unit of work of its own; returns how many items.
 
-        # Initialize inventory service for streaming writes
-        with get_db_session() as db:
-            inventory_service = GAMInventoryService(db)
-            sync_time = datetime.now(UTC)
+            No unit is open while GAM is read or progress is recorded: every unit shares the
+            thread's scoped session, and the one that exits first closes it for the other.
+            """
+            update_progress(f"Discovering {label}", phase_num)
+            items = discover()
+            update_progress(f"Writing {label} to DB", phase_num, len(items))
+            with GAMInventoryUoW(tenant_id) as uow:
+                assert uow.inventory is not None
+                uow.inventory.upsert(inventory_type, items, sync_time)
+            logger.info("[%s] Wrote %s %s to database", sync_id, len(items), label.lower())
+            return len(items)
 
-            # Phase 1: Ad Units (fetch → write → clear memory)
-            update_progress("Discovering Ad Units", 1 + phase_offset)
-            ad_units = discovery.discover_ad_units(since=last_sync_time)
-            update_progress("Writing Ad Units to DB", 1 + phase_offset, len(ad_units))
-            inventory_service._write_inventory_batch(tenant_id, "ad_unit", ad_units, sync_time)
-            ad_units_count = len(ad_units)
-            discovery.ad_units.clear()  # Clear from memory
-            logger.info(f"[{sync_id}] Wrote {ad_units_count} ad units to database")
+        def discover_targeting_keys() -> list[Any]:
+            discovery.discover_custom_targeting(fetch_values=False, since=last_sync_time)
+            return list(discovery.custom_targeting_keys.values())
 
-            # Phase 2: Placements (fetch → write → clear memory)
-            update_progress("Discovering Placements", 2 + phase_offset)
-            placements = discovery.discover_placements(since=last_sync_time)
-            update_progress("Writing Placements to DB", 2 + phase_offset, len(placements))
-            inventory_service._write_inventory_batch(tenant_id, "placement", placements, sync_time)
-            placements_count = len(placements)
-            discovery.placements.clear()  # Clear from memory
-            logger.info(f"[{sync_id}] Wrote {placements_count} placements to database")
+        # Each phase: fetch one type, write it, clear it from memory.
+        ad_units_count = sync_type(
+            "Ad Units", 1 + phase_offset, "ad_unit", lambda: discovery.discover_ad_units(since=last_sync_time)
+        )
+        discovery.ad_units.clear()
 
-            # Phase 3: Labels (fetch → write → clear memory)
-            update_progress("Discovering Labels", 3 + phase_offset)
-            labels = discovery.discover_labels(since=last_sync_time)
-            update_progress("Writing Labels to DB", 3 + phase_offset, len(labels))
-            inventory_service._write_inventory_batch(tenant_id, "label", labels, sync_time)
-            labels_count = len(labels)
-            discovery.labels.clear()  # Clear from memory
-            logger.info(f"[{sync_id}] Wrote {labels_count} labels to database")
+        placements_count = sync_type(
+            "Placements", 2 + phase_offset, "placement", lambda: discovery.discover_placements(since=last_sync_time)
+        )
+        discovery.placements.clear()
 
-            # Phase 4: Custom Targeting Keys (fetch → write → clear memory)
-            update_progress("Discovering Targeting Keys", 4 + phase_offset)
-            custom_targeting = discovery.discover_custom_targeting(fetch_values=False, since=last_sync_time)
-            update_progress(
-                "Writing Targeting Keys to DB",
-                4 + phase_offset,
-                custom_targeting.get("total_keys", 0),
-            )
-            inventory_service._write_custom_targeting_keys(
-                tenant_id, list(discovery.custom_targeting_keys.values()), sync_time
-            )
-            targeting_count = len(discovery.custom_targeting_keys)
-            discovery.custom_targeting_keys.clear()  # Clear from memory
-            discovery.custom_targeting_values.clear()  # Clear from memory
-            logger.info(f"[{sync_id}] Wrote {targeting_count} targeting keys to database")
+        labels_count = sync_type(
+            "Labels", 3 + phase_offset, "label", lambda: discovery.discover_labels(since=last_sync_time)
+        )
+        discovery.labels.clear()
 
-            # Also update adapter_config.custom_targeting_keys for GAMTargetingManager
-            # This mapping is used by resolve_custom_targeting_key_id() during Media Buy approval
-            inventory_service._update_adapter_config_targeting_keys(tenant_id)
-            logger.info(f"[{sync_id}] Updated adapter_config targeting key mapping")
+        # Keys only: their values are loaded on demand.
+        targeting_count = sync_type("Targeting Keys", 4 + phase_offset, "custom_targeting_key", discover_targeting_keys)
+        discovery.custom_targeting_keys.clear()
+        discovery.custom_targeting_values.clear()
 
-            # Phase 5: Audience Segments (fetch → write → clear memory)
-            # NOTE: Audience segments ALWAYS use full sync because GAM API doesn't support
-            # lastModifiedDateTime filtering (returns ParseError.UNPARSABLE).
-            # This is a known GAM API limitation, not a bug in our code.
-            update_progress("Discovering Audience Segments", 5 + phase_offset)
-            audience_segments = discovery.discover_audience_segments(since=None)  # Always None = full sync
-            update_progress("Writing Audience Segments to DB", 5 + phase_offset, len(audience_segments))
-            inventory_service._write_inventory_batch(tenant_id, "audience_segment", audience_segments, sync_time)
-            segments_count = len(audience_segments)
-            discovery.audience_segments.clear()  # Clear from memory
-            logger.info(
-                f"[{sync_id}] Wrote {segments_count} audience segments to database (always full sync - GAM API limitation)"
-            )
+        # GAMTargetingManager resolves a key name to its GAM id through adapter_config.custom_targeting_keys
+        # during media buy approval, so the map follows what the tenant now holds.
+        with GAMInventoryUoW(tenant_id) as uow:
+            assert uow.inventory is not None and uow.adapter_config is not None
+            key_ids = uow.inventory.inventory_ids_by_name("custom_targeting_key")
+            if key_ids:
+                uow.adapter_config.update_custom_targeting_keys(key_ids)
+        logger.info("[%s] Mapped %s targeting keys on the adapter config", sync_id, len(key_ids))
 
-            # Phase 6: Mark stale inventory (ONLY for full sync)
-            # In incremental mode, we intentionally don't fetch unchanged items,
-            # so we can't mark them as stale - they're still valid in GAM.
-            # See GitHub issue #812: Incremental sync incorrectly marks unchanged placements as STALE
-            if sync_mode == "full":
-                update_progress("Marking Stale Inventory", 6 + phase_offset)
-                inventory_service._mark_stale_inventory(tenant_id, sync_time)
-            else:
-                logger.info(f"[{sync_id}] Skipping stale marking for incremental sync")
+        # Audience segments are always read in full: GAM's API does not filter them by
+        # lastModifiedDateTime (it answers ParseError.UNPARSABLE).
+        segments_count = sync_type(
+            "Audience Segments",
+            5 + phase_offset,
+            "audience_segment",
+            lambda: discovery.discover_audience_segments(since=None),
+        )
+        discovery.audience_segments.clear()
+
+        # Stale marking is for a full sync only. An incremental sync does not fetch what is
+        # unchanged, so what it did not fetch is still valid in GAM (GitHub issue #812).
+        if sync_mode == "full":
+            update_progress("Marking Stale Inventory", 6 + phase_offset)
+            with GAMInventoryUoW(tenant_id) as uow:
+                assert uow.inventory is not None
+                uow.inventory.mark_stale(sync_time)
+        else:
+            logger.info("[%s] Skipping stale marking for incremental sync", sync_id)
 
         # Build result summary
         end_time = datetime.now(UTC)
 
         # For incremental sync, also report total counts from database (not just newly synced items)
         if sync_mode == "incremental":
-            with get_db_session() as db:
-                # Import here to avoid circular imports
-                from sqlalchemy import func
+            with GAMInventoryUoW(tenant_id) as uow:
+                assert uow.inventory is not None
+                held = uow.inventory.counts()
 
-                from src.core.database.models import GAMInventory
-
-                # Count total items by inventory_type
-                total_ad_units = (
-                    db.scalar(
-                        select(func.count())
-                        .select_from(GAMInventory)
-                        .where(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == "ad_unit")
-                    )
-                    or 0
-                )
-
-                total_placements = (
-                    db.scalar(
-                        select(func.count())
-                        .select_from(GAMInventory)
-                        .where(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == "placement")
-                    )
-                    or 0
-                )
-
-                total_labels = (
-                    db.scalar(
-                        select(func.count())
-                        .select_from(GAMInventory)
-                        .where(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == "label")
-                    )
-                    or 0
-                )
-
-                total_audience_segments = (
-                    db.scalar(
-                        select(func.count())
-                        .select_from(GAMInventory)
-                        .where(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == "audience_segment")
-                    )
-                    or 0
-                )
-
-                total_targeting_keys = (
-                    db.scalar(
-                        select(func.count())
-                        .select_from(GAMInventory)
-                        .where(
-                            GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == "custom_targeting_key"
-                        )
-                    )
-                    or 0
-                )
-
-                # For incremental, show both synced count and total count
-                ad_units_summary = {"synced": ad_units_count, "total": total_ad_units}
-                placements_summary = {"synced": placements_count, "total": total_placements}
-                labels_summary = {"synced": labels_count, "total": total_labels}
-                targeting_summary = {
-                    "synced": targeting_count,
-                    "total_keys": total_targeting_keys,
-                    "note": "Values lazy loaded on demand",
-                }
-                segments_summary = {"synced": segments_count, "total": total_audience_segments}
+            # For incremental, show both synced count and total count
+            ad_units_summary = {"synced": ad_units_count, "total": held.total("ad_unit")}
+            placements_summary = {"synced": placements_count, "total": held.total("placement")}
+            labels_summary = {"synced": labels_count, "total": held.total("label")}
+            targeting_summary = {
+                "synced": targeting_count,
+                "total_keys": held.total("custom_targeting_key"),
+                "note": "Values lazy loaded on demand",
+            }
+            segments_summary = {"synced": segments_count, "total": held.total("audience_segment")}
         else:
             # For full sync, synced count == total count
             ad_units_summary = {"total": ad_units_count}
@@ -425,32 +349,18 @@ def _run_sync_thread(
         }
 
         # Mark complete
+        # The admin inventory tree drops its cached copy on its own: it compares the copy's
+        # time with this job's completion (``_synced_since`` in src/admin/blueprints/inventory.py).
         _mark_sync_complete(tenant_id, sync_id, result)
         logger.info(f"[{sync_id}] Sync completed successfully")
 
-        # Invalidate inventory tree cache after successful sync
-        try:
-            from flask import current_app
 
-            cache = getattr(current_app, "cache", None)
-            if cache:
-                cache_key = f"inventory_tree:v2:{tenant_id}"
-                cache.delete(cache_key)
-                logger.info(f"[{sync_id}] Invalidated inventory tree cache: {cache_key}")
-        except Exception as cache_error:
-            # Don't fail the sync if cache invalidation fails
-            logger.warning(f"[{sync_id}] Failed to invalidate cache: {cache_error}")
-
-
-def _update_sync_progress(sync_id: str, progress_data: dict[str, Any]):
+def _update_sync_progress(tenant_id: str, sync_id: str, progress_data: dict[str, Any]):
     """Update sync job progress in database."""
     try:
-        with get_db_session() as db:
-            stmt = select(SyncJob).where(SyncJob.sync_id == sync_id)
-            sync_job = db.scalars(stmt).first()
-            if sync_job:
-                sync_job.progress = progress_data
-                db.commit()
+        with SyncJobUoW(tenant_id) as uow:
+            assert uow.sync_jobs is not None
+            uow.sync_jobs.record_progress(sync_id, progress_data)
     except Exception as e:
         logger.warning(f"Failed to update sync progress: {e}")
 

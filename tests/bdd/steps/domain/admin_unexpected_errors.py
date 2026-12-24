@@ -16,11 +16,13 @@ from pytest_bdd import given, parsers, then, when
 from src.core.operator_errors import DB_ERROR_OPERATOR_MESSAGE, GENERIC_OPERATOR_MESSAGE, logged_failure_pattern
 from tests.bdd.steps.domain.admin_accounts import (
     _answer_text,
+    _assert_json_body,
     _datatable_to_form,
     _env,
     _json_error,
     _require_admin_page,
 )
+from tests.harness.admin_accounts import expected_full_sync_summary, expected_synced_stats_body, stated_summary
 
 # What the database says when it refuses the write: plainly internal, so its appearance
 # anywhere in an answer is a leak. str() of the driver's error carries it, with the driver's
@@ -288,3 +290,26 @@ def then_feed_does_not_carry_fault(ctx: dict) -> None:
     feed = json.dumps(_require_admin_page(ctx).get_json())
     assert _FAULT_TEXT not in feed, "The activity feed carries the database's own error text"
     assert _DRIVER_TEXT not in feed, "The activity feed carries the database driver's error"
+
+
+@then("the sync API reports the started sync as completed, with a full sync's summary of that inventory")
+def then_started_sync_recorded_completed(ctx: dict) -> None:
+    """The job the answer names ended ``completed`` with no error, and its summary counts what GAM holds."""
+    tenant_id = _other_tenant_id(ctx)
+    job = _env(ctx).wait_for_sync_to_finish(_require_admin_page(ctx).get_json()["sync_id"])
+    assert (job["status"], job.get("error")) == ("completed", None), (
+        f"Expected the started sync completed, got {job['status']!r} with {job.get('error')!r}"
+    )
+    summary, expected = stated_summary(job), expected_full_sync_summary(tenant_id)
+    assert summary == expected, f"Expected the summary {expected!r}, got {summary!r}"
+
+
+@when("the inventory page reads that tenant's inventory stats")
+def when_inventory_page_reads_stats(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).read_inventory_stats(_other_tenant_id(ctx))
+
+
+@then("the inventory stats count that inventory by type and status")
+def then_inventory_stats_count_synced_inventory(ctx: dict) -> None:
+    """Exactly today's body: what the sync wrote, by type and status, and nothing else."""
+    _assert_json_body(ctx, expected_synced_stats_body(_other_tenant_id(ctx)))

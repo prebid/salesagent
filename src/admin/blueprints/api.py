@@ -2,16 +2,16 @@
 
 import logging
 from datetime import UTC, datetime, timedelta
+from typing import Any, TypedDict
 
-from flask import Blueprint, jsonify, request
-from sqlalchemy import select
+from flask import Blueprint, Response, jsonify, request
 
 from src.admin.gam_utils import GAMOAuthNotConfigured
 from src.admin.utils import require_auth, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.config import get_settings
 from src.core.database.database_session import check_database_health, get_db_session
-from src.core.database.models import Product
+from src.core.database.repositories.uow import ProductUoW
 
 logger = logging.getLogger(__name__)
 
@@ -130,10 +130,32 @@ def get_tenant_products(tenant_id):
         return jsonify({"products": products_data})
 
 
+class ProductSuggestionCriteria(TypedDict):
+    """The filters a ``get_product_suggestions`` request named, echoed in its body."""
+
+    industry: str | None
+    delivery_type: str | None
+    max_cpm: float | None
+    formats: list[str]
+
+
+class ProductSuggestionsPayload(TypedDict):
+    """The body of ``get_product_suggestions``: the suggested products, how many, and the request's filters."""
+
+    suggestions: list[dict[str, Any]]
+    total_count: int
+    criteria: ProductSuggestionCriteria
+
+
 @api_bp.route("/tenant/<tenant_id>/products/suggestions", methods=["GET"])
 @require_tenant_access()
-def get_product_suggestions(tenant_id):
-    """API endpoint to get product suggestions based on industry and criteria."""
+def get_product_suggestions(tenant_id: str) -> Response:
+    """API endpoint to get product suggestions based on industry and criteria.
+
+    A suggestion is a product template from ``src.services.default_products``, an open dict
+    whose keys differ by template, with ``already_exists``, ``is_industry_specific`` and
+    ``match_score`` added here. Only the envelope around the list is declared.
+    """
     from src.services.default_products import (
         get_default_products,
         get_industry_specific_products,
@@ -147,7 +169,7 @@ def get_product_suggestions(tenant_id):
     formats = request.args.getlist("formats")  # Can specify multiple format IDs
 
     # Get suggestions
-    suggestions = []
+    suggestions: list[dict[str, Any]] = []
 
     # Get industry-specific products if industry specified
     if industry:
@@ -195,10 +217,9 @@ def get_product_suggestions(tenant_id):
     filtered_suggestions.sort(key=sort_key)
 
     # Check existing products to mark which are already created
-    with get_db_session() as db_session:
-        stmt = select(Product.product_id).filter_by(tenant_id=tenant_id)
-        existing_products = db_session.scalars(stmt).all()
-        existing_ids = {product[0] for product in existing_products}
+    with ProductUoW(tenant_id) as uow:
+        assert uow.products is not None
+        existing_ids = uow.products.product_ids()
 
     # Add metadata to suggestions
     for suggestion in filtered_suggestions:
@@ -219,18 +240,17 @@ def get_product_suggestions(tenant_id):
 
         suggestion["match_score"] = min(score, 100)
 
-    return jsonify(
-        {
-            "suggestions": filtered_suggestions,
-            "total_count": len(filtered_suggestions),
-            "criteria": {
-                "industry": industry,
-                "delivery_type": delivery_type,
-                "max_cpm": max_cpm,
-                "formats": formats,
-            },
-        }
-    )
+    payload: ProductSuggestionsPayload = {
+        "suggestions": filtered_suggestions,
+        "total_count": len(filtered_suggestions),
+        "criteria": {
+            "industry": industry,
+            "delivery_type": delivery_type,
+            "max_cpm": max_cpm,
+            "formats": formats,
+        },
+    }
+    return jsonify(payload)
 
 
 @api_bp.route("/gam/get-advertisers", methods=["POST"])
