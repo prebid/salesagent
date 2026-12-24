@@ -1946,7 +1946,49 @@ def _policy_service_answering(check: Any) -> MagicMock:
     return instance
 
 
-class ProductMixin:
+class ScriptedModelMixin:
+    """The API key and the nonce a scenario scripts the seller's own AI model with.
+
+    For an env whose scenarios configure the seller's AI and script what the model answers:
+    over e2e on the compose ``scripted-llm`` origin, in process however the env chooses.
+    """
+
+    #: The platform's own AI key, once a scenario declares one (``ProductEnv.set_platform_ai_credential``).
+    _platform_ai_key: str | None = None
+
+    def scripted_api_keys(self) -> list[str]:
+        """The keys a scripted answer is installed for: the seller's, and the platform's if declared."""
+        return [self.scripted_model_key, *([self._platform_ai_key] if self._platform_ai_key else [])]
+
+    @property
+    def scripted_model_key(self) -> str:
+        """The API key a scenario puts in the seller's own AI configuration.
+
+        Minted once per env, so scenarios sharing the e2e stack's one scripted origin cannot
+        read each other's scripts. In-process nothing authenticates with it; over e2e the
+        scripted origin (``tests/e2e/scripted_llm_origin_service.py``) answers a call
+        carrying it, and refuses every other key as the real API refuses an invalid one.
+        """
+        if self.__dict__.get("_scripted_model_key") is None:
+            self.__dict__["_scripted_model_key"] = f"seller-ai-key-{uuid4().hex}"
+        return str(self.__dict__["_scripted_model_key"])
+
+    @property
+    def scripted_nonce(self) -> str:
+        """A text minted once per env, which tags this scenario's prompts.
+
+        Over e2e every scenario shares one scripted origin and one platform key, and an
+        installed script is never removed. A script entry answers only a prompt carrying
+        its ``require_text``, so each scenario puts this nonce in what it sends the model
+        (the seller's ranking prompt, the buyer's brief) and in its entries' ``require_text``.
+        A script from another scenario then answers nothing here, whatever the test order.
+        """
+        if self.__dict__.get("_scripted_nonce") is None:
+            self.__dict__["_scripted_nonce"] = f"scenario-{uuid4().hex[:12]}"
+        return str(self.__dict__["_scripted_nonce"])
+
+
+class ProductMixin(ScriptedModelMixin):
     """Shared fluent API for _get_products_impl testing.
 
     Requires concrete class to define EXTERNAL_PATCHES with these keys:
@@ -2013,40 +2055,6 @@ class ProductMixin:
 
         model = scripted_answer_model({"status": "blocked", "reason": reason}, list(texts))
         self.mock["policy_service"].return_value = PolicyCheckService(model=model)  # type: ignore[attr-defined]
-
-    #: The platform's own AI key, once a scenario declares one (``ProductEnv.set_platform_ai_credential``).
-    _platform_ai_key: str | None = None
-
-    def scripted_api_keys(self) -> list[str]:
-        """The keys a scripted answer is installed for: the seller's, and the platform's if declared."""
-        return [self.scripted_model_key, *([self._platform_ai_key] if self._platform_ai_key else [])]
-
-    @property
-    def scripted_model_key(self) -> str:
-        """The API key a scenario puts in the seller's own AI configuration.
-
-        Minted once per env, so scenarios sharing the e2e stack's one scripted origin cannot
-        read each other's scripts. In-process nothing authenticates with it; over e2e the
-        scripted origin (``tests/e2e/scripted_llm_origin_service.py``) answers a call
-        carrying it, and refuses every other key as the real API refuses an invalid one.
-        """
-        if self.__dict__.get("_scripted_model_key") is None:
-            self.__dict__["_scripted_model_key"] = f"seller-ai-key-{uuid4().hex}"
-        return str(self.__dict__["_scripted_model_key"])
-
-    @property
-    def scripted_nonce(self) -> str:
-        """A text minted once per env, which tags this scenario's prompts.
-
-        Over e2e every scenario shares one scripted origin and one platform key, and an
-        installed script is never removed. A script entry answers only a prompt carrying
-        its ``require_text``, so each scenario puts this nonce in what it sends the model
-        (the seller's ranking prompt, the buyer's brief) and in its entries' ``require_text``.
-        A script from another scenario then answers nothing here, whatever the test order.
-        """
-        if self.__dict__.get("_scripted_nonce") is None:
-            self.__dict__["_scripted_nonce"] = f"scenario-{uuid4().hex[:12]}"
-        return str(self.__dict__["_scripted_nonce"])
 
     def scripted_brief(self, brief: str) -> str:
         """``brief`` tagged with :attr:`scripted_nonce`, for a request whose policy check is scripted."""

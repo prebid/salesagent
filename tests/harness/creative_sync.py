@@ -69,6 +69,7 @@ Available mocks via env.mock:
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, cast
@@ -87,7 +88,9 @@ from src.core.schemas import Format, FormatId, SyncCreativesRequest, SyncCreativ
 from tests.e2e.webhook_capture_service import PEER_BUILD_TOOL, PEER_PREVIEW_TOOL
 from tests.factories.mint import mint
 from tests.harness._base import IntegrationEnv
+from tests.harness._mixins import ScriptedModelMixin
 from tests.harness._realize import e2e_unsupported, realize_e2e
+from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
 from tests.harness.media_buy_create import OMIT_ACCOUNT, OMIT_IDEMPOTENCY_KEY
 from tests.harness.peer_agent import PeerCreativeAgentMixin
@@ -290,6 +293,25 @@ def _e2e_ai_reviews_taken_up(self: CreativeSyncEnv, *, awaiting: list[str]) -> l
         time.sleep(_AI_REVIEW_POLL_SECONDS)
 
 
+def _e2e_settled_ai_review(self: CreativeSyncEnv, creative_id: str) -> CommittedAIReview:
+    """E2E realization of :meth:`CreativeSyncEnv.settled_ai_review`: wait for the server's reviewer.
+
+    The job runs in the server process, so there is no Future to join. The row it commits
+    is the signal: a verdict or an error is on it once the job has ended.
+    """
+    import time
+
+    deadline = time.monotonic() + _AI_REVIEW_WAIT_SECONDS
+    while True:
+        review = self.committed_ai_review(creative_id)
+        if review.verdict is not None or review.error is not None:
+            return review
+        assert time.monotonic() < deadline, (
+            f"the server's AI reviewer committed nothing for {creative_id} within {_AI_REVIEW_WAIT_SECONDS}s"
+        )
+        time.sleep(_AI_REVIEW_POLL_SECONDS)
+
+
 #: The ``data`` keys the background AI reviewer writes: its verdict, or the error it failed
 #: with -- the two branches of ``_ai_review_creative`` (src/admin/blueprints/creatives.py).
 AI_REVIEWER_DATA_KEYS = ("ai_review", "ai_review_error")
@@ -459,7 +481,7 @@ def creative_fingerprint(creative: Any) -> tuple[str, str]:
     return (creative.status, repr(creative.data))
 
 
-class CreativeSyncEnv(GamSellerMixin, PeerCreativeAgentMixin, IntegrationEnv):
+class CreativeSyncEnv(GamSellerMixin, PeerCreativeAgentMixin, AdminOperatorMixin, ScriptedModelMixin, IntegrationEnv):
     """Integration test environment for _sync_creatives_impl.
 
     Only mocks external services (creative agent registry, async runner,
@@ -901,6 +923,76 @@ class CreativeSyncEnv(GamSellerMixin, PeerCreativeAgentMixin, IntegrationEnv):
                 verdict=data.get("ai_review"),
                 error=data.get("ai_review_error"),
             )
+
+    # --- the AI reviewer on a scripted model (GH #2603) ---
+    #
+    # The members below let a scenario decide what the review MODEL answers and read what
+    # the reviewer then committed. Production's review agent, its thresholds, the status
+    # write and the unit of work all run; only the model's HTTP call is answered by a script.
+
+    #: This env's own scripted model origin, once a scenario has scripted an answer in process.
+    _in_process_llm_origin: str | None = None
+
+    def configure_ai_reviewer(self) -> None:
+        """The tenant reviews creatives with AI on a model of its own, and the review job really runs.
+
+        Writes what the settings page's AI Services and Creative Review sections store: the
+        ``ai-powered`` mode, review criteria, and a Gemini key of the seller's own. The criteria
+        carry this env's nonce, so a scripted answer (:meth:`script_ai_review`) answers this
+        scenario's review prompt and no other's.
+        """
+        self.configure_tenant_field("approval_mode", "ai-powered")
+        self.configure_tenant_field(
+            "creative_review_criteria", f"Approve creatives that are safe for the brand. [{self.scripted_nonce}]"
+        )
+        self.configure_tenant_field(
+            "ai_config", {"provider": "gemini", "model": "gemini-2.0-flash", "api_key": self.scripted_model_key}
+        )
+        self.run_ai_review_for_real()
+
+    def script_ai_review(self, *, decision: str, confidence: str) -> None:
+        """The review model answers *decision* with *confidence* for this tenant's review prompt.
+
+        Production builds its real Gemini model on the seller's key and calls the origin
+        ``GOOGLE_GEMINI_BASE_URL`` names: over e2e the compose ``scripted-llm`` service, in this
+        process an origin of this env's own. Nothing in ``src/`` is replaced.
+        """
+        from tests.e2e._scripted_llm import install_script, scripted_review
+
+        install_script(
+            self.scripted_model_key,
+            origin=self._scripted_llm_origin(),
+            review={**scripted_review(decision, confidence), "require_text": [self.scripted_nonce]},
+        )
+
+    def _scripted_llm_origin(self) -> str:
+        """Where this env scripts the model: the compose origin over e2e, an origin of its own in process."""
+        from tests.e2e._scripted_llm import in_process_scripted_llm, scripted_llm_origin
+
+        if self.is_e2e:
+            return scripted_llm_origin()
+        if self._in_process_llm_origin is None:
+            running = in_process_scripted_llm()
+            self._in_process_llm_origin = running.__enter__()
+            self._guard("scripted_llm_origin", lambda: running.__exit__(None, None, None))
+        return self._in_process_llm_origin
+
+    def save_creative_review_settings(self, form: Mapping[str, str]) -> None:
+        """The operator saves the settings page's Creative Review section with *form*, on this env's transport.
+
+        In process the admin app runs in this process; over e2e the form is posted to the live
+        server. Either way the save is the only writer of the tenant's AI review policy here.
+        """
+        response = self.admin_request(self.tenant_id, "post", "settings/business-rules", data=dict(form))
+        assert response.status_code == 302, (
+            f"the Creative Review save answered {response.status_code}: {response.data[:300]!r}"
+        )
+
+    @realize_e2e(_e2e_settled_ai_review)
+    def settled_ai_review(self, creative_id: str) -> CommittedAIReview:
+        """What the background reviewer committed for *creative_id*, read once its job has finished."""
+        self.await_ai_review(creative_id)
+        return self.committed_ai_review(creative_id)
 
     @realize_e2e(_observe_at_the_held_slack_delivery)
     def observe_effects_at_notification(self) -> None:

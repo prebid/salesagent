@@ -1150,29 +1150,34 @@ class AdminAccountEnv:
         service; in this process an origin of this env's own, which the variable is pointed at
         until ``__exit__``. Nothing in ``src/`` is replaced.
         """
+        return self._scripted_ai_key(connection_test=entry)
+
+    def script_ai_review(self, *, decision: str, confidence: str) -> str:
+        """A fresh Gemini API key whose creative-review call the scripted model answers *decision* on.
+
+        The same arrangement as :meth:`script_ai_connection_test`, for the review agent's question.
+        """
+        from tests.e2e._scripted_llm import scripted_review
+
+        return self._scripted_ai_key(review=scripted_review(decision, confidence))
+
+    def _scripted_ai_key(self, **entries: dict[str, Any]) -> str:
+        """A fresh API key the scripted origin answers with *entries*, one entry per question."""
         import uuid
 
         from tests.e2e._scripted_llm import install_script, scripted_llm_origin
 
         origin = scripted_llm_origin() if self._mode == "e2e" else self._in_process_llm_origin()
         api_key = f"bdd-admin-ai-{uuid.uuid4().hex[:12]}"
-        install_script(api_key, origin=origin, connection_test=entry)
+        install_script(api_key, origin=origin, **entries)
         return api_key
 
     def _in_process_llm_origin(self) -> str:
         """This env's scripted model origin, started on first use, with ``GOOGLE_GEMINI_BASE_URL`` naming it."""
         if self._llm_origin is None:
-            import os
-            from unittest.mock import patch
+            from tests.e2e._scripted_llm import in_process_scripted_llm
 
-            from tests.e2e.scripted_llm_origin_service import run_scripted_llm_origin
-
-            self._llm_origin = self._in_process_cleanups.enter_context(
-                run_scripted_llm_origin(host="127.0.0.1", port=0)
-            )
-            self._in_process_cleanups.enter_context(
-                patch.dict(os.environ, {"GOOGLE_GEMINI_BASE_URL": self._llm_origin})
-            )
+            self._llm_origin = self._in_process_cleanups.enter_context(in_process_scripted_llm())
         return self._llm_origin
 
     def _gam_refusal_of_configured_network(self, **network_answers: Any) -> None:
