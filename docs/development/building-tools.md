@@ -393,11 +393,10 @@ any implementation runs, public or protected: the pinned enum's MUST for that co
 decides the absent case only.
 
 A seller's policy can add a requirement. When the DTO declares `brand` and the tenant's
-`brand_manifest_policy` is anything but `public` (`require_auth` or `require_brand`),
-`requires_credential(tenant)` answers `True`. The resolver loads the tenant first, asks that
-question, and refuses the anonymous caller the same way. The tool never sees the difference:
-`get_products` keeps `identity: PublicIdentity` and receives a `ResolvedIdentity` when the
-policy applies.
+`brand_manifest_policy` is anything but `public`, `requires_credential(tenant)` answers `True`.
+The resolver loads the tenant first, asks that question, and refuses the anonymous caller the
+same way. The tool never sees the difference: `get_products` keeps `identity: PublicIdentity`
+and receives a `ResolvedIdentity` when the policy applies.
 
 **The account policy is the DTO.** The boundary resolves an account when, and only when, the
 DTO declares `account` and the request carries one. A DTO that requires `account` guarantees
