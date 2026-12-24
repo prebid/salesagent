@@ -72,6 +72,14 @@ def stored_line_item_id(package: MediaPackage) -> str | None:
     return (package.package_config or {}).get("platform_line_item_id")
 
 
+def stored_platform_order_id(packages: Sequence[MediaPackage]) -> str | None:
+    """The ad server order a buy is booked as. It is per-buy, so any package that has it carries it."""
+    return next(
+        (p.package_config["platform_order_id"] for p in packages if (p.package_config or {}).get("platform_order_id")),
+        None,
+    )
+
+
 def stored_package_of(package: MediaPackage) -> StoredPackage:
     """The adapter's view of the package *package*: the one reader of the row for ``StoredPackage``.
 
