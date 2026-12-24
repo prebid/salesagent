@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, NamedTuple
@@ -770,6 +771,30 @@ class AdminAccountEnv:
 
         with self._seeding(tenant_id) as (_, tenant):
             SyncJobFactory(tenant=tenant, sync_id=sync_id, **columns)
+
+    def seed_running_job(
+        self,
+        sync_id: str,
+        sync_type: str = "inventory",
+        *,
+        tenant_id: str | None = None,
+        started: timedelta,
+        reported: timedelta | None = None,
+    ) -> None:
+        """Store a running job *sync_id* of *sync_type* that started *started* ago.
+
+        With *reported*, it last wrote its progress that long ago, the way the background sync
+        writes it (``stamp_progress``). With none, it has written no progress.
+        """
+        from src.core.database.repositories.sync_job import stamp_progress
+        from tests.factories import SyncJobFactory
+
+        now = datetime.now(UTC)
+        progress = None if reported is None else stamp_progress({"phase": "Discovering Ad Units"}, at=now - reported)
+        with self._seeding(tenant_id) as (_, tenant):
+            SyncJobFactory(
+                tenant=tenant, sync_id=sync_id, sync_type=sync_type, started_at=now - started, progress=progress
+            )
 
     def wait_for_sync_to_finish(self, sync_id: str, *, timeout: float = 30.0) -> dict[str, Any]:
         """The sync API's status of the job *sync_id* once it has stopped running, for a sync a thread runs."""

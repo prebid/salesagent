@@ -239,6 +239,19 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
     And the sync API reports the started sync as failed with a reference
     And the service account's token endpoint was asked for a token as that service account
 
+  # A sync the admin UI started stores the time of each progress write
+  # (src/core/database/repositories/sync_job.py stamp_progress). One whose last write is over
+  # an hour old was left running by a process that stopped: the next sync to start records it
+  # as failed (SyncJobRepository.fail_stale) and starts.
+  @T-ADMIN-FAULT-019 @json @inventory-sync
+  Scenario: A sync started over one that stopped reporting progress records it as failed
+    Given another tenant of this seller, on a GAM service account whose token endpoint refuses its token
+    And that tenant's inventory sync started three hours ago and last reported progress two hours ago
+    When a script starts that tenant's inventory sync with no body, sending Accept "*/*"
+    Then the page returns status 202
+    And the sync API reports that tenant's running sync as failed with "Sync thread died (stale after 1+ hour with no progress) - marked as failed to allow fresh sync"
+    And the sync API reports the started sync as failed with a reference
+
   # The background sync's thread records a refusal on its own job after the session it read
   # the tenant's GAM configuration on has closed (src/services/background_sync_service.py
   # _run_sync_thread, under recording_job_failure), never from inside that session.

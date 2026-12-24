@@ -117,6 +117,25 @@ class SyncJobRepository(Repository):
             )
         ).first()
 
+    def fail_stale(self) -> list[SyncJob]:
+        """Fail this tenant's running jobs of :data:`SWEPT_SYNC_TYPES` that are stale (:func:`is_stale`); returns them.
+
+        The time test runs here and not in the query: the time of a job's last write is inside
+        its ``progress`` JSON.
+        """
+        now = datetime.now(UTC)
+        running = self._session.scalars(
+            select(SyncJob).where(
+                SyncJob.tenant_id == self._tenant_id,
+                SyncJob.status == "running",
+                SyncJob.sync_type.in_(SWEPT_SYNC_TYPES),
+            )
+        ).all()
+        stale = [job for job in running if is_stale(job, now)]
+        for job in stale:
+            job.mark_failed(STALE_SYNC_MESSAGE)
+        return stale
+
     def mark_running(self, sync_id: str) -> SyncJob | None:
         """Mark the job *sync_id* running; ``None`` if there is none."""
         job = self.get(sync_id)

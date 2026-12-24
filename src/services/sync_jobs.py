@@ -63,7 +63,8 @@ def recording_job_failure(tenant_id: str, sync_id: str, context: str) -> Iterato
 
     Recording is best effort: when the sync failed because the database is down, the write
     fails too. That is logged, and :class:`SyncFailed` is still raised, so a background
-    thread that suppresses it ends quietly. Stale-job detection clears the job left running.
+    thread that suppresses it ends quietly. The job left running is failed by the next inventory
+    sync to start, once it has reported nothing for the limit (``SyncJobRepository.fail_stale``).
     """
     try:
         yield

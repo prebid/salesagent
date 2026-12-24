@@ -420,7 +420,7 @@ class SyncJobFactory(factory.alchemy.SQLAlchemyModelFactory):
     status = "running"
     started_at = factory.LazyFunction(lambda: datetime.now(UTC))
     triggered_by = "admin_ui"
-    # A running sync with progress is never taken for a dead one (start_inventory_sync_background).
+    # Started a moment ago, so it is not taken for a job that stopped (SyncJobRepository.fail_stale).
     progress = factory.LazyFunction(lambda: {"phase": "Starting"})
 
 

@@ -125,6 +125,24 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | */*    |
       | (none) |
 
+  # A running sync is judged by its last progress write, never by its age: one that reported a
+  # minute ago refuses a new sync however long ago it started. The jobs a stopped process left
+  # are failed in a unit of work of their own, so the refusal does not undo that: the orders
+  # sync is recorded as failed. An order approval is not this rule's to fail
+  # (src/core/database/repositories/sync_job.py SWEPT_SYNC_TYPES), so it stays running.
+  @T-ADMIN-REFUSAL-068 @json @inventory-sync
+  Scenario: A sync still reporting progress refuses a new one, and only the stopped orders sync is failed
+    Given another tenant of this seller, onboarded to Google Ad Manager
+    And that tenant's inventory sync started three hours ago and last reported progress a minute ago
+    And that tenant has an "orders" job left running two hours ago
+    And that tenant has an "order_approval" job left running two hours ago
+    When a script starts that tenant's inventory sync with no body, sending Accept "*/*"
+    Then the page returns status 409
+    And the JSON error is the "SyncAlreadyRunning" refusal
+    And the JSON response names that tenant's running sync
+    And the sync API reports that tenant's "orders" job as failed with "Sync thread died (stale after 1+ hour with no progress) - marked as failed to allow fresh sync"
+    And the sync API reports that tenant's "order_approval" job as still running
+
   # A route under /api whose handler reads a JSON body: a script that posts none is refused by
   # Flask (415), and that refusal is JSON too.
   @T-ADMIN-REFUSAL-024 @json @adapter-config
