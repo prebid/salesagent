@@ -1,9 +1,13 @@
-"""Sync job repository: tenant-scoped writes to the ``sync_jobs`` rows background work reports through."""
+"""Sync job repository: tenant-scoped writes to the ``sync_jobs`` rows background work reports through.
+
+It also holds the rule that tells a running job whose process stopped from one that is still
+reporting: :func:`is_stale`.
+"""
 
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -12,6 +16,44 @@ from sqlalchemy.orm import Session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.base import Repository
 from src.core.operator_errors import SyncJobNotFound
+
+#: A running job that has written no progress for this long is taken for one whose process
+#: stopped. The background inventory sync writes its progress before each GAM fetch and before
+#: each database write of one inventory type, so the longest gap between two writes is one
+#: fetch or one write. Nothing measures that gap. One hour is the limit the rule this replaces
+#: already used, and a limit that is too short fails a job that is alive.
+STALE_AFTER = timedelta(hours=1)
+
+#: The sync types whose running jobs :meth:`SyncJobRepository.fail_stale` fails. An
+#: ``order_approval`` job is not one: failing it also has to notify the buyer and check the ad
+#: server (#1658).
+SWEPT_SYNC_TYPES: tuple[str, ...] = ("inventory", "orders")
+
+#: What a job failed as stale stores for the operator. Its hour is :data:`STALE_AFTER`.
+STALE_SYNC_MESSAGE = "Sync thread died (stale after 1+ hour with no progress) - marked as failed to allow fresh sync"
+
+#: The key of ``SyncJob.progress`` that holds the time of the write. Only this module names it.
+_PROGRESS_WRITTEN_AT = "updated_at"
+
+
+def stamp_progress(progress: dict[str, Any], *, at: datetime | None = None) -> dict[str, Any]:
+    """*progress* with the time of this write (*at*, or now), as a job stores it."""
+    return {**progress, _PROGRESS_WRITTEN_AT: (at or datetime.now(UTC)).isoformat()}
+
+
+def last_heard_from(job: SyncJob) -> datetime:
+    """When *job* last wrote its progress, or when it started if no write stored a time that can be read."""
+    written = (job.progress or {}).get(_PROGRESS_WRITTEN_AT)
+    try:
+        heard = datetime.fromisoformat(written) if isinstance(written, str) else job.started_at
+    except ValueError:
+        heard = job.started_at
+    return heard if heard.tzinfo is not None else heard.replace(tzinfo=UTC)
+
+
+def is_stale(job: SyncJob, now: datetime) -> bool:
+    """Whether *job* has written no progress for longer than :data:`STALE_AFTER`."""
+    return now - last_heard_from(job) > STALE_AFTER
 
 
 class SyncJobRepository(Repository):
