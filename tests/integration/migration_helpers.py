@@ -5,6 +5,7 @@ isolated PostgreSQL databases:
 - parse_postgres_url(): Parse DATABASE_URL into connection components
 - run_alembic_upgrade(): Run Alembic upgrade to a specific revision
 - run_alembic_downgrade(): Run Alembic downgrade to a specific revision
+- seed_tenant(): Insert a tenants row with raw SQL
 - seed_account(): Insert an accounts row with raw SQL
 
 The shared ``migration_db`` fixture lives in ``conftest.py`` (pytest auto-discovers
@@ -19,7 +20,7 @@ import re
 from typing import Any
 
 from sqlalchemy import inspect, text
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 
 from src.core.http_utils import hostname_of
 from tests.utils.database_helpers import vhost_for
@@ -127,23 +128,47 @@ def reset_to_revision(
     Returns ``(engine, db_url)``.
     """
     engine, db_url = reset_migration_db(migration_db, revision)
-    # virtual_host is NOT NULL from revision 7f31c0ab94d2, which also adds virtual_host_name
-    # (NOT NULL, UNIQUE). The host is derived from the tenant_id so it stays distinct across
-    # seeded tenants, and the name is derived from the host by the function production uses.
-    # Which columns exist depends on ``revision``, so the row states the ones the table has.
-    vhost = vhost_for(tenant_id)
-    row = {"tenant_id": tenant_id, "name": tenant_name, "subdomain": subdomain, "virtual_host": vhost}
     with engine.begin() as conn:
-        if any(column["name"] == "virtual_host_name" for column in inspect(conn).get_columns("tenants")):
-            row["virtual_host_name"] = hostname_of(vhost)
-        conn.execute(
-            text(
-                f"INSERT INTO tenants ({', '.join(row)}, ad_server, is_active) "
-                f"VALUES ({', '.join(f':{column}' for column in row)}, 'mock', true)"
-            ),
-            row,
-        )
+        seed_tenant(conn, tenant_id, name=tenant_name, subdomain=subdomain)
     return engine, db_url
+
+
+def seed_tenant(
+    conn: Connection,
+    tenant_id: str,
+    *,
+    name: str | None = None,
+    subdomain: str | None = None,
+    ad_server: str | None = "mock",
+) -> None:
+    """Insert an active tenants row directly: the one tenant seed for a migration test.
+
+    A migration test runs against an older schema, which the ORM factories do not describe.
+    *name* and *subdomain* default to *tenant_id*; *ad_server* is the ``tenants.ad_server``
+    column, None for a tenant that names no ad server there.
+
+    virtual_host is NOT NULL from revision 7f31c0ab94d2, which also adds virtual_host_name
+    (NOT NULL, UNIQUE). The host is derived from the tenant_id so it stays distinct across
+    seeded tenants, and the name is derived from the host by the function production uses.
+    Which columns exist depends on the revision, so the row states the ones the table has.
+    """
+    vhost = vhost_for(tenant_id)
+    row = {
+        "tenant_id": tenant_id,
+        "name": name or tenant_id,
+        "subdomain": subdomain or tenant_id,
+        "virtual_host": vhost,
+        "ad_server": ad_server,
+    }
+    if any(column["name"] == "virtual_host_name" for column in inspect(conn).get_columns("tenants")):
+        row["virtual_host_name"] = hostname_of(vhost)
+    conn.execute(
+        text(
+            f"INSERT INTO tenants ({', '.join(row)}, is_active) "
+            f"VALUES ({', '.join(f':{column}' for column in row)}, true)"
+        ),
+        row,
+    )
 
 
 def seed_account(

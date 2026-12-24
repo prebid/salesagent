@@ -12,7 +12,12 @@ from __future__ import annotations
 import pytest
 from sqlalchemy import text
 
-from tests.integration.migration_helpers import reset_to_revision, run_alembic_downgrade, run_alembic_upgrade
+from tests.integration.migration_helpers import (
+    reset_to_revision,
+    run_alembic_downgrade,
+    run_alembic_upgrade,
+    seed_tenant,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -39,13 +44,7 @@ def at_previous(migration_db):
             ("t_with_record", "mock"),
             ("t_none", None),
         ):
-            conn.execute(
-                text(
-                    "INSERT INTO tenants (tenant_id, name, subdomain, virtual_host, virtual_host_name, ad_server, is_active) "
-                    "VALUES (:tid, :tid, :tid, :host, :host, :ad_server, true)"
-                ),
-                {"tid": tenant_id, "host": f"{tenant_id.replace('_', '-')}.example.com", "ad_server": ad_server},
-            )
+            seed_tenant(conn, tenant_id, ad_server=ad_server)
         # A record that disagrees with the column: the record has always won.
         conn.execute(text("INSERT INTO adapter_config (tenant_id, adapter_type) VALUES ('t_with_record', 'kevel')"))
     return engine, db_url
