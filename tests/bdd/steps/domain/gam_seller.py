@@ -363,12 +363,22 @@ def given_package_references_creative_gam_holds(
 
 @given(
     parsers.parse(
-        "the seller reports delivery from Google Ad Manager, which has reported so far, "
+        "the seller reports delivery from Google Ad Manager, which has reported {impressions:d} impressions "
+        'and {spend:g} spend so far for the buyer\'s advertiser "{advertiser_id}"'
+    )
+)
+def given_gam_reported_so_far(ctx: dict, impressions: int, spend: float, advertiser_id: str) -> None:
+    """GAM's report for the buyer's advertiser holds the figures it has so far."""
+    ctx["env"].report_through_gam(advertiser_id=advertiser_id, orders={"5000001": (impressions, spend)})
+
+
+@given(
+    parsers.parse(
+        "the seller reports delivery from Google Ad Manager, which has reported these orders "
         'for the buyer\'s advertiser "{advertiser_id}":'
     )
 )
-def given_gam_reported_so_far(ctx: dict, advertiser_id: str, datatable: list[list[str]]) -> None:
-    """GAM holds the figures it has so far for each order of the buyer's advertiser."""
+def given_gam_reported_orders(ctx: dict, advertiser_id: str, datatable: list[list[str]]) -> None:
     orders = {row["order"]: (int(row["impressions"]), float(row["spend"])) for row in table_rows(datatable)}
     ctx["env"].report_through_gam(advertiser_id=advertiser_id, orders=orders)
 
