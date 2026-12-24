@@ -10,15 +10,13 @@ import pytest
 from flask import Flask
 
 from scripts.admin_routes import iter_admin_routes
+from tests.helpers.admin_session import scratch_route_app
 from tests.unit._architecture_helpers import load_hook_module
 
 
 def _app(*rules: tuple[str, str, list[str]]) -> Flask:
-    """A Flask app registering *rules* as ``(path, endpoint, methods)``."""
-    app = Flask(__name__, static_folder=None)
-    for path, endpoint, methods in rules:
-        app.add_url_rule(path, endpoint, lambda **_: "", methods=methods)
-    return app
+    """A Flask app registering *rules* as ``(path, endpoint, methods)``, each served by one fixed view."""
+    return scratch_route_app(*((path, endpoint, lambda **_: "", methods) for path, endpoint, methods in rules))
 
 
 def _conflicts(*rules: tuple[str, str, list[str]]) -> list[tuple[str, str, tuple[str, ...]]]:

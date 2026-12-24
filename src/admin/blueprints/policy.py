@@ -152,6 +152,7 @@ def rules(tenant_id):
     return redirect(url_for("policy.index", tenant_id=tenant_id))
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @policy_bp.route("/review/<task_id>", methods=["GET", "POST"])
 @require_tenant_access()
 @log_admin_action("review_policy_task", extract_details=lambda r, **kw: {"task_id": kw.get("task_id")})
