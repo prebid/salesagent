@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 
+from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
 
 from src.core.operator_errors import DB_ERROR_OPERATOR_MESSAGE, GENERIC_OPERATOR_MESSAGE, logged_failure_pattern
@@ -252,6 +253,24 @@ def then_job_left_running_recorded_failed(ctx: dict, sync_type: str, error: str)
 def then_job_left_running_still_running(ctx: dict, sync_type: str) -> None:
     reported = _job_left_running(ctx, sync_type)
     assert reported == ("running", None), f"Expected the {sync_type} job still running, got {reported!r}"
+
+
+@when("the operator opens that tenant's settings page")
+def when_operator_opens_other_tenant_settings(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).open_page(f"/tenant/{_other_tenant_id(ctx)}/settings")
+
+
+#: What the settings page shows for each state: (the Full Reset button is disabled, the page resumes the sync).
+_SYNC_STATE_SHOWN = {"ready to start": (False, False), "in progress": (True, True)}
+
+
+@then(parsers.parse('the settings page shows that tenant\'s inventory sync as "{state}"'))
+def then_settings_page_shows_sync_state(ctx: dict, state: str) -> None:
+    page = _require_admin_page(ctx)
+    full_reset = BeautifulSoup(page.data, "html.parser").select_one("button[onclick=\"syncGAMInventory('full')\"]")
+    assert full_reset is not None, "The settings page has no Full Reset button"
+    shown = (full_reset.has_attr("disabled"), ctx["admin_running_sync_id"].encode() in page.data)
+    assert shown == _SYNC_STATE_SHOWN[state], f"Expected the sync {state}: {_SYNC_STATE_SHOWN[state]!r}, got {shown!r}"
 
 
 @then("the JSON response names that tenant's running sync as the one reset")

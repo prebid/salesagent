@@ -7,6 +7,7 @@ reporting: :func:`is_stale`.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -117,6 +118,27 @@ class SyncJobRepository(Repository):
             )
         ).first()
 
+    def _running(self, sync_types: Sequence[str]) -> Sequence[SyncJob]:
+        """This tenant's running jobs of *sync_types*, most recently started first."""
+        return self._session.scalars(
+            select(SyncJob)
+            .where(
+                SyncJob.tenant_id == self._tenant_id,
+                SyncJob.status == "running",
+                SyncJob.sync_type.in_(sync_types),
+            )
+            .order_by(SyncJob.started_at.desc())
+        ).all()
+
+    def find_live_running(self, sync_type: str) -> SyncJob | None:
+        """This tenant's most recently started running job of *sync_type* that is not stale (:func:`is_stale`), or ``None``.
+
+        The job a page shows as in progress. It writes nothing: a stale job stays running until
+        :meth:`fail_stale` fails it.
+        """
+        now = datetime.now(UTC)
+        return next((job for job in self._running((sync_type,)) if not is_stale(job, now)), None)
+
     def fail_stale(self) -> list[SyncJob]:
         """Fail this tenant's running jobs of :data:`SWEPT_SYNC_TYPES` that are stale (:func:`is_stale`); returns them.
 
@@ -124,14 +146,7 @@ class SyncJobRepository(Repository):
         its ``progress`` JSON.
         """
         now = datetime.now(UTC)
-        running = self._session.scalars(
-            select(SyncJob).where(
-                SyncJob.tenant_id == self._tenant_id,
-                SyncJob.status == "running",
-                SyncJob.sync_type.in_(SWEPT_SYNC_TYPES),
-            )
-        ).all()
-        stale = [job for job in running if is_stale(job, now)]
+        stale = [job for job in self._running(SWEPT_SYNC_TYPES) if is_stale(job, now)]
         for job in stale:
             job.mark_failed(STALE_SYNC_MESSAGE)
         return stale

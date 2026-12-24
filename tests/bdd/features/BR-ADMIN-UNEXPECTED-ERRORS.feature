@@ -252,6 +252,23 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
     And the sync API reports that tenant's running sync as failed with "Sync thread died (stale after 1+ hour with no progress) - marked as failed to allow fresh sync"
     And the sync API reports the started sync as failed with a reference
 
+  # The settings page offers a sync only while none is running (src/admin/blueprints/tenants.py
+  # tenant_settings), and it reads a running sync by the rule a start uses
+  # (SyncJobRepository.find_live_running). A sync that stopped reporting no longer disables
+  # the buttons, so the operator's next click starts one and records the stopped one as failed.
+  @T-ADMIN-FAULT-020 @browser @inventory-sync
+  Scenario Outline: The settings page offers a sync again once the running one has stopped reporting
+    Given another tenant of this seller, onboarded to Google Ad Manager
+    And that tenant's inventory sync started three hours ago and last reported progress <reported> ago
+    When the operator opens that tenant's settings page
+    Then the page returns status 200
+    And the settings page shows that tenant's inventory sync as "<state>"
+
+    Examples:
+      | reported  | state          |
+      | two hours | ready to start |
+      | a minute  | in progress    |
+
   # The background sync's thread records a refusal on its own job after the session it read
   # the tenant's GAM configuration on has closed (src/services/background_sync_service.py
   # _run_sync_thread, under recording_job_failure), never from inside that session.

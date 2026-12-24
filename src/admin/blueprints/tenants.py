@@ -24,6 +24,7 @@ from src.core.config_loader import is_single_tenant_mode
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories.principal import PrincipalRepository
+from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.uow import TenantConfigUoW
 from src.core.operator_errors import ConnectionTestFailed, StateConflict, best_effort_call
 from src.services.ai.factory import tenant_ai_enabled
@@ -181,17 +182,11 @@ def tenant_settings(tenant_id, section=None):
         advertiser_count = len(principals)
         active_advertisers = len(principals)  # For now, assume all are active
 
-        # Check for running sync jobs
-        from src.core.database.models import SyncJob
-
+        # The sync that is running and still reporting. One a stopped process left does not
+        # count, so the page offers a sync, and that start fails it (fail_stale).
         running_sync = None
         if active_adapter == "google_ad_manager":
-            stmt = (
-                select(SyncJob)
-                .filter_by(tenant_id=tenant_id, status="running", sync_type="inventory")
-                .order_by(SyncJob.started_at.desc())
-            )
-            running_sync = db_session.scalars(stmt).first()
+            running_sync = SyncJobRepository(db_session, tenant_id).find_live_running("inventory")
 
         # Get last sync time from most recently updated inventory item
         last_sync_time = None
