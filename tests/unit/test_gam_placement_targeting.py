@@ -170,9 +170,17 @@ class TestPlacementIdsValidation:
             mock_uow.media_buys.get_by_id_or_buyer_ref.return_value = mock_media_buy
 
             # 2. package lookup via repo
-            mock_package = MagicMock()
-            mock_package.package_config = {"product_id": "prod_1"}
+            from tests.helpers.media_buy_row_stubs import stub_package_row
+
+            mock_package = stub_package_row(
+                package_id="pkg_1",
+                package_config={
+                    "product_id": "prod_1",
+                    "booked_placements": [{"placement_id": "homepage_atf"}, {"placement_id": "sidebar"}],
+                },
+            )
             mock_uow.media_buys.get_package.return_value = mock_package
+            mock_uow.media_buys.get_package_or_raise.return_value = mock_package
 
             # Creative validation: c1 exists, approved, no format restriction so
             # the placement check is the one that rejects.
@@ -284,7 +292,9 @@ class TestPlacementIdsValidation:
             # Mock package lookup via repo: a stored row, with the contract create records
             from tests.helpers.media_buy_row_stubs import stub_package_row
 
-            mock_package = stub_package_row(package_id="pkg_1", package_config={"product_id": "prod_no_placements"})
+            mock_package = stub_package_row(
+                package_id="pkg_1", package_config={"product_id": "prod_no_placements", "booked_placements": []}
+            )
             mock_uow.media_buys.get_package_or_raise.return_value = mock_package
             mock_uow.media_buys.get_package.return_value = mock_package
 
@@ -396,8 +406,14 @@ class TestTargetingNameOnLICA:
         """The placement's targeting name rides the association."""
         asset = {
             "creative_id": "creative_1",
-            "package_assignments": [{"package_id": "pkg_abc_1", "weight": 100, "platform_line_item_id": "12345"}],
-            "placement_ids": ["homepage_atf"],
+            "package_assignments": [
+                {
+                    "package_id": "pkg_abc_1",
+                    "weight": 100,
+                    "platform_line_item_id": "12345",
+                    "placement_ids": ["homepage_atf"],
+                }
+            ],
         }
         placement_targeting_map = {
             "homepage_atf": "homepage-above-fold",
@@ -423,23 +439,30 @@ class TestTargetingNameOnLICA:
             [{"creativeId": "999", "lineItemId": "12345"}]
         )
 
-    def test_associate_creative_uses_first_placement_id(self):
-        """GAM allows one targetingName per association, so the first placement wins."""
+    def test_associate_creative_refuses_distinct_placement_targetings(self):
+        """Several requested placements cannot silently become the first GAM rule."""
         asset = {
             "creative_id": "creative_1",
-            "package_assignments": [{"package_id": "pkg_abc_1", "weight": 100, "platform_line_item_id": "12345"}],
-            "placement_ids": ["homepage_atf", "sidebar"],  # Two placements
+            "package_assignments": [
+                {
+                    "package_id": "pkg_abc_1",
+                    "weight": 100,
+                    "platform_line_item_id": "12345",
+                    "placement_ids": ["homepage_atf", "sidebar"],
+                }
+            ],
         }
         placement_targeting_map = {
             "homepage_atf": "homepage-above-fold",
             "sidebar": "sidebar-targeting",
         }
 
-        lica_service = self._associate(asset, placement_targeting_map)
+        import pytest
 
-        lica_service.createLineItemCreativeAssociations.assert_called_once_with(
-            [{"creativeId": "999", "lineItemId": "12345", "targetingName": "homepage-above-fold"}]
-        )
+        from src.core.exceptions import AdCPCapabilityNotSupportedError
+
+        with pytest.raises(AdCPCapabilityNotSupportedError):
+            self._associate(asset, placement_targeting_map)
 
 
 class TestPlacementTargetingMapFlow:

@@ -82,6 +82,7 @@ class GamCreativePlaceholder(TypedDict):
     expectedCreativeCount: int
     creativeSizeType: NotRequired[str]
     creativeTemplateId: NotRequired[int]
+    targetingName: NotRequired[str]
 
 
 def _gam_placeholder(slot: dict[str, Any]) -> GamCreativePlaceholder:
@@ -372,6 +373,16 @@ def _naming_native_template(
         else placeholder
         for placeholder in placeholders
     ]
+
+
+def _with_placement_targeting(
+    placeholders: list[GamCreativePlaceholder], names: Sequence[str]
+) -> list[GamCreativePlaceholder]:
+    """Keep default slots and bind each named route to the same accepted slot shapes."""
+    named: list[GamCreativePlaceholder] = [
+        {**placeholder, "targetingName": name} for name in dict.fromkeys(names) for placeholder in placeholders
+    ]
+    return placeholders + named
 
 
 class GAMOrdersManager:
@@ -784,7 +795,8 @@ class GAMOrdersManager:
         # either arm; what differs is the input, and on this arm it is the kind the seller
         # recorded rather than a substring of a format's name.
         self._refuse_unsupported_declared_families(package, impl_config, log)
-        template_id = read_product_settings(impl_config, package, log).native_style_id
+        settings = read_product_settings(impl_config, package, log)
+        template_id = settings.native_style_id
 
         creative_placeholders: list[GamCreativePlaceholder] = [
             _gam_placeholder(slot) for slot in declared_gam_slots(package.formats_to_provide or ())
@@ -814,7 +826,10 @@ class GAMOrdersManager:
         # Allow empty array if no format_ids and no creatives
         elif not creative_placeholders:
             log("  [yellow]No creatives and no format_ids - line item will have no creative placeholders[/yellow]")
-        return _naming_native_template(creative_placeholders, template_id)
+        placeholders = _naming_native_template(creative_placeholders, template_id)
+        # GAM validates LICA.targetingName against the corresponding placeholder.
+        # Retain unnamed slots too: omitted assignment routing stays unrestricted.
+        return _with_placement_targeting(placeholders, [rule.targeting_name for rule in settings.placement_targeting])
 
     @timeout(seconds=300)  # 5 minutes timeout for batch line item creation
     def create_line_items(
