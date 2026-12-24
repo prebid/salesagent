@@ -186,8 +186,10 @@ def given_tenant_with_a_product(ctx: dict) -> None:
 
 @given(parsers.parse('the tenant brand_manifest_policy is "{policy}"'))
 def given_brand_policy(ctx: dict, policy: str) -> None:
-    """Configure the real seller policy that the resolver and product tool read."""
-    assert policy in {"public", "require_auth", "require_brand"}, policy
+    """Write the policy the row names into the column the resolver and the product tool read.
+
+    The value is the row's to decide, including one the Settings form does not offer.
+    """
     ctx["env"].configure_tenant_field("brand_manifest_policy", policy)
 
 
