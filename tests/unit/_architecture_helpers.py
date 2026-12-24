@@ -841,22 +841,34 @@ def fold_name(name: str, assigned: Mapping[str, list[ast.expr]], bindings: Query
     (:func:`statement_root`) starts the fold, and so does one that starts at another name
     holding one (``stmt = base.where(...)``); ``name = name.<chain>`` folds its calls onto the
     earlier ones.
+    A name made from another holds what that name held where it was made: a generative call
+    leaves the earlier statement as it was, so ``q = s.where(...)`` folds the bindings of
+    ``s`` written before it and none after.
     The fold is ``opaque`` when a read of *name* may see a statement other than the one
     returned: after a rebind it cannot read (``s = wrap(s)``), whose calls folded so far are
-    kept, or when the name holds a second statement (bound in a branch, or reused). What
+    kept, when the name holds a second statement (bound in a branch, or reused), or when the
+    name it was made from is bound again after it (a loop may run that binding first). What
     opaque means is each guard's decision. None when no binding starts a statement.
     """
-    return _fold(name, assigned, bindings, frozenset())
+    return _fold(name, assigned, bindings, frozenset(), before=None)
 
 
 def _fold(
-    name: str, assigned: Mapping[str, list[ast.expr]], bindings: QueryBindings, resolving: frozenset[str]
+    name: str,
+    assigned: Mapping[str, list[ast.expr]],
+    bindings: QueryBindings,
+    resolving: frozenset[str],
+    *,
+    before: tuple[int, int] | None,
 ) -> Fold | None:
+    """:func:`fold_name` for *name*; *before* (line, column) keeps only the bindings written ahead of it."""
     if name in resolving:
         return None  # a = b.where(...); b = a.where(...)
+    values = assigned.get(name, ())
+    visible = [value for value in values if before is None or (value.lineno, value.col_offset) < before]
     fold: Fold | None = None
-    opaque = False
-    for position, value in enumerate(assigned.get(name, ())):
+    opaque = len(visible) < len(values)  # bound again after the read: a loop may run that binding first
+    for position, value in enumerate(visible):
         base, calls = select_chain(value, SELECT_CHAIN_METHODS)
         if isinstance(base, ast.Name) and base.id == name:
             if fold is None:
@@ -866,7 +878,9 @@ def _fold(
             continue
         if (root := statement_root(base, bindings)) is not None:
             start = Fold(root, calls, opaque=False)
-        elif isinstance(base, ast.Name) and (other := _fold(base.id, assigned, bindings, resolving | {name})):
+        elif isinstance(base, ast.Name) and (
+            other := _fold(base.id, assigned, bindings, resolving | {name}, before=(value.lineno, value.col_offset))
+        ):
             start = Fold(other.root, calls + other.calls, other.opaque)
         else:
             opaque = True  # a rebind the fold cannot read: what it folded so far stands

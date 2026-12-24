@@ -247,6 +247,17 @@ _TABLE: dict[str, tuple[str, set[tuple[str, str]]]] = {
         "def f():\n    s = select(Tenant)\n    s = s.filter_by(subdomain='x')\n    s = s.join(User)\n    return s\n",
         set(),
     ),
+    # A name made from a statement holds none of the calls that statement's name gains later:
+    # the join below never reaches ``q``, so its keywords are not looked up on Tenant. With the
+    # source name bound again after it, ``q`` is unresolved either way.
+    "extended-after-an-alias": (
+        "def f():\n    s = select(User)\n    q = s.filter_by(email='x')\n    s = s.join(Tenant)\n    return q, s\n",
+        set(),
+    ),
+    "extended-after-an-alias-with-a-phantom": (
+        "def f():\n    s = select(User)\n    q = s.filter_by(subdomain='x')\n    s = s.join(Tenant)\n    return q, s\n",
+        set(),
+    ),
     "rebound-after-use": (
         "def f():\n    s = select(User)\n    a = s.filter_by(email='x')\n    s = select(Tenant)\n    return a, s\n",
         set(),

@@ -619,6 +619,9 @@ def f(c, cid, p, session):
         v = session.query(Creative)
     w = make()
     w = w.where(User.is_active)
+    x = select(User)
+    y = x.where(User.is_active)
+    x = x.order_by(User.email)
 """
 
 
@@ -637,6 +640,11 @@ def test_fold_name_folds_rebinds_in_source_order_and_marks_what_it_cannot_read()
     assert read("u") == ("select(User)", ["where", "order_by"], False)  # folded through another name
     assert read("v") == ("session.query(Creative)", [], True)  # two statements: the last one, opaque
     assert read("w") is None  # no binding starts a statement
+    # y was made from x before x was extended: a generative call leaves the earlier statement as
+    # it was, so y holds none of x's later calls. It is opaque, since a loop could run the later
+    # binding first.
+    assert read("x") == ("select(User)", ["order_by"], False)
+    assert read("y") == ("select(User)", ["where"], True)
     assert read("c") is None  # a parameter
 
 
