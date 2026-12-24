@@ -28,6 +28,8 @@ from tests.harness.admin_tenant_scoping import (
     NON_MATCHING_ROW_ROLE,
     POLICY_FORM,
     REDIRECTS,
+    CreativeReviewSection,
+    creative_review_section,
     expected_suggestions_body,
     redirect_path,
 )
@@ -118,6 +120,29 @@ def given_creative_on_media_buy(ctx: dict) -> None:
     _env(ctx).assign_creative_to_media_buy()
 
 
+@given(
+    parsers.parse(
+        "the target tenant reviews creatives with AI, and its model answers {decision} with {confidence} confidence"
+    )
+)
+def given_target_reviews_creatives_with_ai(ctx: dict, decision: str, confidence: str) -> None:
+    """Review criteria and a model key of the tenant's own, whose review call the scripted model answers."""
+    _env(ctx).target_reviews_creatives_with_ai(decision=decision, confidence=confidence)
+
+
+@given(parsers.parse('the target tenant holds a creative tagged "{tag}"'))
+def given_target_tagged_creative(ctx: dict, tag: str) -> None:
+    """The tag is on the creative's stored row, which is where the AI reviewer's category rule reads it."""
+    _env(ctx).seed_tagged_creative(tag)
+
+
+@given(parsers.parse('the caller has saved the Creative Review settings with "{categories}" always needing a person'))
+def given_caller_saved_review_categories(ctx: dict, categories: str) -> None:
+    """The category field retyped and the form saved, both sliders left at the rendered 90%."""
+    response = _env(ctx).save_creative_review_categories(categories)
+    assert response.status_code == 302, f"the Creative Review save answered {response.status_code}"
+
+
 @given(parsers.parse("the target tenant is on Google Ad Manager, named by its {setting}"))
 def given_target_on_gam(ctx: dict, setting: str) -> None:
     """The tenant's ``ad server`` column, or its ``adapter config`` alone, names Google Ad Manager."""
@@ -139,6 +164,12 @@ def when_caller_sends(ctx: dict, method: str, route: str) -> None:
 def when_caller_sends_asking_for_json(ctx: dict, method: str, route: str) -> None:
     """The same request from a caller that asks for a JSON answer, so a refusal states its reason."""
     ctx["admin_page"] = _env(ctx).send(method, route, asks_for_json=True)
+
+
+@when("the creative review page asks for an AI review of that creative")
+def when_review_page_asks_for_ai_review(ctx: dict) -> None:
+    """The creative review page's "AI review" request for the tagged creative, as its script sends it."""
+    ctx["admin_page"] = _env(ctx).ask_for_ai_review_of_tagged_creative()
 
 
 @when("the caller sends HEAD to the create tenant page, carrying the filled-in form")
@@ -217,6 +248,51 @@ def then_reloaded_policy_page_shows_posted_form(ctx: dict) -> None:
     shown = rendered_form(_env(ctx).load_page("policy page"))
     expected = {name: [value] for name, value in POLICY_FORM.items()}
     assert shown == expected, f"Expected the form {expected!r}, got {shown!r}"
+
+
+#: The range each threshold slider offers, which is the range a stored threshold can take.
+_SLIDER_RANGES = [("0.5", "1.0"), ("0.5", "1.0")]
+
+
+@then("the reloaded settings page of the target tenant shows the posted Creative Review settings")
+def then_settings_page_shows_posted_review_settings(ctx: dict) -> None:
+    """Loaded again, the Creative Review section shows what was posted: fields, labels and ranges.
+
+    Graded through the page, not the database: the page used to show a fixed 90% beside each
+    slider and the default categories over the saved ones. The category list comes back
+    without the stray spaces and the empty entry the form posted, and the unticked box stays
+    unticked.
+    """
+    shown = creative_review_section(_env(ctx).load_page("settings page"))
+    expected = CreativeReviewSection(
+        fields={
+            "auto_approve_threshold": ["1.0"],
+            "auto_reject_threshold": ["0.75"],
+            "always_require_human_for": ["alcohol, gambling"],
+        },
+        approve_label="100%",
+        reject_label="75%",
+        slider_ranges=_SLIDER_RANGES,
+    )
+    assert shown == expected, f"Expected {expected!r}, got {shown!r}"
+
+
+@then("the settings page shows the default Creative Review settings")
+def then_settings_page_shows_default_review_settings(ctx: dict) -> None:
+    """A tenant that saved nothing sees the defaults the reviewer applies, each slider inside its range."""
+    shown = creative_review_section(_require_admin_page(ctx))
+    expected = CreativeReviewSection(
+        fields={
+            "auto_approve_threshold": ["0.9"],
+            "auto_reject_threshold": ["0.9"],
+            "always_require_human_for": ["political, healthcare, financial"],
+            "learn_from_overrides": ["on"],
+        },
+        approve_label="90%",
+        reject_label="90%",
+        slider_ranges=_SLIDER_RANGES,
+    )
+    assert shown == expected, f"Expected {expected!r}, got {shown!r}"
 
 
 @then("the policy page says the tenant has saved no policy, with policy checks off")

@@ -32,6 +32,7 @@ from src.core.http_utils import authorized_domain
 from src.core.json_validators import checked_authorized_domain
 from src.core.operator_errors import SuperAdminDomainRefused, TenantNotFound
 from src.core.schemas.advertising_policy import AdvertisingPolicy
+from src.core.schemas.ai_review_policy import AIReviewPolicy
 
 AuthorizedListColumn = Literal["authorized_domains", "authorized_emails"]
 AddOutcome = Literal["added", "duplicate", "missing_tenant"]
@@ -128,6 +129,15 @@ class TenantConfigRepository(Repository):
         owns the transaction and commits.
         """
         return self.update_tenant(advertising_policy=policy)
+
+    def save_ai_review_policy(self, policy: AIReviewPolicy) -> bool:
+        """Store *policy* as the tenant's complete AI review policy, the one the AI reviewer applies.
+
+        The one writer of the column: the settings page's Creative Review section saves through
+        here. Returns ``False`` when the tenant does not exist; the caller owns the transaction
+        and commits.
+        """
+        return self.update_tenant(ai_policy=policy)
 
     # ------------------------------------------------------------------
     # Authorized-list mutation (atomic)

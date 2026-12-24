@@ -26,6 +26,7 @@ from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.uow import TenantConfigUoW
 from src.core.operator_errors import ConnectionTestFailed, StateConflict, best_effort_call
+from src.core.schemas.ai_review_policy import MAX_CONFIDENCE_THRESHOLD, MIN_CONFIDENCE_THRESHOLD
 from src.services.ai.factory import tenant_ai_enabled
 from src.services.setup_checklist_service import SetupChecklistService
 from src.services.slack_notifier import SlackNotifier
@@ -316,6 +317,9 @@ def tenant_settings(tenant_id, section=None):
         return render_template(
             "tenant_settings.html",
             tenant=tenant,
+            ai_review_policy=tenant.ai_review_policy,
+            confidence_threshold_min=MIN_CONFIDENCE_THRESHOLD,
+            confidence_threshold_max=MAX_CONFIDENCE_THRESHOLD,
             ai_enabled=ai_enabled,
             current_provider=current_provider,
             current_model=current_model,

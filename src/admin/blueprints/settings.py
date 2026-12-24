@@ -40,6 +40,7 @@ from src.core.operator_errors import (
     UpstreamFailure,
     safe_error_message,
 )
+from src.core.schemas.ai_review_policy import AIReviewPolicy
 from src.core.security.outbound_http import OutboundError
 from src.services.ai.config import DEFAULT_GOOGLE_MODEL, TenantAIConfig, uses_legacy_gemini_api_key
 from src.services.approximated_client import (
@@ -1020,18 +1021,6 @@ def parse_form_data_to_policy_updates(form_data) -> dict[str, Any]:
     if "creative_review_criteria" in form_data:
         updates["creative_review_criteria"] = form_data.get("creative_review_criteria", "")
 
-    if "creative_auto_approve_threshold" in form_data:
-        try:
-            updates["creative_auto_approve_threshold"] = float(form_data.get("creative_auto_approve_threshold", 0.9))
-        except (ValueError, TypeError):
-            pass
-
-    if "creative_auto_reject_threshold" in form_data:
-        try:
-            updates["creative_auto_reject_threshold"] = float(form_data.get("creative_auto_reject_threshold", 0.1))
-        except (ValueError, TypeError):
-            pass
-
     # Parse feature flags
     if "enable_axe_signals" in form_data:
         updates["enable_axe_signals"] = form_data.get("enable_axe_signals") in [True, "true", "on", 1, "1"]
@@ -1047,43 +1036,22 @@ def parse_form_data_to_policy_updates(form_data) -> dict[str, Any]:
             if policy_value:
                 updates["brand_manifest_policy"] = policy_value
 
-    # Parse AI policy
-    ai_policy_fields = [
-        "creative_auto_approve_threshold",
-        "creative_auto_reject_threshold",
-        "sensitive_categories",
-        "learn_from_overrides",
-    ]
-    if any(field in form_data for field in ai_policy_fields):
-        ai_policy = {}
-
-        if "creative_auto_approve_threshold" in form_data:
-            try:
-                ai_policy["creative_auto_approve_threshold"] = float(
-                    form_data.get("creative_auto_approve_threshold", 0.9)
-                )
-            except (ValueError, TypeError):
-                pass
-
-        if "creative_auto_reject_threshold" in form_data:
-            try:
-                ai_policy["creative_auto_reject_threshold"] = float(
-                    form_data.get("creative_auto_reject_threshold", 0.1)
-                )
-            except (ValueError, TypeError):
-                pass
-
-        if "sensitive_categories" in form_data:
-            ai_policy["sensitive_categories"] = form_data.get("sensitive_categories", "").strip()
-
-        if "learn_from_overrides" in form_data:
-            ai_policy["learn_from_overrides"] = form_data.get("learn_from_overrides") in [True, "true", "on", 1, "1"]
-        elif "learn_from_overrides" not in form_data:
-            # Checkbox not present means unchecked
-            ai_policy["learn_from_overrides"] = False
-
-        if ai_policy:
-            updates["ai_policy"] = ai_policy
+    # Parse the AI review policy: only the fields the request carries, under the policy's own
+    # names. PolicyService merges them over the stored policy and refuses a value it cannot hold.
+    if any(name in form_data for name in AIReviewPolicy.model_fields):
+        posted: dict[str, Any] = {
+            name: form_data.get(name)
+            for name in ("auto_approve_threshold", "auto_reject_threshold")
+            if name in form_data
+        }
+        if "always_require_human_for" in form_data:
+            categories = form_data.get("always_require_human_for")
+            if isinstance(categories, str):
+                categories = [entry.strip() for entry in categories.split(",") if entry.strip()]
+            posted["always_require_human_for"] = categories
+        # An unticked box is absent from a posted form, so absence means unticked.
+        posted["learn_from_overrides"] = form_data.get("learn_from_overrides") in [True, "true", "on", 1, "1"]
+        updates["ai_policy"] = posted
 
     # Parse product ranking prompt
     if "product_ranking_prompt" in form_data:
