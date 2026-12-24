@@ -624,6 +624,8 @@ def f(c, cid, p, session):
     session.scalars(x.limit(1))
     x = x.order_by(User.email)
     session.scalars(x.limit(2))
+    z = select(User)
+    z = z.where(User.id.in_(z.offset(3)))
 """
 
 
@@ -656,6 +658,16 @@ def test_fold_name_folds_rebinds_in_source_order_and_marks_what_it_cannot_read()
         if query.calls and call_callee_name(query.calls[0]) == "limit"
     }
     assert reads == {"x.limit(1)": (["limit"], True), "x.limit(2)": (["limit", "order_by"], False)}
+
+    # A read inside the value of a binding sees none of that binding: ``z.offset(3)`` is written
+    # before the ``where`` that holds it is bound to ``z``.
+    (nested,) = [
+        query
+        for query in iter_queries(tree, "src/x.py")
+        if query.calls and call_callee_name(query.calls[0]) == "offset"
+    ]
+    assert ([call_callee_name(call) for call in nested.calls], nested.opaque) == (["offset"], True)
+    assert read("z") == ("select(User)", ["where"], False)
     assert read("c") is None  # a parameter
 
 

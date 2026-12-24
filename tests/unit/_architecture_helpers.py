@@ -850,8 +850,8 @@ def fold_name(
 
     With no *before* the fold is every binding: the statement the name ends up holding. A read
     of the name written at *before* (line, column) holds what the name held there: a generative
-    call leaves the earlier statement as it was, so the fold is the bindings written ahead of
-    the read and none after. That is how a name made from another is read
+    call leaves the earlier statement as it was, so the fold is the bindings whose value ends
+    ahead of the read and none after. That is how a name made from another is read
     (``q = s.where(...)`` folds the bindings of ``s`` written before it), and how a chain on
     the name is (:func:`iter_queries`).
 
@@ -862,6 +862,12 @@ def fold_name(
     guard's decision. None when no binding ahead of the read starts a statement.
     """
     return _fold(name, assigned, bindings, frozenset(), before=before)
+
+
+def _end(node: ast.expr) -> tuple[int, int]:
+    """Where *node* ends in its source, as (line, column)."""
+    assert node.end_lineno is not None and node.end_col_offset is not None, "a node parsed from source ends somewhere"
+    return node.end_lineno, node.end_col_offset
 
 
 def _fold(
@@ -876,7 +882,9 @@ def _fold(
     if name in resolving:
         return None  # a = b.where(...); b = a.where(...)
     values = assigned.get(name, ())
-    visible = [value for value in values if before is None or (value.lineno, value.col_offset) < before]
+    # A binding is ahead of a read once its whole value is written: a read inside the value of
+    # ``s = s.where(M.id.in_(s.limit(3)))`` sees none of that binding.
+    visible = [value for value in values if before is None or _end(value) <= before]
     fold: Fold | None = None
     opaque = len(visible) < len(values)  # bound again after the read: a loop may run that binding first
     for position, value in enumerate(visible):
