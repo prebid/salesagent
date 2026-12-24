@@ -9,7 +9,7 @@ const FULL_RESET_CONFIRMATION =
     "Run a full reset of this tenant's inventory?\n\n" +
     'A full reset fetches all inventory from Google Ad Manager, then removes stored items that ' +
     'Google Ad Manager no longer returns. It can take several minutes. ' +
-    'If it fails, the stored inventory stays as it is.';
+    'If it fails, nothing is removed.';
 
 function confirmFullInventorySync() {
     return confirm(FULL_RESET_CONFIRMATION);

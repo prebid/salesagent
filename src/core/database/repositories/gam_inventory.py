@@ -165,7 +165,7 @@ class GAMInventoryRepository:
         A full sync calls it once its last fetch has returned and everything GAM listed is
         written at *sync_time*, so a row older than that is one GAM no longer returns. A row
         at or after *sync_time* stays: the run's own rows carry exactly *sync_time*, and a
-        row loaded on demand while the run was going carries a later time. Nothing is
+        row another sync wrote after the run began carries a later time. Nothing is
         committed.
         """
         self._session.execute(

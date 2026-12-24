@@ -295,8 +295,9 @@ def _run_sync_thread(
             logger.info(f"[{sync_id}] Wrote {targeting_count} targeting keys to database")
 
             # Also update adapter_config.custom_targeting_keys for GAMTargetingManager
-            # This mapping is used by resolve_custom_targeting_key_id() during Media Buy approval
-            inventory_service._update_adapter_config_targeting_keys(tenant_id)
+            # This mapping is used by resolve_custom_targeting_key_id() during Media Buy approval.
+            # It is built from the keys this run wrote, so it never names a key that phase 6 removes.
+            inventory_service._update_adapter_config_targeting_keys(tenant_id, sync_time)
             logger.info(f"[{sync_id}] Updated adapter_config targeting key mapping")
 
             # Phase 5: Audience Segments (fetch → write → clear memory)
@@ -317,6 +318,8 @@ def _run_sync_thread(
         # returned by now, so a row older than this run is one GAM did not list. An
         # incremental sync fetches only what changed, so what it did not fetch is still in
         # GAM and stays (GitHub issue #812). A run that failed never reaches this line.
+        # The removal relies on every type having been fetched in full: a run that fetches
+        # only some types (#2597) must not reach it either.
         if sync_mode == "full":
             update_progress("Removing Inventory No Longer in GAM", 6)
             with GAMInventoryUoW(tenant_id) as uow:

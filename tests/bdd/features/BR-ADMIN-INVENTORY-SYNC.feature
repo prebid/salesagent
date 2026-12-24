@@ -110,3 +110,30 @@ Feature: BR-ADMIN-INVENTORY-SYNC An inventory sync and the inventory a tenant al
       | type      | status | count |
       | ad_unit   | ACTIVE | 2     |
       | placement | ACTIVE | 1     |
+
+  # GAMTargetingManager resolves a key name to its GAM id through the map the sync stores on
+  # the adapter config (src/services/gam_inventory_service.py
+  # _update_adapter_config_targeting_keys). The map holds the keys GAM lists now, and never a
+  # key the same run removes.
+  @T-ADMIN-INVSYNC-005 @json @inventory-sync
+  Scenario: A full sync that GAM answers maps only the targeting keys GAM lists
+    Given another tenant of this seller, onboarded to Google Ad Manager
+    And that tenant holds this synced inventory:
+      | type                 | id  | name   |
+      | custom_targeting_key | 901 | legacy |
+    And Google Ad Manager lists these ad units:
+      | id  | name     |
+      | 111 | Homepage |
+    And Google Ad Manager lists these custom targeting keys:
+      | id | name  |
+      | 11 | genre |
+    When the settings page starts a full inventory sync of that tenant
+    Then the page returns status 202
+    And the started sync ends "completed"
+    And that tenant's inventory stats are:
+      | type                 | status | count |
+      | ad_unit              | ACTIVE | 1     |
+      | custom_targeting_key | ACTIVE | 1     |
+    And that tenant's GAM targeting key map is:
+      | name  | id |
+      | genre | 11 |

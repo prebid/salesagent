@@ -215,7 +215,7 @@ def test_delete_synced_before_removes_this_tenants_rows_older_than_the_sync_and_
         # What a full sync at sync_time did not write.
         GAMInventoryFactory(tenant=tenant, inventory_type="ad_unit", inventory_id="au_gone", last_synced=before)
         GAMInventoryFactory(tenant=tenant, inventory_type="placement", inventory_id="pl_gone", last_synced=before)
-        # What it wrote, and a targeting value loaded on demand while it ran.
+        # What it wrote, and a targeting value another sync stored after it began.
         GAMInventoryFactory(tenant=tenant, inventory_type="ad_unit", inventory_id="au_kept", last_synced=sync_time)
         GAMInventoryFactory(
             tenant=tenant, inventory_type="custom_targeting_value", inventory_id="v_kept", last_synced=after

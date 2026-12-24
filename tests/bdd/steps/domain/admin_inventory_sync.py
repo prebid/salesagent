@@ -14,18 +14,13 @@ from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps.domain.admin_accounts import _env, _require_admin_page
 from tests.bdd.steps.domain.admin_unexpected_errors import _other_tenant_id
+from tests.bdd.steps.generic._table import rows as table_rows
 from tests.harness.admin_signing_keys import checklist_task_details
-
-
-def _table_rows(datatable: list) -> list[dict[str, str]]:
-    """Each row after the header, keyed by the header's column names."""
-    headers = [str(header).strip() for header in datatable[0]]
-    return [dict(zip(headers, (str(cell).strip() for cell in row), strict=True)) for row in datatable[1:]]
 
 
 @given("that tenant holds this synced inventory:")
 def given_tenant_holds_inventory(ctx: dict, datatable: list) -> None:
-    _env(ctx).seed_gam_inventory(_other_tenant_id(ctx), _table_rows(datatable))
+    _env(ctx).seed_gam_inventory(_other_tenant_id(ctx), table_rows(datatable))
 
 
 @given("that tenant completed an inventory sync a day ago")
@@ -35,7 +30,12 @@ def given_tenant_completed_sync(ctx: dict) -> None:
 
 @given("Google Ad Manager lists these ad units:")
 def given_gam_lists_ad_units(ctx: dict, datatable: list) -> None:
-    _env(ctx).serve_gam_listings(_table_rows(datatable))
+    _env(ctx).serve_gam_listings(table_rows(datatable))
+
+
+@given("Google Ad Manager lists these custom targeting keys:")
+def given_gam_lists_targeting_keys(ctx: dict, datatable: list) -> None:
+    _env(ctx).list_gam_targeting_keys(table_rows(datatable))
 
 
 @given(parsers.parse('Google Ad Manager refuses the placement listing with "{reason}"'))
@@ -64,10 +64,18 @@ def then_inventory_stats_are(ctx: dict, datatable: list) -> None:
     answer = _env(ctx).fetch("get", f"/api/tenant/{_other_tenant_id(ctx)}/inventory-stats")
     assert answer.status_code == 200, f"The inventory stats route answered {answer.status_code}"
     expected: dict[str, dict[str, int]] = {}
-    for row in _table_rows(datatable):
+    for row in table_rows(datatable):
         expected.setdefault(row["type"], {})[row["status"]] = int(row["count"])
     stats = answer.get_json()["stats"]
     assert stats == expected, f"Expected the tenant to hold {expected!r}, got {stats!r}"
+
+
+@then("that tenant's GAM targeting key map is:")
+def then_targeting_key_map_is(ctx: dict, datatable: list) -> None:
+    """Exactly these key names and GAM ids: the map the adapter config holds once the sync is done."""
+    expected = {row["name"]: row["id"] for row in table_rows(datatable)}
+    stored = _env(ctx).gam_targeting_key_map(_other_tenant_id(ctx))
+    assert stored == expected, f"Expected the targeting key map {expected!r}, got {stored!r}"
 
 
 @then(parsers.parse('that tenant\'s setup checklist shows "{task}" with "{details}"'))

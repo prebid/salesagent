@@ -846,6 +846,26 @@ class AdminAccountEnv:
 
         self._gam_stand_in.GetService("PlacementService").getPlacementsByStatement.side_effect = gam_fault(reason)
 
+    @realize_e2e(e2e_unsupported("a real network lists the keys it holds: a listing cannot be scripted"))
+    def list_gam_targeting_keys(self, keys: list[dict[str, str]]) -> None:
+        """The stand-in network :meth:`serve_gam_listings` made lists *keys* as its custom targeting keys; each names an ``id`` and a ``name``."""
+        import itertools
+
+        from tests.helpers.gam_client import SoapObject
+
+        listed = [SoapObject(id=int(key["id"]), name=key["name"], type="PREDEFINED") for key in keys]
+        pages = itertools.chain([SoapObject(results=listed)], itertools.repeat(SoapObject(results=[])))
+        listing = self._gam_stand_in.GetService("CustomTargetingService").getCustomTargetingKeysByStatement
+        listing.side_effect = pages
+
+    def gam_targeting_key_map(self, tenant_id: str) -> dict[str, str]:
+        """The key name to GAM id map *tenant_id*'s adapter config stores, which GAM targeting resolves key names through."""
+        from src.core.database.repositories.adapter_config import AdapterConfigRepository
+
+        with self._seeding(tenant_id) as (session, _):
+            config = AdapterConfigRepository(session, tenant_id).get_by_tenant()
+            return dict(config.custom_targeting_keys or {})
+
     def products_path(self, path: str = "") -> str:
         """The product routes of this tenant, which the product forms post to."""
         return f"/tenant/{self._tenant_id}/products/{path}"
