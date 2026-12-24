@@ -26,6 +26,10 @@ PR titles MUST use one of these prefixes (release-please uses them to generate c
 
 Without a recognized prefix, the change ships but won't appear in release notes.
 
+## Keep the guides current
+
+See [engineering standards § Keep the guides current](docs/development/engineering-standards.md#keep-the-guides-current).
+
 ## Reporting security issues
 
 See [SECURITY.md](SECURITY.md) — please use private vulnerability reporting, NOT public issues.
