@@ -784,6 +784,68 @@ class AdminAccountEnv:
                 return job
             time.sleep(0.2)
 
+    def seed_gam_inventory(self, tenant_id: str, rows: list[dict[str, str]]) -> None:
+        """Store *rows* as inventory *tenant_id* holds from a sync a day ago; each row names a ``type``, ``id`` and ``name``."""
+        from datetime import UTC, datetime, timedelta
+
+        from tests.factories import GAMInventoryFactory
+
+        synced = datetime.now(UTC) - timedelta(days=1)
+        with self._seeding(tenant_id) as (_, tenant):
+            for row in rows:
+                GAMInventoryFactory(
+                    tenant=tenant,
+                    inventory_type=row["type"],
+                    inventory_id=row["id"],
+                    name=row["name"],
+                    last_synced=synced,
+                )
+
+    def seed_completed_inventory_sync(self, tenant_id: str) -> None:
+        """Store an inventory sync of *tenant_id* that completed a day ago: what keeps its next sync incremental."""
+        from datetime import UTC, datetime, timedelta
+
+        from tests.factories import SyncJobFactory
+
+        a_day_ago = datetime.now(UTC) - timedelta(days=1)
+        with self._seeding(tenant_id) as (_, tenant):
+            SyncJobFactory(tenant=tenant, status="completed", started_at=a_day_ago, completed_at=a_day_ago)
+
+    @realize_e2e(e2e_unsupported("a real network lists the inventory it holds: a listing cannot be scripted"))
+    def serve_gam_listings(self, ad_units: list[dict[str, str]]) -> None:
+        """Every GAM client the admin app builds lists *ad_units* and no other inventory, until ``__exit__``.
+
+        The stand-in network (:meth:`serve_gam_network`) answers each listing an inventory
+        sync reads (``src/adapters/gam_inventory_discovery.py``) with one page: the ad unit
+        listing with *ad_units* (each an ``id`` and a ``name``), every other listing with
+        nothing. A page asked for after the first is empty.
+        """
+        import itertools
+
+        from tests.helpers.gam_client import SoapObject
+
+        self.serve_gam_network()
+        listed = [
+            SoapObject(id=int(unit["id"]), name=unit["name"], adUnitCode=f"code_{unit['id']}") for unit in ad_units
+        ]
+        listings = {
+            ("InventoryService", "getAdUnitsByStatement"): listed,
+            ("PlacementService", "getPlacementsByStatement"): [],
+            ("LabelService", "getLabelsByStatement"): [],
+            ("CustomTargetingService", "getCustomTargetingKeysByStatement"): [],
+            ("AudienceSegmentService", "getAudienceSegmentsByStatement"): [],
+        }
+        for (service, method), rows in listings.items():
+            pages = itertools.chain([SoapObject(results=rows)], itertools.repeat(SoapObject(results=[])))
+            getattr(self._gam_stand_in.GetService(service), method).side_effect = pages
+
+    @realize_e2e(e2e_unsupported("a real network answers a listing as it does: a refusal cannot be injected"))
+    def refuse_gam_placement_listing(self, reason: str) -> None:
+        """The stand-in network :meth:`serve_gam_listings` made refuses the placement listing with the ``ApiError`` *reason*."""
+        from tests.helpers.gam_client import gam_fault
+
+        self._gam_stand_in.GetService("PlacementService").getPlacementsByStatement.side_effect = gam_fault(reason)
+
     def products_path(self, path: str = "") -> str:
         """The product routes of this tenant, which the product forms post to."""
         return f"/tenant/{self._tenant_id}/products/{path}"
