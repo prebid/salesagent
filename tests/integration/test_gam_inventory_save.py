@@ -4,6 +4,10 @@
 save of the same discovery updates the rows it wrote instead of adding new ones, an
 item the save no longer names is marked stale (ad units excepted), and another tenant's
 rows are never touched.
+
+The background sync's last step in ``full`` mode deletes what the run did not write
+(``delete_synced_before``): this tenant's rows that last synced before the run, and no
+others.
 """
 
 from __future__ import annotations
@@ -200,3 +204,29 @@ def test_a_saved_discovery_is_one_row_per_item_of_its_tenant_and_a_resave_update
         theirs = _rows(env, OTHER_TENANT)
         assert list(theirs) == [("ad_unit", "au_1")]
         assert (theirs[("ad_unit", "au_1")].name, theirs[("ad_unit", "au_1")].status) == ("Theirs", "ACTIVE")
+
+
+def test_delete_synced_before_removes_this_tenants_rows_older_than_the_sync_and_no_others(integration_db):
+    with IntegrationEnv() as env:
+        tenant = TenantFactory(tenant_id=TENANT, subdomain="gam-inventory-save")
+        other = TenantFactory(tenant_id=OTHER_TENANT, subdomain="gam-inventory-save-other")
+        sync_time = datetime.now(UTC)
+        before, after = sync_time - timedelta(days=1), sync_time + timedelta(minutes=1)
+        # What a full sync at sync_time did not write.
+        GAMInventoryFactory(tenant=tenant, inventory_type="ad_unit", inventory_id="au_gone", last_synced=before)
+        GAMInventoryFactory(tenant=tenant, inventory_type="placement", inventory_id="pl_gone", last_synced=before)
+        # What it wrote, and a targeting value loaded on demand while it ran.
+        GAMInventoryFactory(tenant=tenant, inventory_type="ad_unit", inventory_id="au_kept", last_synced=sync_time)
+        GAMInventoryFactory(
+            tenant=tenant, inventory_type="custom_targeting_value", inventory_id="v_kept", last_synced=after
+        )
+        # Another tenant's row, as old as the ones removed.
+        GAMInventoryFactory(tenant=other, inventory_type="ad_unit", inventory_id="au_gone", last_synced=before)
+        env._commit_factory_data()
+
+        with GAMInventoryUoW(TENANT) as uow:
+            assert uow.inventory is not None
+            uow.inventory.delete_synced_before(sync_time)
+
+        assert sorted(_rows(env, TENANT)) == [("ad_unit", "au_kept"), ("custom_targeting_value", "v_kept")]
+        assert sorted(_rows(env, OTHER_TENANT)) == [("ad_unit", "au_gone")]
