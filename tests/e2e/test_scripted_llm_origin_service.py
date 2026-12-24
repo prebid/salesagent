@@ -252,3 +252,21 @@ async def test_a_naming_provider_failure_falls_back_to_the_brand_name(origin: st
     )
 
     assert name == "naming.example.com"
+
+
+async def test_the_review_agent_gets_its_scripted_verdict(origin: str) -> None:
+    """The creative review agent's call is answered from the ``review`` entry, on the seller's key."""
+    from src.services.ai.agents.review_agent import create_review_agent, review_creative_async
+
+    install_script(_SELLER_KEY, review={"output": {"decision": "REJECT", "reason": "scripted", "confidence": "high"}})
+
+    result = await review_creative_async(
+        create_review_agent(_seller_model()),
+        review_criteria="Reject everything",
+        creative_name="Banner",
+        creative_format="image",
+        promoted_offering="Shoes",
+        creative_data={},
+    )
+
+    assert (result.decision, result.reason, result.confidence) == ("REJECT", "scripted", "high")

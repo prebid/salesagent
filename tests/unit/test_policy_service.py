@@ -4,6 +4,7 @@ from decimal import Decimal
 
 import pytest
 
+from src.core.schemas.ai_review_policy import AIReviewPolicy
 from src.services.policy_service import (
     CurrencyLimitData,
     PolicyService,
@@ -242,3 +243,52 @@ class TestValidationErrorClass:
 # Integration-style tests with mocked database would go here
 # These test the full get_policies() and update_policies() methods
 # but require database mocking which we'll add in a separate test file
+
+
+class TestMergedAIReviewPolicy:
+    """``merged_ai_review_policy``: the posted fields over the stored policy, or over the default."""
+
+    STORED = AIReviewPolicy(
+        auto_approve_threshold=1.0,
+        auto_reject_threshold=0.75,
+        always_require_human_for=["alcohol"],
+        learn_from_overrides=False,
+    )
+
+    def test_posted_fields_replace_the_stored_ones(self):
+        posted = {
+            "auto_approve_threshold": "0.6",
+            "auto_reject_threshold": "0.95",
+            "always_require_human_for": ["gambling"],
+            "learn_from_overrides": True,
+        }
+
+        assert PolicyService.merged_ai_review_policy(self.STORED, posted) == AIReviewPolicy(
+            auto_approve_threshold=0.6,
+            auto_reject_threshold=0.95,
+            always_require_human_for=["gambling"],
+            learn_from_overrides=True,
+        )
+
+    def test_a_field_not_posted_keeps_its_stored_value(self):
+        assert PolicyService.merged_ai_review_policy(self.STORED, {"always_require_human_for": []}) == AIReviewPolicy(
+            auto_approve_threshold=1.0,
+            auto_reject_threshold=0.75,
+            always_require_human_for=[],
+            learn_from_overrides=False,
+        )
+
+    def test_a_tenant_with_no_stored_policy_starts_from_the_default(self):
+        assert PolicyService.merged_ai_review_policy(None, {"auto_approve_threshold": "1.0"}) == AIReviewPolicy(
+            auto_approve_threshold=1.0,
+            auto_reject_threshold=0.9,
+            always_require_human_for=["political", "healthcare", "financial"],
+            learn_from_overrides=True,
+        )
+
+    @pytest.mark.parametrize("value", ["0.45", "1.05", "high"])
+    def test_a_threshold_the_sliders_cannot_show_is_refused(self, value):
+        with pytest.raises(ValidationError) as refused:
+            PolicyService.merged_ai_review_policy(None, {"auto_reject_threshold": value})
+
+        assert list(refused.value.errors) == ["auto_reject_threshold"]

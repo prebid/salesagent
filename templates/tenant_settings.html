@@ -1655,26 +1655,26 @@ REJECT - Creative cannot be approved:
 
                             <div style="background: #f8f9fa; padding: 1rem; border-radius: 8px; margin-bottom: 1rem;">
                                 <div class="form-group">
-                                    <label for="creative_auto_approve_threshold">
+                                    <label for="auto_approve_threshold">
                                         Auto-Approve Threshold
-                                        <span style="color: #10b981; font-weight: 600; margin-left: 0.5rem;" id="approve_threshold_value">90%</span>
+                                        <span style="color: #10b981; font-weight: 600; margin-left: 0.5rem;" id="approve_threshold_value">{{ (ai_review_policy.auto_approve_threshold * 100)|round|int }}%</span>
                                     </label>
-                                    <input type="range" id="creative_auto_approve_threshold" name="creative_auto_approve_threshold"
-                                           min="0.5" max="1.0" step="0.05"
-                                           value="{{ (tenant.creative_auto_approve_threshold if tenant.creative_auto_approve_threshold else 0.90) }}"
+                                    <input type="range" id="auto_approve_threshold" name="auto_approve_threshold"
+                                           min="{{ confidence_threshold_min }}" max="{{ confidence_threshold_max }}" step="0.05"
+                                           value="{{ ai_review_policy.auto_approve_threshold }}"
                                            class="form-control" style="margin-bottom: 0.5rem;"
                                            oninput="document.getElementById('approve_threshold_value').textContent = Math.round(this.value * 100) + '%'">
                                     <small>AI must be at least this confident to auto-approve (default: 90%)</small>
                                 </div>
 
                                 <div class="form-group" style="margin-top: 1rem;">
-                                    <label for="creative_auto_reject_threshold">
+                                    <label for="auto_reject_threshold">
                                         Auto-Reject Threshold
-                                        <span style="color: #ef4444; font-weight: 600; margin-left: 0.5rem;" id="reject_threshold_value">90%</span>
+                                        <span style="color: #ef4444; font-weight: 600; margin-left: 0.5rem;" id="reject_threshold_value">{{ (ai_review_policy.auto_reject_threshold * 100)|round|int }}%</span>
                                     </label>
-                                    <input type="range" id="creative_auto_reject_threshold" name="creative_auto_reject_threshold"
-                                           min="0.5" max="1.0" step="0.05"
-                                           value="{{ (tenant.creative_auto_reject_threshold if tenant.creative_auto_reject_threshold else 0.90) }}"
+                                    <input type="range" id="auto_reject_threshold" name="auto_reject_threshold"
+                                           min="{{ confidence_threshold_min }}" max="{{ confidence_threshold_max }}" step="0.05"
+                                           value="{{ ai_review_policy.auto_reject_threshold }}"
                                            class="form-control" style="margin-bottom: 0.5rem;"
                                            oninput="document.getElementById('reject_threshold_value').textContent = Math.round(this.value * 100) + '%'">
                                     <small>AI must be at least this confident to auto-reject (default: 90%)</small>
@@ -1682,18 +1682,17 @@ REJECT - Creative cannot be approved:
                             </div>
 
                             <div class="form-group">
-                                <label for="sensitive_categories">Always Require Human Review For</label>
-                                <input type="text" id="sensitive_categories" name="sensitive_categories"
-                                       value="{{ (tenant.ai_policy.always_require_human_for|join(', ') if tenant.ai_policy and tenant.ai_policy.always_require_human_for else 'political, healthcare, financial') }}"
-                                       class="form-control"
-                                       placeholder="political, healthcare, financial">
-                                <small>Categories that always require human review, regardless of AI confidence (comma-separated)</small>
+                                <label for="always_require_human_for">Always Require Human Review For</label>
+                                <input type="text" id="always_require_human_for" name="always_require_human_for"
+                                       value="{{ ai_review_policy.always_require_human_for|join(', ') }}"
+                                       class="form-control">
+                                <small>Categories that always require human review, regardless of AI confidence (comma-separated). Leave empty for none.</small>
                             </div>
 
                             <div class="form-group">
                                 <label>
                                     <input type="checkbox" id="learn_from_overrides" name="learn_from_overrides"
-                                           {% if not tenant.ai_policy or tenant.ai_policy.learn_from_overrides != False %}checked{% endif %}>
+                                           {% if ai_review_policy.learn_from_overrides %}checked{% endif %}>
                                     Track when humans disagree with AI decisions
                                 </label>
                                 <small style="display: block; margin-top: 0.25rem;">
@@ -1704,9 +1703,9 @@ REJECT - Creative cannot be approved:
                             <div style="background: #eff6ff; padding: 1rem; border-radius: 8px; border-left: 4px solid #2563eb; margin-top: 1rem;">
                                 <strong>How It Works:</strong>
                                 <ul style="margin: 0.5rem 0 0 1.5rem; font-size: 0.875rem;">
-                                    <li><strong>High Confidence (≥90%):</strong> AI approvals/rejections are automatic</li>
-                                    <li><strong>Medium Confidence (10%-90%):</strong> Sent to human review queue with AI recommendation</li>
-                                    <li><strong>Sensitive Categories:</strong> Always require human review, regardless of confidence</li>
+                                    <li><strong>At or above a threshold:</strong> the AI's approval or rejection takes effect without a person</li>
+                                    <li><strong>Below it:</strong> the creative goes to the human review queue with the AI's recommendation</li>
+                                    <li><strong>Sensitive categories:</strong> always go to a person, whatever the confidence</li>
                                 </ul>
                             </div>
                         </div>

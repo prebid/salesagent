@@ -49,17 +49,26 @@ uses the deployment's AI provider and key, for example `GEMINI_API_KEY`.
 
 The AI review ends in one of three results:
 
-- **Approved**: the AI recommends approval with high confidence.
-- **Rejected**: the AI recommends rejection with high confidence.
+- **Approved**: the AI recommends approval, and its confidence is at least the
+  **Auto-Approve Threshold**.
+- **Rejected**: the AI recommends rejection, and its confidence is at least the
+  **Auto-Reject Threshold**.
 - **Pending review**: every other case. The creative waits for a user. When the AI
-  recommends approval or rejection without high confidence, the creative also shows that
+  recommends approval or rejection below the threshold, the creative also shows that
   recommendation.
+
+You set both thresholds under **Creative Review**, in **AI Confidence Thresholds**. Both
+start at 90%. The AI reports its confidence as high (90%), medium (60%), or low (30%), so at
+100% no AI answer takes effect without a user.
 
 A creative also stays in pending review in these cases:
 
 - The tenant has no usable AI provider or no review criteria.
-- The creative's category or tags name a sensitive category: political, healthcare, or
-  financial.
+- The creative's stored category or tags name a category in
+  **Always Require Human Review For**. The list starts as political, healthcare, and
+  financial, and you can change it. When you leave the field empty, no category keeps a
+  creative in pending review. The sales agent doesn't yet store the tags that a buyer
+  sends with a creative, so the rule doesn't apply to those tags.
 - The AI review fails or takes longer than 60 seconds.
 
 ## Review creatives

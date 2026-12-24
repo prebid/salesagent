@@ -5,17 +5,21 @@ consolidating validation and business logic that was previously scattered
 across multiple blueprint handlers.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
 from babel import numbers as babel_numbers
+from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import attributes
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import CurrencyLimit, Tenant
+from src.core.database.repositories.tenant_config import TenantConfigRepository
+from src.core.schemas.ai_review_policy import UNSAVED_AI_REVIEW_POLICY, AIReviewPolicy
 from src.core.utils.naming import DEFAULT_ORDER_NAME_TEMPLATE
 
 
@@ -74,11 +78,9 @@ class PolicySettings:
     # Approval workflow
     approval_mode: str = "auto-approve"
     creative_review_criteria: str = ""
-    creative_auto_approve_threshold: float = 0.9
-    creative_auto_reject_threshold: float = 0.1
 
-    # AI policy
-    ai_policy: dict[str, Any] = field(default_factory=dict)
+    # The AI review policy the operator saved; None when the tenant saved none.
+    ai_policy: AIReviewPolicy | None = None
 
     # Features
     enable_axe_signals: bool = False
@@ -102,8 +104,6 @@ class PolicySettings:
             "line_item_name_template": self.line_item_name_template,
             "approval_mode": self.approval_mode,
             "creative_review_criteria": self.creative_review_criteria,
-            "creative_auto_approve_threshold": self.creative_auto_approve_threshold,
-            "creative_auto_reject_threshold": self.creative_auto_reject_threshold,
             "ai_policy": self.ai_policy,
             "enable_axe_signals": self.enable_axe_signals,
             "brand_manifest_policy": self.brand_manifest_policy,
@@ -240,6 +240,31 @@ class PolicyService:
             raise ValidationError({field_name: "Template has unbalanced braces"})
 
     @staticmethod
+    def merged_ai_review_policy(stored: AIReviewPolicy | None, posted: Mapping[str, Any]) -> AIReviewPolicy:
+        """The AI review policy to store: each posted field over the stored policy.
+
+        A tenant with no stored policy starts from ``UNSAVED_AI_REVIEW_POLICY``, the one the
+        reviewer applies to it. A field the request did not carry keeps its value.
+
+        Args:
+            stored: The tenant's stored policy, or None when it stored none
+            posted: The fields the request carried, by the policy's own field names
+
+        Raises:
+            ValidationError: If a posted value is not one the policy can hold, keyed by the field
+        """
+        base = stored or UNSAVED_AI_REVIEW_POLICY
+        try:
+            return AIReviewPolicy(
+                auto_approve_threshold=posted.get("auto_approve_threshold", base.auto_approve_threshold),
+                auto_reject_threshold=posted.get("auto_reject_threshold", base.auto_reject_threshold),
+                always_require_human_for=posted.get("always_require_human_for", base.always_require_human_for),
+                learn_from_overrides=posted.get("learn_from_overrides", base.learn_from_overrides),
+            )
+        except PydanticValidationError as exc:
+            raise ValidationError({str(error["loc"][0]): error["msg"] for error in exc.errors()}) from exc
+
+    @staticmethod
     def get_policies(tenant_id: str) -> PolicySettings:
         """Get all policy settings for a tenant.
 
@@ -285,9 +310,7 @@ class PolicyService:
                 line_item_name_template=tenant.line_item_name_template or PolicySettings.line_item_name_template,
                 approval_mode=tenant.approval_mode or "auto-approve",
                 creative_review_criteria=tenant.creative_review_criteria or "",
-                creative_auto_approve_threshold=tenant.creative_auto_approve_threshold or 0.9,
-                creative_auto_reject_threshold=tenant.creative_auto_reject_threshold or 0.1,
-                ai_policy=tenant.ai_policy or {},
+                ai_policy=tenant.ai_policy,
                 enable_axe_signals=tenant.enable_axe_signals or False,
                 brand_manifest_policy=tenant.brand_manifest_policy or "public",
             )
@@ -351,6 +374,14 @@ class PolicyService:
                 except ValidationError as e:
                     validation_errors.update(e.errors)
 
+            # Validate the AI review policy: the posted fields over the stored policy
+            ai_review_policy: AIReviewPolicy | None = None
+            if "ai_policy" in updates:
+                try:
+                    ai_review_policy = PolicyService.merged_ai_review_policy(tenant.ai_policy, updates["ai_policy"])
+                except ValidationError as e:
+                    validation_errors.update(e.errors)
+
             # If any validation failed, raise error with all errors
             if validation_errors:
                 raise ValidationError(validation_errors)
@@ -380,16 +411,9 @@ class PolicyService:
             if "creative_review_criteria" in updates:
                 tenant.creative_review_criteria = updates["creative_review_criteria"]
 
-            if "creative_auto_approve_threshold" in updates:
-                tenant.creative_auto_approve_threshold = updates["creative_auto_approve_threshold"]
-
-            if "creative_auto_reject_threshold" in updates:
-                tenant.creative_auto_reject_threshold = updates["creative_auto_reject_threshold"]
-
-            # Update AI policy
-            if "ai_policy" in updates:
-                tenant.ai_policy = updates["ai_policy"]
-                attributes.flag_modified(tenant, "ai_policy")
+            # Update the AI review policy, through the column's one writer
+            if ai_review_policy is not None:
+                TenantConfigRepository(session, tenant_id).save_ai_review_policy(ai_review_policy)
 
             # Update features
             if "enable_axe_signals" in updates:
