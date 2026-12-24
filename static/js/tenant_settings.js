@@ -792,6 +792,9 @@ function syncGAMInventory(mode = 'full') {
         return;
     }
 
+    // A full sync ends by removing stored inventory that GAM no longer returns, so the operator confirms first.
+    if (mode === 'full' && !confirmFullInventorySync()) return;
+
     const restoreButton = snapshotChildren(button);
 
     // Disable both buttons during sync
