@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from src.core.database.models import GAMInventory
@@ -158,6 +158,19 @@ class GAMInventoryRepository:
             .values(status="STALE")
         )
         logger.info(f"Saved inventory to database: {inserted} new, {updated} updated (batched)")
+
+    def delete_synced_before(self, sync_time: datetime) -> None:
+        """Delete every row of this tenant that last synced before *sync_time*.
+
+        A full sync calls it once its last fetch has returned and everything GAM listed is
+        written at *sync_time*, so a row older than that is one GAM no longer returns. A row
+        at or after *sync_time* stays: the run's own rows carry exactly *sync_time*, and a
+        row another sync wrote after the run began carries a later time. Nothing is
+        committed.
+        """
+        self._session.execute(
+            delete(GAMInventory).where(GAMInventory.tenant_id == self._tenant_id, GAMInventory.last_synced < sync_time)
+        )
 
     def _rows_by_type(
         self, discovery: GAMInventoryDiscovery, sync_time: datetime

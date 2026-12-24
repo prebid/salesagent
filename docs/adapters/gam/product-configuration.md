@@ -38,7 +38,7 @@ For where adapters sit in the overall system, see [Architecture](../../developme
 
 ## Quick start
 
-1. In the Admin UI's inventory browser, click **Sync All** to sync the GAM inventory.
+1. In the Admin UI's inventory browser, click **Full Reset** and confirm, to sync the GAM inventory.
 2. Open the product form, as [Create a product](../../user-guide/products.md#create-a-product) describes.
 3. Under **Inventory Configuration**, click **Browse Ad Units** or **Browse Placements** and select the inventory.
 4. Set the pricing options. The first pricing option sets the delivery type: a fixed price is guaranteed, and an auction price is non-guaranteed.
@@ -320,7 +320,7 @@ For the automated end-to-end stack, see [E2E testing](../../development/e2e-test
 ### Inventory picker not loading
 
 - **Cause**: No inventory has been synced for the tenant.
-- **Fix**: Run an inventory sync from the Admin UI's inventory browser (**Sync All**).
+- **Fix**: Run an inventory sync from the Admin UI's inventory browser (**Full Reset**).
 
 ## API reference
 

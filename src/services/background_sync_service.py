@@ -15,7 +15,7 @@ from sqlalchemy import select
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
-from src.core.database.repositories.uow import SyncJobUoW
+from src.core.database.repositories.uow import GAMInventoryUoW, SyncJobUoW
 from src.core.operator_errors import GAMNotConnected, StateConflict
 from src.core.thread_registry import ThreadRegistry
 from src.services.sync_jobs import SyncFailed, recording_job_failure
@@ -59,7 +59,8 @@ def start_inventory_sync_background(
 
     Args:
         tenant_id: Tenant ID to sync
-        sync_mode: "full" (delete all and resync) or "incremental" (only sync changed items since last successful sync)
+        sync_mode: "full" (fetch everything, then remove what GAM no longer returns) or "incremental" (only sync
+            changed items since last successful sync)
         sync_types: Optional list of inventory types to sync
         custom_targeting_limit: Optional limit on custom targeting values
         audience_segment_limit: Optional limit on audience segments
@@ -157,13 +158,16 @@ def _run_sync_thread(
     job will remain in 'running' state until cleaned up.
 
     Progress tracking:
-    - Phase 0 (full mode only): Deleting existing inventory (1/7)
-    - Phase 1: Discovering Ad Units (2/7 or 1/6)
-    - Phase 2: Discovering Placements (3/7 or 2/6)
-    - Phase 3: Discovering Labels (4/7 or 3/6)
-    - Phase 4: Discovering Custom Targeting (5/7 or 4/6)
-    - Phase 5: Discovering Audience Segments (6/7 or 5/6)
-    - Phase 6: Marking Stale Inventory (7/7 or 6/6)
+    - Phase 1: Discovering Ad Units (1/6)
+    - Phase 2: Discovering Placements (2/6)
+    - Phase 3: Discovering Labels (3/6)
+    - Phase 4: Discovering Custom Targeting (4/6)
+    - Phase 5: Discovering Audience Segments (5/6)
+    - Phase 6 (full mode only): Removing Inventory No Longer in GAM (6/6)
+
+    Each phase writes what it fetched. Nothing is deleted until the last fetch has returned:
+    a full sync then removes the rows GAM did not list, and an incremental sync removes none.
+    A run that fails at any point therefore leaves every row the tenant held.
 
     A failure is recorded on the job by ``recording_job_failure``, after the session it was
     raised in has closed, and ends the thread there: it has no caller to raise to. The job
@@ -222,9 +226,8 @@ def _run_sync_thread(
                     sync_mode = "full"
                     last_sync_time = None
 
-        # Calculate total phases
-        total_phases = 7 if sync_mode == "full" else 6  # Add delete phase for full reset
-        phase_offset = 1 if sync_mode == "full" else 0
+        # Five fetch phases, and a sixth that only a full sync runs.
+        total_phases = 6
 
         # Initialize discovery
         discovery = GAMInventoryDiscovery(client=client, tenant_id=tenant_id)
@@ -243,57 +246,44 @@ def _run_sync_thread(
                 },
             )
 
-        # Phase 0: Full reset - delete all existing inventory (only for full sync)
-        if sync_mode == "full":
-            update_progress("Deleting Existing Inventory", 1)
-            with get_db_session() as db:
-                from sqlalchemy import delete
-
-                from src.core.database.models import GAMInventory
-
-                stmt = delete(GAMInventory).where(GAMInventory.tenant_id == tenant_id)
-                db.execute(stmt)
-                db.commit()
-                logger.info(f"[{sync_id}] Full reset: deleted all existing inventory for tenant {tenant_id}")
-
         # Initialize inventory service for streaming writes
         with get_db_session() as db:
             inventory_service = GAMInventoryService(db)
             sync_time = datetime.now(UTC)
 
             # Phase 1: Ad Units (fetch → write → clear memory)
-            update_progress("Discovering Ad Units", 1 + phase_offset)
+            update_progress("Discovering Ad Units", 1)
             ad_units = discovery.discover_ad_units(since=last_sync_time)
-            update_progress("Writing Ad Units to DB", 1 + phase_offset, len(ad_units))
+            update_progress("Writing Ad Units to DB", 1, len(ad_units))
             inventory_service._write_inventory_batch(tenant_id, "ad_unit", ad_units, sync_time)
             ad_units_count = len(ad_units)
             discovery.ad_units.clear()  # Clear from memory
             logger.info(f"[{sync_id}] Wrote {ad_units_count} ad units to database")
 
             # Phase 2: Placements (fetch → write → clear memory)
-            update_progress("Discovering Placements", 2 + phase_offset)
+            update_progress("Discovering Placements", 2)
             placements = discovery.discover_placements(since=last_sync_time)
-            update_progress("Writing Placements to DB", 2 + phase_offset, len(placements))
+            update_progress("Writing Placements to DB", 2, len(placements))
             inventory_service._write_inventory_batch(tenant_id, "placement", placements, sync_time)
             placements_count = len(placements)
             discovery.placements.clear()  # Clear from memory
             logger.info(f"[{sync_id}] Wrote {placements_count} placements to database")
 
             # Phase 3: Labels (fetch → write → clear memory)
-            update_progress("Discovering Labels", 3 + phase_offset)
+            update_progress("Discovering Labels", 3)
             labels = discovery.discover_labels(since=last_sync_time)
-            update_progress("Writing Labels to DB", 3 + phase_offset, len(labels))
+            update_progress("Writing Labels to DB", 3, len(labels))
             inventory_service._write_inventory_batch(tenant_id, "label", labels, sync_time)
             labels_count = len(labels)
             discovery.labels.clear()  # Clear from memory
             logger.info(f"[{sync_id}] Wrote {labels_count} labels to database")
 
             # Phase 4: Custom Targeting Keys (fetch → write → clear memory)
-            update_progress("Discovering Targeting Keys", 4 + phase_offset)
+            update_progress("Discovering Targeting Keys", 4)
             custom_targeting = discovery.discover_custom_targeting(fetch_values=False, since=last_sync_time)
             update_progress(
                 "Writing Targeting Keys to DB",
-                4 + phase_offset,
+                4,
                 custom_targeting.get("total_keys", 0),
             )
             inventory_service._write_custom_targeting_keys(
@@ -305,17 +295,18 @@ def _run_sync_thread(
             logger.info(f"[{sync_id}] Wrote {targeting_count} targeting keys to database")
 
             # Also update adapter_config.custom_targeting_keys for GAMTargetingManager
-            # This mapping is used by resolve_custom_targeting_key_id() during Media Buy approval
-            inventory_service._update_adapter_config_targeting_keys(tenant_id)
+            # This mapping is used by resolve_custom_targeting_key_id() during Media Buy approval.
+            # It is built from the keys this run wrote, so it never names a key that phase 6 removes.
+            inventory_service._update_adapter_config_targeting_keys(tenant_id, sync_time)
             logger.info(f"[{sync_id}] Updated adapter_config targeting key mapping")
 
             # Phase 5: Audience Segments (fetch → write → clear memory)
             # NOTE: Audience segments ALWAYS use full sync because GAM API doesn't support
             # lastModifiedDateTime filtering (returns ParseError.UNPARSABLE).
             # This is a known GAM API limitation, not a bug in our code.
-            update_progress("Discovering Audience Segments", 5 + phase_offset)
+            update_progress("Discovering Audience Segments", 5)
             audience_segments = discovery.discover_audience_segments(since=None)  # Always None = full sync
-            update_progress("Writing Audience Segments to DB", 5 + phase_offset, len(audience_segments))
+            update_progress("Writing Audience Segments to DB", 5, len(audience_segments))
             inventory_service._write_inventory_batch(tenant_id, "audience_segment", audience_segments, sync_time)
             segments_count = len(audience_segments)
             discovery.audience_segments.clear()  # Clear from memory
@@ -323,15 +314,19 @@ def _run_sync_thread(
                 f"[{sync_id}] Wrote {segments_count} audience segments to database (always full sync - GAM API limitation)"
             )
 
-            # Phase 6: Mark stale inventory (ONLY for full sync)
-            # In incremental mode, we intentionally don't fetch unchanged items,
-            # so we can't mark them as stale - they're still valid in GAM.
-            # See GitHub issue #812: Incremental sync incorrectly marks unchanged placements as STALE
-            if sync_mode == "full":
-                update_progress("Marking Stale Inventory", 6 + phase_offset)
-                inventory_service._mark_stale_inventory(tenant_id, sync_time)
-            else:
-                logger.info(f"[{sync_id}] Skipping stale marking for incremental sync")
+        # Phase 6 (full sync only): remove what GAM no longer returns. Every fetch above has
+        # returned by now, so a row older than this run is one GAM did not list. An
+        # incremental sync fetches only what changed, so what it did not fetch is still in
+        # GAM and stays (GitHub issue #812). A run that failed never reaches this line.
+        # The removal relies on every type having been fetched in full: a run that fetches
+        # only some types (#2597) must not reach it either.
+        if sync_mode == "full":
+            update_progress("Removing Inventory No Longer in GAM", 6)
+            with GAMInventoryUoW(tenant_id) as uow:
+                assert uow.inventory is not None
+                uow.inventory.delete_synced_before(sync_time)
+        else:
+            logger.info(f"[{sync_id}] Incremental sync removes nothing")
 
         # Build result summary
         end_time = datetime.now(UTC)

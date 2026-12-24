@@ -113,7 +113,7 @@
                                 </div>
                                 <div class="btn-group">
                                     <button class="btn btn-primary" onclick="syncInventory()" id="syncBtn">
-                                        <i class="bi bi-arrow-clockwise"></i> Sync All
+                                        <i class="bi bi-arrow-clockwise"></i> Full Reset
                                     </button>
                                     <button class="btn btn-outline-primary" onclick="showSelectiveSync()">
                                         <i class="bi bi-sliders"></i> Selective
@@ -429,6 +429,7 @@
 {% include 'partials/hierarchical_tree_scripts.html' %}
 
 <script src="{{ url_for('static', filename='js/publisher_partners.js') }}"></script>
+<script src="{{ url_for('static', filename='js/inventory_sync.js') }}"></script>
 <script>
 const tenantId = {{ tenant_id|tojson }};
 
@@ -819,6 +820,9 @@ function getTimeAgo(date) {
 }
 
 function syncInventory() {
+    // A full sync ends by removing stored inventory that GAM no longer returns, so the operator confirms first.
+    if (!confirmFullInventorySync()) return;
+
     const btn = document.getElementById('syncBtn');
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner-border spinner-border-sm"></span> Syncing...';
@@ -858,7 +862,7 @@ function syncInventory() {
                 alert('Sync failed: ' + error.message);
                 console.error('Sync error:', error);
                 btn.disabled = false;
-                btn.innerHTML = '<i class="bi bi-arrow-clockwise"></i> Sync All';
+                btn.innerHTML = '<i class="bi bi-arrow-clockwise"></i> Full Reset';
             }
         });
 }
@@ -892,7 +896,7 @@ function pollInventorySyncStatus(syncId, btn) {
                     alert('Sync failed: ' + error.message);
                     console.error('Sync error:', error);
                     btn.disabled = false;
-                    btn.innerHTML = '<i class="bi bi-arrow-clockwise"></i> Sync All';
+                    btn.innerHTML = '<i class="bi bi-arrow-clockwise"></i> Full Reset';
                 }
             });
     };

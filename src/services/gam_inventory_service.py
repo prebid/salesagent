@@ -306,14 +306,19 @@ class GAMInventoryService:
         # Flush remaining
         self._flush_batch(to_insert, to_update)
 
-    def _update_adapter_config_targeting_keys(self, tenant_id: str):
-        """Update adapter_config.custom_targeting_keys from gam_inventory table.
+    def _update_adapter_config_targeting_keys(self, tenant_id: str, sync_time: datetime):
+        """Update adapter_config.custom_targeting_keys from the keys the sync at *sync_time* wrote.
 
         This ensures GAMTargetingManager.resolve_custom_targeting_key_id()
         can find the key name → GAM ID mapping needed for Media Buy approval.
 
+        A sync fetches custom targeting keys in full, so the rows it wrote at *sync_time* are
+        the keys GAM lists now. A key row an earlier sync left behind stays out of the map: a
+        full sync removes that row once its last fetch has returned.
+
         Args:
             tenant_id: Tenant ID to update
+            sync_time: The timestamp the running sync writes its rows with
         """
         try:
             # Build mapping from gam_inventory table
@@ -321,6 +326,7 @@ class GAMInventoryService:
                 and_(
                     GAMInventory.tenant_id == tenant_id,
                     GAMInventory.inventory_type == "custom_targeting_key",
+                    GAMInventory.last_synced >= sync_time,
                 )
             )
             results = self.db.execute(stmt).all()

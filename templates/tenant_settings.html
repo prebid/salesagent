@@ -1853,7 +1853,7 @@ Exclude any products that don't match the brand's tone.</pre>
                                 </button>
                             </div>
                             <p style="margin: 0; font-size: 0.75rem; color: #666;">
-                                <strong>Incremental:</strong> Only changed items (fast). <strong>Full Reset:</strong> Deletes & re-syncs all (slow).
+                                <strong>Incremental:</strong> Only changed items (fast). <strong>Full Reset:</strong> Fetches everything, then removes items GAM no longer returns (slow).
                             </p>
                         </div>
                     </div>
@@ -2636,6 +2636,7 @@ result = await client.tools.get_products(brief="video ads")</pre>
 </div>
 
 <script src="{{ url_for('static', filename='js/publisher_partners.js') }}"></script>
+<script src="{{ url_for('static', filename='js/inventory_sync.js') }}"></script>
 <script src="{{ url_for('static', filename='js/tenant_settings.js') }}"></script>
 
 {% if not single_tenant_mode %}
