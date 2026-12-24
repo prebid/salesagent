@@ -232,10 +232,6 @@ def given_tenant_sync_started_and_reported(ctx: dict, whose: str, reported: str)
         env.seed_running_job(sync_id, tenant_id=tenant_id, started=timedelta(hours=3), last_write=timedelta(hours=2))
 
 
-def _left_running_key(ctx: dict, whose: str, sync_type: str) -> str:
-    return f"admin_left_running_id:{_tenant_named(ctx, whose)}:{sync_type}"
-
-
 @given(
     parsers.re(
         r'(?P<whose>that tenant|a further tenant) has an "(?P<sync_type>[a-z_]+)" job left running two hours ago'
@@ -243,7 +239,7 @@ def _left_running_key(ctx: dict, whose: str, sync_type: str) -> str:
 )
 def given_tenant_job_left_running(ctx: dict, whose: str, sync_type: str) -> None:
     tenant_id = _tenant_named(ctx, whose)
-    sync_id = ctx[_left_running_key(ctx, whose, sync_type)] = f"{sync_type}_left_{tenant_id}"
+    sync_id = ctx[f"admin_left_running_id:{tenant_id}:{sync_type}"] = f"{sync_type}_left_{tenant_id}"
     _env(ctx).seed_running_job(sync_id, sync_type, tenant_id=tenant_id, started=timedelta(hours=2))
 
 
@@ -253,6 +249,11 @@ def _reported_by_sync_api(ctx: dict, sync_id: str) -> tuple[str, str | None]:
     return job["status"], job.get("error")
 
 
+def _left_running_reported(ctx: dict, whose: str, sync_type: str) -> tuple[str, str | None]:
+    """The (status, error) the sync API reports for the *sync_type* job that tenant was left with."""
+    return _reported_by_sync_api(ctx, ctx[f"admin_left_running_id:{_tenant_named(ctx, whose)}:{sync_type}"])
+
+
 @then(
     parsers.re(
         r"the sync API reports (?P<whose>that tenant|the further tenant)'s "
@@ -260,7 +261,7 @@ def _reported_by_sync_api(ctx: dict, sync_id: str) -> tuple[str, str | None]:
     )
 )
 def then_job_left_running_recorded_failed(ctx: dict, whose: str, sync_type: str, error: str) -> None:
-    reported = _reported_by_sync_api(ctx, ctx[_left_running_key(ctx, whose, sync_type)])
+    reported = _left_running_reported(ctx, whose, sync_type)
     assert reported == ("failed", error), f"Expected the {sync_type} job failed with {error!r}, got {reported!r}"
 
 
@@ -271,7 +272,7 @@ def then_job_left_running_recorded_failed(ctx: dict, whose: str, sync_type: str,
     )
 )
 def then_job_left_running_still_running(ctx: dict, whose: str, sync_type: str) -> None:
-    reported = _reported_by_sync_api(ctx, ctx[_left_running_key(ctx, whose, sync_type)])
+    reported = _left_running_reported(ctx, whose, sync_type)
     assert reported == ("running", None), f"Expected the {sync_type} job still running, got {reported!r}"
 
 
