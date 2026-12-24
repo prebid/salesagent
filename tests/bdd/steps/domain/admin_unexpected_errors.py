@@ -190,9 +190,7 @@ def then_json_error_is_sync_failure(ctx: dict) -> None:
 @then("the sync API reports the answered sync job as failed, with the answered error")
 def then_sync_job_recorded_failed(ctx: dict) -> None:
     answer = _require_admin_page(ctx).get_json()
-    status = _env(ctx).sync_status_by_api(answer["sync_id"])
-    assert status.status_code == 200, f"The sync API does not know job {answer['sync_id']!r}: {status.status_code}"
-    job = status.get_json()
+    job = _env(ctx).sync_job_by_api(answer["sync_id"])
     assert job["status"] == "failed", f"The job is {job['status']!r}, so the failure was not recorded"
     assert job.get("error") == answer["error"], f"The job stores {job.get('error')!r}, not {answer['error']!r}"
 
@@ -207,51 +205,73 @@ def given_other_tenant_sync_stale(ctx: dict) -> None:
     )
 
 
-#: How long ago a scenario's sync last wrote its progress, by the words the scenario uses.
-_REPORTED_AGO = {"two hours": timedelta(hours=2), "a minute": timedelta(minutes=1)}
+def _tenant_named(ctx: dict, whose: str) -> str:
+    """The id of "that tenant" (the scenario's other tenant), or of a further tenant, stored on first use."""
+    if whose == "that tenant":
+        return _other_tenant_id(ctx)
+    if "admin_further_tenant_id" not in ctx:
+        ctx["admin_further_tenant_id"] = _env(ctx).seed_tenant()
+    return ctx["admin_further_tenant_id"]
 
 
 @given(
     parsers.re(
-        r"that tenant's inventory sync started three hours ago and last reported progress "
-        r"(?P<reported>two hours|a minute) ago"
+        r"(?P<whose>that tenant|a further tenant)'s inventory sync started three hours ago and "
+        r"(?P<reported>last reported progress two hours ago|reported progress just now)"
     )
 )
-def given_other_tenant_sync_last_reported(ctx: dict, reported: str) -> None:
-    tenant_id = _other_tenant_id(ctx)
-    ctx["admin_running_sync_id"] = f"sync_reported_{tenant_id}"
-    _env(ctx).seed_running_job(
-        ctx["admin_running_sync_id"], tenant_id=tenant_id, started=timedelta(hours=3), reported=_REPORTED_AGO[reported]
+def given_tenant_sync_started_and_reported(ctx: dict, whose: str, reported: str) -> None:
+    env, tenant_id = _env(ctx), _tenant_named(ctx, whose)
+    sync_id = f"sync_reported_{tenant_id}"
+    if whose == "that tenant":
+        ctx["admin_running_sync_id"] = sync_id
+    if reported == "reported progress just now":
+        env.seed_running_job(sync_id, tenant_id=tenant_id, started=timedelta(hours=3))
+        env.report_sync_progress(sync_id)
+    else:
+        env.seed_running_job(sync_id, tenant_id=tenant_id, started=timedelta(hours=3), last_write=timedelta(hours=2))
+
+
+def _left_running_key(ctx: dict, whose: str, sync_type: str) -> str:
+    return f"admin_left_running_id:{_tenant_named(ctx, whose)}:{sync_type}"
+
+
+@given(
+    parsers.re(
+        r'(?P<whose>that tenant|a further tenant) has an "(?P<sync_type>[a-z_]+)" job left running two hours ago'
     )
+)
+def given_tenant_job_left_running(ctx: dict, whose: str, sync_type: str) -> None:
+    tenant_id = _tenant_named(ctx, whose)
+    sync_id = ctx[_left_running_key(ctx, whose, sync_type)] = f"{sync_type}_left_{tenant_id}"
+    _env(ctx).seed_running_job(sync_id, sync_type, tenant_id=tenant_id, started=timedelta(hours=2))
 
 
-@given(parsers.parse('that tenant has an "{sync_type}" job left running two hours ago'))
-def given_other_tenant_job_left_running(ctx: dict, sync_type: str) -> None:
-    tenant_id = _other_tenant_id(ctx)
-    ctx[f"admin_left_running_id:{sync_type}"] = f"{sync_type}_left_{tenant_id}"
-    _env(ctx).seed_running_job(
-        ctx[f"admin_left_running_id:{sync_type}"], sync_type, tenant_id=tenant_id, started=timedelta(hours=2)
-    )
-
-
-def _job_left_running(ctx: dict, sync_type: str) -> tuple[str, str | None]:
-    """The (status, error) the sync API reports for the *sync_type* job the scenario left running."""
-    sync_id = ctx[f"admin_left_running_id:{sync_type}"]
-    status = _env(ctx).sync_status_by_api(sync_id)
-    assert status.status_code == 200, f"The sync API does not know job {sync_id!r}: {status.status_code}"
-    job = status.get_json()
+def _reported_by_sync_api(ctx: dict, sync_id: str) -> tuple[str, str | None]:
+    """The (status, error) the sync API reports for the job *sync_id*."""
+    job = _env(ctx).sync_job_by_api(sync_id)
     return job["status"], job.get("error")
 
 
-@then(parsers.parse('the sync API reports that tenant\'s "{sync_type}" job as failed with "{error}"'))
-def then_job_left_running_recorded_failed(ctx: dict, sync_type: str, error: str) -> None:
-    reported = _job_left_running(ctx, sync_type)
+@then(
+    parsers.re(
+        r"the sync API reports (?P<whose>that tenant|the further tenant)'s "
+        r'"(?P<sync_type>[a-z_]+)" job as failed with "(?P<error>.+)"'
+    )
+)
+def then_job_left_running_recorded_failed(ctx: dict, whose: str, sync_type: str, error: str) -> None:
+    reported = _reported_by_sync_api(ctx, ctx[_left_running_key(ctx, whose, sync_type)])
     assert reported == ("failed", error), f"Expected the {sync_type} job failed with {error!r}, got {reported!r}"
 
 
-@then(parsers.parse('the sync API reports that tenant\'s "{sync_type}" job as still running'))
-def then_job_left_running_still_running(ctx: dict, sync_type: str) -> None:
-    reported = _job_left_running(ctx, sync_type)
+@then(
+    parsers.re(
+        r"the sync API reports (?P<whose>that tenant|the further tenant)'s "
+        r'"(?P<sync_type>[a-z_]+)" job as still running'
+    )
+)
+def then_job_left_running_still_running(ctx: dict, whose: str, sync_type: str) -> None:
+    reported = _reported_by_sync_api(ctx, ctx[_left_running_key(ctx, whose, sync_type)])
     assert reported == ("running", None), f"Expected the {sync_type} job still running, got {reported!r}"
 
 
@@ -281,12 +301,8 @@ def then_json_names_reset_sync(ctx: dict) -> None:
 
 @then(parsers.parse('the sync API reports that tenant\'s running sync as failed with "{error}"'))
 def then_running_sync_recorded_failed(ctx: dict, error: str) -> None:
-    status = _env(ctx).sync_status_by_api(ctx["admin_running_sync_id"])
-    assert status.status_code == 200, f"The sync API does not know job {ctx['admin_running_sync_id']!r}"
-    job = status.get_json()
-    assert (job["status"], job.get("error")) == ("failed", error), (
-        f"Expected the job failed with {error!r}, got {job['status']!r} with {job.get('error')!r}"
-    )
+    reported = _reported_by_sync_api(ctx, ctx["admin_running_sync_id"])
+    assert reported == ("failed", error), f"Expected the job failed with {error!r}, got {reported!r}"
 
 
 @then("the sync API reports the started sync as failed with a reference")

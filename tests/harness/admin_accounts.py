@@ -779,22 +779,36 @@ class AdminAccountEnv:
         *,
         tenant_id: str | None = None,
         started: timedelta,
-        reported: timedelta | None = None,
+        last_write: timedelta | None = None,
     ) -> None:
         """Store a running job *sync_id* of *sync_type* that started *started* ago.
 
-        With *reported*, it last wrote its progress that long ago, the way the background sync
-        writes it (``stamp_progress``). With none, it has written no progress.
+        With *last_write*, its last progress write was that long ago. With none, it has
+        written no progress; :meth:`report_sync_progress` then has it write one now.
         """
         from src.core.database.repositories.sync_job import stamp_progress
         from tests.factories import SyncJobFactory
 
         now = datetime.now(UTC)
-        progress = None if reported is None else stamp_progress({"phase": "Discovering Ad Units"}, at=now - reported)
+        progress = (
+            None if last_write is None else stamp_progress({"phase": "Discovering Ad Units"}, at=now - last_write)
+        )
         with self._seeding(tenant_id) as (_, tenant):
             SyncJobFactory(
                 tenant=tenant, sync_id=sync_id, sync_type=sync_type, started_at=now - started, progress=progress
             )
+
+    def report_sync_progress(self, sync_id: str) -> None:
+        """Have the job *sync_id* write its progress now, through the write the sync's thread makes for each phase."""
+        from src.services.background_sync_service import _update_sync_progress
+
+        _update_sync_progress(sync_id, {"phase": "Discovering Ad Units", "phase_num": 1, "total_phases": 6, "count": 0})
+
+    def sync_job_by_api(self, sync_id: str) -> dict[str, Any]:
+        """The sync API's record of the job *sync_id*; fails when the API does not know the job."""
+        status = self.sync_status_by_api(sync_id)
+        assert status.status_code == 200, f"The sync API does not know job {sync_id!r}: {status.status_code}"
+        return status.get_json()
 
     def wait_for_sync_to_finish(self, sync_id: str, *, timeout: float = 30.0) -> dict[str, Any]:
         """The sync API's status of the job *sync_id* once it has stopped running, for a sync a thread runs."""
@@ -802,9 +816,7 @@ class AdminAccountEnv:
 
         deadline = time.monotonic() + timeout
         while True:
-            status = self.sync_status_by_api(sync_id)
-            assert status.status_code == 200, f"The sync API does not know job {sync_id!r}: {status.status_code}"
-            job = status.get_json()
+            job = self.sync_job_by_api(sync_id)
             if job["status"] not in ("pending", "running") or time.monotonic() > deadline:
                 return job
             time.sleep(0.2)

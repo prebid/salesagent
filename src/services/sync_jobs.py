@@ -7,14 +7,40 @@ the admin UI's status routes read it. They all write it through
 inside :func:`recording_job_failure`, and a standalone caller directly.
 """
 
+from __future__ import annotations
+
 from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.orm import Session
 
 from src.core.database.models import SyncJob
 from src.core.operator_errors import RecordedFailure, best_effort, safe_error_message
+
+if TYPE_CHECKING:
+    from src.core.database.repositories.sync_job import SyncJobRepository
+
+#: A running job that has written no progress for this long is taken for one whose process
+#: stopped. The background inventory sync writes its progress before each GAM fetch and before
+#: each database write of one inventory type, so the longest gap between two writes is one
+#: fetch or one write. Nothing measures that gap. One hour is the limit the rule this replaces
+#: already used. A limit that is too short fails a job that is alive, and a second sync then
+#: starts beside it. If one fetch or one write outgrows the limit, raise it as a stopgap; what
+#: replaces it is a signal on the row that does not wait for a phase to end, a heartbeat or an
+#: owner column, which belongs to the worker in #1069.
+STALE_AFTER = timedelta(hours=1)
+
+#: The sync types whose stopped jobs :func:`fail_stopped_jobs` fails. An ``order_approval`` job
+#: is not one: failing it also has to notify the buyer and check the ad server (#1658).
+SWEPT_SYNC_TYPES: tuple[str, ...] = ("inventory", "orders")
+
+#: What a job failed as stopped stores for the operator, with the limit it was held to.
+STALE_SYNC_MESSAGE = (
+    f"Sync thread died (stale after {STALE_AFTER // timedelta(hours=1)}+ hour with no progress)"
+    " - marked as failed to allow fresh sync"
+)
 
 
 class SyncFailed(RecordedFailure):
@@ -63,8 +89,7 @@ def recording_job_failure(tenant_id: str, sync_id: str, context: str) -> Iterato
 
     Recording is best effort: when the sync failed because the database is down, the write
     fails too. That is logged, and :class:`SyncFailed` is still raised, so a background
-    thread that suppresses it ends quietly. The job left running is failed by the next inventory
-    sync to start, once it has reported nothing for the limit (``SyncJobRepository.fail_stale``).
+    thread that suppresses it ends quietly. :func:`fail_stopped_jobs` fails the job left running.
     """
     try:
         yield
@@ -92,3 +117,21 @@ def recording_failure(db_session: Session, sync_job: SyncJob, context: str) -> I
         with recording_job_failure(tenant_id, sync_id, context):
             raise
         raise
+
+
+def fail_stopped_jobs(sync_jobs: SyncJobRepository) -> list[SyncJob]:
+    """Fail the tenant's running jobs of :data:`SWEPT_SYNC_TYPES` not heard from for :data:`STALE_AFTER`; returns them.
+
+    Such a job was left running by a process that stopped. The test reads the job's row and
+    the clock only, so every process that asks gets the same answer.
+    """
+    return sync_jobs.fail_stale(SWEPT_SYNC_TYPES, datetime.now(UTC) - STALE_AFTER, STALE_SYNC_MESSAGE)
+
+
+def inventory_sync_in_progress(sync_jobs: SyncJobRepository) -> SyncJob | None:
+    """The tenant's inventory sync that is running and was heard from within :data:`STALE_AFTER`, or ``None``.
+
+    The one answer to "is an inventory sync in progress": the refusal of a new sync and the
+    settings page both ask it, so the page never holds back a start the service would accept.
+    """
+    return sync_jobs.find_live_running("inventory", datetime.now(UTC) - STALE_AFTER)

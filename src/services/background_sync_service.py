@@ -19,7 +19,7 @@ from src.core.database.repositories.sync_job import stamp_progress
 from src.core.database.repositories.uow import SyncJobUoW
 from src.core.operator_errors import GAMNotConnected, StateConflict
 from src.core.thread_registry import ThreadRegistry
-from src.services.sync_jobs import SyncFailed, recording_job_failure
+from src.services.sync_jobs import SyncFailed, fail_stopped_jobs, inventory_sync_in_progress, recording_job_failure
 
 logger = logging.getLogger(__name__)
 
@@ -76,9 +76,12 @@ def start_inventory_sync_background(
     # refusal below raises inside its unit, and that must not undo this.
     with SyncJobUoW(tenant_id) as uow:
         assert uow.sync_jobs is not None
-        for stopped in uow.sync_jobs.fail_stale():
+        for stopped in fail_stopped_jobs(uow.sync_jobs):
             logger.warning(
-                f"Failed {stopped.sync_type} sync {stopped.sync_id} of tenant {tenant_id}: it stopped reporting progress"
+                "Failed %s sync %s of tenant %s: it stopped reporting progress",
+                stopped.sync_type,
+                stopped.sync_id,
+                tenant_id,
             )
 
     # Create sync job record
@@ -88,7 +91,7 @@ def start_inventory_sync_background(
         adapter_type = uow.adapter_config.get_adapter_type() or "mock"
 
         # Check if sync already running
-        existing_sync = uow.sync_jobs.find_running("inventory")
+        existing_sync = inventory_sync_in_progress(uow.sync_jobs)
 
         if existing_sync:
             raise SyncAlreadyRunning(tenant_id, existing_sync.sync_id, existing_sync.started_at)
@@ -103,14 +106,12 @@ def start_inventory_sync_background(
             status="running",
             triggered_by="admin_ui",
             triggered_by_id="system",
-            progress=stamp_progress(
-                {
-                    "phase": "Starting",
-                    "sync_types": sync_types,
-                    "custom_targeting_limit": custom_targeting_limit,
-                    "audience_segment_limit": audience_segment_limit,
-                }
-            ),
+            progress={
+                "phase": "Starting",
+                "sync_types": sync_types,
+                "custom_targeting_limit": custom_targeting_limit,
+                "audience_segment_limit": audience_segment_limit,
+            },
         )
 
     # Start background thread

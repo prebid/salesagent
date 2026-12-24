@@ -30,6 +30,7 @@ from src.core.operator_errors import ConnectionTestFailed, StateConflict, best_e
 from src.services.ai.factory import tenant_ai_enabled
 from src.services.setup_checklist_service import SetupChecklistService
 from src.services.slack_notifier import SlackNotifier
+from src.services.sync_jobs import inventory_sync_in_progress
 
 logger = logging.getLogger(__name__)
 
@@ -182,11 +183,12 @@ def tenant_settings(tenant_id, section=None):
         advertiser_count = len(principals)
         active_advertisers = len(principals)  # For now, assume all are active
 
-        # The sync that is running and still reporting. One a stopped process left does not
-        # count, so the page offers a sync, and that start fails it (fail_stale).
+        # The inventory sync in progress, as a start decides it (inventory_sync_in_progress): a job
+        # a stopped process left running does not count, so the page offers a sync, and that
+        # start fails the job.
         running_sync = None
         if active_adapter == "google_ad_manager":
-            running_sync = SyncJobRepository(db_session, tenant_id).find_live_running("inventory")
+            running_sync = inventory_sync_in_progress(SyncJobRepository(db_session, tenant_id))
 
         # Get last sync time from most recently updated inventory item
         last_sync_time = None

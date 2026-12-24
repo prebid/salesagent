@@ -1,14 +1,14 @@
 """Sync job repository: tenant-scoped writes to the ``sync_jobs`` rows background work reports through.
 
-It also holds the rule that tells a running job whose process stopped from one that is still
-reporting: :func:`is_stale`.
+A job's ``progress`` stores the time of its last write (:func:`stamp_progress`), and
+:func:`last_heard_from` reads it. What that time decides is policy: ``src/services/sync_jobs.py``.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -17,21 +17,6 @@ from sqlalchemy.orm import Session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.base import Repository
 from src.core.operator_errors import SyncJobNotFound
-
-#: A running job that has written no progress for this long is taken for one whose process
-#: stopped. The background inventory sync writes its progress before each GAM fetch and before
-#: each database write of one inventory type, so the longest gap between two writes is one
-#: fetch or one write. Nothing measures that gap. One hour is the limit the rule this replaces
-#: already used, and a limit that is too short fails a job that is alive.
-STALE_AFTER = timedelta(hours=1)
-
-#: The sync types whose running jobs :meth:`SyncJobRepository.fail_stale` fails. An
-#: ``order_approval`` job is not one: failing it also has to notify the buyer and check the ad
-#: server (#1658).
-SWEPT_SYNC_TYPES: tuple[str, ...] = ("inventory", "orders")
-
-#: What a job failed as stale stores for the operator. Its hour is :data:`STALE_AFTER`.
-STALE_SYNC_MESSAGE = "Sync thread died (stale after 1+ hour with no progress) - marked as failed to allow fresh sync"
 
 #: The key of ``SyncJob.progress`` that holds the time of the write. Only this module names it.
 _PROGRESS_WRITTEN_AT = "updated_at"
@@ -43,18 +28,14 @@ def stamp_progress(progress: dict[str, Any], *, at: datetime | None = None) -> d
 
 
 def last_heard_from(job: SyncJob) -> datetime:
-    """When *job* last wrote its progress, or when it started if no write stored a time that can be read."""
+    """When *job* last wrote its progress, or when it started if no write has stored a time."""
     written = (job.progress or {}).get(_PROGRESS_WRITTEN_AT)
-    try:
-        heard = datetime.fromisoformat(written) if isinstance(written, str) else job.started_at
-    except ValueError:
-        heard = job.started_at
-    return heard if heard.tzinfo is not None else heard.replace(tzinfo=UTC)
+    return datetime.fromisoformat(written) if written else job.started_at
 
 
-def is_stale(job: SyncJob, now: datetime) -> bool:
-    """Whether *job* has written no progress for longer than :data:`STALE_AFTER`."""
-    return now - last_heard_from(job) > STALE_AFTER
+def heard_from_since(job: SyncJob, since: datetime) -> bool:
+    """Whether *job* started, or last wrote its progress, at or after *since*."""
+    return last_heard_from(job) >= since
 
 
 class SyncJobRepository(Repository):
@@ -102,10 +83,8 @@ class SyncJobRepository(Repository):
         return self._session.scalars(select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_id=sync_id)).first()
 
     def find_running(self, sync_type: str) -> SyncJob | None:
-        """This tenant's running job of *sync_type*, or ``None``."""
-        return self._session.scalars(
-            select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_type=sync_type, status="running")
-        ).first()
+        """This tenant's most recently started running job of *sync_type*, or ``None``."""
+        return next(iter(self._running((sync_type,))), None)
 
     def find_recent(self, sync_type: str, since: datetime) -> SyncJob | None:
         """A job of *sync_type* started at or after *since* that is running or completed, or ``None``."""
@@ -130,25 +109,23 @@ class SyncJobRepository(Repository):
             .order_by(SyncJob.started_at.desc())
         ).all()
 
-    def find_live_running(self, sync_type: str) -> SyncJob | None:
-        """This tenant's most recently started running job of *sync_type* that is not stale (:func:`is_stale`), or ``None``.
+    def find_live_running(self, sync_type: str, heard_since: datetime) -> SyncJob | None:
+        """This tenant's most recently started running job of *sync_type* heard from since *heard_since*, or ``None``.
 
-        The job a page shows as in progress. It writes nothing: a stale job stays running until
-        :meth:`fail_stale` fails it.
+        It writes nothing: a job not heard from since then (:func:`heard_from_since`) stays
+        running until :meth:`fail_stale` fails it.
         """
-        now = datetime.now(UTC)
-        return next((job for job in self._running((sync_type,)) if not is_stale(job, now)), None)
+        return next((job for job in self._running((sync_type,)) if heard_from_since(job, heard_since)), None)
 
-    def fail_stale(self) -> list[SyncJob]:
-        """Fail this tenant's running jobs of :data:`SWEPT_SYNC_TYPES` that are stale (:func:`is_stale`); returns them.
+    def fail_stale(self, sync_types: Sequence[str], heard_since: datetime, operator_message: str) -> list[SyncJob]:
+        """Fail, with *operator_message*, this tenant's running jobs of *sync_types* not heard from since *heard_since*.
 
-        The time test runs here and not in the query: the time of a job's last write is inside
-        its ``progress`` JSON.
+        Returns the jobs it failed. The time test runs here and not in the query: the time of
+        a job's last write is inside its ``progress`` JSON.
         """
-        now = datetime.now(UTC)
-        stale = [job for job in self._running(SWEPT_SYNC_TYPES) if is_stale(job, now)]
+        stale = [job for job in self._running(sync_types) if not heard_from_since(job, heard_since)]
         for job in stale:
-            job.mark_failed(STALE_SYNC_MESSAGE)
+            job.mark_failed(operator_message)
         return stale
 
     def mark_running(self, sync_id: str) -> SyncJob | None:
