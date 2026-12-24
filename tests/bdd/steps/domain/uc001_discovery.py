@@ -184,10 +184,15 @@ def given_tenant_with_a_product(ctx: dict) -> None:
     _add_catalog_product(ctx, *_CATALOG[0])
 
 
+#: The three policies the Settings form offers, and ``flexible``: the partition outline's
+#: stand-in for a stored value outside them. A misspelled policy cell fails at the Given.
+_BRAND_POLICIES = frozenset({"public", "require_auth", "require_brand", "flexible"})
+
+
 @given(parsers.parse('the tenant brand_manifest_policy is "{policy}"'))
 def given_brand_policy(ctx: dict, policy: str) -> None:
-    """Configure the real seller policy that the resolver and product tool read."""
-    assert policy in {"public", "require_auth", "require_brand"}, policy
+    """Write the policy the row names into the column the resolver and the product tool read."""
+    assert policy in _BRAND_POLICIES, policy
     ctx["env"].configure_tenant_field("brand_manifest_policy", policy)
 
 
