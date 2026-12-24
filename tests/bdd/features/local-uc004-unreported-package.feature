@@ -47,6 +47,32 @@ Feature: get_media_buy_delivery prices each package at the terms agreed for it (
       | package | impressions | spend | pricing_model | rate | clicks |
       | pkg_cpc | 1000        | 10.00 | cpc           | 0.50 | 20     |
 
+  @T-UC-004-local-unreported-package-cpc-own-spend @extension
+  Scenario: Each CPC package's clicks come from its own spend, not from the media buy's total
+    Given a media buy "mb-001" owned by "buyer-001" with status "active"
+    And the media buy carries exactly these fixed-price packages:
+      | package  | pricing_model | rate | currency |
+      | pkg_a    | cpc           | 2.00 | USD      |
+      | pkg_b    | cpc           | 2.00 | USD      |
+      | pkg_dime | cpc           | 0.10 | USD      |
+      | pkg_idle | cpc           | 2.00 | USD      |
+      | pkg_cpm  | cpm           | 5.00 | USD      |
+    And the ad server adapter reports delivery for these packages:
+      | package  | impressions | spend  |
+      | pkg_a    | 10000       | 100.00 |
+      | pkg_b    | 30000       | 300.00 |
+      | pkg_dime | 1000        | 0.30   |
+      | pkg_idle | 500         | 0.00   |
+      | pkg_cpm  | 20000       | 100.00 |
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001"]
+    Then the delivery report for "mb-001" has exactly these packages:
+      | package  | impressions | spend  | pricing_model | rate | clicks |
+      | pkg_a    | 10000       | 100.00 | cpc           | 2.00 | 50     |
+      | pkg_b    | 30000       | 300.00 | cpc           | 2.00 | 150    |
+      | pkg_dime | 1000        | 0.30   | cpc           | 0.10 | 3      |
+      | pkg_idle | 500         | 0.00   | cpc           | 2.00 | 0      |
+      | pkg_cpm  | 20000       | 100.00 | cpm           | 5.00 |        |
+
   @T-UC-004-local-unreported-package-incomplete-stored-terms @extension
   Scenario: A fixed-price package stored with terms that omit their rate is refused as the seller's store defect
     Given a media buy "mb-001" owned by "buyer-001" with status "active"
