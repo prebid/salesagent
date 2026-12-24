@@ -16,6 +16,7 @@ from googleads import ad_manager
 from pydantic import ValidationError
 from rich.markup import escape
 
+from src.adapters.gam.client import iter_gam_results
 from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import map_gam_exception
@@ -82,6 +83,7 @@ class GamCreativePlaceholder(TypedDict):
     expectedCreativeCount: int
     creativeSizeType: NotRequired[str]
     creativeTemplateId: NotRequired[int]
+    targetingName: NotRequired[str]
 
 
 def _gam_placeholder(slot: dict[str, Any]) -> GamCreativePlaceholder:
@@ -372,6 +374,16 @@ def _naming_native_template(
         else placeholder
         for placeholder in placeholders
     ]
+
+
+def _with_placement_targeting(
+    placeholders: list[GamCreativePlaceholder], names: Sequence[str]
+) -> list[GamCreativePlaceholder]:
+    """Keep default slots and bind each named route to the same accepted slot shapes."""
+    named: list[GamCreativePlaceholder] = [
+        {**placeholder, "targetingName": name} for name in dict.fromkeys(names) for placeholder in placeholders
+    ]
+    return placeholders + named
 
 
 class GAMOrdersManager:
@@ -784,7 +796,8 @@ class GAMOrdersManager:
         # either arm; what differs is the input, and on this arm it is the kind the seller
         # recorded rather than a substring of a format's name.
         self._refuse_unsupported_declared_families(package, impl_config, log)
-        template_id = read_product_settings(impl_config, package, log).native_style_id
+        settings = read_product_settings(impl_config, package, log)
+        template_id = settings.native_style_id
 
         creative_placeholders: list[GamCreativePlaceholder] = [
             _gam_placeholder(slot) for slot in declared_gam_slots(package.formats_to_provide or ())
@@ -814,7 +827,10 @@ class GAMOrdersManager:
         # Allow empty array if no format_ids and no creatives
         elif not creative_placeholders:
             log("  [yellow]No creatives and no format_ids - line item will have no creative placeholders[/yellow]")
-        return _naming_native_template(creative_placeholders, template_id)
+        placeholders = _naming_native_template(creative_placeholders, template_id)
+        # GAM validates LICA.targetingName against the corresponding placeholder.
+        # Retain unnamed slots too: omitted assignment routing stays unrestricted.
+        return _with_placement_targeting(placeholders, [rule.targeting_name for rule in settings.placement_targeting])
 
     @timeout(seconds=300)  # 5 minutes timeout for batch line item creation
     def create_line_items(
@@ -1400,58 +1416,15 @@ class GAMOrdersManager:
             # Enforce max limit per page
             limit = min(limit, 500)
 
-            advertisers = []
-            total_result_set_size = 0
-
-            if fetch_all:
-                # Fetch ALL advertisers with pagination (can be slow for large networks)
-                logger.info("Fetching all advertisers with pagination...")
-                while True:
-                    result = company_service.getCompaniesByStatement(statement_builder.ToStatement())
-
-                    if result and hasattr(result, "results"):
-                        total_result_set_size = int(getattr(result, "totalResultSetSize", 0))
-                        logger.info(
-                            f"Fetched {len(result.results)} advertisers "
-                            f"(offset: {statement_builder.offset}, total: {total_result_set_size})"
-                        )
-
-                        for company in result.results:
-                            advertisers.append(
-                                {
-                                    "id": str(company.id),
-                                    "name": company.name,
-                                    "type": company.type,
-                                }
-                            )
-
-                        statement_builder.offset += len(result.results)
-
-                        # Check if we've fetched all results
-                        if statement_builder.offset >= total_result_set_size:
-                            break
-                    else:
-                        logger.info("No advertisers found")
-                        break
-            else:
-                # Fetch first page only (fast, but may not return all advertisers)
+            if not fetch_all:
+                # Preserve the fast first-page mode and its caller-selected limit.
                 statement_builder.Limit(limit)
-                result = company_service.getCompaniesByStatement(statement_builder.ToStatement())
-
-                if result and hasattr(result, "results"):
-                    total_result_set_size = int(getattr(result, "totalResultSetSize", 0))
-                    logger.info(
-                        f"Fetched {len(result.results)} of {total_result_set_size} total advertisers (limited to {limit})"
-                    )
-
-                    for company in result.results:
-                        advertisers.append(
-                            {
-                                "id": str(company.id),
-                                "name": company.name,
-                                "type": company.type,
-                            }
-                        )
+            advertisers = [
+                {"id": str(company.id), "name": company.name, "type": company.type}
+                for company in iter_gam_results(
+                    company_service.getCompaniesByStatement, statement_builder, fetch_all=fetch_all
+                )
+            ]
 
             logger.info(f"✓ Loaded {len(advertisers)} advertisers from GAM")
             return sorted(advertisers, key=lambda x: x["name"])

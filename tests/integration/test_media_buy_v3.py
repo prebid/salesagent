@@ -565,8 +565,19 @@ class TestUpdateMediaBuyCreativeAssignments:
         Uses an existing creative (``c1``) so creative validation passes and the
         placement check is the one that rejects the request.
         """
+        from src.core.database.repositories.uow import ProductUoW
         from src.core.tools.media_buy_create import _create_media_buy_impl
         from src.core.tools.media_buy_update import _update_media_buy_impl
+        from tests.factories import StoredPlacementFactory
+
+        # This package buys a known included placement. The requested ID is outside
+        # that purchase, rather than a request to route into unpurchased inventory.
+        with ProductUoW(mb_tenant["tenant_id"]) as uow:
+            assert uow.products is not None
+            uow.products.update_fields(
+                "guaranteed_display",
+                placements=[StoredPlacementFactory(placement_id="homepage_atf", mode="included")],
+            )
 
         create_req = _make_create_request()
         create_result = await _create_media_buy_impl(req=create_req, identity=mb_identity)
