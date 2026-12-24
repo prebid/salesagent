@@ -66,8 +66,9 @@ A creative also stays in pending review in these cases:
 - The tenant has no usable AI provider or no review criteria.
 - The creative's stored category or tags name a category in
   **Always Require Human Review For**. The list starts as political, healthcare, and
-  financial, and you can change it. The sales agent doesn't yet store the tags that a
-  buyer sends with a creative, so the rule doesn't apply to those tags.
+  financial, and you can change it. When you leave the field empty, no category keeps a
+  creative in pending review. The sales agent doesn't yet store the tags that a buyer
+  sends with a creative, so the rule doesn't apply to those tags.
 - The AI review fails or takes longer than 60 seconds.
 
 ## Review creatives

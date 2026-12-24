@@ -1685,9 +1685,8 @@ REJECT - Creative cannot be approved:
                                 <label for="always_require_human_for">Always Require Human Review For</label>
                                 <input type="text" id="always_require_human_for" name="always_require_human_for"
                                        value="{{ ai_review_policy.always_require_human_for|join(', ') }}"
-                                       class="form-control"
-                                       placeholder="political, healthcare, financial">
-                                <small>Categories that always require human review, regardless of AI confidence (comma-separated)</small>
+                                       class="form-control">
+                                <small>Categories that always require human review, regardless of AI confidence (comma-separated). Leave empty for none.</small>
                             </div>
 
                             <div class="form-group">
