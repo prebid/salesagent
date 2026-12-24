@@ -901,6 +901,39 @@ def _stored_error(field: str | None, cause: BaseException | None = None, **entit
     return AdCPPersistedStateError(details=ConfigurationDetails(**entity), field=field, internal_detail=cause)
 
 
+def _approval_package_order(
+    rows: list["DBMediaPackage"], raw_request: Mapping[str, Any], media_buy_id: str
+) -> list["DBMediaPackage"]:
+    """Replay the accepted request order, including older requests without seller package IDs."""
+    raw_packages = raw_request.get("packages")
+    if len(rows) == 1 and not raw_packages:
+        return rows
+    if not isinstance(raw_packages, list) or len(raw_packages) != len(rows):
+        raise _stored_error("packages", media_buy_id=media_buy_id)
+
+    remaining = {row.package_id: row for row in rows}
+    ordered = []
+    for package in raw_packages:
+        if not isinstance(package, dict):
+            raise _stored_error("packages", media_buy_id=media_buy_id)
+        package_id = package.get("package_id")
+        if package_id is None:
+            # Historical requests identify packages by the buyer's product. An
+            # ambiguous match cannot establish which terms belong on which line.
+            matches = [
+                row.package_id
+                for row in remaining.values()
+                if package.get("product_id") and row.package_config.get("product_id") == package["product_id"]
+            ]
+            if len(matches) != 1:
+                raise _stored_error("packages", media_buy_id=media_buy_id)
+            package_id = matches[0]
+        if not isinstance(package_id, str) or package_id not in remaining:
+            raise _stored_error("packages", media_buy_id=media_buy_id)
+        ordered.append(remaining.pop(package_id))
+    return ordered
+
+
 def _media_buy_not_found(media_buy_id: str) -> AdCPMediaBuyNotFoundError:
     """The approval's buy has no row."""
     return AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
@@ -931,7 +964,6 @@ def execute_approved_media_buy(
         The ``ApprovalResult``: what the approval did, and the typed error it stopped on.
     """
 
-    from src.core.database.models import MediaPackage as DBMediaPackage
     from src.core.database.repositories import MediaBuyUoW
 
     logger.info(log_safe(f"[APPROVAL] Executing adapter creation for approved media buy {media_buy_id}"))
@@ -1033,14 +1065,14 @@ def execute_approved_media_buy(
                 total_budget=media_buy.budget or Decimal(0),
             )
 
-            # Load packages from media_packages table
-            # FIXME(#1119): migrate to uow.media_buys.get_packages()
-            stmt_packages = select(DBMediaPackage).filter_by(media_buy_id=media_buy_id)
-            db_packages = session.scalars(stmt_packages).all()
+            assert uow.media_buys is not None
+            db_packages = uow.media_buys.get_packages(media_buy_id)
 
             if not db_packages:
                 logger.error(f"[APPROVAL] No packages found for media buy {media_buy_id}")
                 return ApprovalResult.failed(_stored_error(media_buy_id=media_buy_id, field="packages"))
+
+            db_packages = _approval_package_order(db_packages, media_buy.raw_request, media_buy_id)
 
             # The order the ad server already holds for this buy, when create booked it before
             # the buy was held for its creatives (#1690). Booking again would create a second order.
