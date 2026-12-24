@@ -989,12 +989,16 @@ Replay is a property of the boundary, not of a tool. A nested call carries its o
 because a controller delegates to a service rather than re-entering the boundary. Reads take
 no key: a read is idempotent by construction, and no read schema declares one.
 
-This tree does not implement concurrent same-key requests. The intended design writes the
-attempt row before the work, so a second concurrent request observes a row whose response slot
-is empty and answers `IDEMPOTENCY_IN_FLIGHT`. It is filed as prebid/salesagent#2217, which
-carries the scenario shape: the observable state is a row, so a Given seeds an incomplete
-attempt and the When dispatches a second request with the same key — the harness needs no
-concurrency.
+This tree does not implement AdCP idempotency rule 9 (first-insert-wins). The boundary writes
+the attempt row after the work succeeds, so two concurrent requests with the same key both
+run. In `create_media_buy`, the second one to save its buy hits the unique index on
+`media_buys` and answers `IDEMPOTENCY_IN_FLIGHT` with a short `retry_after`; with
+auto-approval, its ad-server order may already exist. The other keyed tools have no such
+index. The intended design writes the attempt row before the work, in
+`src/core/tools/_boundary.py`, so a second request finds an incomplete row and is refused
+before it runs. The observable state is a row, so a test of that design needs no
+concurrency: a Given seeds an incomplete attempt row, and the When dispatches a second
+request with the same key.
 
 ## Persistence
 
