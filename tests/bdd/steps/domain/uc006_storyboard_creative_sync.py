@@ -34,6 +34,7 @@ logic.
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import pytest
@@ -584,22 +585,32 @@ def _listed_back(ctx: dict, creative_id: str) -> dict:
     a ctx of its own: the scenario's ``ctx["result"]`` is the one being graded and must not
     be overwritten by the read.
     """
+    listed = _library_listing(ctx)
+    matches = [c for c in listed if c.get("creative_id") == creative_id]
+    assert len(matches) == 1, (
+        f"expected creative {creative_id!r} exactly once on the list_creatives wire, found {len(matches)}; "
+        f"wire listed {sorted(c.get('creative_id') or '' for c in listed)!r}"
+    )
+    return matches[0]
+
+
+def _library_listing(ctx: dict, filters: dict[str, Any] | None = None) -> list[dict]:
+    """The ``creatives`` array of one ``list_creatives`` call on the scenario's own transport.
+
+    *filters* is the request's ``filters`` object (core/creative-filters.json); ``None``
+    sends an unfiltered listing.
+    """
     from tests.harness.client import AdCPTestClient
 
     read_back: dict = {"client": ctx.get("client") or AdCPTestClient(ctx["env"]), "transport": ctx["transport"]}
-    dispatch_via_client(read_back, "list_creatives", {})
+    dispatch_via_client(read_back, "list_creatives", {} if filters is None else {"filters": filters})
     listed = read_back["result"]
     wire = listed.wire_response
     assert isinstance(wire, dict), (
         f"list_creatives returned no wire body to read the synced creative back from "
         f"(error={listed.error!r}); the readback cannot be graded on this transport"
     )
-    matches = [c for c in (wire.get("creatives") or []) if c.get("creative_id") == creative_id]
-    assert len(matches) == 1, (
-        f"expected creative {creative_id!r} exactly once on the list_creatives wire, found {len(matches)}; "
-        f"wire listed {sorted(c.get('creative_id') or '' for c in wire.get('creatives') or [])!r}"
-    )
-    return matches[0]
+    return wire.get("creatives") or []
 
 
 @then("the seller's own format_id object should roundtrip through sync_creatives without modification")
@@ -782,6 +793,78 @@ def then_listed_back_with_canonical_identity(ctx: dict, kind: str) -> None:
     """
     entry = _listed_back(ctx, latest_creative_id(ctx))
     assert_listed_on_canonical_kind(entry, kind, option_ref=ctx["sent_format_option_ref"])
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# GIVEN / THEN steps — tags on sync
+# (core/creative-asset.json tags; list-creatives-response.json creatives[].tags;
+# core/creative-filters.json tags / tags_any; specification.mdx § Creative revision
+# identity, all v3.2.7)
+# ═══════════════════════════════════════════════════════════════════════
+
+
+@given(parsers.re(r"the creative carries tags (?P<tags>\[.*\])"))
+def given_creative_carries_tags(ctx: dict, tags: str) -> None:
+    """Set the tags the NEXT sync sends for the creative a prior Given built.
+
+    Used before the first sync and again before a resync, where the tags are the one
+    member that differs from the stored creative.
+    """
+    sent = json.loads(tags)
+    assert ctx["creatives"][-1].get("tags") != sent, "the tags must differ from the ones already on the payload"
+    ctx["creatives"][-1] = {**ctx["creatives"][-1], "tags": sent}
+
+
+@given("the resync omits the creative's tags")
+def given_resync_omits_tags(ctx: dict) -> None:
+    """Drop the tags key from the NEXT sync, on a creative that was synced with tags."""
+    payload = dict(ctx["creatives"][-1])
+    assert payload.pop("tags", None), "the creative must have been synced with tags, or omitting them changes nothing"
+    ctx["creatives"][-1] = payload
+
+
+@then(parsers.re(r"listing the library returns the creative with tags (?P<tags>\[.*\])"))
+def then_listed_back_with_tags(ctx: dict, tags: str) -> None:
+    """The tags the sync STORED, read back over the scenario's own transport.
+
+    An equality with the list the scenario states: a seller that kept the first sync's
+    tags, or merged the two lists, lists a different value.
+    """
+    entry = _listed_back(ctx, latest_creative_id(ctx))
+    assert entry.get("tags") == json.loads(tags), f"the listed creative carries tags {entry.get('tags')!r}"
+
+
+@then("listing the library returns the creative with no tags")
+def then_listed_back_without_tags(ctx: dict) -> None:
+    """The listed creative carries no tag: the key is absent or holds an empty list."""
+    entry = _listed_back(ctx, latest_creative_id(ctx))
+    assert entry.get("tags", []) == [], f"the listed creative still carries tags {entry.get('tags')!r}"
+
+
+@then(
+    parsers.re(
+        r"listing the library by (?P<filter_name>tags|tags_any) (?P<values>\[.*\]) "
+        r"(?P<outcome>returns|does not return) the creative"
+    )
+)
+def then_listed_by_tag_filter(ctx: dict, filter_name: str, values: str, outcome: str) -> None:
+    """Whether a filtered listing holds the synced creative, as the exact list of ids returned.
+
+    The principal's library holds this one creative, so the listing is either exactly that
+    id or empty. An exact list, because "the id is absent" would also hold for a listing
+    that failed for an unrelated reason.
+    """
+    listed = [c.get("creative_id") for c in _library_listing(ctx, {filter_name: json.loads(values)})]
+    expected = [latest_creative_id(ctx)] if outcome == "returns" else []
+    assert listed == expected, f"a list_creatives filtered on {filter_name}={values} returned {listed!r}"
+
+
+@then(parsers.parse('the per-creative result should list "{field}" as its only change'))
+def then_only_change(ctx: dict, field: str) -> None:
+    """``changes`` on the wire names exactly the one field the resync modified."""
+    results = wire_dict(ctx)["creatives"]
+    assert len(results) == 1, f"expected one per-creative result, got {len(results)}"
+    assert results[0].get("changes") == [field], f"the result reports changes {results[0].get('changes')!r}"
 
 
 # ═══════════════════════════════════════════════════════════════════════

@@ -6656,6 +6656,13 @@ _UC006_WIRED_SCENARIOS = frozenset(
         "T-UC-006-canonical-changed-resync-enters-review",
         # A rename on resync is metadata: "updated", review state kept.
         "T-UC-006-canonical-renamed-resync-keeps-review",
+        # Tags on sync: stored, listed back, matched by the tags / tags_any filters, and a
+        # tags-only resync is metadata like the rename above. The same sync, readback and
+        # tenant writer.
+        "T-UC-006-tags-readback",
+        "T-UC-006-tags-filter-after-sync",
+        "T-UC-006-retagged-resync-keeps-review",
+        "T-UC-006-untagged-resync-clears-tags",
         # representation_selection on sync: the lineage verified against its item, stored,
         # listed back, and the execution-vs-revision review split. The same sync and
         # readback the canonical-identity rows above use, and the same tenant writer.
