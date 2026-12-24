@@ -71,6 +71,7 @@ def _create_basic_media_buy_with_webhook(
     principal_id: str,
     start_date=None,
     end_date=None,
+    media_buy_id: str = "mb_integration",
 ) -> str:
     """Create a minimal tenant/principal/media_buy with a daily reporting_webhook.
 
@@ -84,7 +85,6 @@ def _create_basic_media_buy_with_webhook(
         end_date = datetime.now(UTC).date() + timedelta(days=7)
 
     product_id = "sample_product_id"
-    media_buy_id = "mb_integration"
 
     with get_db_session() as session:
         product = Product(
@@ -297,6 +297,7 @@ async def test_delivery_webhook_sends_gam_based_reporting_data_only_on_gam_avail
         principal_id,
         start_date=datetime(2024, 12, 28, 1, 0, 0, tzinfo=UTC),
         end_date=datetime(2026, 1, 1, 15, 0, 5, tzinfo=UTC),
+        media_buy_id="5000001",
     )
 
     scheduler = DeliveryWebhookScheduler()

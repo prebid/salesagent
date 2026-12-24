@@ -31,6 +31,7 @@ composite env (``MediaBuyCreateListEnv``) dispatches the same verb through the s
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from src.core.schemas import AdapterGetMediaBuyDeliveryResponse, GetMediaBuyDeliveryRequest, GetMediaBuyDeliveryResponse
@@ -149,28 +150,26 @@ class DeliveryPollEnv(GamSellerMixin, DeliveryDispatchMixin, DeliveryPollMixin, 
         self,
         *,
         advertiser_id: str,
-        impressions: int | None = None,
-        spend: float | None = None,
+        orders: Mapping[str, tuple[int, float]] | None = None,
         job_status: str = "COMPLETED",
     ) -> None:
         """Make the tenant a GAM seller whose network reports for the buyer's *advertiser_id*.
 
-        GAM's report job ends in *job_status*. When *impressions* and *spend* are given, the
-        finished report holds one row with them (``gam_delivery_row``). Without them the report
-        has no rows: GAM has reported nothing yet.
+        GAM's report job ends in *job_status*. *orders* maps each of the advertiser's order ids
+        to the impressions and spend GAM has for it, one row each (``gam_delivery_row``).
+        Without it GAM has reported nothing yet.
         """
         self.sell_through_gam(advertiser_id=advertiser_id, products=())
-        rows = []
-        if impressions is not None and spend is not None:
-            rows.append(
-                gam_delivery_row(
-                    advertiser_id=advertiser_id,
-                    order_id="5000001",
-                    line_item_id="6000001",
-                    impressions=impressions,
-                    spend=spend,
-                )
+        rows = [
+            gam_delivery_row(
+                advertiser_id=advertiser_id,
+                order_id=order_id,
+                line_item_id=f"6{order_id}",
+                impressions=impressions,
+                spend=spend,
             )
+            for order_id, (impressions, spend) in (orders or {}).items()
+        ]
         self.serve_gam_report_rows(rows, job_status=job_status)
 
     def build_rest_body(self, **kwargs: Any) -> dict[str, Any]:

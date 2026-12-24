@@ -369,7 +369,28 @@ def given_package_references_creative_gam_holds(
 )
 def given_gam_reported_so_far(ctx: dict, impressions: int, spend: float, advertiser_id: str) -> None:
     """GAM's report for the buyer's advertiser holds the figures it has so far."""
-    ctx["env"].report_through_gam(advertiser_id=advertiser_id, impressions=impressions, spend=spend)
+    ctx["env"].report_through_gam(advertiser_id=advertiser_id, orders={"5000001": (impressions, spend)})
+
+
+@given(
+    parsers.parse(
+        "the seller reports delivery from Google Ad Manager, which has reported these orders "
+        'for the buyer\'s advertiser "{advertiser_id}":'
+    )
+)
+def given_gam_reported_orders(ctx: dict, advertiser_id: str, datatable: list[list[str]]) -> None:
+    orders = {row["order"]: (int(row["impressions"]), float(row["spend"])) for row in table_rows(datatable)}
+    ctx["env"].report_through_gam(advertiser_id=advertiser_id, orders=orders)
+
+
+@given(parsers.parse('the seller booked "{mb_id}" as Google Ad Manager order "{order_id}"'))
+def given_buy_booked_as_order(ctx: dict, mb_id: str, order_id: str) -> None:
+    ctx["env"].record_booking(mb_id, platform_order_id=order_id)
+
+
+@given(parsers.parse('the seller booked "{mb_id}" as line item "{line_item_id}", with no order recorded'))
+def given_buy_booked_without_order(ctx: dict, mb_id: str, line_item_id: str) -> None:
+    ctx["env"].record_booking(mb_id, platform_line_item_id=line_item_id)
 
 
 @given(

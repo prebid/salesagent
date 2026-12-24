@@ -492,6 +492,17 @@ def serve_gam_report(
     )
 
 
+def gam_report_rows_covered(client: MagicMock, rows: Sequence[Mapping[str, object]]) -> list[Mapping[str, object]]:
+    ((job,),) = calls_to(client, "ReportService", "runReportJob")[-1:]
+    bound = _bound(job["reportQuery"]["statement"] or {})
+    filters = {
+        "Dimension.ADVERTISER_ID": bound.get("advertiserId"),
+        "Dimension.ORDER_ID": bound.get("orderId"),
+        "Dimension.LINE_ITEM_ID": bound.get("lineItemId"),
+    }
+    return [row for row in rows if all(wanted in (None, str(row[column])) for column, wanted in filters.items())]
+
+
 def build_gam_adapter(
     client_manager: MagicMock,
     *,
