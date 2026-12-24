@@ -24,11 +24,13 @@ from src.core.config_loader import is_single_tenant_mode
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories.principal import PrincipalRepository
+from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.uow import TenantConfigUoW
 from src.core.operator_errors import ConnectionTestFailed, StateConflict, best_effort_call
 from src.services.ai.factory import tenant_ai_enabled
 from src.services.setup_checklist_service import SetupChecklistService
 from src.services.slack_notifier import SlackNotifier
+from src.services.sync_jobs import inventory_sync_in_progress
 
 logger = logging.getLogger(__name__)
 
@@ -181,17 +183,12 @@ def tenant_settings(tenant_id, section=None):
         advertiser_count = len(principals)
         active_advertisers = len(principals)  # For now, assume all are active
 
-        # Check for running sync jobs
-        from src.core.database.models import SyncJob
-
+        # The inventory sync in progress, as a start decides it (inventory_sync_in_progress): a job
+        # a stopped process left running does not count, so the page offers a sync, and that
+        # start fails the job.
         running_sync = None
         if active_adapter == "google_ad_manager":
-            stmt = (
-                select(SyncJob)
-                .filter_by(tenant_id=tenant_id, status="running", sync_type="inventory")
-                .order_by(SyncJob.started_at.desc())
-            )
-            running_sync = db_session.scalars(stmt).first()
+            running_sync = inventory_sync_in_progress(SyncJobRepository(db_session, tenant_id))
 
         # Get last sync time from most recently updated inventory item
         last_sync_time = None

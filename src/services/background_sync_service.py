@@ -15,10 +15,11 @@ from sqlalchemy import select
 
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
+from src.core.database.repositories.sync_job import stamp_progress
 from src.core.database.repositories.uow import SyncJobUoW
 from src.core.operator_errors import GAMNotConnected, StateConflict
 from src.core.thread_registry import ThreadRegistry
-from src.services.sync_jobs import SyncFailed, recording_job_failure
+from src.services.sync_jobs import SyncFailed, fail_stopped_jobs, inventory_sync_in_progress, recording_job_failure
 
 logger = logging.getLogger(__name__)
 
@@ -71,6 +72,18 @@ def start_inventory_sync_background(
         SyncAlreadyRunning: If a sync is already running for this tenant
     """
 
+    # A job a stopped process left running is failed first, in a unit of work of its own: the
+    # refusal below raises inside its unit, and that must not undo this.
+    with SyncJobUoW(tenant_id) as uow:
+        assert uow.sync_jobs is not None
+        for stopped in fail_stopped_jobs(uow.sync_jobs):
+            logger.warning(
+                "Failed %s sync %s of tenant %s: it stopped reporting progress",
+                stopped.sync_type,
+                stopped.sync_id,
+                tenant_id,
+            )
+
     # Create sync job record
     with SyncJobUoW(tenant_id) as uow:
         assert uow.sync_jobs is not None and uow.adapter_config is not None
@@ -78,34 +91,10 @@ def start_inventory_sync_background(
         adapter_type = uow.adapter_config.get_adapter_type() or "mock"
 
         # Check if sync already running
-        existing_sync = uow.sync_jobs.find_running("inventory")
+        existing_sync = inventory_sync_in_progress(uow.sync_jobs)
 
         if existing_sync:
-            # Check if sync is stale (running for >1 hour with no progress updates)
-            from datetime import timedelta
-
-            # Get started_at as datetime (SQLAlchemy returns datetime for DateTime columns)
-            started_at_value: datetime = existing_sync.started_at
-
-            # Make started_at timezone-aware if it's naive (from database)
-            if started_at_value.tzinfo is None:
-                started_at_value = started_at_value.replace(tzinfo=UTC)
-
-            time_running = datetime.now(UTC) - started_at_value
-            is_stale = time_running > timedelta(hours=1) and not existing_sync.progress
-
-            if is_stale:
-                # Mark stale sync as failed and allow new sync to start
-                uow.sync_jobs.record_failure(
-                    existing_sync.sync_id,
-                    "Sync thread died (stale after 1+ hour with no progress) - marked as failed to allow fresh sync",
-                )
-                logger.warning(
-                    f"Marked stale sync {existing_sync.sync_id} as failed (running since {existing_sync.started_at}, no progress)"
-                )
-            else:
-                # Sync is actually running, raise error
-                raise SyncAlreadyRunning(tenant_id, existing_sync.sync_id, started_at_value)
+            raise SyncAlreadyRunning(tenant_id, existing_sync.sync_id, existing_sync.started_at)
 
         # Create new sync job
         sync_id = f"sync_{tenant_id}_{int(datetime.now(UTC).timestamp())}"
@@ -449,7 +438,7 @@ def _update_sync_progress(sync_id: str, progress_data: dict[str, Any]):
             stmt = select(SyncJob).where(SyncJob.sync_id == sync_id)
             sync_job = db.scalars(stmt).first()
             if sync_job:
-                sync_job.progress = progress_data
+                sync_job.progress = stamp_progress(progress_data)
                 db.commit()
     except Exception as e:
         logger.warning(f"Failed to update sync progress: {e}")

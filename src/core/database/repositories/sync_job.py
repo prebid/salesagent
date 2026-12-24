@@ -1,8 +1,13 @@
-"""Sync job repository: tenant-scoped writes to the ``sync_jobs`` rows background work reports through."""
+"""Sync job repository: tenant-scoped writes to the ``sync_jobs`` rows background work reports through.
+
+A job's ``progress`` stores the time of its last write (:func:`stamp_progress`), and
+:func:`last_heard_from` reads it. What that time decides is policy: ``src/services/sync_jobs.py``.
+"""
 
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,6 +17,25 @@ from sqlalchemy.orm import Session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.base import Repository
 from src.core.operator_errors import SyncJobNotFound
+
+#: The key of ``SyncJob.progress`` that holds the time of the write. Only this module names it.
+_PROGRESS_WRITTEN_AT = "updated_at"
+
+
+def stamp_progress(progress: dict[str, Any], *, at: datetime | None = None) -> dict[str, Any]:
+    """*progress* with the time of this write (*at*, or now), as a job stores it."""
+    return {**progress, _PROGRESS_WRITTEN_AT: (at or datetime.now(UTC)).isoformat()}
+
+
+def last_heard_from(job: SyncJob) -> datetime:
+    """When *job* last wrote its progress, or when it started if no write has stored a time."""
+    written = (job.progress or {}).get(_PROGRESS_WRITTEN_AT)
+    return datetime.fromisoformat(written) if written else job.started_at
+
+
+def heard_from_since(job: SyncJob, since: datetime) -> bool:
+    """Whether *job* started, or last wrote its progress, at or after *since*."""
+    return last_heard_from(job) >= since
 
 
 class SyncJobRepository(Repository):
@@ -59,10 +83,8 @@ class SyncJobRepository(Repository):
         return self._session.scalars(select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_id=sync_id)).first()
 
     def find_running(self, sync_type: str) -> SyncJob | None:
-        """This tenant's running job of *sync_type*, or ``None``."""
-        return self._session.scalars(
-            select(SyncJob).filter_by(tenant_id=self._tenant_id, sync_type=sync_type, status="running")
-        ).first()
+        """This tenant's most recently started running job of *sync_type*, or ``None``."""
+        return next(iter(self._running((sync_type,))), None)
 
     def find_recent(self, sync_type: str, since: datetime) -> SyncJob | None:
         """A job of *sync_type* started at or after *since* that is running or completed, or ``None``."""
@@ -74,6 +96,37 @@ class SyncJobRepository(Repository):
                 SyncJob.started_at >= since,
             )
         ).first()
+
+    def _running(self, sync_types: Sequence[str]) -> Sequence[SyncJob]:
+        """This tenant's running jobs of *sync_types*, most recently started first."""
+        return self._session.scalars(
+            select(SyncJob)
+            .where(
+                SyncJob.tenant_id == self._tenant_id,
+                SyncJob.status == "running",
+                SyncJob.sync_type.in_(sync_types),
+            )
+            .order_by(SyncJob.started_at.desc())
+        ).all()
+
+    def find_live_running(self, sync_type: str, heard_since: datetime) -> SyncJob | None:
+        """This tenant's most recently started running job of *sync_type* heard from since *heard_since*, or ``None``.
+
+        It writes nothing: a job not heard from since then (:func:`heard_from_since`) stays
+        running until :meth:`fail_stale` fails it.
+        """
+        return next((job for job in self._running((sync_type,)) if heard_from_since(job, heard_since)), None)
+
+    def fail_stale(self, sync_types: Sequence[str], heard_since: datetime, operator_message: str) -> list[SyncJob]:
+        """Fail, with *operator_message*, this tenant's running jobs of *sync_types* not heard from since *heard_since*.
+
+        Returns the jobs it failed. The time test runs here and not in the query: the time of
+        a job's last write is inside its ``progress`` JSON.
+        """
+        stale = [job for job in self._running(sync_types) if not heard_from_since(job, heard_since)]
+        for job in stale:
+            job.mark_failed(operator_message)
+        return stale
 
     def mark_running(self, sync_id: str) -> SyncJob | None:
         """Mark the job *sync_id* running; ``None`` if there is none."""

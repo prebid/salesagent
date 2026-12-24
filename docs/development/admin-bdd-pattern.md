@@ -211,6 +211,11 @@ follow:
 - **`__enter__` calls `__exit__` if it raises**, so a failure in
   tenant setup does not strand the Flask client or the `requests` session for
   the rest of the process.
+- **`__enter__` composes the app before the first Given.** In process, it
+  imports `src.app` before it opens the client. `src.app` calls
+  `load_settings()` the first time a process imports it, which replaces the
+  settings object. A setting that a Given patches before that import sits on an
+  object that nothing reads, so the scenario passes or fails by test order.
 - **One method builds every route** (`_url`), and each page gets a method
   returning `AdminResponse`.
 - **The transport lives in `AdminClient`, never in the env.** The env opens one

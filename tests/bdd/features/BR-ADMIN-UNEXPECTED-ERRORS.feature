@@ -239,6 +239,40 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
     And the sync API reports the started sync as failed with a reference
     And the service account's token endpoint was asked for a token as that service account
 
+  # The background sync stores the time of each progress write
+  # (src/core/database/repositories/sync_job.py stamp_progress). A running sync whose last
+  # write is older than the limit (src/services/sync_jobs.py STALE_AFTER) was left by a
+  # process that stopped: the next sync to start records it as failed (fail_stopped_jobs)
+  # and starts.
+  @T-ADMIN-FAULT-019 @json @inventory-sync
+  Scenario: A sync started over one that stopped reporting progress records it as failed
+    Given another tenant of this seller, on a GAM service account whose token endpoint refuses its token
+    And that tenant's inventory sync started three hours ago and last reported progress two hours ago
+    When a script starts that tenant's inventory sync with no body, sending Accept "*/*"
+    Then the page returns status 202
+    And the sync API reports that tenant's running sync as failed with "Sync thread died (stale after 1+ hour with no progress) - marked as failed to allow fresh sync"
+    And the sync API reports the started sync as failed with a reference
+
+  # The settings page offers a sync only while none is in progress
+  # (src/admin/blueprints/tenants.py tenant_settings), and it asks the question a start asks
+  # (src/services/sync_jobs.py inventory_sync_in_progress). A sync that stopped reporting no
+  # longer disables the buttons, so the operator's next click starts one and records the
+  # stopped one as failed. A further tenant's sync, still reporting, is not this tenant's to
+  # show.
+  @T-ADMIN-FAULT-020 @browser @inventory-sync
+  Scenario Outline: The settings page offers a sync again once the running one has stopped reporting
+    Given another tenant of this seller, onboarded to Google Ad Manager
+    And that tenant's inventory sync started three hours ago and <reported>
+    And a further tenant's inventory sync started three hours ago and reported progress just now
+    When the operator opens that tenant's settings page
+    Then the page returns status 200
+    And the settings page shows that tenant's inventory sync as "<state>"
+
+    Examples:
+      | reported                             | state          |
+      | last reported progress two hours ago | ready to start |
+      | reported progress just now           | in progress    |
+
   # The background sync's thread records a refusal on its own job after the session it read
   # the tenant's GAM configuration on has closed (src/services/background_sync_service.py
   # _run_sync_thread, under recording_job_failure), never from inside that session.
