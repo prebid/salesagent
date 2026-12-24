@@ -360,25 +360,13 @@ _AUDIT_ROW_ON_GET = AuditedOnGet(UserRole.VIEWER, 2589)
 # GET-capable routes. When #2589 stops the decorator writing on a safe method, that change
 # deletes _audited_on_get and the AuditedOnGet rows. Only ever shrinks.
 GET_WRITES: dict[Key, AuditedOnGet | WriteOnGet] = {
-    ("accounts.create_account", "/tenant/<tenant_id>/accounts/create"): _AUDIT_ROW_ON_GET,
-    ("accounts.edit_account", "/tenant/<tenant_id>/accounts/<account_id>/edit"): _AUDIT_ROW_ON_GET,
-    ("creative_agents.add_creative_agent", "/tenant/<tenant_id>/creative-agents/add"): _AUDIT_ROW_ON_GET,
-    ("creative_agents.edit_creative_agent", "/tenant/<tenant_id>/creative-agents/<int:agent_id>/edit"): (
-        _AUDIT_ROW_ON_GET
-    ),
     ("inventory_profiles.add_inventory_profile", "/tenant/<tenant_id>/inventory-profiles/add"): _AUDIT_ROW_ON_GET,
     ("inventory_profiles.edit_inventory_profile", "/tenant/<tenant_id>/inventory-profiles/<int:profile_id>/edit"): (
         _AUDIT_ROW_ON_GET
     ),
     ("policy.review_task", "/tenant/<tenant_id>/policy/review/<task_id>"): _AUDIT_ROW_ON_GET,
-    ("principals.create_principal", "/tenant/<tenant_id>/principals/create"): _AUDIT_ROW_ON_GET,
-    ("principals.edit_principal", "/tenant/<tenant_id>/principals/<principal_id>/edit"): _AUDIT_ROW_ON_GET,
     ("products.add_product", "/tenant/<tenant_id>/products/add"): _AUDIT_ROW_ON_GET,
     ("products.edit_product", "/tenant/<tenant_id>/products/<product_id>/edit"): _AUDIT_ROW_ON_GET,
-    ("signals_agents.add_signals_agent", "/tenant/<tenant_id>/signals-agents/add"): _AUDIT_ROW_ON_GET,
-    ("signals_agents.edit_signals_agent", "/tenant/<tenant_id>/signals-agents/<int:agent_id>/edit"): (
-        _AUDIT_ROW_ON_GET
-    ),
     ("authorized_properties.list_property_tags", "/tenant/<tenant_id>/property-tags"): WriteOnGet(
         UserRole.VIEWER, 2746, "the all_inventory property tag, when it is missing", resolve_or_write
     ),
