@@ -67,6 +67,7 @@ quality-ci:
 	uv run python .pre-commit-hooks/check_admin_raw_session_count.py
 	uv run python .pre-commit-hooks/check_ad_server_id_branch_count.py
 	uv run python .pre-commit-hooks/check_multi_code_status_count.py
+	uv run python .pre-commit-hooks/check_adapter_blanket_except_count.py
 	uv run python .pre-commit-hooks/check_docs_links.py
 	uv run python .pre-commit-hooks/check_hardcoded_urls.py $$(find templates static -type f \( -name '*.html' -o -name '*.js' \) 2>/dev/null)
 
