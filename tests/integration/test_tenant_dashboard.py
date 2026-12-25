@@ -218,9 +218,7 @@ class TestTenantDashboard:
 
         for route in dashboard_routes:
             response = authenticated_admin_session.get(route)
-            # Should either load (200) or redirect (302/308) but not error (500)
-            # 308 is a permanent redirect for missing trailing slash
-            assert response.status_code in [200, 302, 308], f"Route {route} failed with status {response.status_code}"
+            assert response.status_code == 200, f"Route {route} failed with status {response.status_code}"
 
             # Should not contain error messages
             if response.status_code == 200:

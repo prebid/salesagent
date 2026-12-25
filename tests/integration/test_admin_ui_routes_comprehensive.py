@@ -1,7 +1,7 @@
 """Comprehensive integration tests for ALL Admin UI GET routes.
 
 This test suite validates that all 71+ GET routes in the Admin UI:
-- Return appropriate status codes (200, 404, 501, etc.)
+- Return the one status each answers its request with
 - Don't crash with template errors
 - Work correctly with the integration database
 - All links in HTML pages are valid (no 404s)
@@ -20,9 +20,9 @@ class TestCoreRoutes:
     """Test core blueprint routes (/, /health, etc.)."""
 
     def test_root_index(self, admin_client):
-        """Test / redirects or renders."""
+        """Test / sends a visitor with no session and no tenant to sign in."""
         response = admin_client.get("/", follow_redirects=False)
-        assert response.status_code in [200, 302]
+        assert response.status_code == 302
 
     def test_health_endpoint(self, admin_client):
         """Test /health returns 200."""
@@ -37,7 +37,7 @@ class TestCoreRoutes:
     def test_metrics_endpoint(self, authenticated_admin_session):
         """Test /metrics endpoint."""
         response = authenticated_admin_session.get("/metrics")
-        assert response.status_code in [200, 501]  # May not be implemented
+        assert response.status_code == 200
 
     def test_debug_headers_is_gone(self, authenticated_admin_session):
         """/debug/headers echoed the session cookie back; it is removed, even for a super admin."""
@@ -61,41 +61,34 @@ class TestPublicRoutes:
     def test_signup_start(self, admin_client):
         """Test /signup/start page."""
         response = admin_client.get("/signup/start", follow_redirects=False)
-        # May redirect to signup or landing page
-        assert response.status_code in [200, 302]
+        # Signup signs in through Google first.
+        assert response.status_code == 302
 
     def test_signup_onboarding(self, admin_client):
         """Test /signup/onboarding page."""
         response = admin_client.get("/signup/onboarding", follow_redirects=True)
-        # May redirect if no session
-        assert response.status_code in [200, 302]
+        # No signup under way: the visitor lands on the signup page.
+        assert response.status_code == 200
 
     def test_signup_complete(self, admin_client):
         """Test /signup/complete page."""
         response = admin_client.get("/signup/complete", follow_redirects=True)
-        # May redirect if no session
-        assert response.status_code in [200, 302]
+        # No tenant named: the visitor lands on the signup page.
+        assert response.status_code == 200
 
 
 class TestAuthRoutes:
     """Test authentication routes."""
 
-    def test_login_page(self, admin_client):
-        """Test /login page renders or redirects to OAuth."""
-        response = admin_client.get("/login", follow_redirects=False)
-        # 200: Login page rendered (test mode or OAuth not configured)
-        # 302: Redirect to OAuth provider (OAuth configured)
-        assert response.status_code in [200, 302]
-
-    def test_test_login_page(self, admin_client):
-        """Test /test/login page (test mode)."""
+    def test_test_login_page_is_gone(self, admin_client):
+        """/test/login served a test-credential form; the route is removed."""
         response = admin_client.get("/test/login")
-        assert response.status_code in [200, 404]  # May be disabled in production
+        assert response.status_code == 404
 
     def test_logout(self, admin_client):
         """Test /logout redirects."""
         response = admin_client.get("/logout", follow_redirects=False)
-        assert response.status_code in [200, 302]
+        assert response.status_code == 302
 
 
 class TestTenantRoutes:
@@ -119,7 +112,8 @@ class TestTenantRoutes:
         sections = ["account", "adapter", "inventory", "integrations"]
         for section in sections:
             response = authenticated_admin_session.get(f"/tenant/{tenant_id}/settings/{section}", follow_redirects=True)
-            assert response.status_code in [200, 404]  # Section may not exist
+            # The settings page serves every section, opened at the one named.
+            assert response.status_code == 200, section
 
     def test_tenant_media_buys(self, authenticated_admin_session, test_tenant_with_data):
         """Test tenant media buys list."""
@@ -201,7 +195,7 @@ class TestInventoryRoutes:
         """Test inventory orders page."""
         tenant_id = test_tenant_with_data["tenant_id"]
         response = authenticated_admin_session.get(f"/tenant/{tenant_id}/orders", follow_redirects=True)
-        assert response.status_code in [200, 501]  # May not be implemented
+        assert response.status_code == 200
 
     def test_inventory_targeting(self, authenticated_admin_session, test_tenant_with_data):
         """Test inventory targeting page."""
@@ -214,23 +208,17 @@ class TestInventoryRoutes:
         """Test check inventory sync endpoint."""
         tenant_id = test_tenant_with_data["tenant_id"]
         response = authenticated_admin_session.get(f"/tenant/{tenant_id}/check-inventory-sync", follow_redirects=True)
-        assert response.status_code in [200, 404]
+        assert response.status_code == 200
 
     def test_analyze_ad_server(self, authenticated_admin_session, test_tenant_with_data):
         """Test analyze ad server endpoint."""
         tenant_id = test_tenant_with_data["tenant_id"]
         response = authenticated_admin_session.get(f"/tenant/{tenant_id}/analyze-ad-server", follow_redirects=True)
-        assert response.status_code in [200, 404, 501]
+        assert response.status_code == 200
 
 
 class TestOperationsRoutes:
     """Test operations management routes."""
-
-    def test_operations_orders(self, authenticated_admin_session, test_tenant_with_data):
-        """Test operations orders page."""
-        tenant_id = test_tenant_with_data["tenant_id"]
-        response = authenticated_admin_session.get(f"/tenant/{tenant_id}/orders", follow_redirects=True)
-        assert response.status_code in [200, 501]
 
     def test_operations_reporting(self, authenticated_admin_session, test_tenant_with_data):
         """Test operations reporting page."""
@@ -243,7 +231,7 @@ class TestOperationsRoutes:
         """Test operations webhooks page."""
         tenant_id = test_tenant_with_data["tenant_id"]
         response = authenticated_admin_session.get(f"/tenant/{tenant_id}/webhooks", follow_redirects=True)
-        assert response.status_code in [200, 501]
+        assert response.status_code == 200
 
     def test_operations_workflows(self, authenticated_admin_session, test_tenant_with_data):
         """Test operations workflows page."""
@@ -340,21 +328,20 @@ class TestActivityStreamRoutes:
         """Test activity stream endpoint."""
         tenant_id = test_tenant_with_data["tenant_id"]
         response = authenticated_admin_session.get(f"/tenant/{tenant_id}/activity", follow_redirects=True)
-        # SSE endpoint may return different status
-        assert response.status_code in [200, 404]
+        assert response.status_code == 200
 
     def test_activity_events(self, authenticated_admin_session, test_tenant_with_data):
         """Test activity events endpoint."""
         tenant_id = test_tenant_with_data["tenant_id"]
         response = authenticated_admin_session.get(f"/tenant/{tenant_id}/events", follow_redirects=True)
         # SSE endpoint
-        assert response.status_code in [200, 404]
+        assert response.status_code == 200
 
     def test_activity_list(self, authenticated_admin_session, test_tenant_with_data):
         """Test activity list endpoint."""
         tenant_id = test_tenant_with_data["tenant_id"]
         response = authenticated_admin_session.get(f"/tenant/{tenant_id}/activities", follow_redirects=True)
-        assert response.status_code in [200, 404]
+        assert response.status_code == 200
 
 
 class TestSettingsRoutes:
@@ -363,8 +350,7 @@ class TestSettingsRoutes:
     def test_settings_index(self, authenticated_admin_session):
         """Test settings index page."""
         response = authenticated_admin_session.get("/settings", follow_redirects=True)
-        # May redirect to tenant-specific settings
-        assert response.status_code in [200, 302, 404]
+        assert response.status_code == 200
 
 
 class TestAllLinksValid:
@@ -417,7 +403,8 @@ class TestNotFoundRoutes:
         response = admin_client.get("/this-route-does-not-exist-xyz123")
         assert response.status_code == 404
 
-    def test_nonexistent_tenant_404(self, authenticated_admin_session):
-        """Test that non-existent tenant returns appropriate error."""
-        response = authenticated_admin_session.get("/tenant/nonexistent_xyz/products")
-        assert response.status_code in [302, 308, 404, 500]
+    def test_nonexistent_tenant_redirects_to_the_index(self, authenticated_admin_session):
+        """The products page of a tenant that does not exist flashes "Tenant not found" and redirects to the index."""
+        response = authenticated_admin_session.get("/tenant/nonexistent_xyz/products/")
+        assert response.status_code == 302
+        assert response.headers["Location"] == "/", response.headers["Location"]

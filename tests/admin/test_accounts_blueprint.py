@@ -113,7 +113,7 @@ class TestAccountCreatePage:
             follow_redirects=False,
         )
         # Should redirect to list page on success
-        assert response.status_code in (302, 303)
+        assert response.status_code == 302
 
         # Verify account was created in DB
         with get_db_session() as session:

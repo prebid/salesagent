@@ -199,6 +199,36 @@ def gam_oauth_configured(admin_client, monkeypatch, request):
         yield
 
 
+def _global_oauth_client(monkeypatch, *, google: bool) -> None:
+    """The deployment's global OAuth client: a Google one, or none.
+
+    Every sign-in page answers by it: with a client it redirects to the provider, without one
+    it renders. The shell's own ``GOOGLE_CLIENT_ID`` would otherwise decide which.
+    """
+    from tests.helpers.settings_injection import inject_auth
+
+    inject_auth(
+        monkeypatch,
+        oauth_discovery_url=None,
+        oauth_client_id=None,
+        oauth_client_secret=None,
+        google_client_id="test-client.apps.googleusercontent.com" if google else None,
+        google_client_secret="GOCSPX-test-client-secret" if google else None,
+    )
+
+
+@pytest.fixture
+def no_global_oauth_client(monkeypatch):
+    """The deployment has no global OAuth client, so its sign-in pages render."""
+    _global_oauth_client(monkeypatch, google=False)
+
+
+@pytest.fixture
+def google_oauth_client(monkeypatch):
+    """The deployment signs in through a global Google OAuth client, so its sign-in pages redirect to Google."""
+    _global_oauth_client(monkeypatch, google=True)
+
+
 @pytest.fixture
 def authenticated_admin_session(admin_client, integration_db):
     """Create an authenticated session for admin UI testing."""

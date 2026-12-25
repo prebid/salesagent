@@ -68,13 +68,6 @@ class TestAdminUIPages:
         response = authenticated_admin_session.get(f"/tenant/{tenant_id}/property-tags", follow_redirects=True)
         assert response.status_code == 200
 
-    def test_operations_orders_page_responds(self, authenticated_admin_session, test_tenant_with_data):
-        """Test that the operations orders page responds (may be not implemented yet)."""
-        tenant_id = test_tenant_with_data["tenant_id"]
-        response = authenticated_admin_session.get(f"/tenant/{tenant_id}/orders", follow_redirects=True)
-        # Accept 200 (implemented) or 501 (not yet implemented)
-        assert response.status_code in [200, 501]
-
     def test_workflows_page_renders(self, authenticated_admin_session, test_tenant_with_data):
         """Test that the workflows page renders successfully."""
         tenant_id = test_tenant_with_data["tenant_id"]
@@ -96,18 +89,17 @@ class TestPublicPages:
         response = admin_client.get("/health")
         assert response.status_code == 200
 
-    def test_login_page_renders(self, admin_client):
-        """Test that the login page renders or redirects to OAuth.
-
-        When OAuth is configured, /login redirects to the OAuth provider (302).
-        When OAuth is not configured or in test mode, it renders the login page (200).
-        """
+    def test_login_page_renders_with_no_global_oauth_client(self, admin_client, no_global_oauth_client):
+        """With no global OAuth client to send the visitor to, /login renders the sign-in page."""
         response = admin_client.get("/login", follow_redirects=False)
-        # 200: Login page rendered (test mode or OAuth not configured)
-        # 302: Redirect to OAuth provider (OAuth configured)
-        assert response.status_code in [200, 302], f"Unexpected status: {response.status_code}"
-        if response.status_code == 200:
-            assert b"Sign in" in response.data or b"Login" in response.data
+        assert response.status_code == 200
+        assert b"Sign in" in response.data or b"Login" in response.data
+
+    def test_login_redirects_to_the_global_oauth_client(self, admin_client, google_oauth_client):
+        """With a global OAuth client, /login sends the visitor to it."""
+        response = admin_client.get("/login", follow_redirects=False)
+        assert response.status_code == 302
+        assert response.headers["Location"].endswith("/auth/google"), response.headers["Location"]
 
 
 class TestAuthenticationRequired:
@@ -117,25 +109,19 @@ class TestAuthenticationRequired:
         """Test that tenant dashboard requires authentication."""
         tenant_id = test_tenant_with_data["tenant_id"]
         response = admin_client.get(f"/tenant/{tenant_id}")
-        # Should redirect to login or return 401/403
-        assert response.status_code in [302, 401, 403]
+        # A caller that sends no Accept reads JSON, so it is refused rather than sent to sign in.
+        assert response.status_code == 401
 
     def test_settings_page_requires_auth(self, admin_client, test_tenant_with_data):
         """Test that settings page requires authentication."""
         tenant_id = test_tenant_with_data["tenant_id"]
         response = admin_client.get(f"/tenant/{tenant_id}/settings")
-        # Should redirect to login or return 401/403
-        assert response.status_code in [302, 401, 403]
+        # A caller that sends no Accept reads JSON, so it is refused rather than sent to sign in.
+        assert response.status_code == 401
 
 
 class TestTenantIsolation:
     """Test that tenant isolation is properly enforced."""
-
-    def test_404_for_unknown_tenant(self, authenticated_admin_session):
-        """Test that accessing an unknown tenant returns appropriate error."""
-        response = authenticated_admin_session.get("/tenant/nonexistent_tenant_xyz/products")
-        # Should redirect or return error
-        assert response.status_code in [302, 308, 404, 500]
 
     def test_cannot_access_other_tenant_data(self, authenticated_admin_session, integration_db):
         """Test that we cannot access data from a tenant we shouldn't have access to."""
@@ -171,9 +157,9 @@ class TestTenantIsolation:
         response1 = authenticated_admin_session.get(
             f"/tenant/{tenant1_data['tenant_id']}/products", follow_redirects=True
         )
-        assert response1.status_code in [200, 302, 308]
+        assert response1.status_code == 200
 
         response2 = authenticated_admin_session.get(
             f"/tenant/{tenant2_data['tenant_id']}/products", follow_redirects=True
         )
-        assert response2.status_code in [200, 302, 308]
+        assert response2.status_code == 200

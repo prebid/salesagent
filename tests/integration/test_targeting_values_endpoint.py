@@ -166,5 +166,5 @@ def test_get_targeting_values_requires_auth(admin_client, bound_factory_session)
 
     response = admin_client.get(_values_url(key.tenant_id, key.inventory_id))
 
-    # Should redirect to login or return 401/403
-    assert response.status_code in [302, 401, 403]
+    # A caller that sends no Accept reads JSON, so it is refused rather than sent to sign in.
+    assert response.status_code == 401
