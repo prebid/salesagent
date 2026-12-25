@@ -246,7 +246,7 @@ class MediaBuyRepository(SessionEffectsMixin):
             select(MediaBuy).where(
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
-                MediaBuy.account_id == account_id,
+                _on_account(account_id),
                 MediaBuy.idempotency_key == idempotency_key,
             )
         ).first()
@@ -328,8 +328,8 @@ class MediaBuyRepository(SessionEffectsMixin):
         """Each package of the principal's own buys that the principal's creative is assigned to, with its buy.
 
         Reads the buys the creative is assigned on, with their packages, and takes each assigned
-        package off ``buy.packages``, the buy's one package collection. With *account_id*, only
-        the buys on that account.
+        package off ``buy.packages``, the buy's one package collection. Only the buys a request naming
+        *account_id* reaches (:func:`_on_account`).
         """
         rows = self._session.execute(
             select(MediaBuy, CreativeAssignment.package_id)
@@ -345,7 +345,7 @@ class MediaBuyRepository(SessionEffectsMixin):
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
                 CreativeAssignment.creative_id == creative_id,
-                *(() if account_id is None else (MediaBuy.account_id == account_id,)),
+                _on_account(account_id),
             )
             .options(selectinload(MediaBuy.packages))
         ).all()
