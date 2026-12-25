@@ -108,7 +108,7 @@ def test_a_canonical_only_product_is_seeded_with_the_size_it_declares(operator, 
         ),
         follow_redirects=False,
     )
-    assert response.status_code in (302, 303), response.data[:3000]
+    assert response.status_code == 302, response.data[:3000]
 
     placeholders = _stored_placeholders(factory_session, tenant.tenant_id)
     assert placeholders == [EXPECTED_970x250]

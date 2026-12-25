@@ -654,6 +654,22 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | field                    | value |
       | manual_approval_required | false |
 
+  # A record naming an id no adapter has is refused as an unknown ad server, as on every other path
+  # (UnknownAdServerError, AdServerNotAvailable to the operator), and the save stores nothing. It
+  # answered AnotherAdServerChosen.
+  @T-ADMIN-REFUSAL-085 @json @gam-config
+  Scenario: A GAM configuration for a tenant whose record names an unknown ad server is refused as a conflict
+    Given another tenant of this seller, whose record names the "__no_such_ad_server__" ad server
+    When the settings page saves that tenant's GAM configuration with:
+      | field         | value             |
+      | auth_method   | oauth             |
+      | network_code  | 12345678          |
+      | refresh_token | bdd-refresh-token |
+    Then the page returns status 409
+    And the JSON response has "success" as false
+    And the JSON error is the "AdServerNotAvailable" refusal
+    And that tenant's record names the "__no_such_ad_server__" ad server, with no settings
+
   # A request that needs the tenant's GAM connection is refused by one class, AdServerNotConfigured,
   # wherever it is asked: configured_connections (src.core.adapter_factory) is the one readiness check.
   # The tenant chose GAM and stores its network code, but no credentials (OAuth or service account).

@@ -133,9 +133,9 @@ class PublisherAdagentsMixin:
             well_known = directory / ".well-known"
             well_known.mkdir(parents=True)
             (well_known / "adagents.json").write_text(json.dumps(document), encoding="utf-8")
-        else:
-            # A missing file is how a 404 answers.
-            assert status in (None, 404), f"publisher-origin answers 404 or 503, not {status}"
+        elif status is not None and status != 404:
+            raise AssertionError(f"publisher-origin answers 404 or 503, not {status}")
+        # Otherwise nothing is written: a missing file is how a 404 answers.
 
     async def _serve_adagents(self, publisher_domain: str, **_options: Any) -> dict[str, Any]:
         status = self._failure_statuses.get(publisher_domain)

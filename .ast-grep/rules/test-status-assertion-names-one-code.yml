@@ -1,0 +1,73 @@
+# A test asserts the one HTTP status its request gets (#2523).
+#
+# A route answers one status for one input. A test that accepts several (`in [200, 501]`,
+# `in (302, 303)`, `>= 400`) passes whichever of them the route answers, so a page that stops
+# working and answers one of the others still passes. A route that answers two statuses for two
+# inputs gets one test per input, each asserting its status with ==.
+#
+# WHAT THIS BANS, in tests/: an assert whose test is a comparison of an HTTP status (a name or
+# attribute `status`, `status_code`, `<x>_status`, `<x>_status_code`) that accepts more than one
+# value:
+# - membership (in / not in) in a list, tuple or set that holds an integer;
+# - membership of a `status_code` or `http_status` in anything, a named set included;
+# - an ordering comparison (<, <=, >, >=) with an integer, chained or not.
+#
+# WHAT IT LEAVES ALONE: `==`; a status inside the assert's message; a branch on a status
+# outside an assert; and membership of a task or media-buy status in a set of strings
+# (`result.status in {"completed", "submitted"}`), which is not an HTTP code.
+#
+# THE SITES THAT STILL ACCEPT SEVERAL CODES are in the files under `ignores`, which this list
+# names whole, with no comment at each site. The count of matches with `ignores` removed is
+# ratcheted (.multi-code-status-baseline, .pre-commit-hooks/check_multi_code_status_count.py,
+# graded in the unit suite), so a new site in one of these files fails too. The list and the
+# count only shrink: a file whose sites are fixed leaves the list.
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: test-status-assertion-names-one-code
+language: Python
+severity: error
+message: >-
+  A test asserts the one HTTP status its request gets, with ==. A route that answers two
+  statuses for two inputs gets one test per input.
+files:
+  - "tests/**/*.py"
+ignores:
+  - "tests/admin/test_media_buy_approval_single_writer.py"
+  - "tests/bdd/steps/domain/admin_accounts.py"
+  - "tests/bdd/steps/domain/admin_inventory_profiles.py"
+  - "tests/bdd/steps/domain/publisher_authorization.py"
+  - "tests/e2e/test_a2a_endpoints_working.py"
+  - "tests/e2e/test_a2a_regression_prevention.py"
+  - "tests/e2e/test_landing_pages.py"
+  - "tests/e2e/test_webhook_capture_service_raw_capture.py"
+  - "tests/harness/delivery_circuit_breaker.py"
+  - "tests/integration/test_account_natural_key_immutability.py"
+  - "tests/integration/test_account_natural_key_race.py"
+  - "tests/integration/test_account_natural_key_uniqueness.py"
+  - "tests/integration/test_audit_decorator_auth_order.py"
+  - "tests/integration/test_tenant_sso_privilege.py"
+rule:
+  kind: comparison_operator
+  nthChild: 1
+  inside:
+    kind: assert_statement
+  has:
+    any:
+      - kind: identifier
+        regex: ^(\w+_)?status(_code)?$
+      - kind: attribute
+        regex: \.(\w+_)?status(_code)?$
+  any:
+    - all:
+        - has: { field: operators, regex: "^(not )?in$" }
+        - has:
+            any: [{ kind: list }, { kind: tuple }, { kind: set }]
+            has: { kind: integer }
+    - all:
+        - has: { field: operators, regex: "^(not )?in$" }
+        - has:
+            any: [{ kind: identifier }, { kind: attribute }]
+            regex: (status_code|http_status)$
+    - all:
+        - has: { field: operators, regex: "^[<>]=?$" }
+        - has: { kind: integer }

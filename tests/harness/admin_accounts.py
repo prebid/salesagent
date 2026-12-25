@@ -544,11 +544,12 @@ class AdminAccountEnv(AdServerRecordMixin):
                 dict(principal.platform_mappings) for principal in PrincipalRepository(session, tenant_id).list_all()
             ]
 
-    def has_ad_server_record(self, tenant_id: str) -> bool:
-        """Whether *tenant_id* has an ``adapter_config`` record: whether it chose an ad server."""
+    def ad_server_record_of(self, tenant_id: str) -> tuple[str, dict[str, Any]] | None:
+        """*tenant_id*'s ``adapter_config`` record as stored, its ad-server id and its settings document; None when it chose none."""
         from src.core.database.repositories.adapter_config import read_adapter_config
 
-        return read_adapter_config(tenant_id) is not None
+        record = read_adapter_config(tenant_id)
+        return None if record is None else (record.adapter_type, record.config_json)
 
     def tenant_id_named(self, name: str) -> str | None:
         """The id of the stored tenant named *name*, or None."""

@@ -101,7 +101,7 @@ def _create_property_selection(live_server: dict[str, str], tenant_id: str) -> d
         allow_redirects=False,
         timeout=20,
     )
-    assert tag_response.status_code in {302, 303}, f"Property tag setup failed: {tag_response.status_code}"
+    assert tag_response.status_code == 302, f"Property tag setup failed: {tag_response.status_code}"
 
     property_response = session.post(
         f"{base_url}/tenant/{tenant_id}/authorized-properties/create",
@@ -116,9 +116,7 @@ def _create_property_selection(live_server: dict[str, str], tenant_id: str) -> d
         allow_redirects=False,
         timeout=20,
     )
-    assert property_response.status_code in {302, 303}, (
-        f"Authorized property setup failed: {property_response.status_code}"
-    )
+    assert property_response.status_code == 302, f"Authorized property setup failed: {property_response.status_code}"
     # The form stores the property pending until its publisher's adagents.json is seen to
     # authorize this agent, which no fetch finds for an invented domain. The product form
     # selects, and get_products sells, only verified properties, so record the verification.
@@ -165,7 +163,7 @@ def _create_product_via_form(
         allow_redirects=False,
         timeout=20,
     )
-    assert response.status_code in {302, 303}, f"Seed product creation failed: {response.status_code}"
+    assert response.status_code == 302, f"Seed product creation failed: {response.status_code}"
 
 
 def _set_mock_manual_approval(live_server: dict[str, str], required: bool) -> None:

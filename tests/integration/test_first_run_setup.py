@@ -249,8 +249,11 @@ def test_the_demo_tenant_answers_a_buyer_with_the_printed_token(bound_factory_se
 
 
 @pytest.fixture
-def single_tenant_admin(admin_client, monkeypatch):
-    """The Admin UI of a single-tenant deployment (the default), requested from a host naming no tenant."""
+def single_tenant_admin(admin_client, monkeypatch, no_global_oauth_client):
+    """The Admin UI of a single-tenant deployment (the default), requested from a host naming no tenant.
+
+    It has no global OAuth client, so its sign-in pages render rather than redirect to one.
+    """
     monkeypatch.setattr("src.core.config_loader.is_single_tenant_mode", lambda: True)
     return admin_client
 
@@ -271,7 +274,7 @@ def test_the_single_tenant_admin_entry_reaches_the_tenant_setup_created(bound_fa
     dashboard = single_tenant_admin.get("/tenant/acme", headers=BROWSER_PAGE_HEADERS)
     assert dashboard.status_code == 302, "an unauthenticated visitor is sent to sign in"
     sign_in = single_tenant_admin.get(dashboard.headers["Location"], headers=BROWSER_PAGE_HEADERS)
-    assert sign_in.status_code in (200, 302), f"the tenant's sign-in answered {sign_in.status_code}"
+    assert sign_in.status_code == 200, f"the tenant's sign-in answered {sign_in.status_code}"
 
 
 @pytest.mark.parametrize("tenants", [0, 2], ids=["empty-database", "two-tenants-host-names-neither"])
@@ -288,4 +291,4 @@ def test_the_single_tenant_admin_entry_without_one_tenant_goes_to_sign_in(
     entry = single_tenant_admin.get("/admin/")
     assert entry.status_code == 302, entry.text
     assert entry.headers["Location"].endswith("/login"), entry.headers["Location"]
-    assert single_tenant_admin.get("/login").status_code in (200, 302)
+    assert single_tenant_admin.get("/login").status_code == 200

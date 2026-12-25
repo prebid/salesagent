@@ -84,7 +84,7 @@ def test_a_ui_created_tenants_card_publishes_its_stored_origin(authenticated_adm
         data={"name": "Mandatory Vhost", "subdomain": "mandatory_vhost", "virtual_host": ORIGIN, "ad_server": "mock"},
         follow_redirects=False,
     )
-    assert response.status_code in (200, 302), response.data[:500]
+    assert response.status_code == 302, response.data[:500]
 
     stored = _stored_host("tenant_mandatory_vhost")
     assert stored == ORIGIN, f"the admin form did not store the host the operator submitted, it stored {stored!r}"
@@ -253,8 +253,8 @@ def test_the_refused_host_reaches_the_operators_record_and_not_the_buyer(integra
 
 
 @pytest.mark.requires_db
-@pytest.mark.parametrize("fault", ["typed", "untyped"])
-def test_the_card_route_records_one_operation_whatever_fails(integration_db, caplog, monkeypatch, fault):
+@pytest.mark.parametrize(("fault", "status"), [("typed", 421), ("untyped", 500)])
+def test_the_card_route_records_one_operation_whatever_fails(integration_db, caplog, monkeypatch, fault, status):
     """One route, one recorded operation — for a typed refusal and for a crash alike.
 
     The route used to carry its own ``except AdCPSalesAgentError``, so a tenant refusal was
@@ -287,7 +287,8 @@ def test_the_card_route_records_one_operation_whatever_fails(integration_db, cap
         with caplog.at_level(logging.DEBUG):
             response = env.fetch_agent_card(path=AGENT_CARD_PATH, host=UNSERVED_HOST)
 
-    assert response.status_code >= 400, response.text
+    # The typed refusal is the unserved host's TENANT_UNDEFINED; the crash is an internal error.
+    assert response.status_code == status, response.text
     recorded = "\n".join(record.getMessage() for record in caplog.records)
     assert "operation=agent_card" in recorded, (
         f"the {fault} fault on the card route was recorded under another operation; records: {recorded[-400:]!r}"

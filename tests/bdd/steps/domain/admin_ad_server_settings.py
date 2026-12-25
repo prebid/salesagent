@@ -151,7 +151,14 @@ def then_new_principals_advertiser_still_to_be_chosen(ctx: dict) -> None:
 
 @then("that tenant has chosen no ad server")
 def then_new_tenant_has_no_ad_server(ctx: dict) -> None:
-    assert not _env(ctx).has_ad_server_record(ctx["admin_other_tenant_id"]), "the tenant has an adapter_config record"
+    record = _env(ctx).ad_server_record_of(ctx["admin_other_tenant_id"])
+    assert record is None, f"the tenant has the adapter_config record {record}"
+
+
+@then(parsers.parse('that tenant\'s record names the "{adapter_type}" ad server, with no settings'))
+def then_tenant_record_names_with_no_settings(ctx: dict, adapter_type: str) -> None:
+    record = _env(ctx).ad_server_record_of(ctx["admin_other_tenant_id"])
+    assert record == (adapter_type, {}), f"the tenant's adapter_config record is {record}"
 
 
 @then("that tenant is not stored")
@@ -309,6 +316,15 @@ _AD_SERVER_PAGES = {
 def when_open_ad_server_page(ctx: dict, page: str) -> None:
     path = _AD_SERVER_PAGES[page].format(product_id=ctx.get("admin_own_product_id"))
     ctx["admin_page"] = _env(ctx).open_tenant_page(path)
+
+
+@then("the targeting browser shows the AXE keys:")
+def then_targeting_browser_shows_axe_keys(ctx: dict, datatable: list) -> None:
+    """The keys the page hands its script, one hidden input per AXE key (``axe_<key>_key``)."""
+    soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+    shown = {field["id"]: field.get("value") for field in soup.select('input[type="hidden"][id^="axe_"]')}
+    expected = {f"axe_{key}_key": value for key, value in _named_rows(datatable).items()}
+    assert shown == expected, f"the targeting browser shows the AXE keys {shown}"
 
 
 @when(parsers.parse('the operator submits the add product form for "{selection}" with:'))

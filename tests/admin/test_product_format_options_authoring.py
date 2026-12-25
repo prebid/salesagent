@@ -147,7 +147,7 @@ def test_the_operator_form_authors_a_canonical_only_product(operator, seller, fa
         ),
     )
 
-    assert response.status_code in (301, 302), response.data[:2000]
+    assert response.status_code == 302, response.data[:2000]
     row = _stored(factory_session, tenant_id, "canonical_only")
     assert row is not None, "the operator form stored no product"
 
@@ -195,7 +195,7 @@ def test_a_product_linked_to_a_canonical_profile_authors_no_declarations_of_its_
         ),
     )
 
-    assert response.status_code in (301, 302), response.data[:2000]
+    assert response.status_code == 302, response.data[:2000]
     row = _stored(factory_session, tenant_id, "profile_linked")
     assert row is not None, "the operator form refused a product whose profile declares its formats"
     assert row.format_options is None
@@ -361,7 +361,7 @@ def test_the_create_form_stores_no_legacy_arm_even_when_one_is_submitted(operato
         ),
     )
 
-    assert response.status_code in (301, 302), response.data[:2000]
+    assert response.status_code == 302, response.data[:2000]
     row = _stored(factory_session, tenant_id, "legacy_submitted")
     assert row is not None, "the operator form stored no product"
     # NULL, not [] -- an empty array satisfies the deprecated anyOf branch by its key.
@@ -434,7 +434,7 @@ def test_a_publishers_option_is_stored_as_its_key(operator, seller, factory_sess
         ),
     )
 
-    assert response.status_code in (301, 302), response.data[:2000]
+    assert response.status_code == 302, response.data[:2000]
     row = _stored(factory_session, tenant.tenant_id, "publisher_option")
     assert row is not None and row.format_options == [key]
 
