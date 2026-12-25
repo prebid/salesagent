@@ -58,6 +58,11 @@ def given_buy_account_status(ctx: dict, label: str, status: str) -> None:
     _env(ctx).put_buy_on_account(_buy_id(ctx, label), status=status)
 
 
+@given("the seller's ad server fails every delivery read")
+def given_ad_server_fails_delivery(ctx: dict) -> None:
+    _env(ctx).fail_ad_server_delivery()
+
+
 @when(parsers.parse('the operator opens the page of the buy "{label}"'))
 def when_operator_opens_buy_page(ctx: dict, label: str) -> None:
     ctx["admin_page"] = _env(ctx).get_media_buy_page(_buy_id(ctx, label))
@@ -99,10 +104,33 @@ def then_page_shows_delivery(ctx: dict, impressions: str, spend: str) -> None:
     assert (rows.get("Impressions:"), rows.get("Spend:")) == (impressions, spend), f"the card shows {rows}"
 
 
+def _codes(card: Any, class_: str) -> list[str]:
+    """The error codes the card names under *class_* (``delivery-advisory``, ``delivery-refusal``)."""
+    return [p.get("data-error-code") for p in card.find_all(class_=class_)]
+
+
+def _figures(card: Any) -> list[str]:
+    return [row.get_text(strip=True) for row in card.find_all(class_="detail-row")]
+
+
+@then(parsers.parse("the delivery figures carry the advisory {code}"))
+def then_delivery_carries_advisory(ctx: dict, code: str) -> None:
+    """The Delivery Metrics card names the delivery read's advisories (``errors[]``): exactly *code*."""
+    advisories = _codes(_delivery_card(ctx), "delivery-advisory")
+    assert advisories == [code], f"the card names advisories {advisories}"
+
+
+@then(parsers.parse("the page shows no delivery figures, and names the advisory {code}"))
+def then_page_shows_delivery_advisory_only(ctx: dict, code: str) -> None:
+    """The Delivery Metrics card carries no figures, and the delivery read's advisory (``errors[]``): exactly *code*."""
+    card = _delivery_card(ctx)
+    advisories, figures = _codes(card, "delivery-advisory"), _figures(card)
+    assert (advisories, figures) == ([code], []), f"the card shows advisories {advisories} and figures {figures}"
+
+
 @then(parsers.parse("the page shows no delivery figures, and names the refusal {code}"))
 def then_page_shows_delivery_refusal(ctx: dict, code: str) -> None:
     """The Delivery Metrics card carries no figures, and the code the seller's factory refused the read with."""
     card = _delivery_card(ctx)
-    refusals = [p.get("data-error-code") for p in card.find_all(class_="delivery-refusal")]
-    figures = [row.get_text(strip=True) for row in card.find_all(class_="detail-row")]
+    refusals, figures = _codes(card, "delivery-refusal"), _figures(card)
     assert (refusals, figures) == ([code], []), f"the card shows refusals {refusals} and figures {figures}"

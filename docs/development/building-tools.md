@@ -458,27 +458,23 @@ minting site.
 
 ### Server-initiated work
 
-Two jobs run with no request at all: executing a media buy after a human approves it, and the
-delivery scheduler reporting on stored buys. They act as the buy's owner, on the buy's
-account, and they get an identity from `identity_of` in `src/core/resolved_identity.py`:
+Some work runs with no request at all: executing a media buy after a human approves it, the push
+of a creative the seller approved, the operations page's delivery figures, and the delivery
+scheduler reporting on stored buys. It acts as the buy's owner, on the buy's account, and gets
+an identity from `identity_of` in `src/core/resolved_identity.py`:
 
 ```python
-def identity_of(tenant_id: str, principal_id: str, account_id: str | None = None) -> ResolvedIdentity:
+def identity_of(tenant_id: str, media_buy_id: str) -> AccountIdentity:
 ```
 
-`identity_of` loads the tenant and then the principal inside it, by id. When the row names an
-account, it loads that account through the same access-checked lookup a request goes through.
-It returns an `AccountIdentity` when the caller passes `account_id` and a `ResolvedIdentity`
-otherwise, and the overloads make the return type static. The approval executor in
-`src/core/tools/media_buy_create.py` and the delivery job in
-`src/core/tools/media_buy_delivery.py` pass `media_buy.account_id` off the persisted row.
+`identity_of` reads the buy's owner and account off the buy, in a unit of work that closes, then
+loads the tenant, the principal inside it, and the account through the same access-checked
+lookup a request goes through. The caller names the buy and reads nothing itself. Work that
+needs the buy's adapters asks `BuyAdapters.as_owner(tenant_id, media_buy_id)`, and the delivery
+read is `delivery_for_media_buy(tenant_id, media_buy_id, ...)`.
 
-Two rules follow. Server-initiated work never resolves an account by reference, because the
-row already carries the resolved id. And it never fabricates one: a media buy row with no
-`account_id` raises `AdCPPersistedStateError`. That row is a seller-side store defect,
-and a placeholder id hides it. The approval executor reports that refusal as a
-persisted-row defect and leaves the buy pending approval, so an operator who repairs the row
-can retry.
+Server-initiated work never resolves an account by reference, because the buy already carries
+the resolved id, and `media_buys.account_id` is NOT NULL.
 
 There is no ambient tenant. A `ContextVar` carrying the tenant to readers that hold no
 identity is a second channel, and it can disagree with the first. `get_adapter` in

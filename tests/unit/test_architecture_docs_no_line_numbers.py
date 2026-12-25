@@ -103,7 +103,7 @@ BASELINE: dict[str, int] = {
     "docs/design/sdk-type-generation.md": 60,
     "docs/design/webhook-testing-architecture.md": 121,
     "docs/development/a2a-mcp-agent-flows.md": 37,
-    "docs/development/request-lifecycle.md": 92,
+    "docs/development/request-lifecycle.md": 87,
     "docs/test-debt-bdd-strict-markers.md": 39,
 }
 

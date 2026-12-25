@@ -37,7 +37,7 @@ from rich.console import Console
 
 from src.core.database.integrity import is_constraint_violation
 from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeRepository
-from src.core.database.repositories.media_buy import RequestedPackage, owner_of, stored_line_item_id
+from src.core.database.repositories.media_buy import RequestedPackage, stored_line_item_id
 from src.core.exceptions import (
     AdCPAdapterError,
     AdCPBudgetExceededError,
@@ -990,11 +990,6 @@ def execute_approved_media_buy(
                     ),
                 )
 
-            # The buy's owner on its account, read off the row while the session is open (the
-            # row detaches when this block commits); the executor acts as it below. The account
-            # is never synthesised: a row with none is refused (No Quiet Failures).
-            owner = owner_of(media_buy)
-
             # What the adapter reads, built from the ROW through the carrier's own
             # persisted-request constructor. This replay is not a request: it reruns a
             # buy the seller already accepted, so it builds the adapter carrier and
@@ -1274,7 +1269,7 @@ def execute_approved_media_buy(
 
             # The owner's principal, for the creative reads below; the RESOLUTION of the owner
             # happens after the block closes.
-            buy_principal_id = owner.principal_id
+            buy_principal_id = media_buy.principal_id
 
             logger.info(
                 f"[APPROVAL] Calling adapter for {media_buy_id}: "
@@ -1308,7 +1303,7 @@ def execute_approved_media_buy(
         # is resolved once, with nothing open (GH #1644). A buy whose products the seller no longer
         # holds is refused by ``StoredBuys.one`` with AdCPPersistedStateError, which the handler
         # below answers as a store defect.
-        adapter = BuyAdapters.as_owner(owner).adapter
+        adapter = BuyAdapters.as_owner(tenant_id, media_buy_id).adapter
         # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
         # pending_approval, because nothing was booked.
         carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, gate_packages))
@@ -1640,19 +1635,14 @@ def push_creative_to_existing_buy(
 
     try:
         # SEQUENTIAL UNITS, NEVER NESTED (GH #1644, graded by
-        # tests/integration/test_push_creative_to_existing_buy.py): the buy's owner is read in a
-        # unit that closes and resolved with none open, before the work block opens.
-        # A buy whose products are gone is refused by ``StoredBuys.one``: the failure below reports it.
-        if identity is None:
-            with AdminCreativeUoW(tenant_id) as buy_uow:
-                assert buy_uow.media_buys is not None
-                buy = buy_uow.media_buys.get_by_id(media_buy_id)
-                if buy is None:
-                    return CreativePushFailure(f"Media buy {media_buy_id} not found")
-                owner = owner_of(buy)
-            group = BuyAdapters.as_owner(owner)
-        else:
-            group = BuyAdapters.stored(identity, media_buy_id)
+        # tests/integration/test_push_creative_to_existing_buy.py): the buy's group is read in units
+        # that close before the work block opens. A buy that is gone, or whose products are gone, is
+        # refused: the failure below reports it.
+        group = (
+            BuyAdapters.as_owner(tenant_id, media_buy_id)
+            if identity is None
+            else BuyAdapters.stored(identity, media_buy_id)
+        )
         buy_principal_id = group.identity.principal_id
         adapter = group.adapter
         # Raises when the ad server takes creatives but its adapter cannot upload them: the

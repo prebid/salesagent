@@ -65,7 +65,6 @@ from src.core.operator_errors import (
 
 if TYPE_CHECKING:
     from src.core.database.models import AdapterConfig, MediaBuy, Product, Tenant
-    from src.core.database.repositories.media_buy import BuyOwner
     from src.core.database.repositories.uow import AdminCreativeUoW, MediaBuyUoW
     from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
 
@@ -348,7 +347,7 @@ class RefusedSeller:
     @classmethod
     def of(cls, tenant_id: str, tenant_name: str, error: TenantNotConfiguredError) -> RefusedSeller:
         refusal = seller_refusal(error)
-        return cls(tenant_id, tenant_name, type(refusal).__name__, refusal.MESSAGE)
+        return cls(tenant_id, tenant_name, refusal.code, refusal.message)
 
 
 @dataclass(frozen=True)
@@ -566,9 +565,9 @@ class BuyAdapters:
     adapter holds no session.
 
     The identity is the caller's. A buyer's request has its own. Work on a stored buy with no
-    request (the approval, the push after a creative's approval, the operations page, the
-    scheduled delivery report) reads the buy's owner (``owner_of``) and acts as it, resolved once
-    where the work starts (:meth:`as_owner`). A flow on one stored buy asks :meth:`stored`.
+    request (the approval, the push after a creative's approval) acts as the buy's owner, resolved
+    once where the work starts from the buy's id (:meth:`as_owner`). A flow on one stored buy for a
+    request asks :meth:`stored`.
     """
 
     def __init__(self, identity: ResolvedIdentity, uow: MediaBuyUoW | AdminCreativeUoW):
@@ -580,10 +579,9 @@ class BuyAdapters:
     def stored(cls, identity: ResolvedIdentity, media_buy_id: str) -> BuyGroup:
         """The one group of work on the stored buy *media_buy_id*, acting for *identity*.
 
-        The entry for a flow on one stored buy: the approval, the push, the operations page. It
-        reads the buy in a unit of its own, so call it with none open, after the identity was
-        resolved with none open (#1644): a request's own, or the buy's owner (``owner_of``,
-        ``identity_of``). The adapter outlives the unit.
+        The entry for a flow on one stored buy that a request started. It reads the buy in a unit
+        of its own, so call it with none open, after the identity was resolved with none open
+        (#1644). The adapter outlives the unit.
 
         Raises:
             AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server
@@ -599,19 +597,20 @@ class BuyAdapters:
             return cls(identity, uow).of(uow.media_buys.get_by_ids([media_buy_id])).one()
 
     @classmethod
-    def as_owner(cls, owner: BuyOwner) -> BuyGroup:
-        """The one group of work on *owner*'s buy, acting for the buy's owner on its account.
+    def as_owner(cls, tenant_id: str, media_buy_id: str) -> BuyGroup:
+        """The one group of work on the stored buy *media_buy_id*, acting for its owner on its account.
 
         For work on a stored buy that no request started (the approval, the push after a
-        creative's approval, the operations page): the owner, read off the row (``owner_of``) in a
-        unit that has closed, is resolved here, once, with nothing open (#1644).
+        creative's approval). The caller names the buy and reads nothing: the owner is read and
+        resolved once (:func:`~src.core.resolved_identity.identity_of`), and the buy grouped in a
+        unit that opens after that one closed, so call it with none open (#1644).
 
         Raises:
-            As :meth:`stored`, and ``AdCPConfigurationError`` when the owner does not resolve.
+            As :meth:`stored` and :func:`~src.core.resolved_identity.identity_of`.
         """
         from src.core.resolved_identity import identity_of
 
-        return cls.stored(identity_of(owner), owner.media_buy_id)
+        return cls.stored(identity_of(tenant_id, media_buy_id), media_buy_id)
 
     def of(self, buys: Sequence[MediaBuy]) -> StoredBuys:
         """The stored *buys*, grouped by the products their packages book, acting for this caller.

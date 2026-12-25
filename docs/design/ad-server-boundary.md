@@ -137,8 +137,8 @@ Until #2483 lands that rule, the admin console deletes the product's row, and a 
 products were all deleted reaches no adapter: an update refuses it, a delivery read reports it
 with zero metrics and the advisory, a snapshot read answers `SNAPSHOT_UNSUPPORTED` for its
 packages, and a creative push to it is refused, as is the hold of a changed creative under review
-through it. The operations page shows
-the buy without delivery metrics, as [Work outside a request](#work-outside-a-request) describes.
+through it. The operations page shows the buy with the delivery read's answer, zero metrics and
+the advisory, as the daily delivery report does.
 The delivery read follows `get_media_buy_delivery.mdx:19` at v3.2.7:
 
 > If delivery data for a buy is genuinely unavailable (e.g., the ad server has not yet reported
@@ -211,12 +211,14 @@ that follows a sync runs as the sync's caller.
 
 **Work on a stored buy with no request** (the admin's approval, the push after the seller approves
 a creative, the operations page's delivery metrics, the daily delivery report) acts as the buy's
-owner on the buy's account. The owner is read off the row by `owner_of(buy)` while the unit of
-work is open, and resolved once by `identity_of(owner)` after it has closed. The owner doesn't
-resolve when the buy's principal is gone, or when its account is in a status that blocks operations
-(suspended, closed, payment required). The push and the operations page then refuse the buy, and
-the ad server is asked nothing. The order-approval poller runs as the buyer the order was booked
-for.
+owner on the buy's account. The work names the buy by its id. `identity_of(tenant_id,
+media_buy_id)` reads the buy's owner in a unit of work of its own and resolves the owner once,
+after that unit has closed. The operations page reads delivery through the daily report's read,
+`delivery_for_media_buy`, so the page and the report show the same figures for every buy. The owner
+doesn't resolve when the buy's principal is gone, or when its account is in a status that blocks
+operations (suspended, closed, payment required). The push and the operations page then refuse the
+buy, and the ad server is asked nothing. The order-approval poller runs as the buyer the order was
+booked for.
 
 **The hold of a changed creative under review** acts for the sync's caller on the account the
 request names: the creative's buys on that account, through their products' adapters. A request on

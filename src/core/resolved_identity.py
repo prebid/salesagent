@@ -10,7 +10,7 @@ import logging
 from collections.abc import Callable, Mapping
 from enum import StrEnum
 from functools import partial
-from typing import TYPE_CHECKING, Literal, overload
+from typing import Literal, overload
 
 from adcp.types import AccountReference, AccountReferenceById
 from pydantic import BaseModel, ConfigDict, InstanceOf
@@ -19,9 +19,6 @@ from src.core.schemas import Principal
 from src.core.schemas.account import Account
 from src.core.signing.capture import HttpExchange, SignatureSubject
 from src.core.tenant_context import TenantContext
-
-if TYPE_CHECKING:
-    from src.core.database.repositories.media_buy import BuyOwner
 
 logger = logging.getLogger(__name__)
 
@@ -602,38 +599,49 @@ def _resolve_identity(
     )
 
 
-def identity_of(owner: "BuyOwner") -> AccountIdentity:
+def identity_of(tenant_id: str, media_buy_id: str) -> AccountIdentity:
     """Resolution from a stored buy's owner, for server-initiated work. Not for requests.
 
     A request is resolved by ``_resolve_identity``: the host names the tenant and the
     token names the principal inside it. Some work on a stored buy runs with no request at
     all -- executing it after a human approved it, pushing a creative the seller approved, the
     operations page's metrics, the scheduled delivery report -- and acts on behalf of the
-    row's owner, ON THE ROW'S ACCOUNT. The row carries the same facts the request path
-    derives, read off it as *owner* (``repositories.media_buy.owner_of``), so this is the same
-    resolution with those ids as its input: load the tenant, load the principal inside it,
-    and load the account through the same access-checked lookup a request goes through. It
-    lives here because this module is the one place an identity is constructed. A row
-    whose tenant or principal is missing is broken seller data, not an authentication
-    outcome, and so is one with no account, which ``owner_of`` refuses before this is called.
+    buy's owner, ON THE BUY'S ACCOUNT. The buy *media_buy_id* carries the same facts the
+    request path derives, so this is the same resolution with those ids as its input: read
+    the owner off the buy, load the tenant, load the principal inside it, and load the account
+    through the same access-checked lookup a request goes through. It lives here because this
+    module is the one place an identity is constructed. A buy whose tenant or principal is
+    missing is broken seller data, not an authentication outcome.
 
-    Called ONCE, where such a run starts, with no unit of work open (it opens sessions of its
-    own, #1644), and passed from there. Work a request started has the request's identity.
+    The buy is named by its id, so no caller reads a buy only to learn its owner. Called ONCE,
+    where such a run starts, with no unit of work open: the owner is read in a unit that closes
+    before the tenant, principal and account are loaded in sessions of their own (#1644).
+
+    Raises:
+        AdCPMediaBuyNotFoundError: The tenant holds no buy *media_buy_id*.
+        AdCPConfigurationError: The buy's tenant or principal does not load.
     """
     from src.core.auth_utils import get_principal_by_id
-    from src.core.exceptions import AdCPConfigurationError
+    from src.core.database.repositories import MediaBuyUoW
+    from src.core.errors.details import EntityRefDetails
+    from src.core.exceptions import AdCPConfigurationError, AdCPMediaBuyNotFoundError
 
-    tenant = TenantContext.load(owner.tenant_id)
+    with MediaBuyUoW(tenant_id) as uow:
+        assert uow.media_buys is not None
+        buy = uow.media_buys.get_by_id(media_buy_id)
+        if buy is None:
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
+        principal_id, account_id = buy.principal_id, buy.account_id
+
+    tenant = TenantContext.load(tenant_id)
     if tenant is None:
         raise AdCPConfigurationError()
-    principal = get_principal_by_id(owner.tenant_id, owner.principal_id)
+    principal = get_principal_by_id(tenant_id, principal_id)
     if principal is None:
         raise AdCPConfigurationError()
     # The ARM, not a wrapper: the pinned SDK's AccountReference IS the two-arm union.
-    account_ref = AccountReferenceById(account_id=owner.account_id)
-    return AccountIdentity(
-        principal=principal, tenant=tenant, account=_load_account(account_ref, owner.tenant_id, principal)
-    )
+    account_ref = AccountReferenceById(account_id=account_id)
+    return AccountIdentity(principal=principal, tenant=tenant, account=_load_account(account_ref, tenant_id, principal))
 
 
 def seller_identity(tenant_id: str) -> PublicIdentity:

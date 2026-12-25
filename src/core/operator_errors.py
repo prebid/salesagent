@@ -72,6 +72,16 @@ class OperatorRefusal(Exception):
         super().__init__(*args)
         self._details = tuple(details)
 
+    @property
+    def code(self) -> str:
+        """The refusal's name where a page shows it or a job records it: its class name, one per refusal."""
+        return type(self).__name__
+
+    @property
+    def message(self) -> str:
+        """The refusal's text where a page shows it: the class's ``MESSAGE``."""
+        return self.MESSAGE
+
     def response_fields(self) -> dict[str, object]:
         """Keys a JSON answer carries beside ``error``, for a refusal whose caller reads one."""
         return {"details": list(self._details)} if self._details else {}
