@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from src.adapters import gam
 from src.adapters.base import AxeKeys
-from src.core.adapter_factory import AdServerConnection, seller_connections
+from src.core.adapter_factory import AdServerConnection, connections_configured, seller_connections
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
@@ -374,7 +374,7 @@ class SetupChecklistService:
         # Build tasks using pre-fetched counts (no session queries)
         critical_tasks = self._build_critical_tasks(
             tenant,
-            all(connection.configured for connection in connections),
+            connections_configured(connections),
             currency_count,
             authorized,
             gam_inventory_count,

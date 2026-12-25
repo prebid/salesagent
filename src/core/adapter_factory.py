@@ -13,17 +13,21 @@ Core reaches an ad server two ways, and both end in :func:`_build`:
   :func:`route_connection`, which never picks one of several.
 
 The ``adapter_config`` record is the one source for which ad server a tenant uses; the legacy
-``ad_server`` column of ``tenants`` is not mapped. :meth:`AdServerConnection.of` is the one gate every
-read of the record goes through. It answers the seller's connection or raises
-``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``): for a tenant with no record, as
+``ad_server`` column of ``tenants`` is not mapped. :meth:`AdServerConnection._of` is the one gate
+every connection is built through, and only this module calls it. It answers the seller's
+connection or raises ``TenantNotConfiguredError`` (``CONFIGURATION_ERROR``): for a tenant with no record, as
 :class:`UnknownAdServerError` for a record naming no registered adapter, and as
 :class:`UnreadableSettingsError` for settings that do not validate. Nothing catches the refusal to
 answer in the seller's place: a tool's boundary answers it, an operator page or a job names it
 with :func:`seller_refusal`, and there is no fallback to the mock adapter.
 
 Each adapter sits on one connection, named by a :data:`ConnectionKey`. The key is the tenant until
-the connections land (#2890); then it is the product's connection, and only :func:`_key`,
-:meth:`AdServerConnection.of_product` and :func:`seller_connections` change.
+the connections land (#2890); then it is the product's connection. Only this module turns a tenant
+or its record into a connection or settings, so for that #2890 changes :func:`_key`,
+:meth:`AdServerConnection.of_product`, :func:`seller_connections`, :func:`seller_ad_servers` and
+:func:`settings_for_edit` here, and each route that asks :func:`route_connection` names the
+connection it acts on instead. The record's id as host pages show it and branch on it
+(``Tenant.adapter_type``, #2930-#2934) changes with them.
 """
 
 from __future__ import annotations
@@ -60,7 +64,7 @@ from src.core.operator_errors import (
 )
 
 if TYPE_CHECKING:
-    from src.core.database.models import AdapterConfig, MediaBuy, Product
+    from src.core.database.models import AdapterConfig, MediaBuy, Product, Tenant
     from src.core.database.repositories.media_buy import BuyOwner
     from src.core.database.repositories.uow import AdminCreativeUoW, MediaBuyUoW
     from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
@@ -124,7 +128,7 @@ def get_adapter(identity: ResolvedIdentity, product: Product, *, sandbox: bool |
     *sandbox* is as :meth:`AdServerConnection.adapter` takes it.
 
     Raises:
-        TenantNotConfiguredError: The product's connection is refused (:meth:`AdServerConnection.of`).
+        TenantNotConfiguredError: The product's connection is refused (:meth:`AdServerConnection._of`).
     """
     return AdServerConnection.of_product(product).adapter(identity, sandbox=sandbox)
 
@@ -142,8 +146,8 @@ class AdServerConnection:
     _config: AdapterConfig
 
     @classmethod
-    def of(cls, tenant_id: str, config: AdapterConfig | None) -> AdServerConnection:
-        """*tenant_id*'s connection, from the record *config* a caller already read: THE gate.
+    def _of(cls, tenant_id: str, config: AdapterConfig | None) -> AdServerConnection:
+        """*tenant_id*'s connection, from the record *config* this module read: THE gate.
 
         Raises:
             TenantNotConfiguredError: *config* is ``None``, or names no registered adapter
@@ -160,17 +164,17 @@ class AdServerConnection:
         Read through the product's relationships, on the session it was loaded on (:func:`get_adapter`).
 
         Raises:
-            TenantNotConfiguredError: As :meth:`of`.
+            TenantNotConfiguredError: As :meth:`_of`.
         """
-        return cls.of(product.tenant_id, product.tenant.adapter_config)
+        return cls._of(product.tenant_id, product.tenant.adapter_config)
 
     @classmethod
     def unsaved(cls, tenant_id: str, settings: AdapterSettings) -> AdServerConnection:
         """*tenant_id*'s connection for *settings* that are not saved, such as those a connection test tries.
 
-        The settings ride an in-memory record, never added to a session, through :meth:`of`.
+        The settings ride an in-memory record, never added to a session, through :meth:`_of`.
         """
-        return cls.of(tenant_id, unsaved_record(tenant_id, adapter_id_of(settings), settings))
+        return cls._of(tenant_id, unsaved_record(tenant_id, adapter_id_of(settings), settings))
 
     def adapter(self, identity: PublicIdentity, *, sandbox: bool | None = None) -> Adapter:
         """The adapter of this connection, acting for *identity*: a buyer, or the seller itself.
@@ -189,6 +193,11 @@ class AdServerConnection:
         from src.core.resolved_identity import seller_identity
 
         return self.adapter(seller_identity(self._config.tenant_id))
+
+    @property
+    def adapter_id(self) -> str:
+        """The id of the connection's adapter, its module's ``ID``: what the record names."""
+        return self._config.adapter_type
 
     @property
     def settings(self) -> AdapterSettings:
@@ -238,9 +247,9 @@ def seller_connections(tenant_id: str) -> tuple[AdServerConnection, ...]:
     A seller has one connection, its ``adapter_config`` record, until #2890 reads them all here.
 
     Raises:
-        TenantNotConfiguredError: The seller has no connection, or one is refused (:meth:`AdServerConnection.of`).
+        TenantNotConfiguredError: The seller has no connection, or one is refused (:meth:`AdServerConnection._of`).
     """
-    return (AdServerConnection.of(tenant_id, read_adapter_config(tenant_id)),)
+    return (AdServerConnection._of(tenant_id, read_adapter_config(tenant_id)),)
 
 
 def configured_connections(tenant_id: str) -> tuple[AdServerConnection, ...]:
@@ -380,19 +389,21 @@ class Sellers:
             logger.warning("%s: seller %s (%s) refused: %s", job, seller.tenant_id, seller.tenant_name, seller.code)
 
 
-def seller_ad_servers(records: Iterable[tuple[str, str, AdapterConfig | None]]) -> Sellers:
+def seller_ad_servers(tenants: Iterable[Tenant]) -> Sellers:
     """Each seller's ad-server connection, or its refusal: the one read of many sellers' records.
 
-    *records* are each tenant's id and name with the record the caller already read (``None`` when
-    the tenant has none). A seller with no record, a record naming an ad server the registry doesn't
-    hold, or settings that do not validate is refused for itself alone, and the others are still
-    read: the refusal is reported where the seller appears, and nothing answers in its place.
+    *tenants* are the tenant rows the caller already read, each with its ``adapter_config``
+    record loaded (or loadable on the caller's open session); this reads the record, so no caller
+    does. A seller with no record, a record naming an ad server the registry doesn't hold, or
+    settings that do not validate is refused for itself alone, and the others are still read: the
+    refusal is reported where the seller appears, and nothing answers in its place.
     """
     serving: list[ServingSeller] = []
     refused: list[RefusedSeller] = []
-    for tenant_id, tenant_name, config in records:
+    for tenant in tenants:
+        tenant_id, tenant_name, config = tenant.tenant_id, tenant.name, tenant.adapter_config
         try:
-            connection = AdServerConnection.of(tenant_id, config)
+            connection = AdServerConnection._of(tenant_id, config)
             configured = connection.configured
         except TenantNotConfiguredError as error:
             refused.append(RefusedSeller.of(tenant_id, tenant_name, error))
@@ -428,13 +439,25 @@ def inventory_syncing_sellers() -> Sellers:
     return seller_ad_servers_doing(lambda capabilities: capabilities.supports_inventory_sync)
 
 
+def connections_configured(connections: Iterable[AdServerConnection]) -> bool:
+    """Whether every one of a seller's *connections* is configured: THE readiness rule.
+
+    The setup gate asks it through :func:`seller_configured`, and the setup checklist of the
+    connections it already holds (``Sellers.connections``).
+
+    Raises:
+        UnreadableSettingsError: A connection's settings do not validate.
+    """
+    return all(connection.configured for connection in connections)
+
+
 def seller_configured(tenant_id: str) -> bool:
     """Whether every ad-server connection of the seller is configured: the seller-wide readiness answer.
 
     Raises:
         TenantNotConfiguredError: As :func:`seller_connections`, and when settings do not validate.
     """
-    return all(connection.configured for connection in seller_connections(tenant_id))
+    return connections_configured(seller_connections(tenant_id))
 
 
 def seller_inventory_sync(tenant_id: str) -> InventorySync:
@@ -830,7 +853,7 @@ def settings_for_edit(
         module = _module_named(tenant_id, chosen)
     record = adapter_configs.find_for_update()
     if module is None:
-        return AdServerConnection.of(tenant_id, record).settings
+        return AdServerConnection._of(tenant_id, record).settings
     if record is None or (chosen is not None and not _names(record, module)):
         return module.Settings()
     return _settings_of(module, record)

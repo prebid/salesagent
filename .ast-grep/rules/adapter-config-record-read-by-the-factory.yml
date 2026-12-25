@@ -1,0 +1,44 @@
+# A tenant's `adapter_config` record is read by the adapter factory alone (#2523).
+#
+# The factory turns the record into the seller's connection and its settings, or its refusal
+# (src/core/adapter_factory.py). Code that reads `tenant.adapter_config` holds the record itself,
+# and from there builds a connection, tests its presence, or reads its settings outside the gate:
+# the connections work (#2890), which gives a tenant several records, would have to find it.
+#
+# WHAT THIS BANS, in src/ and scripts/ outside the factory, the repositories and the models: an
+# instance's `.adapter_config` read, by attribute or getattr. A page that holds tenant rows passes
+# them to the factory (`seller_ad_servers(tenants)`); a route that acts on one connection asks
+# `route_connection(tenant_id)`.
+#
+# WHAT IT LEAVES ALONE: the class attribute in a query (`Tenant.adapter_config.has(...)`,
+# `joinedload(Tenant.adapter_config)`), which reads no record, and an assignment to the
+# attribute.
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: adapter-config-record-read-by-the-factory
+language: Python
+severity: error
+message: >-
+  A tenant's adapter_config record is read only by the adapter factory, the repositories and the
+  models. Pass the tenant rows to seller_ad_servers, or ask route_connection(tenant_id) for the
+  connection a route acts on.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/core/adapter_factory.py"
+  - "src/core/database/repositories/**"
+  - "src/core/database/models.py"
+rule:
+  any:
+    - all:
+        - pattern: $X.adapter_config
+        - not:
+            inside:
+              kind: assignment
+              field: left
+    - pattern: getattr($X, "adapter_config"$$$)
+constraints:
+  X:
+    # an instance: a lowercase name, a call or a subscript; a class (`Tenant`) reads no record
+    regex: (^|\.)[a-z_]\w*$|[)\]]$

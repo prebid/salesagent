@@ -122,8 +122,9 @@ def _run_sync_with_mode(sync_mode, mocks):
                 "src.core.database.database_session.get_scoped_session",
                 return_value=mock_scoped_session,
             ),
+            patch("src.services.background_sync_service.route_connection"),
             patch(
-                "src.adapters.gam.inventory_discovery.GAMInventoryDiscovery.for_seller",
+                "src.adapters.gam.inventory_discovery.GAMInventoryDiscovery.for_settings",
                 return_value=mocks["discovery"],
             ),
             patch(

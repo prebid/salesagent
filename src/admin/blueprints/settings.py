@@ -1040,8 +1040,9 @@ def update_business_rules(tenant_id):
                 if manual_approval_value is not None:
                     tenant.human_review_required = manual_approval_value
                     # The tenant's ad server takes the same setting, whichever adapter it is.
-                    if tenant.adapter_config:
-                        with edited_settings(AdapterConfigRepository(db_session, tenant_id)) as adapter_settings:
+                    adapter_configs = AdapterConfigRepository(db_session, tenant_id)
+                    if adapter_configs.find_by_tenant() is not None:
+                        with edited_settings(adapter_configs) as adapter_settings:
                             adapter_settings.manual_approval_required = manual_approval_value
 
                 db_session.commit()

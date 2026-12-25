@@ -203,7 +203,9 @@ def get_targeting_values(tenant_id, key_id):
     # ast-grep-ignore: no-adapter-submodule-import
     from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
-    gam_client = GAMInventoryDiscovery.for_seller(tenant_id)
+    gam_client = GAMInventoryDiscovery.for_settings(
+        route_connection(tenant_id, configured=True).settings_of(gam), tenant_id
+    )
 
     # Fetch values from GAM (max 1000 to avoid timeout)
     gam_values = gam_client.discover_custom_targeting_values_for_key(key_id, max_values=1000)
@@ -531,7 +533,7 @@ def sync_inventory(tenant_id):
     # ast-grep-ignore: no-adapter-submodule-import
     from src.adapters.gam.client import GAMClientManager
 
-    GAMClientManager.for_seller(tenant_id)
+    GAMClientManager.for_settings(route_connection(tenant_id, configured=True).settings_of(gam))
 
     # Parse request body
     data = json_object_body()

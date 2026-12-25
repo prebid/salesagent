@@ -415,7 +415,9 @@ def get_gam_custom_targeting_keys(tenant_id):
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
 
-    discovery = GAMInventoryDiscovery.for_seller(tenant_id)
+    discovery = GAMInventoryDiscovery.for_settings(
+        route_connection(tenant_id, configured=True).settings_of(gam), tenant_id
+    )
 
     # Get custom targeting keys
     keys = discovery.discover_custom_targeting()

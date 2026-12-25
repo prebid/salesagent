@@ -12,7 +12,7 @@ from src.adapters import gam
 from src.admin.utils import approve_media_buy_through_writer, require_tenant_access
 from src.admin.utils.helpers import RefusalLine
 from src.admin.utils.operator_errors import set_error_page_back_url
-from src.core.adapter_factory import AdServerConnection, BuyAdapters
+from src.core.adapter_factory import BuyAdapters, route_connection
 from src.core.database.models import PersistedMediaBuyStatus, PushNotificationConfig
 from src.core.database.repositories.media_buy import MediaBuyRepository, owner_of
 from src.core.database.repositories.principal import PrincipalRepository
@@ -80,12 +80,13 @@ def reporting(tenant_id):
             "is_active": tenant_obj.is_active,
         }
 
-        # GAM reporting answers only for a tenant on Google Ad Manager. A tenant on another ad
-        # server is sent back to its dashboard; one whose record needs repair, to its settings.
-        set_error_page_back_url(url_for("tenants.dashboard", tenant_id=tenant_id))
-        AdServerConnection.of(tenant_id, tenant_obj.adapter_config).settings_of(gam)
+    # GAM reporting answers only for a tenant on Google Ad Manager. A tenant on another ad
+    # server is sent back to its dashboard; one whose record needs repair, to its settings. Read
+    # after the page's session closes: the factory opens its own (#1644).
+    set_error_page_back_url(url_for("tenants.dashboard", tenant_id=tenant_id))
+    route_connection(tenant_id).settings_of(gam)
 
-        return render_template("gam_reporting.html", tenant=tenant)
+    return render_template("gam_reporting.html", tenant=tenant)
 
 
 @operations_bp.route("/media-buy/<media_buy_id>", methods=["GET"])

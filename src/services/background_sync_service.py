@@ -14,7 +14,7 @@ from typing import Any
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.core.adapter_factory import SELLER_REFUSALS, seller_refusal
+from src.core.adapter_factory import SELLER_REFUSALS, route_connection, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.sync_job import SyncJobRepository
@@ -182,7 +182,8 @@ def _run_sync_thread(
                 raise SyncFailed(sync_id, "Tenant not found")
 
         try:
-            discovery = GAMInventoryDiscovery.for_seller(tenant_id)
+            settings = route_connection(tenant_id, configured=True).settings_of(gam)
+            discovery = GAMInventoryDiscovery.for_settings(settings, tenant_id)
         except SELLER_REFUSALS as e:
             raise SyncFailed(sync_id, seller_refusal(e).MESSAGE) from e
 

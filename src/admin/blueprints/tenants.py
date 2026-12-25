@@ -156,9 +156,6 @@ def tenant_settings(tenant_id, section=None):
             flash("Tenant not found", "error")
             return redirect(url_for("core.index"))
 
-        # Get adapter config
-        adapter_config_obj = tenant.adapter_config
-
         active_adapter = tenant.adapter_type
         # Whether the record names GAM: the template branches on this, never on the stored string.
         # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
@@ -168,7 +165,7 @@ def tenant_settings(tenant_id, section=None):
         # The adapter's typed settings, which the adapter's own template renders. A seller with no
         # ad server, an unknown one, or settings that do not validate has none: the page shows its
         # refusal above the ad-server chooser instead, so the record can be repaired here.
-        sellers = seller_ad_servers([(tenant_id, tenant.name, adapter_config_obj)])
+        sellers = seller_ad_servers([tenant])
         serving = sellers.serving_of(tenant_id)
         settings = serving.connection.settings if serving is not None else None
         ad_server_refusal = sellers.refusal_of(tenant_id)
