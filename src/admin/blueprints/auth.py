@@ -293,6 +293,7 @@ def tenant_login(tenant_id):
         # Check if tenant-specific OIDC is configured and enabled
         from src.services.auth_config_service import get_oidc_config_for_auth
 
+        # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
         oidc_config = get_oidc_config_for_auth(tenant_id)
         oidc_enabled = bool(oidc_config)
 

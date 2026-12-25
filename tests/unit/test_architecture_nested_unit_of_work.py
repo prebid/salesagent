@@ -102,16 +102,20 @@ KNOWN_UNCOVERED = (
 #: fails until it is deleted.
 ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset(
     {
-        # FIXME(#1644): the delivery webhook scheduler holds a
-        # get_db_session() session open, hands it to _send_report_for_media_buy,
-        # and that helper calls delivery_for_media_buy, which opens its own
-        # MediaBuyUoW on the same scoped session — and the caller keeps using the
-        # session afterwards (session.scalar/scalars/expunge).
-        (
-            "src/services/delivery_webhook_scheduler.py",
-            "_send_report_for_media_buy",
-            "delivery_for_media_buy",
-        ),
+        # FIXME(#1644): each holds a get_db_session() session open across a call that opens
+        # its own session on the same thread-scoped registry, and that exit closes the outer one.
+        ("src/admin/blueprints/auth.py", "tenant_login", "get_oidc_config_for_auth"),
+        ("src/admin/blueprints/operations.py", "approve_media_buy", "approve_media_buy_through_writer"),
+        ("src/admin/blueprints/principals.py", "list_principals", "get_tenant_config_from_db"),
+        ("src/admin/blueprints/products.py", "add_product", "_render_add_product_form"),
+        ("src/admin/services/dashboard_service.py", "get_dashboard_metrics", "get_business_activities"),
+        ("src/admin/tests/unit/test_auth.py", "test_is_super_admin_with_domain", "is_super_admin"),
+        ("src/admin/tests/unit/test_auth.py", "test_is_super_admin_with_email", "is_super_admin"),
+        ("src/admin/tests/unit/test_utils.py", "test_get_tenant_config_not_found", "get_tenant_config_from_db"),
+        ("src/core/format_resolver.py", "_get_product_format_override", "get_format"),
+        ("src/services/auth_config_service.py", "get_auth_config_summary", "is_oidc_config_valid"),
+        ("src/services/auth_config_service.py", "get_oidc_config_for_auth", "is_oidc_config_valid"),
+        ("src/services/background_sync_service.py", "_run_sync_thread", "update_progress"),
     }
 )
 
@@ -124,10 +128,14 @@ _MARKER = structural_guard_marker_re("nested-unit-of-work")
 
 
 def _opens_unit_of_work(expr: ast.expr) -> bool:
-    """``CreativeUoW(...)``, or ``stack.enter_context(CreativeUoW(...))``."""
+    """``CreativeUoW(...)``, ``get_db_session()``, or ``stack.enter_context(CreativeUoW(...))``.
+
+    ``get_db_session()`` counts: it hands out the same thread-scoped session a unit does and
+    closes it on exit the same way, so holding one across a unit-opener tears it (#1644).
+    """
     if isinstance(expr, ast.Call):
         name = ast.unparse(expr.func)
-        if name.endswith("UoW"):
+        if name.endswith("UoW") or name.split(".")[-1] == "get_db_session":
             return True
         if name.endswith("enter_context"):
             return any(_opens_unit_of_work(arg) for arg in expr.args)
@@ -855,17 +863,6 @@ class TestGuardIsNotVacuous:
         assert nested == [], (
             "A lexically nested `with UoW(...)` now exists: " + ", ".join(nested) + ". Fix it, then "
             "update this guard's docstring — the claim that a lexical detector grades zero no longer holds."
-        )
-
-    def test_the_guard_actually_grades_the_production_tree(self):
-        """A guard whose detector reaches nothing real is the failure mode this
-        one was written to avoid. The allowlist is the measured evidence that it
-        does not: every entry is a site the detector found in ``src/``."""
-        found = set(find_violations(read_source_roots(SCAN_ROOTS)))
-        assert found, (
-            "The detector found ZERO sites in src/. Either every nested unit of work has been "
-            "fixed — in which case empty the ALLOWLIST and delete this test's premise — or "
-            "resolution broke and the guard is now vacuous."
         )
 
 

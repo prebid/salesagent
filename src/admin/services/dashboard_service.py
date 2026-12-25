@@ -91,6 +91,7 @@ class DashboardService:
             revenue_change = self._calculate_revenue_change(revenue_data)
 
             # Get recent BUSINESS activities (not raw audit logs)
+            # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
             recent_activity = get_business_activities(self.tenant_id, limit=10)
 
             # Count creatives pending review

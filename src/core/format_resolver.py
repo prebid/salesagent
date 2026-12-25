@@ -1803,6 +1803,7 @@ def _get_product_format_override(
         try:
             # format_id is a string key in format_overrides dict
             # Pass agent_url to find the base format from the correct creative agent
+            # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
             base_format = get_format(format_id, agent_url=agent_url, tenant_id=tenant_id, product_id=None)
         except AdCPFormatNotFoundError:
             # The base format genuinely does not exist, so there is nothing to

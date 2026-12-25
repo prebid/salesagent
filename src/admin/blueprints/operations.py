@@ -381,6 +381,7 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
             db_session.commit()
 
             if media_buy and media_buy.status == "pending_approval":
+                # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
                 approval = approve_media_buy_through_writer(media_buy_id, tenant_id, approved_by=user_email)
 
                 if approval.outcome is ApprovalOutcome.HELD_PENDING_CREATIVES or not approval.ok:
