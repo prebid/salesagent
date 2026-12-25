@@ -151,7 +151,14 @@ def then_new_principals_advertiser_still_to_be_chosen(ctx: dict) -> None:
 
 @then("that tenant has chosen no ad server")
 def then_new_tenant_has_no_ad_server(ctx: dict) -> None:
-    assert not _env(ctx).has_ad_server_record(ctx["admin_other_tenant_id"]), "the tenant has an adapter_config record"
+    record = _env(ctx).ad_server_record_of(ctx["admin_other_tenant_id"])
+    assert record is None, f"the tenant has the adapter_config record {record}"
+
+
+@then(parsers.parse('that tenant\'s record names the "{adapter_type}" ad server, with no settings'))
+def then_tenant_record_names_with_no_settings(ctx: dict, adapter_type: str) -> None:
+    record = _env(ctx).ad_server_record_of(ctx["admin_other_tenant_id"])
+    assert record == (adapter_type, {}), f"the tenant's adapter_config record is {record}"
 
 
 @then("that tenant is not stored")
