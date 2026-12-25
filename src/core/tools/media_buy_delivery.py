@@ -83,7 +83,6 @@ from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
-from src.core.database.repositories.media_buy import owner_of
 from src.core.resolved_identity import ResolvedIdentity, identity_of
 from src.core.schemas import (
     AggregatedTotals,
@@ -134,32 +133,37 @@ def _get_media_buy_delivery_impl(
 
 
 def delivery_for_media_buy(
-    media_buy: MediaBuy,
+    tenant_id: str,
+    media_buy_id: str,
     *,
     start_date: str,
     end_date: str,
 ) -> GetMediaBuyDeliveryResponse:
     """Delivery for ONE media buy over one window, for a SERVER-initiated read: webhook context.
 
-    The entry point for callers with no buyer and no request envelope -- the delivery
-    webhook scheduler is the one today. They ask a domain question and this answers it;
+    The entry point for callers with no buyer and no request envelope: the delivery webhook
+    scheduler and the operations page. They ask a domain question and this answers it;
     they neither build a buyer request nor re-enter through ``_get_media_buy_delivery_impl``,
     which would re-run an auth check that no server-initiated read can pass and skip every
     obligation the boundary performs for the calls that do.
 
-    Statuses are active + completed: the caller has already selected serving buys from the
-    database, so an ended campaign must still report rather than come back "not found".
-    ``pending_start`` is excluded -- a future-dated buy has no delivery to report.
+    Statuses are active + completed, so an ended campaign still reports rather than coming
+    back "not found". ``pending_start`` is excluded -- a future-dated buy has no delivery to
+    report -- and a buy in another status is answered as not found.
+
+    Raises:
+        As :func:`~src.core.resolved_identity.identity_of` when the buy's owner does not
+        resolve, and as :func:`get_media_buy_delivery`.
     """
     return get_media_buy_delivery(
         GetMediaBuyDeliveryRequest(
-            media_buy_ids=[media_buy.media_buy_id],
+            media_buy_ids=[media_buy_id],
             status_filter=[MediaBuyStatus.active, MediaBuyStatus.completed],
             start_date=start_date,
             end_date=end_date,
         ),
-        # Resolution from stored ids: the job acts as the buy's owner, on the buy's account.
-        identity=identity_of(owner_of(media_buy)),
+        # Resolution from stored ids: the read acts as the buy's owner, on the buy's account.
+        identity=identity_of(tenant_id, media_buy_id),
         webhook_context=True,
     )
 

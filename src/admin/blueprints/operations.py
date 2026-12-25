@@ -14,7 +14,7 @@ from src.admin.utils.helpers import RefusalLine
 from src.admin.utils.operator_errors import set_error_page_back_url
 from src.core.adapter_factory import AdServerConnection, BuyAdapters
 from src.core.database.models import PersistedMediaBuyStatus, PushNotificationConfig
-from src.core.database.repositories.media_buy import MediaBuyRepository, owner_of
+from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.errors.details import RejectionReasonDetails
 from src.core.exceptions import AdCPMediaBuyRejectedError
@@ -247,8 +247,7 @@ def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any]
                     return None, None
                 # A date at runtime; the model annotates the column with SQLAlchemy's ``Date`` type.
                 buy_start: Any = buy.start_date
-                owner = owner_of(buy)
-            adapter = BuyAdapters.as_owner(owner).adapter
+            adapter = BuyAdapters.as_owner(tenant_id, media_buy_id).adapter
         except AdCPSalesAgentError as refusal:
             logger.warning("Delivery metrics for media buy %s refused: %r", media_buy_id, refusal)
             return None, RefusalLine.of(refusal)

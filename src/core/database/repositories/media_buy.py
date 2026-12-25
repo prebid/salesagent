@@ -99,29 +99,6 @@ def stored_package_of(package: MediaPackage) -> StoredPackage:
     )
 
 
-@dataclass(frozen=True)
-class BuyOwner:
-    """Who a stored buy belongs to, and on which account: what work with no request acts as.
-
-    Read off the row by :func:`owner_of` while its unit is open, and resolved into an identity
-    (``resolved_identity.identity_of``) once the unit has closed (#1644).
-    """
-
-    tenant_id: str
-    principal_id: str
-    account_id: str
-    media_buy_id: str
-
-
-def owner_of(buy: MediaBuy) -> BuyOwner:
-    """The owner of *buy* on its account: the one read of it for work on a stored buy with no request.
-
-    The approval, the push after the seller approves a creative, the operations page's metrics and
-    the scheduled delivery report each act as the buy's owner, and each reads it here.
-    """
-    return BuyOwner(buy.tenant_id, buy.principal_id, buy.account_id, buy.media_buy_id)
-
-
 def _on_account(account_id: str | None) -> ColumnElement[bool]:
     """THE account rule, as the clause every read on a buyer's behalf applies: the buys a request reaches.
 

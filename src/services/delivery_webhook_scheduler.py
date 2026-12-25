@@ -304,7 +304,8 @@ class DeliveryWebhookScheduler:
                     return False
 
             delivery_response = delivery_for_media_buy(
-                media_buy,
+                media_buy.tenant_id,
+                media_buy.media_buy_id,
                 start_date=start_date_obj.strftime("%Y-%m-%d"),
                 end_date=end_date_obj.strftime("%Y-%m-%d"),
             )
