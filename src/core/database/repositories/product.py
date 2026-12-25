@@ -141,6 +141,14 @@ class ProductRepository(Repository):
         )
         return list(self._session.execute(stmt).unique().scalars().all())
 
+    def get_inventory_profile(self, profile_id: int) -> InventoryProfile | None:
+        """The tenant's inventory profile *profile_id*, the template its products take inventory from."""
+        return self._session.scalars(
+            select(InventoryProfile).where(
+                InventoryProfile.tenant_id == self._tenant_id, InventoryProfile.id == profile_id
+            )
+        ).first()
+
     def count(self, inventory_profile_id: int | None = None) -> int:
         """How many products the tenant holds; only those on inventory profile *inventory_profile_id*, when given."""
         stmt = select(func.count()).select_from(Product).where(Product.tenant_id == self._tenant_id)
