@@ -1,0 +1,15 @@
+# Part of the service-ownership rules; their reasons are in delivery-read-by-the-delivery-service.yml.
+id: buy-update-by-the-update-service
+language: Python
+severity: error
+message: >-
+  An adapter's update of a buy is called by the update_media_buy service alone
+  (src/core/tools/media_buy_update.py).
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/adapters/**"
+  - "src/core/tools/media_buy_update.py"
+rule:
+  pattern: $A.update_media_buy($$$)
