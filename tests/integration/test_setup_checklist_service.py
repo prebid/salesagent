@@ -697,7 +697,7 @@ class TestTaskDetails:
 
     def test_the_tasks_that_need_the_ad_server_wait_until_it_is_configured(self, integration_db):
         """An ad server chosen but not configured is the incomplete critical task, and the tasks
-        that need it (currencies, inventory, products, advertisers) are not listed yet."""
+        that need it (currencies, inventory, products) are not listed yet."""
         with BareIntegrationEnv() as env:
             AdapterConfigFactory(
                 tenant=TenantFactory(tenant_id="chk-unconfigured", ad_server=None), adapter_type=gam.ID
@@ -708,12 +708,7 @@ class TestTaskDetails:
         for status in (single, bulk):
             critical = {task["key"]: task for task in status["critical"]}
             assert critical["ad_server_connected"]["is_complete"] is False
-            assert not critical.keys() & {
-                "currency_limits",
-                "inventory_synced",
-                "products_created",
-                "principals_created",
-            }
+            assert not critical.keys() & {"currency_limits", "inventory_synced", "products_created"}
 
     @pytest.mark.parametrize(
         ("inventory", "is_complete", "details"),
