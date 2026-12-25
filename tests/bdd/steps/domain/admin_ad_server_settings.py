@@ -311,6 +311,15 @@ def when_open_ad_server_page(ctx: dict, page: str) -> None:
     ctx["admin_page"] = _env(ctx).open_tenant_page(path)
 
 
+@then("the targeting browser shows the AXE keys:")
+def then_targeting_browser_shows_axe_keys(ctx: dict, datatable: list) -> None:
+    """The keys the page hands its script, one hidden input per AXE key (``axe_<key>_key``)."""
+    soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+    shown = {field["id"]: field.get("value") for field in soup.select('input[type="hidden"][id^="axe_"]')}
+    expected = {f"axe_{key}_key": value for key, value in _named_rows(datatable).items()}
+    assert shown == expected, f"the targeting browser shows the AXE keys {shown}"
+
+
 @when(parsers.parse('the operator submits the add product form for "{selection}" with:'))
 def when_submit_add_product_for_selection(ctx: dict, selection: str, datatable: list) -> None:
     """The add form at its minimum, selling *selection*, so what the seller does with it is the save itself."""
