@@ -40,6 +40,7 @@ from src.core.database.models import (
     PropertyTag,
     Tenant,
 )
+from src.core.database.repositories.product import ProductRepository
 from src.core.format_resolver import format_contract
 from src.core.format_satisfaction import refuse_outside_common_intersection
 from src.core.helpers.publisher_property_helpers import (
@@ -429,12 +430,7 @@ def edit_inventory_profile(tenant_id: str, profile_id: int):
                 refuse_outside_common_intersection(linked)
 
             # Count products using this profile before commit
-            product_count = (
-                session.scalar(
-                    select(func.count()).select_from(Product).where(Product.inventory_profile_id == profile_id)
-                )
-                or 0
-            )
+            product_count = ProductRepository(session, tenant_id).count(inventory_profile_id=profile_id)
 
             session.commit()
 
@@ -489,10 +485,7 @@ def delete_inventory_profile(tenant_id: str, profile_id: int):
             abort(404)
 
         # Check if any products use this profile
-        product_count = (
-            session.scalar(select(func.count()).select_from(Product).where(Product.inventory_profile_id == profile_id))
-            or 0
-        )
+        product_count = ProductRepository(session, tenant_id).count(inventory_profile_id=profile_id)
 
         if product_count > 0:
             raise InventoryProfileInUse(f"Inventory profile {profile_id} is used by {product_count} product(s)")

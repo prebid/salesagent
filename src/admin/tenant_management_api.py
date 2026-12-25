@@ -120,27 +120,9 @@ def health_check():
 @require_tenant_management_api_key
 def list_tenants():
     """List all tenants."""
-    from src.core.database.models import AdapterConfig
-
     with get_db_session() as db_session:
-        # adapter_config is keyed by tenant_id, so the left join keeps one row per tenant.
-        stmt = (
-            select(
-                Tenant.tenant_id,
-                Tenant.name,
-                Tenant.subdomain,
-                Tenant.is_active,
-                Tenant.billing_plan,
-                Tenant.created_at,
-                AdapterConfig.adapter_type,
-            )
-            .outerjoin(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-            .order_by(Tenant.created_at.desc())
-        )
-        tenants_query = db_session.execute(stmt)
-
         results = []
-        for row in tenants_query:
+        for row in TenantLookupRepository(db_session).listing():
             results.append(
                 {
                     "tenant_id": row.tenant_id,
