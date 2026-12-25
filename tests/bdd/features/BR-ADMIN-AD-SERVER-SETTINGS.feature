@@ -119,7 +119,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
   # ad server's settings don't accept are an ad server not configured (owner ruling 2026-12-23),
   # AdServerNotConfigured, where a page answered CONFIGURATION_ERROR, a buyer's code. The error page
   # links back to the ad-server settings, where the record is repaired. Every page asks the one gate
-  # (AdServerConnection.of) and the admin error handler answers, so the rows differ by record state
+  # (route_connection) and the admin error handler answers, so the rows differ by record state
   # alone. The product forms are chosen by the ad server, and a product saved for an ad server the
   # seller doesn't run is one every tool refuses. The targeting browser shows the AXE keys of the
   # connection its route names; it showed no keys for a seller with no record.

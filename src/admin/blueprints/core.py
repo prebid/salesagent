@@ -222,7 +222,7 @@ def _ad_servers_and_setup(tenants: Sequence[Tenant]) -> tuple[Sellers, dict[str,
     """
     from src.services.setup_checklist_service import SetupChecklistService
 
-    sellers = seller_ad_servers((t.tenant_id, t.name, t.adapter_config) for t in tenants)
+    sellers = seller_ad_servers(tenants)
     return sellers, SetupChecklistService.get_bulk_setup_status(sellers.connections)
 
 

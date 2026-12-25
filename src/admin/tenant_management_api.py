@@ -11,7 +11,7 @@ from src.adapters import gam
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object, json_object_body
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import AdServerConnection
+from src.core.adapter_factory import route_connection
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -341,25 +341,27 @@ def get_tenant(tenant_id):
         # Get adapter config
         stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
         adapter = db_session.scalars(stmt).first()
+        adapter_data = None
         if adapter:
             adapter_data = {
                 "adapter_type": adapter.adapter_type,
                 "created_at": adapter.created_at.isoformat() if adapter.created_at else None,
             }
-
-            # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
-            # ast-grep-ignore: no-ad-server-id-branch
-            if adapter.adapter_type == gam.ID:
-                settings = AdServerConnection.of(tenant_id, adapter).settings_of(gam)
-                adapter_data |= {name: getattr(settings, POSTED_SETTINGS[name]) for name in _SETTINGS_FIELDS}
-                adapter_data["has_refresh_token"] = settings.connection_summary().signs_in_with_oauth
-                # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
             result["adapter_config"] = adapter_data
 
         # Get principals count
         result["principals_count"] = PrincipalRepository(db_session, tenant_id).count()
 
-        return jsonify(result)
+    # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
+    # ast-grep-ignore: no-ad-server-id-branch
+    if adapter_data is not None and adapter_data["adapter_type"] == gam.ID:
+        # Read after the session closes: the factory opens its own (#1644).
+        settings = route_connection(tenant_id).settings_of(gam)
+        adapter_data |= {name: getattr(settings, POSTED_SETTINGS[name]) for name in _SETTINGS_FIELDS}
+        adapter_data["has_refresh_token"] = settings.connection_summary().signs_in_with_oauth
+        # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
+
+    return jsonify(result)
 
 
 @tenant_management_api.route("/tenants/<tenant_id>", methods=["PUT"])

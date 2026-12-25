@@ -11,7 +11,7 @@ Core invariant: every query includes tenant_id in the WHERE clause.
 
 Design rules:
   1. A missing record is ``None``. What it means is the adapter factory's to say
-     (``adapter_factory.AdServerConnection.of``); this module refuses nothing.
+     (``adapter_factory.AdServerConnection._of``); this module refuses nothing.
   2. No bare except: callers handle specific exceptions.
 
 Introduced in PR #1163, redesigned in PR #1171.
@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from src.core.database.models import AdapterConfig, Tenant
 
@@ -100,33 +100,27 @@ def unsaved_record(tenant_id: str, adapter_type: str, settings: BaseModel) -> Ad
     return AdapterConfig(tenant_id=tenant_id, adapter_type=adapter_type, config_json=settings)
 
 
-def read_active_sellers(*, include_inactive: bool = False) -> list[tuple[str, str, AdapterConfig | None]]:
-    """Every active tenant's id and name, with its ``adapter_config`` record or ``None`` when it has none.
+def read_active_sellers(*, include_inactive: bool = False) -> list[Tenant]:
+    """Every active tenant, by id, each with its ``adapter_config`` record loaded (``None`` when it has none).
 
     *include_inactive* adds the inactive tenants, for a report on every tenant (``check_tenants.py``).
 
     Cross-tenant by design, for the jobs that run over every seller: the adapter factory turns
     each record into the seller's ad server or that seller's refusal
     (``adapter_factory.seller_ad_servers_doing``). Read in a short session of its own, which
-    closes before the job writes anything; the records are detached as ``read_adapter_config``
-    detaches one. This reads rows and knows no adapter.
+    closes before the job writes anything; each tenant is detached with its record, as
+    ``read_adapter_config`` detaches one. This reads rows and knows no adapter.
     """
     from src.core.database.database_session import get_db_session
 
-    stmt = (
-        select(Tenant.tenant_id, Tenant.name, AdapterConfig)
-        .outerjoin(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-        .order_by(Tenant.tenant_id)
-    )
+    stmt = select(Tenant).options(selectinload(Tenant.adapter_config)).order_by(Tenant.tenant_id)
     if not include_inactive:
         stmt = stmt.where(Tenant.is_active.is_(True))
-    rows: list[tuple[str, str, AdapterConfig | None]] = []
     with get_db_session() as session:
-        for tenant_id, name, config in session.execute(stmt).tuples():
-            if config is not None:
-                session.expunge(config)
-            rows.append((tenant_id, name, config))
-    return rows
+        tenants = list(session.scalars(stmt))
+        for tenant in tenants:
+            session.expunge(tenant)  # its loaded record with it (``cascade="all"``)
+    return tenants
 
 
 def read_adapter_config(tenant_id: str) -> AdapterConfig | None:
