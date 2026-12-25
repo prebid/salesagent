@@ -23,7 +23,6 @@ from src.core.database.models import PushNotificationConfig as DBPushNotificatio
 from src.core.database.repositories import MediaBuyRepository
 from src.core.database.repositories.delivery import DeliveryRepository
 from src.core.exceptions import AdCPSalesAgentError, AdCPValidationError
-from src.core.schemas import GetMediaBuyDeliveryResponse
 from src.core.tools.media_buy_delivery import delivery_for_media_buy, stamp_poll_sequence
 from src.core.utils import utc_flight_start
 from src.core.webhooks.delivery import SCHEDULER_SEQUENCE_TASK_TYPE, WebhookTaskContext
@@ -311,9 +310,10 @@ class DeliveryWebhookScheduler:
                 end_date=end_date_obj.strftime("%Y-%m-%d"),
             )
 
-            if not isinstance(delivery_response, GetMediaBuyDeliveryResponse):
-                logger.warning(
-                    f"`Couldn't get media_delivery` for {media_buy.media_buy_id}. Result is {delivery_response!r}"
+            if delivery_response is None:
+                logger.info(
+                    "No daily delivery webhook for media buy %s: its status has no delivery to report",
+                    media_buy.media_buy_id,
                 )
                 return False
 

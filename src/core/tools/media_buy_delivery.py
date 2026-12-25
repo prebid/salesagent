@@ -170,7 +170,7 @@ def delivery_for_media_buy(
     *,
     start_date: str,
     end_date: str,
-) -> GetMediaBuyDeliveryResponse:
+) -> GetMediaBuyDeliveryResponse | None:
     """Delivery for ONE media buy over one window, for a SERVER-initiated read: webhook context.
 
     The entry point for callers with no buyer and no request envelope: the delivery webhook
@@ -179,25 +179,49 @@ def delivery_for_media_buy(
     which would re-run an auth check that no server-initiated read can pass and skip every
     obligation the boundary performs for the calls that do.
 
-    Statuses are active + completed, so an ended campaign still reports rather than coming
-    back "not found". ``pending_start`` is excluded -- a future-dated buy has no delivery to
-    report -- and a buy in another status is answered as not found.
+    Statuses are active + completed, so an ended campaign still reports. ``pending_start`` is
+    excluded -- a future-dated buy has no delivery to report. The caller names a buy that
+    exists, so a buy whose status the read does not report is answered ``None``, nothing to
+    report, decided by the rule a buyer's read applies (:func:`_get_target_media_buys`); the
+    read's MEDIA_BUY_NOT_FOUND advisory is for ids a buyer supplied.
 
     Raises:
         As :func:`~src.core.resolved_identity.identity_of` when the buy's owner does not
         resolve, and as :func:`get_media_buy_delivery`.
     """
-    return get_media_buy_delivery(
-        GetMediaBuyDeliveryRequest(
-            media_buy_ids=[media_buy_id],
-            status_filter=[MediaBuyStatus.active, MediaBuyStatus.completed],
-            start_date=start_date,
-            end_date=end_date,
-        ),
-        # Resolution from stored ids: the read acts as the buy's owner, on the buy's account.
-        identity=identity_of(tenant_id, media_buy_id),
-        webhook_context=True,
+    req = GetMediaBuyDeliveryRequest(
+        media_buy_ids=[media_buy_id],
+        status_filter=[MediaBuyStatus.active, MediaBuyStatus.completed],
+        start_date=start_date,
+        end_date=end_date,
     )
+    # Resolution from stored ids: the read acts as the buy's owner, on the buy's account.
+    identity = identity_of(tenant_id, media_buy_id)
+    with MediaBuyUoW(tenant_id) as uow:
+        assert uow.media_buys is not None
+        if not _get_target_media_buys(req, identity, uow.media_buys, _reporting_window(req)[1].date()):
+            return None
+    return get_media_buy_delivery(req, identity=identity, webhook_context=True)
+
+
+def _reporting_window(req: GetMediaBuyDeliveryRequest) -> tuple[datetime, datetime]:
+    """The (start, end) *req* reports over: its dates, or the last 30 days when it names none.
+
+    The end is also the reference date a buy's status is evaluated against.
+
+    Raises:
+        AdCPValidationError: The start is not before the end.
+    """
+    if req.start_date and req.end_date:
+        # Use provided date range (make timezone-aware for AwareDatetime)
+        start_dt = datetime.strptime(req.start_date, "%Y-%m-%d").replace(tzinfo=UTC)
+        end_dt = datetime.strptime(req.end_date, "%Y-%m-%d").replace(tzinfo=UTC)
+        if start_dt >= end_dt:
+            raise AdCPValidationError(field="start_date")
+        return start_dt, end_dt
+    # Default to last 30 days
+    end_dt = datetime.now(UTC)
+    return end_dt - timedelta(days=30), end_dt
 
 
 def get_media_buy_delivery(
@@ -223,19 +247,7 @@ def get_media_buy_delivery(
     principal_id = identity.principal.principal_id
     tenant = identity.tenant
 
-    # Determine reporting period
-    if req.start_date and req.end_date:
-        # Use provided date range (make timezone-aware for AwareDatetime)
-        start_dt = datetime.strptime(req.start_date, "%Y-%m-%d").replace(tzinfo=UTC)
-        end_dt = datetime.strptime(req.end_date, "%Y-%m-%d").replace(tzinfo=UTC)
-
-        if start_dt >= end_dt:
-            raise AdCPValidationError(field="start_date")
-    else:
-        # Default to last 30 days
-        end_dt = datetime.now(UTC)
-        start_dt = end_dt - timedelta(days=30)
-
+    start_dt, end_dt = _reporting_window(req)
     reporting_period = MediaBuyReportingPeriod(start=start_dt, end=end_dt)
 
     # Determine reference date for status calculations use end_date, it either will be today or the user provided end_date.
