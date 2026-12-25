@@ -229,8 +229,9 @@ def _delivery(
 
     The read the scheduled delivery report makes (:func:`delivery_for_media_buy`), so the page and
     the report agree for every buy: it reads as the buy's owner on the buy's own account, reports
-    a buy whose products are gone with zero figures and its advisory, and answers a buy it does not
-    report (not serving, or its ad server's read failed) with none. A refusal is shown where the
+    a buy whose products are gone with zero figures and its advisory, reports a failed ad-server read
+    by its advisory with no figures, and answers ``None`` for a buy whose status has no delivery to
+    report. The page shows every advisory the answer carries. A refusal is shown where the
     figures would be: the factory's refusal of the seller by its operator face (``seller_refusal``),
     any other typed refusal by its code-table entry. Any other failure is logged and the page
     renders without figures.

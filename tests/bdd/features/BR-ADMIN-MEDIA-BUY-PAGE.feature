@@ -55,6 +55,15 @@ Feature: BR-ADMIN-MEDIA-BUY-PAGE The operator's media buy page shows what the se
     When the operator opens the page of the buy "mb_live"
     Then the page shows no delivery figures, and names the refusal AdServerNotAvailable
 
+  # An ad server that fails the delivery read: the read reports the buy's advisory (SERVICE_UNAVAILABLE)
+  # and no figures, and the page names it where the figures would be.
+  @T-ADMIN-MBPAGE-006
+  Scenario: The page renders a buy whose ad server fails the delivery read, naming the advisory where the metrics would be
+    Given the buy "mb_live" is active, and its ad server reports 1200 impressions and 34.50 spend
+    And the seller's ad server fails every delivery read
+    When the operator opens the page of the buy "mb_live"
+    Then the page shows no delivery figures, and names the advisory SERVICE_UNAVAILABLE
+
   # Interim: the owner's 2026-12-16 ruling lets reads proceed on a suspended account
   # (docs/accounts/overview.mdx :117 at v3.2.7); this row flips when the run re-checks the
   # account per task (#2903, #2904). Today the owner does not resolve, so the page names that.

@@ -1296,6 +1296,9 @@ class Adapter(AdServerAdapter[Settings]):
         )
         self.log(f"Reporting date: {today}")
 
+        # Check DB-driven test_behavior (injected by BDD Given steps for E2E)
+        self._raise_injected_failure("fail_on_delivery")
+
         # Server-side delivery seeding (#1418): if the live server has a seeded
         # row for this (tenant, media_buy), return it verbatim. This lets the
         # e2e harness set exact delivery numbers by writing a DB row instead of

@@ -25,6 +25,7 @@ class TestBehavior(BaseModel):
     fail_on_create: bool = False
     fail_on_upload: bool = False
     fail_on_update: bool = False
+    fail_on_delivery: bool = False
     #: One ``update_media_buy`` action to fail, so a request reaches the ad server once and is
     #: refused on a later call. A value naming no update action is refused when it is read.
     fail_on_update_action: str | None = None

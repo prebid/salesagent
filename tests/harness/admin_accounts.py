@@ -112,6 +112,14 @@ def _product_edit_path(tenant_id: str, product_id: str) -> str:
     return f"/tenant/{tenant_id}/products/{product_id}/edit"
 
 
+def _failing_mock(**faults: bool) -> Any:
+    """The mock's settings with *faults* injected (``TestBehavior``): what a record that fails an operation holds."""
+    from src.adapters import mock
+    from src.adapters.mock.settings import TestBehavior
+
+    return mock.Settings(test_behavior=TestBehavior(**faults))
+
+
 class AdminAccountEnv(AdServerRecordMixin):
     """Test environment for admin account management BDD scenarios.
 
@@ -1519,17 +1527,22 @@ class AdminAccountEnv(AdServerRecordMixin):
         mock's settings, ``test_behavior``), so both admin transports reach the same failure.
         """
         from src.adapters import mock
-        from src.adapters.mock.settings import TestBehavior
         from tests.factories import AdapterConfigFactory
 
         with self._approval_seeding() as session:
             tenant = session.get(Tenant, tenant_id)
             assert tenant is not None, f"no tenant {tenant_id!r}"
-            AdapterConfigFactory(
-                tenant=tenant,
-                adapter_type=mock.ID,
-                settings=mock.Settings(test_behavior=TestBehavior(fail_on_create=True)),
-            )
+            AdapterConfigFactory(tenant=tenant, adapter_type=mock.ID, settings=_failing_mock(fail_on_create=True))
+
+    def fail_ad_server_delivery(self) -> None:
+        """This tenant's mock ad server fails every delivery read, as :meth:`fail_ad_server_creation` fails creation.
+
+        Through the record, so both admin transports reach the same failure; the record is put
+        back when the env exits (:meth:`run_ad_server`).
+        """
+        from src.adapters import mock
+
+        self.run_ad_server(mock.ID, _failing_mock(fail_on_delivery=True))
 
     def approve_workflow_step(self, pending: PendingApproval) -> AdminResponse:
         """Approve the buy's approval step as the workflow review page's script does with fetch()."""
