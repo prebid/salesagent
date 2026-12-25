@@ -24,6 +24,7 @@ from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.database.repositories.uow import PushNotificationConfigUoW
 from src.core.exceptions import AdCPValidationError
 from src.core.platform_mappings import MOCK_ADVERTISER_PREFIX, mock_platform_mapping, resolve_advertiser_id
+from src.core.posted_settings import posted_platform_mappings
 from src.core.principal_ids import PRINCIPAL_ID_CHARACTERS
 from src.core.webhook_validator import webhook_url_for_log
 from src.core.webhooks.registration import accept_push_notification_primitives
@@ -383,7 +384,7 @@ def update_mappings(tenant_id, principal_id):
     if not data:
         return jsonify({"error": "Invalid request"}), 400
 
-    platform_mappings = data.get("platform_mappings", {})
+    platform_mappings = posted_platform_mappings(data.get("platform_mappings"), field="platform_mappings")
 
     # The GAM advertiser the adapter will book with, validated as GAM company ids are: integers.
     if advertiser_id := resolve_advertiser_id(platform_mappings, gam.ID):

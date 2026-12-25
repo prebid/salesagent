@@ -1,5 +1,8 @@
 """Ad-server settings an operator posts: merged into the tenant's settings, validated, stored.
 
+A principal's posted platform mappings are read here too (:func:`posted_platform_mappings`),
+because whether each names an ad server this seller runs is a question for the adapter registry.
+
 The one way posted values become an adapter's ``Settings`` and reach the settings store
 (``adapter_factory.store_settings``), for every writer: the settings page, the GAM page, the
 create-tenant form, signup, the tenant management API and the setup command. It knows no web
@@ -14,8 +17,15 @@ from typing import Any, overload
 from pydantic import BaseModel, ValidationError
 
 from src.adapters.base import AdapterModule, AdapterSettings
-from src.core.adapter_factory import UnknownAdServerError, default_settings, settings_for_edit, store_settings
+from src.core.adapter_factory import (
+    UnknownAdServerError,
+    default_settings,
+    registered_adapter_ids,
+    settings_for_edit,
+    store_settings,
+)
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.json_validators import PlatformMappingModel
 from src.core.operator_errors import FormIssue, InvalidFormInput
 
 #: The names the settings page, the create-tenant form, signup and the tenant management API post
@@ -85,6 +95,23 @@ def new_tenant_settings(tenant_id: str, chosen: object, posted: Mapping[str, obj
     return posted_settings(chosen_defaults(tenant_id, chosen, chosen_field="ad_server"), posted, field=None)
 
 
+def posted_platform_mappings(posted: object, *, field: str) -> dict[str, dict[str, Any]]:
+    """A principal's platform mappings as an operator posted them as *field*: the one way posted ones are read.
+
+    The principal row's own check (``PlatformMappingModel``: at least one, none empty) knows no
+    adapter, because the data layer imports none, so whether each key is an ad server this seller
+    runs is checked here, where the mappings come in. A key no adapter reads is refused, never
+    stored.
+
+    Raises:
+        InvalidFormInput: The mappings are not that shape, or a key names no ad server this seller runs.
+    """
+    mappings = validated_form_document(PlatformMappingModel, field, posted).root
+    if unknown := sorted(mappings.keys() - registered_adapter_ids()):
+        raise InvalidFormInput(*(FormIssue.no_ad_server(field, f"{field}.{key}") for key in unknown))
+    return mappings
+
+
 @overload
 def save_posted_settings[SettingsT: AdapterSettings](
     adapter_configs: AdapterConfigRepository,
@@ -147,4 +174,4 @@ def _refusing_unknown(chosen_field: str) -> Iterator[None]:
     try:
         yield
     except UnknownAdServerError as e:
-        raise InvalidFormInput(FormIssue(chosen_field, f"{chosen_field}: names no ad server this seller runs")) from e
+        raise InvalidFormInput(FormIssue.no_ad_server(chosen_field)) from e

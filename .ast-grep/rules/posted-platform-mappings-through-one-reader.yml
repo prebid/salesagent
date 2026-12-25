@@ -1,0 +1,55 @@
+# Posted platform mappings are read through one function (#2523, #2939).
+#
+# A principal's platform_mappings are keyed by adapter id. The principal row checks their shape
+# (src/core/json_validators.py PlatformMappingModel) but cannot check the keys against the adapter
+# registry, because the data layer imports no adapter (ruff-layers.toml). So the registry check is
+# made where posted mappings come in: src/core/posted_settings.py `posted_platform_mappings`, which
+# refuses a mapping of the wrong shape or under an id no adapter runs, for the field it was posted as.
+#
+# WHAT THIS BANS, in src/ and scripts/: reading the key "platform_mappings" from a value (a posted
+# body, a form) by `.get(...)` or a subscript, anywhere but as an argument of
+# `posted_platform_mappings(...)`. A route that takes mappings from a caller has to read them by that
+# name first, so a new writer of posted mappings cannot skip the check.
+#
+# WHAT IT LEAVES ALONE: the key in a dict literal (an answer that shows the mappings), an assigned
+# subscript, and writers that build a mapping under an adapter's own id (`default_platform_mappings`,
+# the advertiser form's `mappings[gam.ID] = ...`), which take no key from the caller.
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: posted-platform-mappings-through-one-reader
+language: Python
+severity: error
+message: >-
+  Posted platform mappings are read only as the argument of
+  src.core.posted_settings.posted_platform_mappings, which checks their shape and that each key is an
+  ad server this seller runs.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+utils:
+  mappings-key:
+    kind: string
+    regex: ^["']platform_mappings["']$
+rule:
+  all:
+    - any:
+        - pattern: $X.get($K $$$)
+        - all:
+            - kind: subscript
+            - has:
+                field: subscript
+                matches: mappings-key
+            - not:
+                inside:
+                  kind: assignment
+                  field: left
+    - not:
+        inside:
+          kind: call
+          stopBy: end
+          has:
+            field: function
+            regex: (^|\.)posted_platform_mappings$
+constraints:
+  K:
+    matches: mappings-key

@@ -544,6 +544,15 @@ class AdminAccountEnv(AdServerRecordMixin):
                 dict(principal.platform_mappings) for principal in PrincipalRepository(session, tenant_id).list_all()
             ]
 
+    def platform_mappings_of(self, principal_id: str) -> dict[str, Any]:
+        """The platform mappings of this tenant's principal *principal_id*, as stored."""
+        from src.core.database.repositories.principal import PrincipalRepository
+
+        with get_db_session() as session:
+            principal = PrincipalRepository(session, self._tenant_id).get(principal_id)
+            assert principal is not None, f"this tenant has no principal {principal_id!r}"
+            return dict(principal.platform_mappings)
+
     def has_ad_server_record(self, tenant_id: str) -> bool:
         """Whether *tenant_id* has an ``adapter_config`` record: whether it chose an ad server."""
         from src.core.database.repositories.adapter_config import read_adapter_config

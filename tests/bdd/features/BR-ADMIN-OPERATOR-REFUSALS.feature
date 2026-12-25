@@ -1064,6 +1064,29 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | {}                                           | ad_server    |
       | {"ad_server": "mock", "virtual_host": null}  | virtual_host |
 
+  # The advertisers page's script posts an advertiser's platform mappings. Each key is the id of an
+  # ad server this seller runs, there is at least one, and none is empty; anything else is refused
+  # for the field and the advertiser keeps the mappings it had. Nothing is stored under a key no
+  # adapter reads.
+  @T-ADMIN-REFUSAL-087 @json @adapter
+  Scenario Outline: Platform mappings the advertisers page posts are refused unless each names an ad server this seller runs - <case>
+    Given the seller has an advertiser "bdd_mapped_buyer" registered with the platform mappings {"mock": {"advertiser_id": "mock_adv_1"}}
+    When the advertisers page saves advertiser "bdd_mapped_buyer"'s platform mappings as <posted>
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field             | text   |
+      | platform_mappings | <text> |
+    And advertiser "bdd_mapped_buyer" is still registered with the platform mappings {"mock": {"advertiser_id": "mock_adv_1"}}
+
+    Examples:
+      | case                                 | posted                                                                     | text                                                         |
+      | an ad server this seller doesn't run | {"kevel": {"advertiser_id": "1"}}                                          | platform_mappings.kevel: names no ad server this seller runs |
+      | beside one it runs                   | {"mock": {"advertiser_id": "mock_adv_2"}, "kevel": {"advertiser_id": "1"}} | platform_mappings.kevel: names no ad server this seller runs |
+      | no ad server                         | {}                                                                         | platform_mappings: This field has too few entries.           |
+      | an empty mapping                     | {"mock": {}}                                                               | platform_mappings.mock: This field has too few entries.      |
+      | not an object                        | ["mock"]                                                                   | platform_mappings: This field is the wrong type.             |
+
   @T-ADMIN-REFUSAL-078 @json @adapter
   Scenario Outline: A choice of an ad server this seller doesn't run is refused by <page>, and the seller keeps its own
     When <page> saves the seller's ad server as "__no_such_ad_server__"
