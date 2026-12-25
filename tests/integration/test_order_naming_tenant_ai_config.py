@@ -43,6 +43,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 _AI_NAME = "Seller AI Order Name"
 _PRODUCT_ID = "prod_naming"
+_IMPLEMENTATION_CONFIG = {"targeted_ad_unit_ids": ["123456"]}
 _START = datetime(2026, 12, 1, tzinfo=UTC)
 _END = datetime(2026, 12, 31, tzinfo=UTC)
 
@@ -102,6 +103,7 @@ def _package() -> MediaPackage:
         impressions=1000,
         format_ids=[FormatId(agent_url="https://creative.adcontextprotocol.org", id="display_300x250_image")],
         product_id=_PRODUCT_ID,
+        implementation_config=_IMPLEMENTATION_CONFIG,
     )
 
 
@@ -270,7 +272,7 @@ def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool
         tenant=tenant,
         product_id=_PRODUCT_ID,
         delivery_type="non_guaranteed",
-        implementation_config={"targeted_ad_unit_ids": ["123456"]},
+        implementation_config=_IMPLEMENTATION_CONFIG,
     )
     pricing_option = PricingOptionFactory(
         product=product, pricing_model="cpm", rate=10.0, currency="USD", is_fixed=True

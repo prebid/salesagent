@@ -119,14 +119,14 @@ from enum import StrEnum
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.adapters import get_adapter_class
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import AdapterConfig, CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
 from src.core.database.models import Creative as DBCreative
-from src.core.database.models import Product as ModelProduct
 from src.core.helpers import log_tool_activity
-from src.core.helpers.adapter_helpers import get_adapter
+from src.core.helpers.adapter_helpers import adapter_context_of, get_adapter
 from src.core.helpers.creative_helpers import (
     process_and_upload_package_creatives,
 )
@@ -759,6 +759,16 @@ def _persist_adapter_package_ids(
     logger.info(f"{prefix}Saved platform_line_item_ids to database")
 
 
+def _adapter_books_gam_line_items(adapter_class: type) -> bool:
+    """Whether *adapter_class* books a GAM line item per package from ``MediaPackage.implementation_config``.
+
+    The create gate and the approval replay both decide with this, so a package carries the
+    resolved config on both paths or on neither. Compared by name so this module does not
+    import the GAM adapter.
+    """
+    return adapter_class.__name__ == "GoogleAdManager"
+
+
 def _stored_order_id(packages: Sequence["DBMediaPackage"]) -> str | None:
     """The ad server order a buy is booked as. It is per-buy, so any package that has it carries it."""
     return next(
@@ -1050,6 +1060,13 @@ def execute_approved_media_buy(
             # We need to load Products to get name, delivery_type, format_ids, etc.
             from src.core.database.models import Product as ProductModel
 
+            assert uow.products is not None
+            assert uow.adapter_configs is not None
+            # Read on this unit's session: the adapter itself is built after the unit closes.
+            books_gam_line_items = _adapter_books_gam_line_items(
+                get_adapter_class(adapter_context_of(tenant_obj, uow.adapter_configs.find_by_tenant()).adapter_type)
+            )
+
             packages: list[MediaPackage] = []
             package_pricing_info: dict[str, dict[str, Any]] = {}
 
@@ -1256,6 +1273,12 @@ def execute_approved_media_buy(
                         # An approval replay places the buy on the ad server for the
                         # first time, so this is that ask's only chance to be honoured.
                         paused=bool(package_config.get("paused", False)),
+                        # The inventory the line item books, resolved through the entry point the
+                        # create gate uses (profile, else ProductInventoryMapping rows, else the
+                        # product's own ids). Only GAM reads it.
+                        implementation_config=(
+                            uow.products.line_item_config(product) if books_gam_line_items else None
+                        ),
                     )
                     packages.append(media_package)
 
@@ -3348,44 +3371,51 @@ async def _create_media_buy_impl(
         product_ids = req.get_product_ids()
         products_in_buy = [p for p in catalog if p.product_id in product_ids]
 
+        # GAM books a line item per package from the product's resolved implementation config,
+        # so for GAM each package carries that value to the adapter; no other adapter reads it.
+        books_gam_line_items = _adapter_books_gam_line_items(adapter.__class__)
+
         # Validate and auto-generate GAM implementation_config for each product if needed
-        if adapter.__class__.__name__ == "GoogleAdManager":
+        if books_gam_line_items:
             gam_validator = GAMProductConfigService()
             config_errors = []
 
             for schema_product in products_in_buy:
-                # Auto-generate default config if missing
-                if not schema_product.implementation_config:
-                    logger.info(
-                        f"Product '{schema_product.name}' ({schema_product.product_id}) is missing GAM configuration. "
-                        f"Auto-generating defaults based on product type."
-                    )
-                    # Generate defaults based on product delivery type and formats.
-                    # delivery_type is a plain DeliveryType enum; normalize to its
-                    # value ('guaranteed'/'non_guaranteed') so generate_default_config's
-                    # equality check selects the right config branch (str(enum) would
-                    # yield 'DeliveryType.guaranteed' and silently mis-route — PR1399).
-                    delivery_type_str = enum_value(schema_product.delivery_type) or "non_guaranteed"
-                    # The references themselves, not their ids: the seeder keeps the width
-                    # and height a stored entry carries and derives them from the id only
-                    # when it carries none, so ``display_image`` sized 970x250 seeds 970x250
-                    # rather than the 300x250 fallback (salesagent-rlirf).
-                    schema_product.implementation_config = gam_validator.generate_default_config(
-                        delivery_type=delivery_type_str,
-                        formats=schema_product.format_ids,
-                        format_options=schema_product.format_options,
-                    )
-
-                    # Persist the auto-generated config to database
-                    with MediaBuyUoW(tenant.tenant_id) as gam_uow:
-                        # FIXME(#1119): product update should use ProductRepository
-                        assert gam_uow.session is not None
-                        product_stmt = select(ModelProduct).filter_by(product_id=schema_product.product_id)
-                        db_product = gam_uow.session.scalars(product_stmt).first()
-                        if db_product:
+                with MediaBuyUoW(tenant.tenant_id) as gam_uow:
+                    assert gam_uow.products is not None
+                    db_product = gam_uow.products.get_by_id(schema_product.product_id)
+                    # Auto-generate default config if missing
+                    if not schema_product.implementation_config:
+                        logger.info(
+                            f"Product '{schema_product.name}' ({schema_product.product_id}) is missing GAM configuration. "
+                            f"Auto-generating defaults based on product type."
+                        )
+                        # Generate defaults based on product delivery type and formats.
+                        # delivery_type is a plain DeliveryType enum; normalize to its
+                        # value ('guaranteed'/'non_guaranteed') so generate_default_config's
+                        # equality check selects the right config branch (str(enum) would
+                        # yield 'DeliveryType.guaranteed' and silently mis-route — PR1399).
+                        delivery_type_str = enum_value(schema_product.delivery_type) or "non_guaranteed"
+                        # The references themselves, not their ids: the seeder keeps the width
+                        # and height a stored entry carries and derives them from the id only
+                        # when it carries none, so ``display_image`` sized 970x250 seeds 970x250
+                        # rather than the 300x250 fallback (salesagent-rlirf).
+                        schema_product.implementation_config = gam_validator.generate_default_config(
+                            delivery_type=delivery_type_str,
+                            formats=schema_product.format_ids,
+                            format_options=schema_product.format_options,
+                        )
+                        # Persist the auto-generated config (the UoW commits on clean exit)
+                        if db_product is not None:
                             db_product.implementation_config = schema_product.implementation_config
-                            # UoW auto-commits on clean exit
                             logger.info(f"Saved auto-generated GAM config for product {schema_product.product_id}")
+
+                    # The inventory the line item books (profile, else ProductInventoryMapping
+                    # rows, else the product's own ids), resolved through the one entry point the
+                    # approval replay uses too: the value validated below is the value each
+                    # package hands the adapter.
+                    if db_product is not None:
+                        schema_product.implementation_config = gam_uow.products.line_item_config(db_product)
 
                 # Validate the config (whether existing or auto-generated)
                 impl_config = schema_product.implementation_config if schema_product.implementation_config else {}
@@ -3681,6 +3711,9 @@ async def _create_media_buy_impl(
                     creative_ids=(
                         _get_creative_ids(matching_package) if matching_package else None
                     ),  # Include creative_ids from uploaded creatives
+                    # What the GAM gate above validated, so the adapter books the same value.
+                    # Only GAM reads it.
+                    implementation_config=(pkg_product.implementation_config if books_gam_line_items else None),
                 )
             )
 
