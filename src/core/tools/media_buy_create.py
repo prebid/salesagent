@@ -126,7 +126,6 @@ from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import Creative as DBCreative
 from src.core.database.models import CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
-from src.core.database.models import Product as ModelProduct
 from src.core.helpers import log_tool_activity
 from src.core.helpers.creative_helpers import (
     process_and_upload_package_creatives,
@@ -3435,13 +3434,10 @@ async def _create_media_buy_impl(
 
                     # Persist the auto-generated config to database
                     with MediaBuyUoW(tenant.tenant_id) as config_uow:
-                        # FIXME(#1119): product update should use ProductRepository
-                        assert config_uow.session is not None
-                        product_stmt = select(ModelProduct).filter_by(product_id=schema_product.product_id)
-                        db_product = config_uow.session.scalars(product_stmt).first()
-                        if db_product:
-                            db_product.implementation_config = schema_product.implementation_config
-                            # UoW auto-commits on clean exit
+                        assert config_uow.products is not None
+                        if config_uow.products.update_fields(
+                            schema_product.product_id, implementation_config=schema_product.implementation_config
+                        ):
                             logger.info(f"Saved auto-generated config for product {schema_product.product_id}")
 
             # Validate the config (whether existing or auto-generated)
