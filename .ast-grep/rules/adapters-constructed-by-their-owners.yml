@@ -6,7 +6,7 @@
 # constructed anywhere else skips all of them. GAMClientManager and GAMAuthManager are the GAM
 # module's own: code outside src/adapters/gam reaches GAM through the adapter, or through a
 # function of the module when it holds no adapter (src/adapters/gam/client.py,
-# `GAMClientManager.for_seller` and `.for_settings`, `gam.auth.sign_in`).
+# `GAMClientManager.for_settings`, `gam.auth.sign_in`).
 #
 # Three rules (this file, adapters-constructed-by-their-owners-in-the-factory.yml and
 # gam-sign-in-constructed-by-the-gam-module.yml), because ast-grep scopes a rule by file and the

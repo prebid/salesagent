@@ -10,7 +10,7 @@ severity: error
 message: >-
   GAMClientManager, GAMAuthManager, googleads' AdManagerClient and its oauth2 clients are
   constructed only in src/adapters/gam. Call the GAM module's function for the work
-  (GAMClientManager.for_seller or .for_settings, gam.auth.sign_in).
+  (GAMClientManager.for_settings, gam.auth.sign_in).
 files:
   - "src/**/*.py"
   - "scripts/**/*.py"

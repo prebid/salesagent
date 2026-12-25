@@ -218,7 +218,7 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
   Scenario Outline: An active member reaches the GAM reporting handlers
     # The target runs the mock adapter, so each handler's first answer is its own refusal
     # to report: an answer only a caller the guard let through can see. All six handlers
-    # ask the ad server first (GAMReportingService.for_seller), the two principal handlers
+    # ask the ad server first (route_connection), the two principal handlers
     # before they look up the principal's GAM advertiser ID.
     Given the caller is an active member of the target tenant
     When the caller sends GET to the <route> of the target tenant

@@ -6,8 +6,8 @@ Provides REST API endpoints for accessing GAM reporting data with:
 - Three date range options: lifetime, this month, today
 - Timezone handling and data freshness timestamps
 
-Every route builds its reporting service first, before any other read
-(``GAMReportingService.for_seller``), so each refuses a seller GAM cannot report for in the same way.
+Every route builds its reporting service first, before any other read (``_reporting_service``),
+so each refuses a seller GAM cannot report for in the same way.
 """
 
 import logging
@@ -23,6 +23,7 @@ from src.adapters import gam
 # ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.reporting_service import GAMReportingService
 from src.admin.utils import require_tenant_access
+from src.core.adapter_factory import route_connection
 from src.core.database.repositories.uow import PrincipalUoW
 from src.core.principal_ids import PRINCIPAL_ID_CHARACTERS
 
@@ -61,6 +62,16 @@ def validate_timezone(tz_str: str) -> bool:
         return False
 
 
+def _reporting_service(tenant_id: str) -> GAMReportingService:
+    """The reporting service on the GAM network of the connection the route acts on.
+
+    Raises:
+        TenantNotConfiguredError, AdServerNotConfigured, AdCPInternalError: As ``route_connection``.
+        AdServerOperationUnsupported: The seller's ad server is not GAM.
+    """
+    return GAMReportingService.for_settings(route_connection(tenant_id, configured=True).settings_of(gam))
+
+
 def _principal_gam_advertiser_id(tenant_id: str, principal_id: str) -> tuple[bool, str | None]:
     """(whether the principal exists, its GAM advertiser id or None)."""
     with PrincipalUoW(tenant_id) as uow:
@@ -88,7 +99,7 @@ def get_gam_reporting(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    reporting_service = GAMReportingService.for_seller(tenant_id)
+    reporting_service = _reporting_service(tenant_id)
 
     # Get query parameters
     date_range = request.args.get("date_range")
@@ -157,7 +168,7 @@ def get_advertiser_summary(tenant_id: str, advertiser_id: str):
     # Validate IDs
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
-    reporting_service = GAMReportingService.for_seller(tenant_id)
+    reporting_service = _reporting_service(tenant_id)
     if not validate_numeric_id(advertiser_id):
         return jsonify({"error": "Invalid advertiser ID format"}), 400
 
@@ -196,7 +207,7 @@ def get_principal_reporting(tenant_id: str, principal_id: str):
     # Validate IDs
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
-    reporting_service = GAMReportingService.for_seller(tenant_id)
+    reporting_service = _reporting_service(tenant_id)
     if not validate_principal_id(principal_id):
         return jsonify({"error": "Invalid principal ID format"}), 400
 
@@ -276,7 +287,7 @@ def get_country_breakdown(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    reporting_service = GAMReportingService.for_seller(tenant_id)
+    reporting_service = _reporting_service(tenant_id)
 
     # Get query parameters
     date_range = request.args.get("date_range")
@@ -333,7 +344,7 @@ def get_ad_unit_breakdown(tenant_id: str):
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
 
-    reporting_service = GAMReportingService.for_seller(tenant_id)
+    reporting_service = _reporting_service(tenant_id)
 
     # Get query parameters
     date_range = request.args.get("date_range")
@@ -389,7 +400,7 @@ def get_principal_summary(tenant_id: str, principal_id: str):
     # Validate IDs
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
-    reporting_service = GAMReportingService.for_seller(tenant_id)
+    reporting_service = _reporting_service(tenant_id)
     if not validate_principal_id(principal_id):
         return jsonify({"error": "Invalid principal ID format"}), 400
 

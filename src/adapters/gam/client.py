@@ -158,31 +158,15 @@ class GAMClientManager:
         self._health_checker: GAMHealthChecker | None = None
 
     @classmethod
-    def for_seller(cls, tenant_id: str) -> "GAMClientManager":
-        """The client manager of the seller *tenant_id*: its configured connection's GAM settings, signed in on use.
-
-        The one way host code reaches a seller's GAM network for work GAM doesn't yet offer as an
-        adapter operation (the orders sync, the inventory page's sync, reporting, targeting keys
-        and values). The settings ride on the manager (``.settings``), so a caller needing one of
-        them (the network's time zone) reads it here, not in a second read.
-
-        Raises:
-            TenantNotConfiguredError, AdServerNotConfigured, AdCPInternalError: As
-                ``adapter_factory.route_connection``.
-            AdServerOperationUnsupported: Its ad server is not GAM.
-        """
-        # Call time: the factory imports the adapters, this module among them.
-        from src.adapters import gam
-        from src.core.adapter_factory import route_connection
-
-        return cls(route_connection(tenant_id, configured=True).settings_of(gam))
-
-    @classmethod
     def for_settings(cls, settings: Settings) -> "GAMClientManager":
-        """The client manager for GAM settings that are no seller's record, signed in on use.
+        """The client manager for the GAM network *settings* name, signed in on use.
 
-        For a caller outside this package that holds settings of its own, such as the GAM test
-        suite's network, built from its environment (``scripts/gam_prerequisites_check``).
+        The one way code outside this package reaches a GAM network for work GAM doesn't yet offer
+        as an adapter operation (the orders sync, the inventory page's sync, reporting, targeting
+        keys and values). The settings are a seller's, which an operator route reads from the
+        connection it acts on (``route_connection(tenant_id, configured=True).settings_of(gam)``),
+        or settings of the caller's own, such as the GAM test suite's network, built from its
+        environment (``scripts/gam_prerequisites_check``). They ride on the manager (``.settings``).
 
         Raises:
             AdCPConfigurationError: The settings name no network code or hold no credential.

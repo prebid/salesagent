@@ -21,6 +21,7 @@ from urllib.parse import urlparse
 import pytz
 
 from src.adapters.gam.client import GAMClientManager, current_network_time_zone
+from src.adapters.gam.settings import Settings
 from src.core.exceptions import AdCPAdapterError, AdCPSalesAgentError
 from src.core.security.outbound_http import OperatorEndpoint, OutboundError, send
 
@@ -76,18 +77,16 @@ class GAMReportingService:
         self._stored_network_timezone = network_timezone
 
     @classmethod
-    def for_seller(cls, tenant_id: str) -> "GAMReportingService":
-        """The reporting service of the seller *tenant_id*: its GAM network, in the time zone its settings store.
+    def for_settings(cls, settings: Settings) -> "GAMReportingService":
+        """The reporting service on the GAM network *settings* name, in the time zone they store.
 
-        The one way host code reaches a seller's GAM reports. It reads the seller's settings and asks
-        GAM nothing, so a route calls it first, before any other read, and every route refuses a
-        seller it cannot report for in the same way.
+        The one way host code reaches a seller's GAM reports, with the settings of the connection
+        its route acts on. It asks GAM nothing until a report is run.
 
         Raises:
-            The refusals of :meth:`GAMClientManager.for_seller`.
+            The refusals of :meth:`GAMClientManager.for_settings`.
         """
-        client_manager = GAMClientManager.for_seller(tenant_id)
-        return cls(client_manager.get_client(), client_manager.settings.network_timezone)
+        return cls(GAMClientManager.for_settings(settings).get_client(), settings.network_timezone)
 
     @cached_property
     def report_service(self):
