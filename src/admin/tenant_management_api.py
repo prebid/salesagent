@@ -165,12 +165,13 @@ def create_tenant():
     with get_db_session() as db_session:
         data = request.get_json()
 
-        # Validate required fields. virtual_host is among them because it is the only
-        # way a request can name the tenant being created, and nothing derives one.
-        required_fields = ["name", "subdomain", "ad_server", "virtual_host"]
-        for field in required_fields:
-            if field not in data:
-                return jsonify({"error": f"Missing required field: {field}"}), 400
+        # Each required field is given, and null is not a value. virtual_host is among them because
+        # it is the only way a request can name the tenant being created, and nothing derives one;
+        # ad_server because the default principal is mapped to the tenant's ad server.
+        if missing := [
+            field for field in ("name", "subdomain", "ad_server", "virtual_host") if data.get(field) is None
+        ]:
+            raise InvalidFormInput(*(FormIssue.required(field) for field in missing))
 
         # Presence is not shape. The key being there admits "" and "https://evil.com";
         # validate_virtual_host raises InvalidVirtualHost for those, which the admin error

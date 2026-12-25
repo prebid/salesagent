@@ -478,7 +478,8 @@ def create_tenant():
             for name in ("gam_network_code", "gam_refresh_token")
             if (value := request.form.get(name, "").strip())
         }
-        settings = new_tenant_settings(tenant_id, ad_server, posted)
+        # No ad server chosen: the tenant configures one in its settings later.
+        settings = None if ad_server is None else new_tenant_settings(tenant_id, ad_server, posted)
 
         conflict = resolve_or_write(
             db_session,

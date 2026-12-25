@@ -30,7 +30,7 @@ from typing import ClassVar, NamedTuple
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.core.errors.issues import issue_from_pydantic_error, pointer_for_pydantic_error
+from src.core.errors.issues import ErrorIssue, issue_from_pydantic_error, pointer_for_pydantic_error
 
 logger = logging.getLogger(__name__)
 
@@ -262,6 +262,11 @@ class FormIssue(NamedTuple):
 
     field: str
     text: str
+
+    @classmethod
+    def required(cls, field: str) -> "FormIssue":
+        """*field* is required and was not given, or was given as null: the sentence of ``required``."""
+        return cls(field, f"{field}: {ErrorIssue.of(pointer=f'/{field}', keyword='required').message}")
 
     @classmethod
     def invalid_json(cls, field: str, error: json.JSONDecodeError) -> "FormIssue":

@@ -74,17 +74,14 @@ def chosen_defaults(tenant_id: str, chosen: object, *, chosen_field: str = "adap
         return default_settings(tenant_id, str(chosen))
 
 
-def new_tenant_settings(tenant_id: str, chosen: object, posted: Mapping[str, object]) -> AdapterSettings | None:
+def new_tenant_settings(tenant_id: str, chosen: object, posted: Mapping[str, object]) -> AdapterSettings:
     """A tenant being created's settings: the defaults of the ad server *chosen*, with *posted* applied.
 
-    *chosen* is the id posted as ``ad_server``. None when it is None: the tenant configures an ad
-    server in its settings later.
+    *chosen* is the id posted as ``ad_server``.
 
     Raises:
         InvalidFormInput: *chosen* names no ad server this seller runs, or a value is refused.
     """
-    if chosen is None:
-        return None
     return posted_settings(chosen_defaults(tenant_id, chosen, chosen_field="ad_server"), posted, field=None)
 
 

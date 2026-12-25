@@ -1044,6 +1044,26 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | the create tenant form    | {"ad_server": "__no_such_ad_server__"}  | ad_server |
       | signup                    | {"adapter": "__no_such_ad_server__"}    | adapter   |
 
+  # The tenant management API requires a name, a subdomain, an ad server and a virtual host, and
+  # a null value is no value. Each one left out or sent null is refused for that field: the
+  # default principal the API creates is mapped to the tenant's ad server, so a tenant with no
+  # ad server is made on the create tenant form, which creates no principal.
+  @T-ADMIN-REFUSAL-086 @json @create-tenant @adapter
+  Scenario Outline: A tenant the tenant management API is asked to create with a required field missing is refused for that field - <posted>
+    When the tenant management API is asked to create a tenant with <posted>
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text                             |
+      | <field> | <field>: This field is required. |
+    And that tenant is not stored
+
+    Examples:
+      | posted                                       | field        |
+      | {"ad_server": null}                          | ad_server    |
+      | {}                                           | ad_server    |
+      | {"ad_server": "mock", "virtual_host": null}  | virtual_host |
+
   @T-ADMIN-REFUSAL-078 @json @adapter
   Scenario Outline: A choice of an ad server this seller doesn't run is refused by <page>, and the seller keeps its own
     When <page> saves the seller's ad server as "__no_such_ad_server__"
