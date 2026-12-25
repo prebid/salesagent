@@ -179,6 +179,15 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Then the page returns status 200
     And the suggestions list the default catalogue
 
+  # The suggestions mark, by product id, a default product the tenant already sells.
+  @T-ADMIN-SCOPE-021 @auth @main-flow
+  Scenario: An active member's product suggestions mark the default product the tenant already sells
+    Given the target tenant also sells a product under the default product id "run_of_site_display"
+    And the caller is an active member of the target tenant
+    When the caller sends GET to the product suggestions API of the target tenant
+    Then the page returns status 200
+    And the suggestions list the default catalogue, marking only "run_of_site_display" as a product the tenant already sells
+
   @T-ADMIN-SCOPE-010 @auth @main-flow
   Scenario Outline: An active member is redirected from the policy rules page to the policy page
     Given the caller is an active member of the target tenant
