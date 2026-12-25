@@ -29,6 +29,7 @@ RATCHET_HOOKS: dict[str, str] = {
     "check_code_duplication": ".duplication-baseline",
     "check_fixme_citation_count": ".fixme-citation-baseline",
     "check_admin_raw_session_count": ".admin-raw-session-baseline",
+    "check_multi_code_status_count": ".multi-code-status-baseline",
 }
 
 #: Names a hook must NOT define: the per-hook probe copies the driver replaced.
