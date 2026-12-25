@@ -16,7 +16,12 @@ from sqlalchemy import inspect, text
 
 from src.adapters import gam, mock
 from src.core.utils.encryption import decrypt_api_key, encrypt_api_key
-from tests.integration.migration_helpers import reset_to_revision, run_alembic_downgrade, run_alembic_upgrade
+from tests.integration.migration_helpers import (
+    reset_to_revision,
+    run_alembic_downgrade,
+    run_alembic_upgrade,
+    seed_tenant,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -24,16 +29,6 @@ _REVISION = "3cbc20ff3d72"
 _PREVIOUS = "5b1e7c2d9a40"
 
 _SA_KEY = json.dumps({"type": "service_account", "client_email": "sa@example.iam.gserviceaccount.com"})
-
-
-def _insert_tenant(conn, tenant_id: str) -> None:
-    conn.execute(
-        text(
-            "INSERT INTO tenants (tenant_id, name, subdomain, virtual_host, virtual_host_name, is_active) "
-            "VALUES (:tid, :tid, :tid, :host, :host, true)"
-        ),
-        {"tid": tenant_id, "host": f"{tenant_id.replace('_', '-')}.example.com"},
-    )
 
 
 @pytest.fixture
@@ -46,7 +41,7 @@ def at_previous(migration_db, monkeypatch):
     key = encrypt_api_key(_SA_KEY)
     with engine.begin() as conn:
         for tenant_id in ("t_gam_sa", "t_mock", "t_kevel", "t_triton"):
-            _insert_tenant(conn, tenant_id)
+            seed_tenant(conn, tenant_id, ad_server=None)
         conn.execute(
             text(
                 "INSERT INTO adapter_config (tenant_id, adapter_type, gam_network_code, gam_trafficker_id, "

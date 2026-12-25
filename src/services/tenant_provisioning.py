@@ -374,12 +374,12 @@ def build_currency_limits(tenant_id: str, limits: Iterable[CurrencyLimitSetup]) 
     ]
 
 
-def default_platform_mappings(settings: AdapterSettings | None) -> dict[str, dict[str, str]]:
+def default_platform_mappings(settings: AdapterSettings) -> dict[str, dict[str, str]]:
     """The platform mapping a tenant's default principal starts with: the one writer of it.
 
-    *settings* are the ad server stored for the tenant, or None when it has none, and then there is
-    no mapping. The principal is mapped under the id of the ad server whose settings these are, the
-    key its adapter reads, with its advertiser still to be chosen per principal in the Admin UI.
-    Every ad server starts alike: no branch here asks which one it is.
+    *settings* are the ad server stored for the tenant. The principal is mapped under the id of
+    the ad server whose settings these are, the key its adapter reads, with its advertiser still
+    to be chosen per principal in the Admin UI. Every ad server starts alike: no branch here asks
+    which one it is.
     """
-    return {} if settings is None else {adapter_id_of(settings): {"advertiser_id": ""}}
+    return {adapter_id_of(settings): {"advertiser_id": ""}}
