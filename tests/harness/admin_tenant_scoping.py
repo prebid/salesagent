@@ -212,16 +212,22 @@ _DEFAULT_SUGGESTION_ORDER = (
 )
 
 
-def expected_suggestions_body() -> dict[str, Any]:
+def expected_suggestions_body(held: str | None = None) -> dict[str, Any]:
     """Today's body of ``GET .../products/suggestions`` with no query parameters.
 
-    Holds for a tenant whose catalogue shares no id with the default products (the seeded
-    product id is unique), so every suggestion is new, industry-neutral and unboosted.
+    Every suggestion is industry-neutral and unboosted. The seeded product id is unique, so
+    a suggestion is one the tenant already sells only when it is *held*, the default product
+    id the tenant also sells.
     """
     by_id = {product["product_id"]: product for product in get_default_products()}
     assert set(by_id) == set(_DEFAULT_SUGGESTION_ORDER), sorted(by_id)
     suggestions = [
-        {**by_id[product_id], "already_exists": False, "is_industry_specific": False, "match_score": 100}
+        {
+            **by_id[product_id],
+            "already_exists": product_id == held,
+            "is_industry_specific": False,
+            "match_score": 100,
+        }
         for product_id in _DEFAULT_SUGGESTION_ORDER
     ]
     return {
@@ -318,6 +324,11 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         with bound_factory_session():
             other = TenantFactory(tenant_id=self._new_tenant_id("other"))
             ProductFactory(tenant=other, product_id=self.target.media_buy_product_id, name=name)
+
+    def seed_target_product(self, product_id: str) -> None:
+        """A further product of the target tenant, under *product_id*."""
+        with bound_factory_session() as session:
+            ProductFactory(tenant=session.get(Tenant, self.target.tenant_id), product_id=product_id)
 
     def seed_form_rows(self) -> None:
         """An account, a creative agent and a signals agent in the target tenant: the rows its edit forms open."""

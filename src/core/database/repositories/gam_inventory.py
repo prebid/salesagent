@@ -7,7 +7,7 @@ from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from src.core.database.models import GAMInventory
@@ -114,7 +114,7 @@ def _row(
 
 
 class GAMInventoryRepository:
-    """Tenant-scoped writes of GAM inventory.
+    """Tenant-scoped reads and writes of GAM inventory.
 
     Args:
         session: SQLAlchemy session (caller manages lifecycle).
@@ -135,12 +135,7 @@ class GAMInventoryRepository:
         """
         sync_time = datetime.now(UTC)
         tenant_id = self._tenant_id
-        existing = self._session.execute(
-            select(GAMInventory.inventory_type, GAMInventory.inventory_id, GAMInventory.id).where(
-                GAMInventory.tenant_id == tenant_id
-            )
-        ).all()
-        existing_ids = {(row.inventory_type, row.inventory_id): row.id for row in existing}
+        existing_ids = self.row_ids()
 
         if not discovery.placements:
             logger.warning(
@@ -165,6 +160,40 @@ class GAMInventoryRepository:
             .values(status="STALE")
         )
         logger.info(f"Saved inventory to database: {inserted} new, {updated} updated (batched)")
+
+    def row_ids(self, inventory_type: str | None = None) -> dict[tuple[str, str], int]:
+        """The id of each of this tenant's rows by its ``(inventory_type, inventory_id)``; of *inventory_type* only, when given."""
+        stmt = select(GAMInventory.inventory_type, GAMInventory.inventory_id, GAMInventory.id).where(
+            GAMInventory.tenant_id == self._tenant_id
+        )
+        if inventory_type is not None:
+            stmt = stmt.where(GAMInventory.inventory_type == inventory_type)
+        return {(row.inventory_type, row.inventory_id): row.id for row in self._session.execute(stmt)}
+
+    def custom_targeting_key_ids(self) -> dict[str, str]:
+        """GAM's id of each custom targeting key this tenant has synced, by the key's name."""
+        stmt = select(GAMInventory.name, GAMInventory.inventory_id).where(
+            GAMInventory.tenant_id == self._tenant_id, GAMInventory.inventory_type == "custom_targeting_key"
+        )
+        return {row.name: row.inventory_id for row in self._session.execute(stmt)}
+
+    def counts_by_type_and_status(self) -> dict[str, dict[str, int]]:
+        """How many of this tenant's rows have each status, by inventory type."""
+        stmt = (
+            select(GAMInventory.inventory_type, GAMInventory.status, func.count())
+            .where(GAMInventory.tenant_id == self._tenant_id)
+            .group_by(GAMInventory.inventory_type, GAMInventory.status)
+        )
+        counts: dict[str, dict[str, int]] = {}
+        for inventory_type, status, count in self._session.execute(stmt).tuples():
+            counts.setdefault(inventory_type, {})[status] = count
+        return counts
+
+    def last_synced(self) -> datetime | None:
+        """When this tenant's inventory was last synced: the latest ``last_synced`` of its rows."""
+        return self._session.scalar(
+            select(func.max(GAMInventory.last_synced)).where(GAMInventory.tenant_id == self._tenant_id)
+        )
 
     def _rows_by_type(
         self, discovery: GAMInventoryDiscovery, sync_time: datetime
