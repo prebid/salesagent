@@ -99,6 +99,14 @@ def then_page_shows_delivery(ctx: dict, impressions: str, spend: str) -> None:
     assert (rows.get("Impressions:"), rows.get("Spend:")) == (impressions, spend), f"the card shows {rows}"
 
 
+@then(parsers.parse("the delivery figures carry the advisory {code}"))
+def then_delivery_carries_advisory(ctx: dict, code: str) -> None:
+    """The Delivery Metrics card names the delivery read's advisories (``errors[]``): exactly *code*."""
+    card = _delivery_card(ctx)
+    advisories = [p.get("data-error-code") for p in card.find_all(class_="delivery-advisory")]
+    assert advisories == [code], f"the card names advisories {advisories}"
+
+
 @then(parsers.parse("the page shows no delivery figures, and names the refusal {code}"))
 def then_page_shows_delivery_refusal(ctx: dict, code: str) -> None:
     """The Delivery Metrics card carries no figures, and the code the seller's factory refused the read with."""

@@ -10,17 +10,17 @@ from sqlalchemy import select
 
 from src.adapters import gam
 from src.admin.utils import approve_media_buy_through_writer, require_tenant_access
-from src.admin.utils.helpers import RefusalLine
 from src.admin.utils.operator_errors import set_error_page_back_url
-from src.core.adapter_factory import AdServerConnection, BuyAdapters
+from src.core.adapter_factory import SELLER_REFUSALS, AdServerConnection, seller_refusal
 from src.core.database.models import PersistedMediaBuyStatus, PushNotificationConfig
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.errors.details import RejectionReasonDetails
 from src.core.exceptions import AdCPMediaBuyRejectedError
-from src.core.operator_errors import best_effort
-from src.core.schemas import CreateMediaBuyError, CreateMediaBuySuccess, Error, Package
+from src.core.operator_errors import OperatorRefusal, best_effort
+from src.core.schemas import CreateMediaBuyError, CreateMediaBuySuccess, Error, GetMediaBuyDeliveryResponse, Package
 from src.core.tools.media_buy_create import ApprovalOutcome
+from src.core.tools.media_buy_delivery import delivery_for_media_buy
 from src.core.webhooks.delivery import WebhookTaskContext
 from src.services.protocol_webhook_service import get_protocol_webhook_service
 
@@ -103,9 +103,9 @@ def media_buy_detail(tenant_id, media_buy_id):
         WorkflowStep,
     )
 
-    # Before the page's own session opens: the metrics read opens units of its own, and one opened
+    # Before the page's own session opens: the delivery read opens units of its own, and one opened
     # while the page holds the thread's session would close it under the page (#1644).
-    delivery_metrics, delivery_refusal = _delivery_metrics(tenant_id, media_buy_id)
+    delivery, delivery_refusal = _delivery(tenant_id, media_buy_id)
 
     with get_db_session() as db_session:
         repo = MediaBuyRepository(db_session, tenant_id)
@@ -217,60 +217,43 @@ def media_buy_detail(tenant_id, media_buy_id):
             creative_assignments_by_package=creative_assignments_by_package,
             computed_state=computed_state,
             readiness=readiness,
-            delivery_metrics=delivery_metrics,
+            delivery=delivery,
             delivery_refusal=delivery_refusal,
         )
 
 
-def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any] | None, RefusalLine | None]:
-    """The operations page's delivery metrics for an active or completed buy, or the refusal of them.
+def _delivery(
+    tenant_id: str, media_buy_id: str
+) -> tuple[GetMediaBuyDeliveryResponse | None, Error | OperatorRefusal | None]:
+    """The delivery read's answer for the buy over the last 7 days, or the refusal of it.
 
-    Read as the buy's owner on the buy's own account, through the adapter of the buy's ad-server
-    connection, so a buy on a sandbox account is read from the simulating adapter, never a live ad
-    server (sandbox.mdx 3.2.7 :232). The page has no buyer's request, so the owner is resolved here,
-    once. A buy that is refused (its owner does not resolve, or its products are gone) answers
-    that refusal's code, shown where the metrics would be. Any other failure is logged and the
-    page renders without metrics.
+    The read the scheduled delivery report makes (:func:`delivery_for_media_buy`), so the page and
+    the report agree for every buy: it reads as the buy's owner on the buy's own account, reports
+    a buy whose products are gone with zero figures and its advisory, and answers a buy it does not
+    report (not serving, or its ad server's read failed) with none. A refusal is shown where the
+    figures would be: the factory's refusal of the seller by its operator face (``seller_refusal``),
+    any other typed refusal by its code-table entry. Any other failure is logged and the page
+    renders without figures.
     """
     from datetime import UTC, datetime, timedelta
 
-    from src.core.database.repositories.uow import MediaBuyUoW
     from src.core.exceptions import AdCPSalesAgentError
-    from src.core.schemas import ReportingPeriod
 
+    today = datetime.now(UTC).date()
     with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
         try:
-            with MediaBuyUoW(tenant_id) as uow:
-                assert uow.media_buys is not None
-                buy = uow.media_buys.get_by_id(media_buy_id)
-                if buy is None or buy.status not in ["active", "approved", "completed"]:
-                    return None, None
-                # A date at runtime; the model annotates the column with SQLAlchemy's ``Date`` type.
-                buy_start: Any = buy.start_date
-            adapter = BuyAdapters.as_owner(tenant_id, media_buy_id).adapter
+            return delivery_for_media_buy(
+                tenant_id,
+                media_buy_id,
+                start_date=(today - timedelta(days=7)).isoformat(),
+                end_date=(today + timedelta(days=1)).isoformat(),
+            ), None
+        except SELLER_REFUSALS as error:
+            logger.warning("Delivery metrics for media buy %s refused: %r", media_buy_id, error)
+            return None, seller_refusal(error)
         except AdCPSalesAgentError as refusal:
             logger.warning("Delivery metrics for media buy %s refused: %r", media_buy_id, refusal)
-            return None, RefusalLine.of(refusal)
-
-        # The last 7 days, or the flight so far when it started less than 7 days ago, in UTC.
-        end_date = datetime.now(UTC)
-        seven_days_ago = end_date - timedelta(days=7)
-        mb_start = datetime.combine(buy_start, datetime.min.time()).replace(tzinfo=UTC) if buy_start else None
-        start_date = max(mb_start or seven_days_ago, seven_days_ago)
-
-        delivery_response = adapter.get_media_buy_delivery(
-            media_buy_id=media_buy_id,
-            date_range=ReportingPeriod(start=start_date, end=end_date),
-            today=datetime.now(UTC),
-        )
-        return {
-            "impressions": delivery_response.totals.impressions,
-            "spend": delivery_response.totals.spend,
-            "clicks": delivery_response.totals.clicks,
-            "ctr": delivery_response.totals.ctr,
-            "currency": delivery_response.currency,
-            "by_package": delivery_response.by_package,
-        }, None
+            return None, Error.from_exception(refusal)
     return None, None
 
 

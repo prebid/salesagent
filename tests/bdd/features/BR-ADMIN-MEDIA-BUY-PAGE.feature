@@ -35,13 +35,25 @@ Feature: BR-ADMIN-MEDIA-BUY-PAGE The operator's media buy page shows what the se
     Then the page shows delivery of "1,200" impressions and "USD 34.50" spend
 
   # A buy whose product the seller deleted reaches no ad server until #2483 archives products
-  # instead; the page still renders, and says why it has no figures where they would be.
+  # instead. The page shows what the delivery read reports for it, as the daily delivery report
+  # does: zero figures and the advisory for seller-owned stored state (docs/design/
+  # ad-server-boundary.md, "Products under a live buy").
   @T-ADMIN-MBPAGE-003
-  Scenario: The page renders a buy whose product was deleted, naming the refusal where the metrics would be
+  Scenario: The page shows a buy whose product was deleted with zero figures and the delivery read's advisory
     Given the buy "mb_live" is active, and its ad server reports 1200 impressions and 34.50 spend
     And the seller deleted the product of the buy "mb_live"
     When the operator opens the page of the buy "mb_live"
-    Then the page shows no delivery figures, and names the refusal CONFIGURATION_ERROR
+    Then the page shows delivery of "0" impressions and "USD 0.00" spend
+    And the delivery figures carry the advisory X_PREBID_PERSISTED_VALUE_UNRENDERABLE
+
+  # A seller whose record names an ad server this deployment doesn't run: the page names the
+  # factory's refusal by its operator face, as the tenant index and the settings page do.
+  @T-ADMIN-MBPAGE-005
+  Scenario: The page renders a buy on a seller whose ad server is unknown, naming the refusal where the metrics would be
+    Given the buy "mb_live" is active, and its ad server reports 1200 impressions and 34.50 spend
+    And the seller runs the "__no_such_ad_server__" ad server
+    When the operator opens the page of the buy "mb_live"
+    Then the page shows no delivery figures, and names the refusal AdServerNotAvailable
 
   # Interim: the owner's 2026-12-16 ruling lets reads proceed on a suspended account
   # (docs/accounts/overview.mdx :117 at v3.2.7); this row flips when the run re-checks the

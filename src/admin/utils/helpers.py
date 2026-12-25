@@ -778,18 +778,6 @@ def approve_media_buy_through_writer(media_buy_id: str, tenant_id: str, *, appro
     return approval
 
 
-class RefusalLine(NamedTuple):
-    """A refusal as a page shows it where its answer would be: its code, and its code-table
-    line (:func:`error_code_message`), never text of the page's own."""
-
-    code: str
-    message: str
-
-    @classmethod
-    def of(cls, error: AdCPSalesAgentError[Any]) -> RefusalLine:
-        return cls(error.error_code, error_code_message(error))
-
-
 def approval_error_lines(error: AdCPSalesAgentError[Any]) -> list[str]:
     """The seller's lines for an approval's typed error: its code and message, the field it names, each problem.
 
