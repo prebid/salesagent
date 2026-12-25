@@ -129,7 +129,39 @@ def _get_media_buy_delivery_impl(
     # (cross-field constraint the schema can't express, so it reaches us as valid).
     _validate_attribution_window(req.attribution_window)
 
-    return get_media_buy_delivery(req, identity=identity, webhook_context=False)
+    response = get_media_buy_delivery(req, identity=identity, webhook_context=False)
+    with MediaBuyUoW(identity.tenant_id) as uow:
+        # FIXME(#2129): delivery UoW should provide DeliveryRepository directly
+        if uow.session is not None:
+            stamp_poll_sequence(response, DeliveryRepository(uow.session, identity.tenant_id), identity.principal_id)
+    return response
+
+
+def stamp_poll_sequence(
+    response: GetMediaBuyDeliveryResponse, deliveries: DeliveryRepository, principal_id: str
+) -> None:
+    """Number *response* in its buy's delivery sequence, and record that number: the one writer of the sequence.
+
+    For the callers that report delivery to the buyer, the buyer's poll and the scheduled
+    report, each once per answer. The read itself (:func:`get_media_buy_delivery`) writes
+    nothing, so an operator reading a buy's delivery leaves the buyer's sequence as it was.
+    The sequence is the first reported buy's (persistent auto-increment per media buy via
+    WebhookDeliveryLog); an answer that reports no buy is not numbered.
+
+    The recorded row is a COUNTER, not a delivery -- nothing was sent and there is no
+    destination -- so it goes through the method that says so. Does not commit: the caller's
+    unit does.
+    """
+    if not response.media_buy_deliveries:
+        return
+    first_mb_id = response.media_buy_deliveries[0].media_buy_id
+    response.sequence_number = deliveries.get_max_sequence_number(first_mb_id, task_type=POLL_SEQUENCE_TASK_TYPE) + 1
+    deliveries.record_poll_sequence(
+        principal_id=principal_id,
+        media_buy_id=first_mb_id,
+        sequence_number=response.sequence_number,
+        notification_type=enum_value(response.notification_type),
+    )
 
 
 def delivery_for_media_buy(
@@ -175,7 +207,9 @@ def get_media_buy_delivery(
 
     The service half of :func:`_get_media_buy_delivery_impl`. It asks nothing about
     transports, auth or idempotency, so a server-initiated read can reach it through
-    :func:`delivery_for_media_buy` without the front door.
+    :func:`delivery_for_media_buy` without the front door. It numbers nothing in the buyer's
+    delivery sequence: a caller that reports the answer to the buyer does, through
+    :func:`stamp_poll_sequence`.
 
     *webhook_context* says which answer the caller gets for a buy whose adapter reports
     the period unfinished (``expected_availability`` set). In webhook context the buy is
@@ -584,28 +618,6 @@ def get_media_buy_delivery(
         else:
             next_expected_at = None
 
-        # sequence_number: persistent auto-increment per media buy via WebhookDeliveryLog
-        sequence_number = None
-        # FIXME(#2129): delivery UoW should provide DeliveryRepository directly
-        if deliveries and uow.session is not None:
-            delivery_repo = DeliveryRepository(uow.session, tenant.tenant_id)
-            # Use the first media buy's sequence as the response-level sequence
-            first_mb_id = deliveries[0].media_buy_id
-            max_seq = delivery_repo.get_max_sequence_number(first_mb_id, task_type=POLL_SEQUENCE_TASK_TYPE)
-            sequence_number = max_seq + 1
-            # Persist the new sequence number. This row is a COUNTER, not a
-            # delivery — nothing was sent and there is no destination — so it goes
-            # through the method that says so. It used to be written with the same
-            # generic writer the two webhook senders used, spelling its own
-            # status/task_type/webhook_url at the call site, which is how a counter
-            # came to be indistinguishable from a successful delivery.
-            delivery_repo.record_poll_sequence(
-                principal_id=principal_id,
-                media_buy_id=first_mb_id,
-                sequence_number=sequence_number,
-                notification_type=notification_type,
-            )
-
         # Resolve campaign flight length (whole days) from the first target
         # buy so a ``unit=campaign`` attribution window echoes a concrete
         # day-count spanning the full flight (BR-RULE-092 INV-5).
@@ -655,7 +667,6 @@ def get_media_buy_delivery(
             attribution_window=attribution_window,
             errors=advisory_errors or None,
             notification_type=notification_type,
-            sequence_number=sequence_number,
             next_expected_at=next_expected_at,
             message=f"Retrieved delivery data for {len(deliveries)} media buy{'s' if len(deliveries) != 1 else ''}."
             if deliveries

@@ -21,9 +21,10 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import PersistedMediaBuyStatus, WebhookDeliveryLog
 from src.core.database.models import PushNotificationConfig as DBPushNotificationConfig
 from src.core.database.repositories import MediaBuyRepository
+from src.core.database.repositories.delivery import DeliveryRepository
 from src.core.exceptions import AdCPSalesAgentError, AdCPValidationError
 from src.core.schemas import GetMediaBuyDeliveryResponse
-from src.core.tools.media_buy_delivery import delivery_for_media_buy
+from src.core.tools.media_buy_delivery import delivery_for_media_buy, stamp_poll_sequence
 from src.core.utils import utc_flight_start
 from src.core.webhooks.delivery import SCHEDULER_SEQUENCE_TASK_TYPE, WebhookTaskContext
 from src.core.webhooks.registration import (
@@ -315,6 +316,14 @@ class DeliveryWebhookScheduler:
                     f"`Couldn't get media_delivery` for {media_buy.media_buy_id}. Result is {delivery_response!r}"
                 )
                 return False
+
+            # The report numbers this answer in the buyer's delivery sequence, as a buyer's poll
+            # does; the read itself writes nothing. Committed here, so a report held or refused
+            # below still consumes its number.
+            stamp_poll_sequence(
+                delivery_response, DeliveryRepository(session, media_buy.tenant_id), media_buy.principal_id
+            )
+            session.commit()
 
             # The read reports this buy or it does not. A buy left out of media_buy_deliveries (not
             # found, an adapter failure, a crash in our processing) has nothing to send. A buy it
