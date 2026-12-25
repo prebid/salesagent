@@ -766,13 +766,14 @@ def find_raw_select_violations(
     skip: Callable[[str], bool],
     model_names: set[str],
 ) -> list[tuple[str, str, str, int]]:
-    """Find raw selects in src/ that read a model in *model_names*.
+    """Find raw ORM reads in src/ of a model in *model_names*.
 
-    A raw select is a ``select(...)`` (or ``sa.select`` / ``sqlalchemy.select``) statement
+    A raw read is a ``select(...)`` (or ``sa.select`` / ``sqlalchemy.select``) statement
     that names a model ANYWHERE in its method chain: the model itself, one of its columns
     (``select(Model.col)``), a ``select_from(Model)``, or a ``where(Model.col == x)`` that
     gives a ``select(func.count())`` its FROM. Judging only the first argument as a bare
-    model hid every column select and every count.
+    model hid every column select and every count. ``session.get(Model, pk)`` and
+    ``session.query(Model)`` are the same read written another way, and count too.
 
     Returns ``(rel_path, function_name, model_name, lineno)`` tuples — at most one per
     outermost function (one violation per function is enough for a guard). A nested
@@ -802,14 +803,7 @@ def find_raw_select_violations(
         parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
         for node in _outermost_functions(tree):
             for call in iter_call_expressions(node):
-                if not _is_select_call(call):
-                    continue
-                named = {
-                    aliased.get(name.id, name.id)
-                    for name in ast.walk(_method_chain(call, parents))
-                    if isinstance(name, ast.Name)
-                }
-                read = sorted(named & model_names)
+                read = sorted({aliased.get(name, name) for name in _names_read(call, parents)} & model_names)
                 if read:
                     violations.append((rel_path, node.name, read[0], call.lineno))
                     break  # One violation per function is enough
@@ -823,6 +817,21 @@ def _outermost_functions(tree: ast.AST) -> Iterator[ast.FunctionDef | ast.AsyncF
             yield node
         else:
             yield from _outermost_functions(node)
+
+
+def _names_read(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> set[str]:
+    """The names a query *call* reads from: every name in a select's statement, the model a
+    ``session.get(Model, pk)`` reads, every name in a ``session.query(...)``; else none."""
+    func = call.func
+    if _is_select_call(call):
+        scope: Iterable[ast.AST] = [_method_chain(call, parents)]
+    elif isinstance(func, ast.Attribute) and func.attr == "get" and call.args:
+        scope = call.args[:1]
+    elif isinstance(func, ast.Attribute) and func.attr == "query":
+        scope = call.args
+    else:
+        return set()
+    return {name.id for root in scope for name in ast.walk(root) if isinstance(name, ast.Name)}
 
 
 def _is_select_call(call: ast.Call) -> bool:
