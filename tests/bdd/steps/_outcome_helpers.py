@@ -195,7 +195,8 @@ def assert_by_package_exactly(
     ``rate``, ``currency``, ``clicks``, any subset) are that package's figures. The set of
     ``by_package[].package_id`` must equal the expected ids, so a package the seller
     invented or dropped fails; then each named column is compared exactly against that
-    package's entry, numbers parsed from the table.
+    package's entry, numbers parsed from the table. An empty cell means the entry carries
+    no value for that column.
     """
     expected = {package_of(row["package"]): {k: v for k, v in row.items() if k != "package"} for row in rows}
     assert len(expected) == len(rows), f"the table names a package twice: {[row['package'] for row in rows]}"
@@ -210,7 +211,9 @@ def assert_by_package_exactly(
         entry = by_id[package_id]
         for column, value in columns.items():
             actual = entry.get(column)
-            if column in ("impressions", "spend", "rate", "clicks"):
+            if value == "":
+                assert actual is None, f"by_package {package_id!r} {column}: expected none, got {actual!r}"
+            elif column in ("impressions", "spend", "rate", "clicks"):
                 assert actual is not None and float(actual) == float(value), (
                     f"by_package {package_id!r} {column}: expected {value}, got {actual!r}"
                 )

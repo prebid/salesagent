@@ -20,6 +20,7 @@ from src.adapters.base import ProductCustomTargeting
 from src.admin.form_validation import (
     FORMAT_OPTIONS,
     form_number,
+    optional_form_number,
     parse_json_field,
     refuse_a_stale_selection,
     sanitize_form_data,
@@ -451,11 +452,7 @@ def parse_pricing_options_from_form(form_data: dict) -> list[PricingOption]:
     indices = set()
     for key in form_data.keys():
         if key.startswith("pricing_model_"):
-            try:
-                idx = int(key.replace("pricing_model_", ""))
-                indices.add(idx)
-            except ValueError:
-                pass
+            indices.add(form_number(int, key, key.removeprefix("pricing_model_")))
 
     # Process each found index in order
     for index in sorted(indices):
@@ -490,8 +487,7 @@ def parse_pricing_options_from_form(form_data: dict) -> list[PricingOption]:
         currency = form_data.get(f"currency_{index}", "USD")
 
         # Parse rate (for fixed pricing)
-        rate_str = form_data.get(f"rate_{index}", "").strip()
-        rate = form_number(float, f"rate_{index}", rate_str) if rate_str else None
+        rate = optional_form_number(float, f"rate_{index}", form_data)
 
         # Validate rate is required for fixed pricing
         if is_fixed and rate is None:
@@ -512,48 +508,31 @@ def parse_pricing_options_from_form(form_data: dict) -> list[PricingOption]:
 
             # Optional percentiles
             for percentile in ["p25", "p50", "p75", "p90"]:
-                value_str = form_data.get(f"{percentile}_{index}", "").strip()
-                if value_str:
-                    try:
-                        price_guidance[percentile] = float(value_str)
-                    except ValueError:
-                        pass
+                value = optional_form_number(float, f"{percentile}_{index}", form_data)
+                if value is not None:
+                    price_guidance[percentile] = value
 
         # Parse min_spend_per_package
-        min_spend = None
-        min_spend_str = form_data.get(f"min_spend_{index}", "").strip()
-        if min_spend_str:
-            try:
-                min_spend = float(min_spend_str)
-            except ValueError:
-                pass
+        min_spend = optional_form_number(float, f"min_spend_{index}", form_data)
 
         # Parse model-specific parameters
         parameters = None
         if pricing_model == "cpp":
             # CPP parameters
             demographic = form_data.get(f"demographic_{index}", "").strip()
-            min_points_str = form_data.get(f"min_points_{index}", "").strip()
-            if demographic or min_points_str:
+            min_points = optional_form_number(float, f"min_points_{index}", form_data)
+            if demographic or min_points is not None:
                 parameters = {}
                 if demographic:
                     parameters["demographic"] = demographic
-                if min_points_str:
-                    try:
-                        parameters["min_points"] = float(min_points_str)
-                    except ValueError:
-                        pass
+                if min_points is not None:
+                    parameters["min_points"] = min_points
 
         elif pricing_model == "cpv":
             # CPV parameters
-            view_threshold_str = form_data.get(f"view_threshold_{index}", "").strip()
-            if view_threshold_str:
-                try:
-                    view_threshold = float(view_threshold_str)
-                    if 0 <= view_threshold <= 1:
-                        parameters = {"view_threshold": view_threshold}
-                except ValueError:
-                    pass
+            view_threshold = optional_form_number(float, f"view_threshold_{index}", form_data, 0.0, 1.0)
+            if view_threshold is not None:
+                parameters = {"view_threshold": view_threshold}
 
         pricing_options.append(
             PricingOption.create(
@@ -875,6 +854,7 @@ def _product_form_context(tenant_id: str) -> tuple[Tenant, str, type[Adapter], l
     return tenant, connection.adapter_id, connection.adapter_class, currencies
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @products_bp.route("/add", methods=["GET", "POST"])
 @log_admin_action("add_product")
 @require_tenant_access()
@@ -1298,6 +1278,7 @@ def add_product(tenant_id):
     return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None)
 
 
+# FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @products_bp.route("/<product_id>/edit", methods=["GET", "POST"])
 @log_admin_action("edit_product")
 @require_tenant_access()

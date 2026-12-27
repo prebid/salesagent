@@ -274,10 +274,11 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         # is keyword-only and has no ``message`` parameter — buyer-facing text
         # comes from CODE_TABLE[PERMISSION_DENIED].
         raise AdCPAuthorizationError()
-    # "require_auth" is enforced by the RESOLVER, not here: ToolSpec.requires_credential(tenant)
-    # answers True for this tool on such a seller, so the boundary refused an anonymous caller
-    # (AUTH_MISSING, BR-UC-001 INV-1) and ``identity`` is a ResolvedIdentity by the time this
-    # runs. "public" allows all requests (no brand_manifest or auth required).
+    # The RESOLVER enforces the credential half of the policy, not this function.
+    # ToolSpec.requires_credential(tenant) answers True for this tool on a seller whose policy
+    # is not "public". The boundary refuses an anonymous caller there (AUTH_MISSING,
+    # BR-RULE-001), so ``identity`` is a ResolvedIdentity whenever the preceding brand check
+    # refuses. "public" serves every caller, with or without a brand.
 
     # For non-public policies, we need offering for policy checks and product matching
     # Use a generic offering if not provided

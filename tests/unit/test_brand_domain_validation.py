@@ -1,8 +1,8 @@
 """Guard: Test fixtures must use valid brand_manifest_policy values.
 
 The brand_manifest_policy field accepts only: require_auth, require_brand, public.
-Invalid values like "flexible" silently fall through policy checks, acting like "public"
-without the developer's intent being explicit.
+An invalid value like "flexible" is not "public", so get_products requires a credential
+under it and never checks the brand: it acts like "require_auth" without saying so.
 
 """
 

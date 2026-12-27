@@ -196,7 +196,7 @@ class Tenant(Base, JSONValidatorMixin):
     measurement_providers: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
 
     # Brand manifest policy - controls product discovery access
-    # Values: "require_auth" (standard B2B - signup to see pricing), "require_brand" (brand context required), "public" (visible to all)
+    # Values: "require_auth" (standard B2B - signup to see pricing), "require_brand" (credential and brand required), "public" (visible to all)
     brand_manifest_policy: Mapped[str] = mapped_column(String(50), nullable=False, server_default="require_auth")
 
     # Auth setup mode - when True, test credentials work; when False, only SSO works

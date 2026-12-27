@@ -476,8 +476,8 @@ def get_media_buy_delivery(
                         package_impressions = impressions / len(buy.packages)
 
                     package_clicks = (
-                        # FIXME(#2394): the base is the buy's spend, not the package's.
-                        floor(spend / pricing["rate"])
+                        # A float quotient can land just under a whole click (0.3 / 0.1), so round before flooring.
+                        floor(round(package_spend / pricing["rate"], 6))
                         if pricing["pricing_model"] == PricingModel.cpc.value and pricing["rate"]
                         else None
                     )

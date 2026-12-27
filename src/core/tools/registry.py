@@ -197,11 +197,12 @@ class ToolSpec[Req: BuyerRequest, Id: PublicIdentity]:
 
         - the implementation's identity annotation: ``ResolvedIdentity`` (or its
           ``AccountIdentity`` subclass) needs a caller, ``PublicIdentity`` serves anybody;
-        - the SELLER's policy, when a ``tenant`` is given: a DTO that declares ``brand`` on
-          a tenant whose ``brand_manifest_policy`` is ``require_auth`` needs a caller too
-          (BR-UC-001 INV-1). The resolver asks with the tenant once it has loaded the row,
-          so the refusal is minted there and nowhere else; without a tenant the answer is
-          the annotation's alone, which is what the boundary uses to type the result.
+        - the SELLER's policy, when a ``tenant`` is given: a DTO that declares ``brand`` needs
+          a caller too on a tenant whose ``brand_manifest_policy`` is anything but ``public``:
+          ``require_auth``, ``require_brand``, or a stored value that is neither (BR-RULE-001).
+          The resolver asks with the tenant once it has loaded the row, so the refusal is
+          minted there and nowhere else; without a tenant the answer is the annotation's
+          alone, which is what the boundary uses to type the result.
 
         The row used to carry a required-or-optional ``auth`` literal beside the impl, which
         is a second statement of the same fact -- and a tool whose row said required while
@@ -222,7 +223,7 @@ class ToolSpec[Req: BuyerRequest, Id: PublicIdentity]:
         """
         if issubclass(_declared_identity_type(self.impl), ResolvedIdentity):
             return True
-        return tenant is not None and self.accepts_brand() and tenant.brand_manifest_policy == "require_auth"
+        return tenant is not None and self.accepts_brand() and tenant.brand_manifest_policy != "public"
 
     def accepts_brand(self) -> bool:
         """Whether the DTO declares ``brand``: the field a seller's brand policy governs."""
