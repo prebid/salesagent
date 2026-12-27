@@ -19,8 +19,7 @@ from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, PersistedMediaBuyStatus
 from src.core.database.repositories import MediaBuyRepository
-from src.core.database.repositories.delivery import DeliveryRepository
-from src.core.database.repositories.push_notification_config import PushNotificationConfigRepository
+from src.core.database.repositories.uow import DeliveryUoW
 from src.core.exceptions import AdCPSalesAgentError, AdCPValidationError
 from src.core.tools.media_buy_delivery import delivery_for_media_buy, stamp_poll_sequence
 from src.core.utils import utc_flight_start
@@ -179,8 +178,9 @@ class DeliveryWebhookScheduler:
             bool: True if report was triggered successfully, False otherwise
         """
         try:
-            with get_db_session() as session:
-                media_buy = MediaBuyRepository(session, tenant_id).get_by_id(media_buy_id)
+            with DeliveryUoW(tenant_id) as uow:
+                assert uow.media_buys is not None
+                media_buy = uow.media_buys.get_by_id(media_buy_id)
                 if not media_buy:
                     logger.warning(f"Cannot trigger report: Media buy {media_buy_id} not found")
                     return False
@@ -287,8 +287,9 @@ class DeliveryWebhookScheduler:
             # and reporting date. We use created_at::date as the period key.
             if not force:
                 # Look back 24 hours to find recent successful webhooks
-                with get_db_session() as session:
-                    existing_log = DeliveryRepository(session, report.tenant_id).get_recent_successful_log(
+                with DeliveryUoW(report.tenant_id) as uow:
+                    assert uow.deliveries is not None
+                    existing_log = uow.deliveries.get_recent_successful_log(
                         media_buy_id,
                         task_type=SCHEDULER_SEQUENCE_TASK_TYPE,
                         notification_type="scheduled",
@@ -319,13 +320,11 @@ class DeliveryWebhookScheduler:
                 return False
 
             # The report numbers this answer in the buyer's delivery sequence, as a buyer's poll
-            # does; the read itself writes nothing. Committed here, so a report held or refused
+            # does; the read itself writes nothing. The unit commits on exit, so a report held or refused
             # below still consumes its number.
-            with get_db_session() as session:
-                stamp_poll_sequence(
-                    delivery_response, DeliveryRepository(session, report.tenant_id), report.principal_id
-                )
-                session.commit()
+            with DeliveryUoW(report.tenant_id) as uow:
+                assert uow.deliveries is not None
+                stamp_poll_sequence(delivery_response, uow.deliveries, report.principal_id)
 
             # The read reports this buy or it does not. A buy left out of media_buy_deliveries (not
             # found, an adapter failure, a crash in our processing) has nothing to send. A buy it
@@ -359,22 +358,19 @@ class DeliveryWebhookScheduler:
                 logger.warning(f"No webhook URL configured for media buy {media_buy_id}")
                 return False
 
-            # The session closes before any socket exists (#1757): a connection held across a
+            # The unit closes before any socket exists (#1757): a connection held across a
             # POST to a buyer-supplied URL holds its locks for the whole retry ladder.
-            with get_db_session() as session:
+            with DeliveryUoW(report.tenant_id) as uow:
+                assert uow.deliveries is not None
+                assert uow.push_notification_configs is not None
                 sequence_number = (
-                    DeliveryRepository(session, report.tenant_id).get_max_sequence_number(
-                        media_buy_id, task_type=SCHEDULER_SEQUENCE_TASK_TYPE
-                    )
-                    + 1
+                    uow.deliveries.get_max_sequence_number(media_buy_id, task_type=SCHEDULER_SEQUENCE_TASK_TYPE) + 1
                 )
                 # A stored row still wins: a real registration outranks whatever the
-                # request carried inline.
-                push_notification_config: DeliverableWebhookTarget | None = PushNotificationConfigRepository(
-                    session, report.tenant_id
-                ).find_by_url(report.principal_id, webhook_url)
-                if push_notification_config:
-                    session.expunge(push_notification_config)
+                # request carried inline. Detached, so it outlives this unit.
+                push_notification_config: DeliverableWebhookTarget | None = (
+                    uow.push_notification_configs.find_detached_by_url(report.principal_id, webhook_url)
+                )
 
             # Calculate next_expected_at for daily frequency: start of next day (UTC)
             next_day = datetime.now(UTC).date() + timedelta(days=1)

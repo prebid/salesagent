@@ -83,6 +83,7 @@ from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
+from src.core.database.repositories.uow import DeliveryUoW
 from src.core.resolved_identity import ResolvedIdentity, identity_of
 from src.core.schemas import (
     AggregatedTotals,
@@ -130,10 +131,9 @@ def _get_media_buy_delivery_impl(
     _validate_attribution_window(req.attribution_window)
 
     response = get_media_buy_delivery(req, identity=identity, webhook_context=False)
-    with MediaBuyUoW(identity.tenant_id) as uow:
-        # FIXME(#2129): delivery UoW should provide DeliveryRepository directly
-        if uow.session is not None:
-            stamp_poll_sequence(response, DeliveryRepository(uow.session, identity.tenant_id), identity.principal_id)
+    with DeliveryUoW(identity.tenant_id) as uow:
+        assert uow.deliveries is not None
+        stamp_poll_sequence(response, uow.deliveries, identity.principal_id)
     return response
 
 

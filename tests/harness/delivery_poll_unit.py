@@ -1,6 +1,6 @@
 """DeliveryPollEnv — unit test environment for _get_media_buy_delivery_impl.
 
-Patches: MediaBuyUoW, the adapter factory's builders, the reporting circuit breaker
+Patches: MediaBuyUoW, DeliveryUoW, the adapter factory's builders, the reporting circuit breaker
 
 Usage::
 
@@ -45,7 +45,7 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
     EXTERNAL_PATCHES = {
         "uow": f"{MODULE}.MediaBuyUoW",
         "circuit_open": f"{MODULE}._is_circuit_breaker_open",
-        "delivery_repo": f"{MODULE}.DeliveryRepository",
+        "delivery_uow": f"{MODULE}.DeliveryUoW",
     }
 
     def __init__(self, **kwargs: Any) -> None:
@@ -78,7 +78,11 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
         # ``__int__`` and adcp 9's ``Strict(strict=True)`` refuses it, correctly —
         # get-media-buy-delivery-response.json types the field ``integer``. Same failure
         # shape as the breaker above: the mock answered something production cannot.
-        self.mock["delivery_repo"].return_value.get_max_sequence_number.return_value = 0
+        # The poll-sequence stamp runs on its own unit (DeliveryUoW), so it needs the same
+        # context-manager wiring as the read's unit above.
+        _, delivery_uow = make_mock_uow(repos={"deliveries": MagicMock()})
+        delivery_uow.deliveries.get_max_sequence_number.return_value = 0
+        self.mock["delivery_uow"].return_value = delivery_uow
 
     def add_buy(
         self,

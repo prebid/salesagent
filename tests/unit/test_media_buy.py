@@ -1642,19 +1642,18 @@ class TestDeliveryImplStatusFilter:
             ad_server_stand_in(adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]) as mock_get_buys,
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
-            # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
-            # MagicMock session, so an unpatched repo answers a MagicMock where the
-            # response's ``sequence_number: int | None`` takes an int. adcp 6.6.0 coerced
+            # ``get_max_sequence_number() -> int``: an unconfigured mock unit answers a
+            # MagicMock where the response's ``sequence_number: int | None`` takes an int. adcp 6.6.0 coerced
             # that through ``__int__``; adcp 9's ``Strict(strict=True)`` refuses it, which
             # the pinned schema's ``integer`` type makes correct.
-            patch(f"{_PATCH}.DeliveryRepository") as mock_delivery_repo_cls,
+            patch(f"{_PATCH}.DeliveryUoW") as mock_delivery_uow_cls,
         ):
             mock_uow_inst = MagicMock()
             mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
             mock_uow_inst.__exit__ = MagicMock(return_value=False)
             mock_uow_inst.media_buys = MagicMock()
             mock_uow_cls.return_value = mock_uow_inst
-            mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
+            mock_delivery_uow_cls.return_value.__enter__.return_value.deliveries.get_max_sequence_number.return_value = 0
 
             # No status_filter provided
             req = GetMediaBuyDeliveryRequest(
@@ -1688,19 +1687,18 @@ class TestDeliveryImplStatusFilter:
             # No buys match the status filter — returns empty, not error
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
-            # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
-            # MagicMock session, so an unpatched repo answers a MagicMock where the
-            # response's ``sequence_number: int | None`` takes an int. adcp 6.6.0 coerced
+            # ``get_max_sequence_number() -> int``: an unconfigured mock unit answers a
+            # MagicMock where the response's ``sequence_number: int | None`` takes an int. adcp 6.6.0 coerced
             # that through ``__int__``; adcp 9's ``Strict(strict=True)`` refuses it, which
             # the pinned schema's ``integer`` type makes correct.
-            patch(f"{_PATCH}.DeliveryRepository") as mock_delivery_repo_cls,
+            patch(f"{_PATCH}.DeliveryUoW") as mock_delivery_uow_cls,
         ):
             mock_uow_inst = MagicMock()
             mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
             mock_uow_inst.__exit__ = MagicMock(return_value=False)
             mock_uow_inst.media_buys = MagicMock()
             mock_uow_cls.return_value = mock_uow_inst
-            mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
+            mock_delivery_uow_cls.return_value.__enter__.return_value.deliveries.get_max_sequence_number.return_value = 0
 
             # No specific IDs — query all, but status filter yields none
             req = GetMediaBuyDeliveryRequest(
@@ -1733,19 +1731,18 @@ class TestDeliveryImplDateRange:
             ad_server_stand_in(adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
-            # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
-            # MagicMock session, so an unpatched repo answers a MagicMock where the
-            # response's ``sequence_number: int | None`` takes an int. adcp 6.6.0 coerced
+            # ``get_max_sequence_number() -> int``: an unconfigured mock unit answers a
+            # MagicMock where the response's ``sequence_number: int | None`` takes an int. adcp 6.6.0 coerced
             # that through ``__int__``; adcp 9's ``Strict(strict=True)`` refuses it, which
             # the pinned schema's ``integer`` type makes correct.
-            patch(f"{_PATCH}.DeliveryRepository") as mock_delivery_repo_cls,
+            patch(f"{_PATCH}.DeliveryUoW") as mock_delivery_uow_cls,
         ):
             mock_uow_inst = MagicMock()
             mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
             mock_uow_inst.__exit__ = MagicMock(return_value=False)
             mock_uow_inst.media_buys = MagicMock()
             mock_uow_cls.return_value = mock_uow_inst
-            mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
+            mock_delivery_uow_cls.return_value.__enter__.return_value.deliveries.get_max_sequence_number.return_value = 0
 
             req = GetMediaBuyDeliveryRequest(
                 start_date="2025-03-01",
@@ -1780,19 +1777,18 @@ class TestDeliveryImplDateRange:
             ad_server_stand_in(adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
-            # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
-            # MagicMock session, so an unpatched repo answers a MagicMock where the
-            # response's ``sequence_number: int | None`` takes an int. adcp 6.6.0 coerced
+            # ``get_max_sequence_number() -> int``: an unconfigured mock unit answers a
+            # MagicMock where the response's ``sequence_number: int | None`` takes an int. adcp 6.6.0 coerced
             # that through ``__int__``; adcp 9's ``Strict(strict=True)`` refuses it, which
             # the pinned schema's ``integer`` type makes correct.
-            patch(f"{_PATCH}.DeliveryRepository") as mock_delivery_repo_cls,
+            patch(f"{_PATCH}.DeliveryUoW") as mock_delivery_uow_cls,
         ):
             mock_uow_inst = MagicMock()
             mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
             mock_uow_inst.__exit__ = MagicMock(return_value=False)
             mock_uow_inst.media_buys = MagicMock()
             mock_uow_cls.return_value = mock_uow_inst
-            mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
+            mock_delivery_uow_cls.return_value.__enter__.return_value.deliveries.get_max_sequence_number.return_value = 0
 
             # No start_date or end_date provided
             req = GetMediaBuyDeliveryRequest()
@@ -1851,19 +1847,18 @@ class TestDeliveryImplErrors:
             ad_server_stand_in(adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
-            # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
-            # MagicMock session, so an unpatched repo answers a MagicMock where the
-            # response's ``sequence_number: int | None`` takes an int. adcp 6.6.0 coerced
+            # ``get_max_sequence_number() -> int``: an unconfigured mock unit answers a
+            # MagicMock where the response's ``sequence_number: int | None`` takes an int. adcp 6.6.0 coerced
             # that through ``__int__``; adcp 9's ``Strict(strict=True)`` refuses it, which
             # the pinned schema's ``integer`` type makes correct.
-            patch(f"{_PATCH}.DeliveryRepository") as mock_delivery_repo_cls,
+            patch(f"{_PATCH}.DeliveryUoW") as mock_delivery_uow_cls,
         ):
             mock_uow_inst = MagicMock()
             mock_uow_inst.__enter__ = MagicMock(return_value=mock_uow_inst)
             mock_uow_inst.__exit__ = MagicMock(return_value=False)
             mock_uow_inst.media_buys = MagicMock()
             mock_uow_cls.return_value = mock_uow_inst
-            mock_delivery_repo_cls.return_value.get_max_sequence_number.return_value = 0
+            mock_delivery_uow_cls.return_value.__enter__.return_value.deliveries.get_max_sequence_number.return_value = 0
 
             req = GetMediaBuyDeliveryRequest(
                 media_buy_ids=["mb_owned_by_other"],
