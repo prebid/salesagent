@@ -53,6 +53,11 @@ def last_reported_day(period: ReportingPeriod) -> datetime:
     return period.end - timedelta(microseconds=1)
 
 
+def reported_days(period: ReportingPeriod, *, now: datetime) -> tuple[datetime, datetime]:
+    elapsed = min(last_reported_day(period), now, key=datetime.date)
+    return period.start, max(period.start, elapsed, key=datetime.date)
+
+
 @dataclass
 class ReportingData:
     """Container for reporting data with metadata"""
@@ -118,9 +123,12 @@ class GAMReportingService:
             ReportingData object containing results and metadata
         """
         # Determine the appropriate dimensions and date range
+        preset = date_range if isinstance(date_range, str) else "lifetime"
         dimensions, start_date, end_date, granularity = self._get_report_config(
-            date_range, requested_timezone, include_country, include_ad_unit
+            preset, requested_timezone, include_country, include_ad_unit
         )
+        if not isinstance(date_range, str):
+            start_date, end_date = reported_days(date_range, now=end_date)
 
         # Build the report query
         report_job = self._build_report_query(dimensions, start_date, end_date, advertiser_id, order_id, line_item_id)
@@ -129,7 +137,7 @@ class GAMReportingService:
         report_data = self._run_report(report_job)
 
         # Calculate data freshness
-        data_valid_until = self._calculate_data_validity(date_range, requested_timezone)
+        data_valid_until = self._calculate_data_validity(preset, requested_timezone)
 
         # Process and aggregate the data
         processed_data = self._process_report_data(report_data, granularity, requested_timezone)
@@ -151,7 +159,7 @@ class GAMReportingService:
 
     def _get_report_config(
         self,
-        date_range: str | ReportingPeriod,
+        date_range: str,
         requested_tz: str,
         include_country: bool = False,
         include_ad_unit: bool = False,
@@ -210,12 +218,6 @@ class GAMReportingService:
                 start_date = (now - timedelta(days=90)).replace(hour=0, minute=0, second=0, microsecond=0)
                 end_date = now
                 granularity = "total"
-        elif not isinstance(date_range, str):
-            dimensions = ["DATE"] + base_dimensions
-            start_date = date_range.start
-            elapsed = min(last_reported_day(date_range), now, key=datetime.date)
-            end_date = max(start_date, elapsed, key=datetime.date)
-            granularity = "daily"
         # Include DATE dimension for time-series data
         elif date_range == "today":
             # Today by hour - need both DATE and HOUR dimensions for hourly reporting
@@ -604,9 +606,7 @@ class GAMReportingService:
 
         return ""
 
-    def _calculate_data_validity(
-        self, date_range: str | ReportingPeriod, requested_tz: str = "America/New_York"
-    ) -> datetime:
+    def _calculate_data_validity(self, date_range: str, requested_tz: str = "America/New_York") -> datetime:
         """
         Calculate when the data is valid until based on GAM's reporting delays
 
