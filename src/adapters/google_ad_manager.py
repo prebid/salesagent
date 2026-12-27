@@ -16,7 +16,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot
@@ -1022,7 +1022,7 @@ class GoogleAdManager(AdServerAdapter):
         Returns:
             AdapterGetMediaBuyDeliveryResponse with real metrics from GAM
         """
-        from src.adapters.gam_reporting_service import GAMReportingService
+        from src.adapters.gam_reporting_service import GAMReportingService, last_reported_day
         from src.core.database.database_session import get_db_session
         from src.core.database.repositories.media_buy import MediaBuyRepository, stored_platform_order_id
         from src.core.schemas import AdapterPackageDelivery
@@ -1080,23 +1080,10 @@ class GoogleAdManager(AdServerAdapter):
         # Initialize GAM reporting service
         reporting_service = GAMReportingService(self.client)
 
-        # date_range.start/.end are AwareDatetime objects
-        start_dt = date_range.start
-        end_dt = date_range.end
-
-        # Determine date range type for reporting
-        days_diff = (end_dt - start_dt).days
-        if days_diff <= 1:
-            range_type: str = "today"
-        elif days_diff <= 31:
-            range_type = "this_month"
-        else:
-            range_type = "lifetime"
-
         # Fetch delivery data from GAM
         # Note: We'll aggregate across all line items associated with this media buy
         reporting_data = reporting_service.get_reporting_data(
-            date_range=cast("Literal['lifetime', 'this_month', 'today']", range_type),
+            date_range=date_range,
             advertiser_id=self.advertiser_id,
             order_id=order_id,
             requested_timezone="America/New_York",
@@ -1104,7 +1091,9 @@ class GoogleAdManager(AdServerAdapter):
 
         # The figures GAM has reported so far are the answer (get_media_buy_delivery.mdx: "zero or
         # partial metrics"). When GAM has not finished the period, say when to expect it complete.
-        _, expected_availability = GAMDataFreshnessValidator.should_retry_later(reporting_data, date_range.end)
+        _, expected_availability = GAMDataFreshnessValidator.should_retry_later(
+            reporting_data, last_reported_day(date_range)
+        )
 
         # Aggregate totals across all packages
         total_impressions = reporting_data.metrics.get("total_impressions", 0)

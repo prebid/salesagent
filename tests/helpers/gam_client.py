@@ -28,7 +28,7 @@ import gzip
 import io
 import itertools
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -448,14 +448,14 @@ def gam_delivery_row(
     line_item_id: str,
     impressions: int,
     spend: float,
-    date: str = "2025-01-15",
+    day: str | None = None,
 ) -> dict[str, object]:
-    """One row of a GAM delivery report, keyed by GAM's own column names.
+    """One row of a GAM delivery report, keyed by GAM's own column names, for *day* or else yesterday.
 
     *spend* is in currency; GAM reports revenue in micros, so the row carries it that way.
     """
     return {
-        "Dimension.DATE": date,
+        "Dimension.DATE": day or (datetime.now(UTC).date() - timedelta(days=1)).isoformat(),
         "Dimension.ADVERTISER_ID": advertiser_id,
         "Dimension.ORDER_ID": order_id,
         "Dimension.LINE_ITEM_ID": line_item_id,
@@ -494,13 +494,20 @@ def serve_gam_report(
 
 def gam_report_rows_covered(client: MagicMock, rows: Sequence[Mapping[str, object]]) -> list[Mapping[str, object]]:
     ((job,),) = calls_to(client, "ReportService", "runReportJob")[-1:]
-    bound = _bound(job["reportQuery"]["statement"] or {})
+    query = job["reportQuery"]
+    first, last = (date(**query[bound]).isoformat() for bound in ("startDate", "endDate"))
+    bound = _bound(query["statement"] or {})
     filters = {
         "Dimension.ADVERTISER_ID": bound.get("advertiserId"),
         "Dimension.ORDER_ID": bound.get("orderId"),
         "Dimension.LINE_ITEM_ID": bound.get("lineItemId"),
     }
-    return [row for row in rows if all(wanted in (None, str(row[column])) for column, wanted in filters.items())]
+    return [
+        row
+        for row in rows
+        if first <= str(row["Dimension.DATE"]) <= last
+        and all(wanted in (None, str(row[column])) for column, wanted in filters.items())
+    ]
 
 
 def build_gam_adapter(

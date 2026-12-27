@@ -67,6 +67,26 @@ Feature: get_media_buy_delivery reports a Google Ad Manager buy while GAM has no
     And the response should include "mb-001" with 1000 impressions and 4 spend
     And the response should include "5000002" with 2000 impressions and 8 spend
 
+  @T-UC-004-local-gam-requested-dates @extension
+  Scenario Outline: A buy is reported for the dates the buyer asked for, with the end date left out
+    Given the seller reports delivery from Google Ad Manager, which has reported these orders for the buyer's advertiser "3000001":
+      | order   | date       | impressions | spend |
+      | 5000001 | 2026-02-28 | 100         | 0.40  |
+      | 5000001 | 2026-03-01 | 1000        | 4.00  |
+      | 5000001 | 2026-03-02 | 2000        | 8.00  |
+      | 5000001 | 2026-07-01 | 9000        | 36.00 |
+    And a media buy "mb-001" owned by "buyer-001" with status "active"
+    And the seller booked "mb-001" as Google Ad Manager order "5000001"
+    When the Buyer Agent requests delivery metrics with media_buy_ids=["mb-001"] start_date=<start> end_date=<end>
+    Then the response is compliant with the get_media_buy_delivery spec
+    And the response should include "mb-001" with <impressions> impressions and <spend> spend
+
+    Examples:
+      | start      | end        | impressions | spend |
+      | 2026-03-01 | 2026-03-02 | 1000        | 4     |
+      | 2026-02-28 | 2026-03-03 | 3100        | 12.4  |
+      | 2026-02-01 | 2026-07-01 | 3100        | 12.4  |
+
   @T-UC-004-local-gam-no-order @extension
   Scenario: A buy with no Google Ad Manager order is reported with zero delivery
     Given the seller reports delivery from Google Ad Manager, which has reported these orders for the buyer's advertiser "3000001":

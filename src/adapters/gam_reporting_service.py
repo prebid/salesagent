@@ -22,6 +22,7 @@ import pytz
 from src.adapters.gam.client import current_network_time_zone
 from src.adapters.gam_ids import validate_numeric_id
 from src.core.exceptions import AdCPAdapterError, AdCPSalesAgentError
+from src.core.schemas import ReportingPeriod
 from src.core.security.outbound_http import OperatorEndpoint, OutboundError, send
 
 logger = logging.getLogger(__name__)
@@ -45,6 +46,11 @@ class ReportingConfig:
 
     # User agent for HTTP requests
     USER_AGENT = "AdCP-Sales-Agent/1.0"
+
+
+def last_reported_day(period: ReportingPeriod) -> datetime:
+    # AdCP period ends are exclusive, GAM's endDate is inclusive
+    return period.end - timedelta(microseconds=1)
 
 
 @dataclass
@@ -88,7 +94,7 @@ class GAMReportingService:
 
     def get_reporting_data(
         self,
-        date_range: Literal["lifetime", "this_month", "today"],
+        date_range: Literal["lifetime", "this_month", "today"] | ReportingPeriod,
         advertiser_id: str | None = None,
         order_id: str | None = None,
         line_item_id: str | None = None,
@@ -100,7 +106,7 @@ class GAMReportingService:
         Get reporting data for specified date range and filters
 
         Args:
-            date_range: One of "lifetime", "this_month", or "today"
+            date_range: One of "lifetime", "this_month", or "today", or the period to report by day
             advertiser_id: Optional advertiser/company ID filter
             order_id: Optional order ID filter
             line_item_id: Optional line item ID filter
@@ -138,14 +144,14 @@ class GAMReportingService:
             requested_timezone=requested_timezone,
             data_timezone=self.network_timezone if self.network_timezone != requested_timezone else requested_timezone,
             data_valid_until=data_valid_until,
-            query_type=date_range,
+            query_type=date_range if isinstance(date_range, str) else "custom",
             dimensions=dimensions,
             metrics=metrics,
         )
 
     def _get_report_config(
         self,
-        date_range: str,
+        date_range: str | ReportingPeriod,
         requested_tz: str,
         include_country: bool = False,
         include_ad_unit: bool = False,
@@ -204,6 +210,12 @@ class GAMReportingService:
                 start_date = (now - timedelta(days=90)).replace(hour=0, minute=0, second=0, microsecond=0)
                 end_date = now
                 granularity = "total"
+        elif not isinstance(date_range, str):
+            dimensions = ["DATE"] + base_dimensions
+            start_date = date_range.start
+            elapsed = min(last_reported_day(date_range), now, key=datetime.date)
+            end_date = max(start_date, elapsed, key=datetime.date)
+            granularity = "daily"
         # Include DATE dimension for time-series data
         elif date_range == "today":
             # Today by hour - need both DATE and HOUR dimensions for hourly reporting
@@ -592,7 +604,9 @@ class GAMReportingService:
 
         return ""
 
-    def _calculate_data_validity(self, date_range: str, requested_tz: str = "America/New_York") -> datetime:
+    def _calculate_data_validity(
+        self, date_range: str | ReportingPeriod, requested_tz: str = "America/New_York"
+    ) -> datetime:
         """
         Calculate when the data is valid until based on GAM's reporting delays
 

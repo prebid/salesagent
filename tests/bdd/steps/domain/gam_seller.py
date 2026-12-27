@@ -361,6 +361,19 @@ def given_package_references_creative_gam_holds(
     )
 
 
+def _order_row(
+    advertiser_id: str, *, order: str, impressions: int | str, spend: float | str, date: str | None = None
+) -> dict[str, object]:
+    return gam_delivery_row(
+        advertiser_id=advertiser_id,
+        order_id=order,
+        line_item_id=f"6{order}",
+        impressions=int(impressions),
+        spend=float(spend),
+        day=date,
+    )
+
+
 @given(
     parsers.parse(
         "the seller reports delivery from Google Ad Manager, which has reported {impressions:d} impressions "
@@ -369,7 +382,8 @@ def given_package_references_creative_gam_holds(
 )
 def given_gam_reported_so_far(ctx: dict, impressions: int, spend: float, advertiser_id: str) -> None:
     """GAM's report for the buyer's advertiser holds the figures it has so far."""
-    ctx["env"].report_through_gam(advertiser_id=advertiser_id, orders={"5000001": (impressions, spend)})
+    row = _order_row(advertiser_id, order="5000001", impressions=impressions, spend=spend)
+    ctx["env"].report_through_gam(advertiser_id=advertiser_id, rows=[row])
 
 
 @given(
@@ -379,8 +393,8 @@ def given_gam_reported_so_far(ctx: dict, impressions: int, spend: float, adverti
     )
 )
 def given_gam_reported_orders(ctx: dict, advertiser_id: str, datatable: list[list[str]]) -> None:
-    orders = {row["order"]: (int(row["impressions"]), float(row["spend"])) for row in table_rows(datatable)}
-    ctx["env"].report_through_gam(advertiser_id=advertiser_id, orders=orders)
+    rows = [_order_row(advertiser_id, **row) for row in table_rows(datatable)]
+    ctx["env"].report_through_gam(advertiser_id=advertiser_id, rows=rows)
 
 
 @given(parsers.parse('the seller booked "{mb_id}" as Google Ad Manager order "{order_id}"'))
