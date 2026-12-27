@@ -112,7 +112,7 @@ def dashboard(tenant_id):
         metrics=metrics,
         # Setup checklist
         setup_status=setup_status,
-        reporting_available=dashboard_service.uses_gam(),
+        reporting_available=dashboard_service.reporting_available(),
     )
 
 

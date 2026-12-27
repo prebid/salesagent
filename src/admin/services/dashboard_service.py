@@ -11,6 +11,7 @@ from typing import Any
 from src.adapters import gam
 from src.admin.services.business_activity_service import get_business_activities
 from src.admin.services.media_buy_readiness_service import MediaBuyReadinessService
+from src.core.adapter_factory import route_answers
 from src.core.database.database_session import get_db_session
 from src.core.database.models import PersistedMediaBuyStatus, Tenant
 from src.core.database.repositories import MediaBuyRepository, TenantLookupRepository
@@ -44,14 +45,16 @@ class DashboardService:
                 self._uses_gam = self._tenant is not None and self._tenant.adapter_type == gam.ID
         return self._tenant
 
-    def uses_gam(self) -> bool:
-        """Whether the tenant's ``adapter_config`` record names Google Ad Manager (``gam.ID``).
+    def reporting_available(self) -> bool:
+        """Whether the GAM reporting page answers: the tenant's ``adapter_config`` record names Google
+        Ad Manager (``gam.ID``) and :func:`route_answers`, the configured gate the page asks.
 
         The dashboard shows its Reports link on this answer, and ``operations.reporting``
-        refuses on the same comparison, so the link is shown exactly when the page answers.
+        refuses on the same two, so the link is shown exactly when the page answers.
         """
         self.get_tenant()
-        return self._uses_gam
+        # Asked after get_tenant's session closes: the factory opens its own (#1644).
+        return self._uses_gam and route_answers(self.tenant_id)
 
     def get_dashboard_metrics(self) -> dict[str, Any]:
         """Get all dashboard metrics using single data source pattern.

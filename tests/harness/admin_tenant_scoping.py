@@ -45,6 +45,7 @@ from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
 from src.adapters import gam
+from src.adapters.gam.settings import OAuth
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, CreativeAgent, MediaBuy, Principal, SignalsAgent, Tenant, UserRole
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
@@ -348,15 +349,19 @@ class AdminTenantScopingEnv(AdminAccountEnv):
             creative = CreativeFactory(tenant=buy.tenant, principal=buy.principal, creative_id=mint_id("creative"))
             CreativeAssignmentFactory(creative=creative, media_buy=buy)
 
-    def put_target_on_gam(self) -> None:
+    def put_target_on_gam(self, *, configured: bool) -> None:
         """Make the target a Google Ad Manager tenant: its adapter config record names GAM.
 
-        The record is the one source for a tenant's ad server (#2523); nothing reads the
-        ``tenants.ad_server`` column.
+        Configured, the record holds a network code and a credential (``gam.Settings.is_configured``);
+        otherwise it holds GAM's defaults, neither. The record is the one source for a tenant's ad
+        server (#2523); nothing reads the ``tenants.ad_server`` column.
         """
+        settings = (
+            gam.Settings(network_code="12345678", auth=OAuth.for_token("bdd-refresh-token")) if configured else None
+        )
         with bound_factory_session() as session:
             tenant = session.get(Tenant, self.target.tenant_id)
-            AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID)
+            AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID, settings=settings)
 
     def target_state(self) -> TenantState:
         """The target tenant's state now, read from the database."""

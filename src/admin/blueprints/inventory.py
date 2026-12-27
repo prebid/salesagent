@@ -41,8 +41,9 @@ def targeting_browser(tenant_id):
         if not tenant_obj:
             return "Tenant not found", 404
 
-    # Read with nothing open: the factory opens its own session (#1644). A seller with no ad
-    # server, or one the factory refuses, is refused here as on every page.
+    # Read with nothing open: the factory opens its own session (#1644). The page shows the
+    # targeting the configured ad server synced, so a seller with no ad server, one the factory
+    # refuses, or one not configured yet is refused here.
     axe_keys = route_connection(tenant_id).settings.axe_keys()
 
     # Pass tenant data including the adapter type (needed for AXE key save)
@@ -205,9 +206,7 @@ def get_targeting_values(tenant_id, key_id):
     # ast-grep-ignore: no-adapter-submodule-import
     from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
-    gam_client = GAMInventoryDiscovery.for_settings(
-        route_connection(tenant_id, configured=True).settings_of(gam), tenant_id
-    )
+    gam_client = GAMInventoryDiscovery.for_settings(route_connection(tenant_id).settings_of(gam), tenant_id)
 
     # Fetch values from GAM (max 1000 to avoid timeout)
     gam_values = gam_client.discover_custom_targeting_values_for_key(key_id, max_values=1000)
@@ -535,7 +534,7 @@ def sync_inventory(tenant_id):
     # ast-grep-ignore: no-adapter-submodule-import
     from src.adapters.gam.client import GAMClientManager
 
-    GAMClientManager.for_settings(route_connection(tenant_id, configured=True).settings_of(gam))
+    GAMClientManager.for_settings(route_connection(tenant_id).settings_of(gam))
 
     # Parse request body
     data = json_object_body()

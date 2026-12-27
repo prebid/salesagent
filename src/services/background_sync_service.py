@@ -170,7 +170,7 @@ def _run_sync_thread(
                 raise SyncFailed(sync_id, "Tenant not found")
 
         try:
-            settings = route_connection(tenant_id, configured=True).settings_of(gam)
+            settings = route_connection(tenant_id).settings_of(gam)
             discovery = GAMInventoryDiscovery.for_settings(settings, tenant_id)
         except SELLER_REFUSALS as e:
             raise SyncFailed(sync_id, seller_refusal(e).MESSAGE) from e

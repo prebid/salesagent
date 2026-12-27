@@ -69,7 +69,7 @@ def _reporting_service(tenant_id: str) -> GAMReportingService:
         TenantNotConfiguredError, AdServerNotConfigured, AdCPInternalError: As ``route_connection``.
         AdServerOperationUnsupported: The seller's ad server is not GAM.
     """
-    return GAMReportingService.for_settings(route_connection(tenant_id, configured=True).settings_of(gam))
+    return GAMReportingService.for_settings(route_connection(tenant_id).settings_of(gam))
 
 
 def _principal_gam_advertiser_id(tenant_id: str, principal_id: str) -> tuple[bool, str | None]:

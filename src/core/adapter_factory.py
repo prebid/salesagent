@@ -10,7 +10,9 @@ Core reaches an ad server two ways, and both end in :func:`_build`:
   connections, never one: a seller-wide answer is a union over them, and seller work runs on
   each (:func:`configured_connections`, :meth:`AdServerConnection.seller_adapter`). An operator
   route that works on one connection (the sync routes, the GAM pages) asks
-  :func:`route_connection`, which never picks one of several.
+  :func:`route_connection`, which answers it configured, and a setup route that reads the
+  settings stored before setup is finished asks :func:`stored_connection`. Neither picks one of
+  several.
 
 The ``adapter_config`` record is the one source for which ad server a tenant uses; the legacy
 ``ad_server`` column of ``tenants`` is not mapped. :meth:`AdServerConnection._of` is the one gate
@@ -25,9 +27,9 @@ Each adapter sits on one connection, named by a :data:`ConnectionKey`. The key i
 the connections land (#2890); then it is the product's connection. Only this module turns a tenant
 or its record into a connection or settings, so for that #2890 changes :func:`_key`,
 :meth:`AdServerConnection.of_product`, :func:`seller_connections`, :func:`seller_ad_servers` and
-:func:`settings_for_edit` here, and each route that asks :func:`route_connection` names the
-connection it acts on instead. The record's id as host pages show it and branch on it
-(``Tenant.adapter_type``, #2930-#2934) changes with them.
+:func:`settings_for_edit` here, and each route that asks :func:`route_connection` or
+:func:`stored_connection` names the connection it acts on instead. The record's id as host pages
+show it and branch on it (``Tenant.adapter_type``, #2930-#2934) changes with them.
 """
 
 from __future__ import annotations
@@ -270,18 +272,50 @@ def _configured(tenant_id: str, connections: tuple[AdServerConnection, ...]) -> 
     return configured
 
 
-def route_connection(tenant_id: str, *, configured: bool = False) -> AdServerConnection:
-    """The connection an operator route acts on: the sync routes and the GAM pages, which work on one.
+def route_connection(tenant_id: str) -> AdServerConnection:
+    """The configured connection an operator route acts on: a route that reaches the ad server, or
+    shows what only a configured one has (the sync routes, the GAM pages).
+
+    Raises:
+        TenantNotConfiguredError, AdCPInternalError: As :func:`stored_connection`.
+        AdServerNotConfigured: The connection is not configured.
+    """
+    (connection,) = _configured(tenant_id, (stored_connection(tenant_id),))
+    return connection
+
+
+def route_answers(tenant_id: str) -> bool:
+    """Whether :func:`route_connection` answers the seller's connection rather than refusing it.
+
+    A page shows its link to a route that asks :func:`route_connection` on this answer (the
+    dashboard's Reports link), so the link is shown exactly when that route answers.
+
+    Raises:
+        AdCPInternalError: As :func:`route_connection`.
+    """
+    try:
+        route_connection(tenant_id)
+    except (TenantNotConfiguredError, AdServerNotConfigured):
+        return False
+    return True
+
+
+def stored_connection(tenant_id: str) -> AdServerConnection:
+    """The connection whose stored settings a setup route reads, configured or not.
+
+    Only for a route that shows or edits what the operator stored before setup is finished: the
+    GAM connection test and the stored refresh token it falls back to, the service-account email,
+    the tenant API's settings summary, and the product forms the ad server chooses. A route that
+    reaches the ad server, or shows what only a configured one has, asks :func:`route_connection`.
 
     It never picks one of several. A seller with more than one connection is an invariant this
     code does not hold yet, raised as INTERNAL_ERROR, as :meth:`StoredBuys.one` treats a second group.
 
     CEILING(#2890): a seller has one connection, so the route acts on it; with connections the
-    route names its connection, and this goes.
+    route names its connection, and this and :func:`route_connection` go.
 
     Raises:
         TenantNotConfiguredError: As :func:`seller_connections`.
-        AdServerNotConfigured: *configured* is asked and the connection is not configured.
         AdCPInternalError: The seller has more than one connection.
     """
     connections = seller_connections(tenant_id)
@@ -289,7 +323,7 @@ def route_connection(tenant_id: str, *, configured: bool = False) -> AdServerCon
         raise AdCPInternalError(
             internal_detail=RuntimeError(f"tenant {tenant_id} has {len(connections)} connections before #2890")
         )
-    (connection,) = _configured(tenant_id, connections) if configured else connections
+    (connection,) = connections
     return connection
 
 
@@ -469,7 +503,7 @@ def seller_inventory_sync(tenant_id: str) -> InventorySync:
         TenantNotConfiguredError, AdServerNotConfigured, AdCPInternalError: As :func:`route_connection`.
         AdServerOperationUnsupported: The seller's ad server syncs no inventory.
     """
-    return route_connection(tenant_id, configured=True).seller_adapter().inventory_sync
+    return route_connection(tenant_id).seller_adapter().inventory_sync
 
 
 @dataclass(frozen=True)

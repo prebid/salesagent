@@ -3,8 +3,9 @@
 # src/core/adapter_factory.py is the one module that turns a tenant or its `adapter_config`
 # record into a connection: `AdServerConnection._of` is the gate, and every other way to a
 # connection runs through it there (`seller_connections`, `route_connection`,
-# `seller_ad_servers`, `AdServerConnection.of_product` and `.unsaved`). A connection built
-# anywhere else is a second gate, and the connections work (#2890) would have to find it.
+# `stored_connection`, `seller_ad_servers`, `AdServerConnection.of_product` and `.unsaved`). A
+# connection built anywhere else is a second gate, and the connections work (#2890) would have
+# to find it.
 #
 # WHAT THIS BANS, in src/, scripts/ and tests/ outside the factory: calling the class, and
 # calling any of its constructors other than `of_product` (a product's connection) and
@@ -16,8 +17,8 @@ language: Python
 severity: error
 message: >-
   An AdServerConnection is built only in src/core/adapter_factory.py. Ask the factory:
-  seller_connections or route_connection for a tenant, AdServerConnection.of_product for a
-  product, seller_ad_servers for tenant rows already read.
+  seller_connections, route_connection or stored_connection for a tenant,
+  AdServerConnection.of_product for a product, seller_ad_servers for tenant rows already read.
 files:
   - "src/**/*.py"
   - "scripts/**/*.py"

@@ -8,7 +8,8 @@
 # WHAT THIS BANS, in src/ and scripts/ outside the factory, the repositories and the models: an
 # instance's `.adapter_config` read, by attribute or getattr. A page that holds tenant rows passes
 # them to the factory (`seller_ad_servers(tenants)`); a route that acts on one connection asks
-# `route_connection(tenant_id)`.
+# `route_connection(tenant_id)`, or `stored_connection(tenant_id)` for the settings a setup
+# route reads.
 #
 # WHAT IT LEAVES ALONE: the class attribute in a query (`Tenant.adapter_config.has(...)`,
 # `joinedload(Tenant.adapter_config)`), which reads no record, and an assignment to the
@@ -20,8 +21,8 @@ language: Python
 severity: error
 message: >-
   A tenant's adapter_config record is read only by the adapter factory, the repositories and the
-  models. Pass the tenant rows to seller_ad_servers, or ask route_connection(tenant_id) for the
-  connection a route acts on.
+  models. Pass the tenant rows to seller_ad_servers, or ask route_connection(tenant_id) (or
+  stored_connection(tenant_id), for a setup route) for the connection a route acts on.
 files:
   - "src/**/*.py"
   - "scripts/**/*.py"

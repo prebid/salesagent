@@ -18,7 +18,7 @@ import pytest
 from sqlalchemy import select
 
 from src.adapters import gam
-from src.core.adapter_factory import route_connection
+from src.core.adapter_factory import stored_connection
 from src.core.credentials import hash_token
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig, CurrencyLimit, Tenant, User
@@ -232,7 +232,7 @@ class TestSelfServiceSignupFlow:
 
         # Verify tenant was created with GAM adapter (no credentials yet); the GAM settings are
         # read before the test's own session opens, since the factory opens its own (#1644).
-        assert route_connection(tenant_id).settings_of(gam).auth is None
+        assert stored_connection(tenant_id).settings_of(gam).auth is None
         with get_db_session() as db_session:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             assert tenant is not None

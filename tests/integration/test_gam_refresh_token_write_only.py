@@ -17,7 +17,7 @@ import pytest
 
 from src.adapters import gam
 from src.adapters.gam.settings import OAuth, ServiceAccount
-from src.core.adapter_factory import edited_settings, route_connection
+from src.core.adapter_factory import edited_settings, stored_connection
 from src.core.config import get_settings
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from tests.helpers.gam_credentials import service_account_json
@@ -123,6 +123,6 @@ def test_configure_with_a_blank_token_keeps_the_stored_one(gam_tenant, google, a
         json={"auth_method": "oauth", "network_code": NETWORK["networkCode"], "refresh_token": ""},
     )
     assert response.status_code == 200, response.get_json()
-    stored = route_connection(TENANT_ID).settings_of(gam)
+    stored = stored_connection(TENANT_ID).settings_of(gam)
     assert isinstance(stored.auth, OAuth)
     assert stored.auth.refresh_token.reveal() == STORED_TOKEN

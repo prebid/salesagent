@@ -29,7 +29,7 @@ from src.admin.form_validation import (
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.operator_errors import flash_refusal
-from src.core.adapter_factory import Adapter, route_connection
+from src.core.adapter_factory import Adapter, stored_connection
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import (
@@ -850,7 +850,7 @@ def _product_form_context(tenant_id: str) -> tuple[Tenant, str, type[Adapter], l
             return None
         currencies = CurrencyLimitRepository(db_session, tenant_id).currency_codes() or ["USD"]
     # Read after the session closes: the factory opens its own (#1644).
-    connection = route_connection(tenant_id)
+    connection = stored_connection(tenant_id)
     return tenant, connection.adapter_id, connection.adapter_class, currencies
 
 

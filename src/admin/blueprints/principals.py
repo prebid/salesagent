@@ -120,7 +120,7 @@ def list_principals(tenant_id):
             # Metrics object
             metrics=metrics,
             show_advertisers_tab=True,
-            reporting_available=dashboard_service.uses_gam(),
+            reporting_available=dashboard_service.reporting_available(),
         )
 
 

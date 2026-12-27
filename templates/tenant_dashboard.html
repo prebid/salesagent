@@ -690,7 +690,7 @@
                     </div>
                 </a>
 
-                {# Set by both dashboard views from the tenant's adapter config record (DashboardService.uses_gam), the record operations.reporting refuses on. #}
+                {# Set by both dashboard views (DashboardService.reporting_available): the record names GAM and its connection is configured, the two operations.reporting refuses on. #}
                 {% if reporting_available %}
                 <a href="{{ script_name }}/tenant/{{ tenant.tenant_id }}/reporting" class="action-button">
                     <div class="action-icon reports">📈</div>

@@ -80,8 +80,9 @@ def reporting(tenant_id):
             "is_active": tenant_obj.is_active,
         }
 
-    # GAM reporting answers only for a tenant on Google Ad Manager. A tenant on another ad
-    # server is sent back to its dashboard; one whose record needs repair, to its settings. Read
+    # GAM reporting answers only for a tenant on Google Ad Manager whose ad server is configured.
+    # A tenant on another ad server is sent back to its dashboard; one whose record needs repair,
+    # or whose ad server is not configured yet, to its settings. Read
     # after the page's session closes: the factory opens its own (#1644).
     set_error_page_back_url(url_for("tenants.dashboard", tenant_id=tenant_id))
     route_connection(tenant_id).settings_of(gam)

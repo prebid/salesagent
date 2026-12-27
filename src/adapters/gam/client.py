@@ -164,7 +164,7 @@ class GAMClientManager:
         The one way code outside this package reaches a GAM network for work GAM doesn't yet offer
         as an adapter operation (the orders sync, the inventory page's sync, reporting, targeting
         keys and values). The settings are a seller's, which an operator route reads from the
-        connection it acts on (``route_connection(tenant_id, configured=True).settings_of(gam)``),
+        connection it acts on (``route_connection(tenant_id).settings_of(gam)``),
         or settings of the caller's own, such as the GAM test suite's network, built from its
         environment (``scripts/gam_prerequisites_check``). They ride on the manager (``.settings``).
 
