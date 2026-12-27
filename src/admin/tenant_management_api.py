@@ -402,13 +402,7 @@ def update_tenant(tenant_id):
         # Update adapter config if provided
         if "adapter_config" in data:
             posted = _posted_settings(json_object("adapter_config", data["adapter_config"]))
-            # An empty token removes the stored one, and no other credential.
-            clear_oauth = OAUTH_TOKEN in posted and posted[OAUTH_TOKEN] in (None, "")
-            if clear_oauth:
-                del posted[OAUTH_TOKEN]
-            save_posted_settings(
-                AdapterConfigRepository(db_session, tenant_id), posted, field="adapter_config", clear_oauth=clear_oauth
-            )
+            save_posted_settings(AdapterConfigRepository(db_session, tenant_id), posted, field="adapter_config")
 
         db_session.commit()
 

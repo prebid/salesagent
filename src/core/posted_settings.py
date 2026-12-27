@@ -40,7 +40,8 @@ POSTED_SETTINGS = {
     "mock_manual_approval": "manual_approval_required",
 }
 
-#: The name an OAuth token is posted under. Posted empty, it removes the stored token alone.
+#: The name an OAuth token is posted under. Posted blank or null, it removes the stored token alone
+#: (:func:`posted_settings`).
 OAUTH_TOKEN = "gam_refresh_token"
 
 
@@ -66,9 +67,24 @@ def posted_settings(current: AdapterSettings, posted: Mapping[str, object], *, f
     adapter's ``Settings`` say what each may be. *field* is the field that held *posted*, or None
     when its names are fields of the request itself.
 
+    An :data:`OAUTH_TOKEN` posted blank or null removes the stored OAuth token and keeps any other
+    credential (``without_oauth``): a service account's key can't be read back to be entered again.
+    An ad server with no OAuth token has no such setting, and refuses its name as any other.
+
     Raises:
         InvalidFormInput: A value is refused, named as it was posted.
     """
+    token = posted.get(OAUTH_TOKEN)
+    if OAUTH_TOKEN in posted and (token is None or (isinstance(token, str) and not token.strip())):
+        # Validated with no credential, so every posted name and value is checked, the token's too.
+        _merged(current, {**posted, OAUTH_TOKEN: None}, field=field)
+        others = {name: value for name, value in posted.items() if name != OAUTH_TOKEN}
+        return _merged(current, others, field=field).without_oauth()
+    return _merged(current, posted, field=field)
+
+
+def _merged(current: AdapterSettings, posted: Mapping[str, object], *, field: str | None) -> AdapterSettings:
+    """*current* with *posted* merged in by setting name, validated as its adapter's ``Settings``."""
     posted_as = {POSTED_SETTINGS.get(name, name): name for name in posted}
     changes = {POSTED_SETTINGS.get(name, name): value for name, value in posted.items()}
     return validated_form_document(type(current), field, {**dict(current), **changes}, posted_as=posted_as)
@@ -119,7 +135,6 @@ def save_posted_settings[SettingsT: AdapterSettings](
     *,
     field: str | None,
     module: AdapterModule[SettingsT],
-    clear_oauth: bool = False,
 ) -> SettingsT: ...
 @overload
 def save_posted_settings(
@@ -129,7 +144,6 @@ def save_posted_settings(
     field: str | None,
     chosen: object = None,
     chosen_field: str = "adapter",
-    clear_oauth: bool = False,
 ) -> AdapterSettings: ...
 def save_posted_settings(
     adapter_configs: AdapterConfigRepository,
@@ -139,15 +153,13 @@ def save_posted_settings(
     module: AdapterModule[Any] | None = None,
     chosen: object = None,
     chosen_field: str = "adapter",
-    clear_oauth: bool = False,
 ) -> AdapterSettings:
     """Store the settings *posted* for the tenant of *adapter_configs*, and answer them all. The caller commits.
 
     The tenant's settings are read once, locked (``adapter_factory.settings_for_edit``, which says
     what each case means and refuses): the ad server the tenant runs, unless *module* names the one
     whose own route this is, or *chosen* is the id the operator posted as *chosen_field*. Then
-    :func:`posted_settings`, then, with *clear_oauth*, the stored OAuth token goes and any other
-    credential stays (``without_oauth``), and the one store.
+    :func:`posted_settings`, and the one store.
 
     Raises:
         InvalidFormInput: *chosen* names no ad server this seller runs, or a value is refused.
@@ -160,10 +172,6 @@ def save_posted_settings(
     else:
         current = settings_for_edit(adapter_configs)
     settings = posted_settings(current, posted, field=field)
-    if clear_oauth:
-        # An ad server with no OAuth token has no such setting, and refuses its name as any other.
-        posted_settings(current, {OAUTH_TOKEN: None}, field=field)
-        settings = settings.without_oauth()
     store_settings(adapter_configs, settings)
     return settings
 

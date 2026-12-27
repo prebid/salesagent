@@ -53,7 +53,7 @@ from src.core.operator_errors import (
     StateConflict,
     TenantNotFound,
 )
-from src.core.posted_settings import save_posted_settings
+from src.core.posted_settings import OAUTH_TOKEN, save_posted_settings
 
 logger = logging.getLogger(__name__)
 
@@ -319,6 +319,9 @@ def configure_gam(tenant_id):
         posted["auth"] = data["refresh_token"]
     elif service_account_json:
         posted["auth"] = ServiceAccount.for_key(service_account_json)
+    else:
+        # A service-account save without a key keeps the stored key, and drops an OAuth token.
+        posted[OAUTH_TOKEN] = None
 
     # Log what we received (without exposing sensitive credentials)
     logger.info(
@@ -338,13 +341,8 @@ def configure_gam(tenant_id):
             raise TenantNotFound(f"Tenant {tenant_id}")
 
         # A tenant with no ad server now runs GAM; one on another ad server is refused.
-        # A service-account save without a key keeps the stored key, and drops an OAuth token.
         network_currency = save_posted_settings(
-            AdapterConfigRepository(db_session, tenant_id),
-            posted,
-            field=None,
-            module=gam,
-            clear_oauth=auth_method == "service_account" and not service_account_json,
+            AdapterConfigRepository(db_session, tenant_id), posted, field=None, module=gam
         ).network_currency
 
         # Auto-create CurrencyLimit for GAM primary currency if it doesn't exist

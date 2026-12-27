@@ -70,10 +70,15 @@ class ServiceAccount(BaseModel):
 
 
 def _auth_value(value: object) -> object:
-    """A string is an OAuth refresh token, which is how a form and an API post one; a blank one is none."""
-    if not isinstance(value, str):
+    """A string is an OAuth refresh token, which is how a form and an API post one.
+
+    A blank one is left as it is, a string, which no credential is, so it is refused: read as no
+    credential, it would drop a stored service account's key, which can't be read back. A writer
+    that removes the OAuth token says so (``posted_settings``, ``Settings.without_oauth``).
+    """
+    if not isinstance(value, str) or not value.strip():
         return value
-    return OAuth.for_token(value.strip()) if value.strip() else None
+    return OAuth.for_token(value.strip())
 
 
 def _text_value(value: object) -> object:
