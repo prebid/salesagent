@@ -27,6 +27,7 @@ def test_deactivation_follows_the_answer_to_the_dialog(accepted, tenant_id, memb
     page.wait_for_load_state("load")
     page.locator('[data-section="danger-zone"]').click()
 
+    deactivate_url = f"{base_url}/tenant/{tenant_id}/deactivate"
     dialogs: list[str] = []
     requests: list[tuple[str, str]] = []
 
@@ -41,16 +42,19 @@ def test_deactivation_follows_the_answer_to_the_dialog(accepted, tenant_id, memb
     page.on("request", lambda request: requests.append((request.method, request.url)))
 
     page.locator("#confirm-name").fill(TENANT_NAME)
-    page.get_by_role("button", name="Deactivate Sales Agent").click()
+    submit = page.get_by_role("button", name="Deactivate Sales Agent")
     if accepted:
-        page.wait_for_url(lambda url: "/settings" not in url)
-    page.wait_for_load_state("networkidle")
+        with page.expect_response(deactivate_url):
+            submit.click()
+    else:
+        submit.click()
+        page.wait_for_load_state("networkidle")
 
     with server_seeding() as session:
         still_active = TenantLookupRepository(session).find_active_by_id(tenant_id) is not None
 
     assert still_active is not accepted
-    sent = requests.count(("POST", f"{base_url}/tenant/{tenant_id}/deactivate"))
+    sent = requests.count(("POST", deactivate_url))
     assert sent == (1 if accepted else 0), f"Expected {int(accepted)} deactivate requests, saw {sent}"
     assert len(dialogs) == 1, f"Expected one confirmation dialog, saw {dialogs!r}"
     assert f"Deactivate {TENANT_NAME}?" in dialogs[0]
