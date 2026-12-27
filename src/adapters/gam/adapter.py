@@ -31,6 +31,7 @@ from src.adapters.base import (
     AdapterUpdateResult,
     AdServerAdapter,
     Advertiser,
+    ApprovalAttempt,
     FormatDelivery,
     ProductCustomTargeting,
     TargetingCapabilities,
@@ -726,50 +727,8 @@ class Adapter(AdServerAdapter[Settings]):
             # NOTE: platform_line_item_id persistence is handled by media_buy_create.py
             # from AdapterCreateResult.platform_line_item_ids.
 
-            # Approve the order now that it has line items
-            # GAM requires line items to exist before an order can be APPROVED
-            # Try once - if forecasting not ready, start background task
-            self.log(f"[cyan]Attempting to approve GAM Order {order_id} (max_retries=1)[/cyan]")
-            try:
-                approval_success = self.orders_manager.approve_order(order_id, max_retries=1)
-                if approval_success:
-                    self.log(f"✓ Approved GAM Order {order_id}")
-                else:
-                    # Approval failed (likely NO_FORECAST_YET) - start background polling
-                    self.log(
-                        f"[yellow]Order {order_id} forecasting not ready - starting background approval task[/yellow]"
-                    )
-
-                    # Get webhook URL from push notification config — a declared field on
-                    # AdapterCreateRequest, so the getattr this replaces (which silently
-                    # returned None for a typo) is gone.
-                    webhook_url = None
-                    push_config = request.push_notification_config
-                    if push_config:
-                        webhook_url = str(push_config.url)
-
-                    # Start background approval polling task, as the buyer this order was booked for
-                    from src.core.resolved_identity import ResolvedIdentity
-                    from src.services.order_approval_service import start_order_approval_background
-
-                    assert isinstance(self.identity, ResolvedIdentity), "an order is booked for a buyer"
-                    try:
-                        approval_id = start_order_approval_background(
-                            order_id=order_id,
-                            media_buy_id=order_id,  # In automatic mode, media_buy_id = order_id
-                            identity=self.identity,
-                            product_id=cast(str, products_map[packages[0].package_id]["product_id"]),
-                            webhook_url=webhook_url,
-                            max_attempts=12,  # 2 minutes with 10 second intervals
-                            poll_interval_seconds=10,
-                        )
-                        self.log(f"✓ Started background approval polling (job: {approval_id})")
-                    except ValueError as e:
-                        self.log(f"[red]Failed to start background approval: {e}[/red]")
-            except Exception as approval_error:
-                # Non-fatal error - order and line items were created successfully
-                self.log(f"[yellow]Warning: Could not approve order {order_id}: {approval_error}[/yellow]")
-
+            # The host approves the order once this returns (media_buy_create): GAM approves an
+            # order only once it has line items, and the host asks again while GAM forecasts them.
         except AdCPSalesAgentError:
             raise
         except Exception as e:
@@ -833,15 +792,9 @@ class Adapter(AdServerAdapter[Settings]):
         companies = self.orders_manager.get_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)
         return [Advertiser(id=company["id"], name=company["name"], type=company["type"]) for company in companies]
 
-    def approve_order(self, order_id: str, *, wait: bool = False) -> bool:
-        """Ask GAM to approve the order (delegated to the orders manager).
-
-        Once, or with *wait* again while GAM is still forecasting the order's line items, up to
-        the orders manager's own limit.
-        """
-        if wait:
-            return self.orders_manager.approve_order(order_id)
-        return self.orders_manager.approve_order(order_id, max_retries=1)
+    def approve_order(self, order_id: str) -> ApprovalAttempt:
+        """Ask GAM once to approve the order (delegated to the orders manager)."""
+        return self.orders_manager.approve_order(order_id)
 
     @property
     def creative_trafficker(self) -> GAMCreativesManager:

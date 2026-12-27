@@ -91,6 +91,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from src.adapters.base import ApprovalAttempt
 from src.core.operator_errors import logged_failure_pattern
 from tests.factories.core import stand_in_gam_settings
 from tests.harness._base import BareIntegrationEnv
@@ -166,13 +167,12 @@ def _register_hmac_receiver() -> None:
 def _gam_order_approval(*, approve_raises: Exception | None) -> Iterator[None]:
     """Stand in for GAM (a true external) where the factory constructs the tenant's adapter.
 
-    ``approve_raises=None`` is the happy path; an exception whose text carries
-    neither ``NO_FORECAST_YET`` nor ``ForecastingError`` is the non-retryable
-    branch, which reports fixed text and a log reference to the buyer.
+    ``approve_raises=None`` is the happy path; an exception the adapter raises is
+    the non-retryable branch, which reports fixed text and a log reference to the buyer.
     """
     adapter = MagicMock()
     if approve_raises is None:
-        adapter.approve_order.return_value = True
+        adapter.approve_order.return_value = ApprovalAttempt.APPROVED
     else:
         adapter.approve_order.side_effect = approve_raises
 

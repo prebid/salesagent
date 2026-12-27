@@ -8,12 +8,14 @@ when approval completes or fails.
 import logging
 import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
 
 from src.adapters import gam
+from src.adapters.base import ApprovalAttempt
 from src.core.adapter_factory import SELLER_REFUSALS, Adapter, get_adapter, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
@@ -83,6 +85,81 @@ def cancel_order_approval(approval_id: str) -> bool:
         return False
     signal.set()
     return True
+
+
+def approve_until_ready(
+    adapter: Adapter,
+    order_id: str,
+    *,
+    ask_again_on: frozenset[ApprovalAttempt],
+    max_attempts: int,
+    poll_interval_seconds: int,
+    on_attempt: Callable[[int], None] = lambda attempt: None,
+) -> tuple[ApprovalAttempt, int]:
+    """Ask *adapter* to approve *order_id* again while it answers one of *ask_again_on*.
+
+    At most *max_attempts* times, *poll_interval_seconds* apart.
+
+    The one retry policy for an order approval. An adapter's ``approve_order`` asks its ad server
+    once and names what it answered; the caller names the answers worth asking again on.
+    *on_attempt* is called with each attempt's number before it is made.
+
+    Returns:
+        The last attempt's answer and its number: APPROVED, an answer not in *ask_again_on*, or the
+        answer to the last of the *max_attempts*.
+
+    Raises:
+        Whatever the adapter's ``approve_order`` raises, at once: it is not asked again.
+    """
+    attempt = 1
+    while True:
+        on_attempt(attempt)
+        answer = adapter.approve_order(order_id)
+        if answer not in ask_again_on or attempt == max_attempts:
+            return answer, attempt
+        logger.info(f"Order {order_id} not approved ({answer}), asking again in {poll_interval_seconds}s")
+        time.sleep(poll_interval_seconds)
+        attempt += 1
+
+
+def approve_on_booking(adapter: Adapter, order_id: str, *, product_id: str | None, webhook_url: str | None) -> None:
+    """Ask *adapter* once to approve the order it just booked, and keep asking in the background if it cannot yet.
+
+    Called by the host after an adapter that approves orders (``supports_order_approval``) booked
+    *order_id*, for the buyer the adapter acts for. Not approving the order does not fail the
+    booking: the order and its line items exist, so each failure here is logged.
+
+    Args:
+        adapter: The adapter that booked the order, acting for the buyer
+        order_id: The order it booked, which is also the media buy id it answered
+        product_id: The product of the buy's first package, whose adapter approves it in the background
+        webhook_url: Where the buyer is told how the background approval ended, if anywhere
+    """
+    logger.info(f"Attempting to approve order {order_id} once on booking")
+    try:
+        answer = adapter.approve_order(order_id)
+        if answer is ApprovalAttempt.APPROVED:
+            logger.info(f"Approved order {order_id}")
+            return
+        logger.info(f"Order {order_id} not approved ({answer}) - starting background approval task")
+        assert isinstance(adapter.identity, ResolvedIdentity), "an order is booked for a buyer"
+        assert product_id is not None, "a booked package names its product"
+        try:
+            approval_id = start_order_approval_background(
+                order_id=order_id,
+                media_buy_id=order_id,  # The adapter answers the order id as the media buy id
+                identity=adapter.identity,
+                product_id=product_id,
+                webhook_url=webhook_url,
+                max_attempts=12,  # 2 minutes with 10 second intervals
+                poll_interval_seconds=10,
+            )
+            logger.info(f"Started background approval polling (job: {approval_id})")
+        except ValueError as e:
+            logger.error(f"Failed to start background approval: {e}")
+    except Exception as approval_error:
+        # Non-fatal: the order and its line items were created
+        logger.warning(f"Could not approve order {order_id}: {approval_error}")
 
 
 def start_order_approval_background(
@@ -224,81 +301,54 @@ def _run_approval_thread(
             _mark_approval_failed(approval_id, message, webhook_url, tenant_id, principal_id, media_buy_id)
             return
 
-        # Poll GAM approval endpoint
-        for attempt in range(1, max_attempts + 1):
-            try:
-                _update_approval_progress(
-                    approval_id, {"attempts": attempt, "phase": f"Approval attempt {attempt}/{max_attempts}"}
-                )
+        def record_attempt(attempt: int) -> None:
+            _update_approval_progress(
+                approval_id, {"attempts": attempt, "phase": f"Approval attempt {attempt}/{max_attempts}"}
+            )
+            logger.info(f"[{approval_id}] Approval attempt {attempt}/{max_attempts} for order {order_id}")
 
-                logger.info(f"[{approval_id}] Approval attempt {attempt}/{max_attempts} for order {order_id}")
+        try:
+            # Asked again on any answer but APPROVED, as when the adapter answered only approved or not
+            answer, attempts = approve_until_ready(
+                adapter,
+                order_id,
+                ask_again_on=frozenset({ApprovalAttempt.NOT_YET, ApprovalAttempt.REFUSED}),
+                max_attempts=max_attempts,
+                poll_interval_seconds=poll_interval_seconds,
+                on_attempt=record_attempt,
+            )
+        except Exception as e:
+            # The stored message and the buyer's webhook carry fixed text and a log reference,
+            # never the ad server's text.
+            _mark_approval_failed(
+                approval_id,
+                safe_error_message(e, "Order approval failed with a non-retryable error"),
+                webhook_url,
+                tenant_id,
+                principal_id,
+                media_buy_id,
+            )
+            return
 
-                # Attempt approval
-                success = adapter.approve_order(order_id)
+        if answer is not ApprovalAttempt.APPROVED:
+            error_msg = f"Order approval failed after {max_attempts} attempts (2 minutes). GAM forecasting may still be in progress."
+            _mark_approval_failed(approval_id, error_msg, webhook_url, tenant_id, principal_id, media_buy_id)
+            return
 
-                if success:
-                    # Approval succeeded
-                    _mark_approval_complete(
-                        approval_id,
-                        {
-                            "order_id": order_id,
-                            "media_buy_id": media_buy_id,
-                            "attempts": attempt,
-                            "duration_seconds": attempt * poll_interval_seconds,
-                        },
-                        webhook_url,
-                        tenant_id,
-                        principal_id,
-                        media_buy_id,
-                    )
-                    logger.info(f"[{approval_id}] Order {order_id} approved after {attempt} attempts")
-                    return
-
-                # Check if we should retry
-                if attempt < max_attempts:
-                    logger.info(
-                        f"[{approval_id}] Approval not ready yet, waiting {poll_interval_seconds}s before retry"
-                    )
-                    time.sleep(poll_interval_seconds)
-                else:
-                    # Max attempts reached
-                    error_msg = f"Order approval failed after {max_attempts} attempts (2 minutes). GAM forecasting may still be in progress."
-                    _mark_approval_failed(approval_id, error_msg, webhook_url, tenant_id, principal_id, media_buy_id)
-                    return
-
-            except Exception as e:
-                # The text is read to classify the failure only: the stored message and the
-                # buyer's webhook carry fixed text and a log reference, never GAM's text.
-                error_str = str(e)
-
-                # Check for non-retryable errors
-                if "NO_FORECAST_YET" not in error_str and "ForecastingError" not in error_str:
-                    # Non-retryable error
-                    _mark_approval_failed(
-                        approval_id,
-                        safe_error_message(e, "Order approval failed with a non-retryable error"),
-                        webhook_url,
-                        tenant_id,
-                        principal_id,
-                        media_buy_id,
-                    )
-                    return
-
-                # Retryable error - continue polling
-                if attempt < max_attempts:
-                    logger.warning(f"[{approval_id}] Retryable error: {error_str}, will retry")
-                    time.sleep(poll_interval_seconds)
-                else:
-                    # Max attempts reached
-                    _mark_approval_failed(
-                        approval_id,
-                        safe_error_message(e, f"Order approval timed out after {max_attempts} attempts"),
-                        webhook_url,
-                        tenant_id,
-                        principal_id,
-                        media_buy_id,
-                    )
-                    return
+        _mark_approval_complete(
+            approval_id,
+            {
+                "order_id": order_id,
+                "media_buy_id": media_buy_id,
+                "attempts": attempts,
+                "duration_seconds": attempts * poll_interval_seconds,
+            },
+            webhook_url,
+            tenant_id,
+            principal_id,
+            media_buy_id,
+        )
+        logger.info(f"[{approval_id}] Order {order_id} approved after {attempts} attempts")
 
     except Exception as e:
         _mark_approval_failed(

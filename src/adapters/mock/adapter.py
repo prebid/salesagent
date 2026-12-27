@@ -17,6 +17,7 @@ from src.adapters.base import (
     AdapterUpdateResult,
     AdServerAdapter,
     Advertiser,
+    ApprovalAttempt,
     BaseProductConfig,
     CreativeTrafficker,
     TargetingCapabilities,
@@ -225,10 +226,10 @@ class Adapter(AdServerAdapter[Settings]):
             return []
         return [advertiser]
 
-    def approve_order(self, order_id: str, *, wait: bool = False) -> bool:
+    def approve_order(self, order_id: str) -> ApprovalAttempt:
         """The simulated ad server approves every order, at once."""
         self.log(f"Simulated: order {order_id} approved")
-        return True
+        return ApprovalAttempt.APPROVED
 
     @property
     def creative_trafficker(self) -> CreativeTrafficker:

@@ -120,7 +120,7 @@ from enum import StrEnum
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
+from src.adapters.base import AdapterCreateRequest, AdapterCreateResult, ApprovalAttempt
 from src.core.adapter_factory import Adapter, AdServerConnection, BuyAdapters
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
@@ -173,6 +173,7 @@ from src.core.webhook_validator import (
 )
 from src.core.webhooks.registration import accept_push_notification_config
 from src.services.activity_feed import activity_feed
+from src.services.order_approval_service import approve_on_booking, approve_until_ready
 from src.services.targeting_capabilities import (
     property_list_unsupported_advisories,
     raise_if_property_targeting_violations,
@@ -693,13 +694,24 @@ def _execute_adapter_media_buy_creation(
         )
         for i, pkg in enumerate(response.packages):
             logger.info(f"[ADAPTER] Response package {i}: {pkg.package_id}")
-        return response
     except Exception as adapter_error:
         import traceback
 
         error_traceback = traceback.format_exc()
         logger.error(f"[ADAPTER] create_media_buy failed:\n{error_traceback}")
         raise
+
+    # The booked order is approved here, for both paths: once now, and in the background while
+    # the ad server cannot approve it yet. The adapter only asks its ad server.
+    if adapter.capabilities.supports_order_approval:
+        push_config = request.push_notification_config
+        approve_on_booking(
+            adapter,
+            response.media_buy_id,
+            product_id=packages[0].product_id,
+            webhook_url=str(push_config.url) if push_config else None,
+        )
+    return response
 
 
 def _persist_adapter_package_ids(
@@ -1473,7 +1485,16 @@ def execute_approved_media_buy(
         else:
             logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} on the ad server"))
             try:
-                approved = adapter.approve_order(order_id, wait=True)
+                # Asked again only while the ad server cannot approve it yet, 40 times 15 s apart: GAM
+                # can take up to 10 minutes to forecast the line items. A refusal fails at once.
+                answer, _attempts = approve_until_ready(
+                    adapter,
+                    order_id,
+                    ask_again_on=frozenset({ApprovalAttempt.NOT_YET}),
+                    max_attempts=40,
+                    poll_interval_seconds=15,
+                )
+                approved = answer is ApprovalAttempt.APPROVED
             except Exception as approval_error:
                 # Approval exception - return failure
                 logger.error(f"[APPROVAL] Failed to approve order {order_id}: {approval_error}", exc_info=True)

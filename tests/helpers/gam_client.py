@@ -287,9 +287,9 @@ def stub_gam_client(
     * ``getLineItemsByStatement`` and ``getOrdersByStatement`` answer from the statement's
       ``OFFSET`` on, so a reader that pages ends, and evaluate no other PQL;
       ``getLineItemCreativeAssociationsByStatement`` answers every association the network holds.
-    * A refused in-request approval starts the adapter's background approval thread
-      (``gam/adapter.py``), which polls for minutes and can construct a client after the test
-      has released the patch. The ``numChanges: 1`` answer keeps the approval on its success
+    * A refused in-request approval starts the host's background approval thread
+      (``order_approval_service.approve_on_booking``), which polls for minutes and can
+      construct a client after the test has released the patch. The ``numChanges: 1`` answer keeps the approval on its success
       branch. A test that states a refusal joins the thread before it ends
       (``GamSellerMixin.refuse_first_gam_order_approval``).
     """

@@ -12,7 +12,6 @@ Extracted from sync_api.py and related services to provide centralized
 sync orchestration within the modular GAM architecture.
 """
 
-import json
 import logging
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
@@ -68,11 +67,11 @@ class GAMSyncManager:
     # A full or an inventory sync fetches no custom targeting values (a page reads a key's values
     # from GAM live), so only the selective sync takes limits.
 
-    def full(self, *, force: bool) -> str:
-        return self._sync_full(force=force)["sync_id"]
+    def full(self) -> str:
+        return self._sync_full()["sync_id"]
 
-    def inventory(self, *, force: bool) -> str:
-        return self._sync_inventory(force=force)["sync_id"]
+    def inventory(self) -> str:
+        return self._sync_inventory()["sync_id"]
 
     def selective(
         self, *, kinds: Sequence[str], custom_targeting_limit: int, audience_segment_limit: int | None
@@ -84,31 +83,20 @@ class GAMSyncManager:
     def orders(self, *, triggered_by: str, triggered_by_id: str) -> str:
         return self._sync_orders(trigger=(triggered_by, triggered_by_id))["sync_id"]
 
-    def _sync_inventory(self, *, force: bool) -> dict[str, Any]:
+    def _sync_inventory(self) -> dict[str, Any]:
         """Synchronize inventory data from GAM to database, custom targeting values not fetched.
-
-        Args:
-            force: Force sync even if recent sync exists
 
         Returns:
             Sync summary with timing and results
         """
-        sync_type = "inventory"
-        logger.info(f"Starting inventory sync for tenant {self.tenant_id} (force: {force})")
-
-        # Check for recent sync if not forcing
-        if not force:
-            recent_sync = self._get_recent_sync(sync_type)
-            if recent_sync:
-                logger.info(f"Recent inventory sync found: {recent_sync['sync_id']}")
-                return recent_sync
+        logger.info(f"Starting inventory sync for tenant {self.tenant_id}")
 
         def work() -> dict[str, Any]:
             summary = self.inventory_manager.sync_all_inventory()
             self._save_inventory(self.inventory_manager._get_discovery())
             return summary
 
-        return self._run_job(sync_type, "Inventory", work, _SYNC_API)
+        return self._run_job("inventory", "Inventory", work, _SYNC_API)
 
     def _sync_orders(self, *, trigger: Trigger) -> dict[str, Any]:
         """GAM's orders and line items, read on this sync's client and stored, as one recorded orders job.
@@ -129,16 +117,13 @@ class GAMSyncManager:
 
         return self._run_job("orders", "Orders", work, trigger)
 
-    def _sync_full(self, *, force: bool) -> dict[str, Any]:
+    def _sync_full(self) -> dict[str, Any]:
         """Perform full synchronization of both inventory and orders.
-
-        Args:
-            force: Force sync even if recent sync exists
 
         Returns:
             Combined sync summary
         """
-        logger.info(f"Starting full sync for tenant {self.tenant_id} (force: {force})")
+        logger.info(f"Starting full sync for tenant {self.tenant_id}")
 
         # The inventory and orders syncs run as jobs of their own, between this job's units.
         # One that fails has recorded its own job; this job takes over its text.
@@ -150,7 +135,7 @@ class GAMSyncManager:
             }
 
             # Sync inventory first
-            inventory_result = self._sync_inventory(force=True)
+            inventory_result = self._sync_inventory()
             combined_summary["inventory"] = inventory_result.get("summary", {})
 
             # Then sync orders
@@ -247,42 +232,6 @@ class GAMSyncManager:
             uow.orders.save_synced((order.row() for order in discovery.orders.values()), synced_at)
             uow.line_items.save_synced((line_item.row() for line_item in discovery.line_items.values()), synced_at)
         logger.info(f"Saved {len(discovery.orders)} orders and {len(discovery.line_items)} line items to database")
-
-    def _get_recent_sync(self, sync_type: str) -> dict[str, Any] | None:
-        """Get recent sync if it exists (today).
-
-        Args:
-            sync_type: Type of sync to check
-
-        Returns:
-            Recent sync info or None
-        """
-        from src.core.database.repositories.uow import SyncJobUoW
-
-        today = datetime.now(UTC).replace(hour=0, minute=0, second=0)
-
-        with SyncJobUoW(self.tenant_id) as uow:
-            assert uow.sync_jobs is not None
-            recent_sync = uow.sync_jobs.find_recent(sync_type, today)
-
-            if not recent_sync:
-                return None
-
-            if recent_sync.status == "running":
-                return {
-                    "sync_id": recent_sync.sync_id,
-                    "status": "running",
-                    "message": "Sync already in progress",
-                }
-            else:
-                summary = json.loads(recent_sync.summary) if recent_sync.summary else {}
-                return {
-                    "sync_id": recent_sync.sync_id,
-                    "status": "completed",
-                    "completed_at": recent_sync.completed_at.isoformat() if recent_sync.completed_at else None,
-                    "summary": summary,
-                    "message": "Recent sync exists",
-                }
 
     def _create_sync_job(self, sync_type: str, trigger: Trigger) -> str:
         """Create a new sync job record, pending, in a unit of work of its own.

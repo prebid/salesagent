@@ -5,6 +5,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, Self, TypeVar
 
 if TYPE_CHECKING:
@@ -140,6 +141,17 @@ class TargetingCapabilities:
         return errors
 
 
+class ApprovalAttempt(StrEnum):
+    """What one ``approve_order`` attempt got from the ad server.
+
+    The host decides which of these it asks again on (``order_approval_service.approve_until_ready``).
+    """
+
+    APPROVED = "approved"  # The ad server approved the order, or it was already approved
+    NOT_YET = "not_yet"  # The ad server cannot approve it yet: GAM is still forecasting its line items
+    REFUSED = "refused"  # The ad server refused it for any other reason
+
+
 @dataclass
 class AdapterCapabilities:
     """UI and feature capabilities declared by an adapter.
@@ -208,11 +220,11 @@ class InventorySync(Protocol):
     inventory models of the products-and-inventory step.
     """
 
-    def full(self, *, force: bool) -> str:
-        """The inventory and the orders; *force* runs it although a sync ran today."""
+    def full(self) -> str:
+        """The inventory and the orders."""
         ...
 
-    def inventory(self, *, force: bool) -> str:
+    def inventory(self) -> str:
         """The inventory: ad units, placements, labels, custom targeting keys, audience segments."""
         ...
 
@@ -561,11 +573,10 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         """
         raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} lists no advertisers")
 
-    def approve_order(self, order_id: str, *, wait: bool = False) -> bool:
-        """Ask the ad server to approve the booked order *order_id*; whether it did (``supports_order_approval``).
+    def approve_order(self, order_id: str) -> ApprovalAttempt:
+        """Ask the ad server once to approve the booked order *order_id*; what it answered (``supports_order_approval``).
 
-        Once, or with *wait* again while the ad server is not ready to approve it yet (GAM is
-        still forecasting its line items), up to the ad server's own limit.
+        Asking again is the host's policy (``order_approval_service.approve_until_ready``).
 
         Raises:
             AdServerOperationUnsupported: The adapter approves no orders.

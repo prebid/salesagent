@@ -27,9 +27,9 @@ classifies retryable as ``{429, 500, 502, 503, 504}`` and treats everything else
 case green. That behaviour change is named in the PR, not smuggled.
 
 Why the signing obligations are graded HERE and not in BDD (salesagent-47n9.21):
-``_send_approval_webhook`` has exactly one production trigger — the GAM adapter
-body at ``src/adapters/gam/adapter.py:757``, reached only when the
-synchronous ``approve_order`` returns False — and that trigger fires it on a
+``_send_approval_webhook`` has exactly one production trigger — the host's
+approval on booking (``order_approval_service.approve_on_booking``), reached only
+when the one ``approve_order`` attempt returns False — and that trigger fires it on a
 daemon thread, long after ``create_media_buy`` already returned its response to
 the buyer. No request/response cycle is in flight at webhook time, so there is
 no wire envelope for a BDD ``Then`` step to assert on; and every media-buy BDD
