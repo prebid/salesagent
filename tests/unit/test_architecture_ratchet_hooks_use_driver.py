@@ -31,6 +31,7 @@ RATCHET_HOOKS: dict[str, str] = {
     "check_admin_raw_session_count": ".admin-raw-session-baseline",
     "check_multi_code_status_count": ".multi-code-status-baseline",
     "check_adapter_blanket_except_count": ".adapter-blanket-except-baseline",
+    "check_ad_server_id_branch_count": ".ad-server-id-branch-baseline",
 }
 
 #: Names a hook must NOT define: the per-hook probe copies the driver replaced.
@@ -54,6 +55,17 @@ def test_every_ratchet_hook_exists() -> None:
     missing = sorted(name for name in RATCHET_HOOKS if not (_HOOKS / f"{name}.py").exists())
 
     assert missing == [], f"RATCHET_HOOKS names hooks that do not exist: {missing}"
+
+
+def test_every_hook_that_ratchets_is_listed() -> None:
+    """A hook that calls the driver is a ratchet, so it is in RATCHET_HOOKS and every check here reads it."""
+    unlisted = sorted(
+        path.stem
+        for path in _HOOKS.glob("check_*.py")
+        if path.stem not in RATCHET_HOOKS and "run_count_ratchet" in _called_names(_module(path.stem))
+    )
+
+    assert unlisted == [], f"Hooks that call run_count_ratchet but are missing from RATCHET_HOOKS: {unlisted}"
 
 
 def test_every_ratchet_hook_routes_through_the_driver() -> None:
