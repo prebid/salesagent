@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 import pytz
 
 from src.adapters.gam.client import current_network_time_zone
+from src.adapters.gam_ids import validate_numeric_id
 from src.core.exceptions import AdCPAdapterError, AdCPSalesAgentError
 from src.core.security.outbound_http import OperatorEndpoint, OutboundError, send
 
@@ -257,15 +258,11 @@ class GAMReportingService:
                 logger.warning(f"Invalid advertiser_id format: {advertiser_id}")
 
         if order_id:
-            # Validate numeric ID
-            try:
-                order_id_int = int(order_id)
-                where_clauses.append("ORDER_ID = :orderId")
-                bind_variables.append(
-                    {"key": "orderId", "value": {"value": str(order_id_int), "xsi_type": "NumberValue"}}
-                )
-            except (ValueError, TypeError):
-                logger.warning(f"Invalid order_id format: {order_id}")
+            if not validate_numeric_id(order_id):
+                logger.error("Invalid order_id format: %s", order_id)
+                raise AdCPAdapterError()
+            where_clauses.append("ORDER_ID = :orderId")
+            bind_variables.append({"key": "orderId", "value": {"value": str(int(order_id)), "xsi_type": "NumberValue"}})
 
         if line_item_id:
             # Validate numeric ID

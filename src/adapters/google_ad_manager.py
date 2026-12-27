@@ -52,6 +52,7 @@ from src.adapters.gam.managers.orders import (
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
+from src.adapters.gam_ids import validate_numeric_id
 from src.adapters.gam_implementation_config_schema import CustomTargeting
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
@@ -1069,8 +1070,7 @@ class GoogleAdManager(AdServerAdapter):
                 if package.package_config.get("platform_line_item_id")
             }
 
-        # GAMReportingService drops a non-numeric order filter and reports the whole advertiser.
-        if not (order_id.isascii() and order_id.isdecimal()):
+        if not validate_numeric_id(order_id):
             if package_by_line_item:
                 logger.error("Media buy %s has GAM line items but no GAM order id", media_buy_id)
                 raise AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id))
