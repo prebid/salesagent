@@ -332,8 +332,8 @@ def _read_back_what_the_network_holds(self: Any, service: str, method: str) -> l
     return _read_back_from_the_configured_network(self, service, method)
 
 
-def stand_in_quota_wait() -> Any:
-    """Near-zero waits for a GAM call the stand-in refuses for quota, room for exactly one.
+def stand_in_retry_wait() -> Any:
+    """Near-zero waits for a GAM call the stand-in refuses with a reason GAM asks to wait out, room for one.
 
     The first wait is 0.5 to 1.5 ms (1 ms, jittered) and the budget 1.5 ms, so the second
     wait never fits: a call the stand-in keeps refusing with ``QuotaError.EXCEEDED_QUOTA``
@@ -398,9 +398,9 @@ class GamSellerMixin:
         The adapter's, a health check's, the approval and sync services': one scenario has
         one GAM network. A seller whose scenario states no report reads a finished, empty one.
         *network_answers* are ``stub_gam_client``'s keywords. A quota refusal the stand-in
-        states is retried as a real one is (``retry_on_quota``), once (``stand_in_quota_wait``).
+        states is retried as a real one is (``retry_while_gam_asks_to_wait``), once (``stand_in_retry_wait``).
         """
-        self._guard("gam quota wait", stand_in_quota_wait().undo)
+        self._guard("gam quota wait", stand_in_retry_wait().undo)
         self.mock["gam_client"].return_value = stub_gam_client(**network_answers)
         self.serve_gam_report_rows(())
 

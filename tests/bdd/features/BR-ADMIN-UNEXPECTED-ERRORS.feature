@@ -119,7 +119,7 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
     And the sync API reports the answered sync job as failed, with the answered error
 
   # The inventory sync's discover methods retry a failed GAM call (with_retry), and the GAM
-  # client retries a call refused with QuotaError.EXCEEDED_QUOTA (retry_on_quota). Only the
+  # client retries a call refused with QuotaError.EXCEEDED_QUOTA (retry_while_gam_asks_to_wait). Only the
   # client retries a quota refusal, so the ad unit lookup is asked once per client retry, not
   # again for each of the discover method's attempts. The stand-in's budget leaves room for
   # exactly one retry.

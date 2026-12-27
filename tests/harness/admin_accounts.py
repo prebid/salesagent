@@ -1656,13 +1656,13 @@ class AdminAccountEnv(AdServerRecordMixin):
         """
         from unittest.mock import patch
 
-        from tests.harness.gam import GAM_CLIENT_PATCH, stand_in_quota_wait
+        from tests.harness.gam import GAM_CLIENT_PATCH, stand_in_retry_wait
         from tests.helpers.gam_client import stub_gam_client
 
         client = stub_gam_client(**network_answers)
         self._gam_stand_in = client
         self._in_process_cleanups.enter_context(patch(GAM_CLIENT_PATCH["gam_client"], return_value=client))
-        self._in_process_cleanups.callback(stand_in_quota_wait().undo)
+        self._in_process_cleanups.callback(stand_in_retry_wait().undo)
 
     @realize_e2e(
         e2e_unsupported(
