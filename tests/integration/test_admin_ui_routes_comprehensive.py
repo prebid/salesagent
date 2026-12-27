@@ -66,15 +66,17 @@ class TestPublicRoutes:
 
     def test_signup_onboarding(self, admin_client):
         """Test /signup/onboarding page."""
-        response = admin_client.get("/signup/onboarding", follow_redirects=True)
-        # No signup under way: the visitor lands on the signup page.
-        assert response.status_code == 200
+        response = admin_client.get("/signup/onboarding", follow_redirects=False)
+        # No signup under way: the visitor is sent to the signup page.
+        assert response.status_code == 302
+        assert response.headers["Location"] == "/signup", response.headers["Location"]
 
     def test_signup_complete(self, admin_client):
         """Test /signup/complete page."""
-        response = admin_client.get("/signup/complete", follow_redirects=True)
-        # No tenant named: the visitor lands on the signup page.
-        assert response.status_code == 200
+        response = admin_client.get("/signup/complete", follow_redirects=False)
+        # No tenant named: the visitor is sent to the signup page.
+        assert response.status_code == 302
+        assert response.headers["Location"] == "/signup", response.headers["Location"]
 
 
 class TestAuthRoutes:
@@ -349,7 +351,7 @@ class TestSettingsRoutes:
 
     def test_settings_index(self, authenticated_admin_session):
         """Test settings index page."""
-        response = authenticated_admin_session.get("/settings", follow_redirects=True)
+        response = authenticated_admin_session.get("/settings", follow_redirects=False)
         assert response.status_code == 200
 
 
