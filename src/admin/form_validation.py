@@ -105,6 +105,13 @@ def form_number[N: (int, float, Decimal)](
     return value
 
 
+def optional_form_number[N: (int, float, Decimal)](
+    cast: type[N], field: str, data: dict[str, str], min_val: N | None = None, max_val: N | None = None
+) -> N | None:
+    raw = data.get(field, "").strip()
+    return form_number(cast, field, raw, min_val, max_val) if raw else None
+
+
 def selectors_or_refusal(field: str, selection: tuple[list[dict], str | None]) -> list[dict]:
     """The selectors of a ``(selectors, refusal)`` validator answer, or :class:`InvalidFormInput` for *field*.
 

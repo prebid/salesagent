@@ -340,6 +340,51 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the page shows the "InvalidFormInput" refusal
     And the page contains "Rate is required for fixed pricing (pricing option 0)"
 
+  @T-ADMIN-REFUSAL-068 @product-form @pricing
+  Scenario Outline: A malformed optional pricing value is named on the add product form
+    When the operator submits the add product form from its page with:
+      | field           | value   |
+      | name            | Probe   |
+      | pricing_model_0 | <model> |
+      | floor_0         | 2.00    |
+      | <field>         | <value> |
+    Then the page returns status 200
+    And the page is the add product form
+    And the page shows the "InvalidFormInput" refusal
+    And the page contains "<issue>"
+
+    Examples:
+      | model       | field            | value | issue                                |
+      | cpm_auction | p25_0            | abc   | p25_0 must be a number               |
+      | cpm_fixed   | min_spend_0      | 1,000 | min_spend_0 must be a number         |
+      | cpp         | min_points_0     | nan   | min_points_0 must be a number        |
+      | cpv         | view_threshold_0 | 1,50  | view_threshold_0 must be a number    |
+      | cpv         | view_threshold_0 | 50    | view_threshold_0 must be at most 1.0 |
+      | cpm_fixed   | pricing_model_x  | cpc   | pricing_model_x must be a number     |
+
+  @T-ADMIN-REFUSAL-069 @product-form @pricing
+  Scenario Outline: A malformed optional pricing value is named on the product edit form
+    Given another tenant of this seller
+    And that tenant has a product
+    When the operator submits that product's edit form from its page with:
+      | field           | value   |
+      | pricing_model_0 | <model> |
+      | floor_0         | 2.00    |
+      | <field>         | <value> |
+    Then the page returns status 200
+    And the page is the edit product form
+    And the page shows the "InvalidFormInput" refusal
+    And the page contains "<issue>"
+
+    Examples:
+      | model       | field            | value | issue                                |
+      | cpm_auction | p25_0            | abc   | p25_0 must be a number               |
+      | cpm_fixed   | min_spend_0      | 1,000 | min_spend_0 must be a number         |
+      | cpp         | min_points_0     | nan   | min_points_0 must be a number        |
+      | cpv         | view_threshold_0 | 1,50  | view_threshold_0 must be a number    |
+      | cpv         | view_threshold_0 | 50    | view_threshold_0 must be at most 1.0 |
+      | cpm_fixed   | pricing_model_x  | cpc   | pricing_model_x must be a number     |
+
   @T-ADMIN-REFUSAL-007 @inventory-profile-form @format-options
   Scenario: Format options that are not JSON are refused with where the parse stopped
     # The edit form is answered by the error handler: back to the page it came from.
