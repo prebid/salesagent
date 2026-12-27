@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, NamedTuple
@@ -850,11 +850,40 @@ class AdminAccountEnv(AdServerRecordMixin):
         mock ad server answers its delivery read with the seeded row (``delivery_simulation_configs``),
         in-process and on the live stack alike.
         """
+        self._seed_buy_reporting(media_buy_id, status="active", impressions=impressions, spend=spend)
+
+    def seed_approved_buy_starting_next_week(self, media_buy_id: str, *, impressions: int, spend: float) -> None:
+        """Store an approved buy *media_buy_id* whose flight starts in seven days, its ad server reporting the figures.
+
+        As :meth:`seed_active_buy_reporting`, with a flight that has not started, so the buy has
+        no delivery to report whatever its ad server answers.
+        """
+        start = datetime.now(UTC).date() + timedelta(days=7)
+        self._seed_buy_reporting(
+            media_buy_id,
+            status="approved",
+            impressions=impressions,
+            spend=spend,
+            start_date=start,
+            end_date=start + timedelta(days=30),
+        )
+
+    def _seed_buy_reporting(
+        self, media_buy_id: str, *, status: str, impressions: int, spend: float, **flight: date
+    ) -> None:
+        """Store the buy *media_buy_id* in *status*, and the mock ad server's answer to its delivery read.
+
+        *flight* is the buy's ``start_date``/``end_date`` where the scenario names one; the factory's otherwise.
+        """
         from tests.factories import DeliverySimulationConfigFactory, MediaBuyFactory, PrincipalFactory
 
         with self._seeding() as (_, tenant):
             MediaBuyFactory(
-                tenant=tenant, principal=PrincipalFactory(tenant=tenant), media_buy_id=media_buy_id, status="active"
+                tenant=tenant,
+                principal=PrincipalFactory(tenant=tenant),
+                media_buy_id=media_buy_id,
+                status=status,
+                **flight,
             )
             DeliverySimulationConfigFactory(
                 tenant=tenant,

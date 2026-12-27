@@ -89,7 +89,8 @@
 </div>
 
 {% set reported = delivery.media_buy_deliveries[0] if delivery and delivery.media_buy_deliveries else none %}
-{% if delivery or delivery_refusal %}
+{# A serving buy the delivery read answers nothing for has not started its flight. #}
+{% if delivery or delivery_refusal or media_buy.status in ['active', 'approved', 'completed'] %}
 <div class="custom-card">
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
         <h2 style="margin: 0;">📊 Delivery Metrics</h2>
@@ -167,9 +168,14 @@
         <em>Metrics fetched from {{ media_buy.adapter_type|default('ad server') }} in real-time</em>
     </div>
     {% endif %}
-    {% else %}
+    {% elif delivery_refusal %}
     <p class="delivery-refusal" data-error-code="{{ delivery_refusal.code }}" style="color: #666; margin: 0;">
         <em>Delivery metrics unavailable. {{ delivery_refusal.message }}</em>
+    </p>
+    {% endif %}
+    {% if not reported and not delivery_refusal and not (delivery and delivery.errors) %}
+    <p class="delivery-none" style="color: #666; margin: 0;">
+        <em>No delivery reported yet.</em>
     </p>
     {% endif %}
 </div>

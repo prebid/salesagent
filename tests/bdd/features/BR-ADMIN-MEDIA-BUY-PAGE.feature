@@ -64,6 +64,16 @@ Feature: BR-ADMIN-MEDIA-BUY-PAGE The operator's media buy page shows what the se
     When the operator opens the page of the buy "mb_live"
     Then the page shows no delivery figures, and names the advisory SERVICE_UNAVAILABLE
 
+  # An approved buy before its flight has no delivery to report: the delivery read answers nothing
+  # for a buy whose status is pending_start (src/core/tools/media_buy_delivery.py,
+  # delivery_for_media_buy), whatever its ad server would answer. The page says so in the card
+  # where the figures would be.
+  @T-ADMIN-MBPAGE-007
+  Scenario: The page of an approved buy that has not started says no delivery is reported yet
+    Given the buy "mb_future" is approved, starts next week, and its ad server reports 1200 impressions and 34.50 spend
+    When the operator opens the page of the buy "mb_future"
+    Then the page shows no delivery figures, and says no delivery is reported yet
+
   # Interim: the owner's 2026-12-16 ruling lets reads proceed on a suspended account
   # (docs/accounts/overview.mdx :117 at v3.2.7); this row flips when the run re-checks the
   # account per task (#2903, #2904). Today the owner does not resolve, so the page names that.
