@@ -19,7 +19,7 @@ from werkzeug.exceptions import HTTPException
 from src.admin.csrf import request_origin
 from src.admin.utils.helpers import caller_reads_json, json_failure, local_path
 from src.core.adapter_factory import TenantNotConfiguredError
-from src.core.operator_errors import OperatorRefusal, RecordedFailure, safe_error_message
+from src.core.operator_errors import AdServerNotConfigured, OperatorRefusal, RecordedFailure, safe_error_message
 
 __all__ = ["flash_refusal", "register_error_handler"]
 
@@ -96,9 +96,14 @@ def _seller_connection_refusal(e: TenantNotConfiguredError) -> OperatorRefusal:
     """
     from src.core.adapter_factory import seller_refusal
 
-    tenant_id = (request.view_args or {}).get("tenant_id") or e.tenant_id
-    g.error_page_back_url = url_for("tenants.tenant_settings", tenant_id=tenant_id, section="adapter")
+    _link_back_to_ad_server_settings((request.view_args or {}).get("tenant_id") or e.tenant_id)
     return seller_refusal(e)
+
+
+def _link_back_to_ad_server_settings(tenant_id: str | None) -> None:
+    """The error page links back to the tenant's ad-server settings, where the operator fixes the ad server."""
+    if tenant_id:
+        g.error_page_back_url = url_for("tenants.tenant_settings", tenant_id=tenant_id, section="adapter")
 
 
 def handle_unexpected_error(e: Exception) -> ResponseReturnValue:
@@ -119,6 +124,9 @@ def handle_unexpected_error(e: Exception) -> ResponseReturnValue:
         return e
     if isinstance(e, TenantNotConfiguredError):
         e = _seller_connection_refusal(e)
+    elif isinstance(e, AdServerNotConfigured):
+        # Its message sends the operator to the ad-server settings; the error page links there.
+        _link_back_to_ad_server_settings((request.view_args or {}).get("tenant_id"))
     if isinstance(e, OperatorRefusal):
         logger.info("Operator refusal: %s", e)
         return _answer(e.MESSAGE, type(e).STATUS, e.response_fields(), e.details())
