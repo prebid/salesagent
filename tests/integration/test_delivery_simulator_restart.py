@@ -14,6 +14,7 @@ from src.core.database.models import MediaBuy, Principal, PushNotificationConfig
 from src.services.delivery_simulator import delivery_simulator
 from tests.factories.principal import plaintext_token_for
 from tests.utils.database_helpers import seed_buyer_account
+from tests.utils.tenant_setup import seed_ad_server_record
 
 pytestmark = [pytest.mark.integration]
 
@@ -31,9 +32,11 @@ class TestDeliverySimulatorRestart:
                 name="Test Tenant for Restart",
                 subdomain="test-restart",
                 virtual_host="test-tenant-restart.adcp.test",
-                ad_server="mock",  # Required for delivery simulator
             )
             session.add(tenant)
+            session.flush()
+            # The delivery simulator restarts only for tenants whose record is the mock adapter.
+            seed_ad_server_record(session, tenant)
             session.commit()
             yield tenant.tenant_id
 

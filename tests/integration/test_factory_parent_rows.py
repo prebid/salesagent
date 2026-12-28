@@ -236,11 +236,14 @@ def test_a_parent_passed_as_an_object_supplies_its_ids(world):
 def test_a_media_buy_in_a_new_tenant_adds_only_its_own_rows(world):
     """#2658's probe as the issue ran it: the buy's tenant and default account are new as well."""
     before = _rows(world)
-    buy = MediaBuyFactory()
+    # The product the buy books, and the publisher rows that product carries, are the product
+    # factory's to grade; booking it is left out here so the probe stays on the parents.
+    buy = MediaBuyFactory(booked_products=False)
     tenant_id, principal_id = buy.tenant_id, buy.principal_id
     assert _rows(world) - before == {
         ("Tenant", (tenant_id,)),
         ("CurrencyLimit", (tenant_id, "USD")),
+        ("AdapterConfig", (tenant_id,)),
         ("Principal", (tenant_id, principal_id)),
         ("Account", (tenant_id, DEFAULT_TEST_ACCOUNT_ID)),
         ("AgentAccountAccess", (tenant_id, principal_id, DEFAULT_TEST_ACCOUNT_ID)),

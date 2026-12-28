@@ -27,6 +27,7 @@ from src.core.tools.media_buy_update import _update_media_buy_impl
 from tests.factories.media_buy import MediaBuyFactory
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
 from tests.utils.database_helpers import bind_factories_to_session, vhost_for
+from tests.utils.tenant_setup import seed_ad_server_record
 
 # Note: _verify_principal is now internal to _update_media_buy_impl
 # Tests that used _verify_principal directly will need to test through the public API
@@ -61,12 +62,13 @@ def test_tenant_setup(integration_db):
             name="Test Update Persist Tenant",
             subdomain="test-update-persist",
             virtual_host=vhost_for(tenant_id),
-            ad_server="mock",
             is_active=True,
             human_review_required=False,
             auto_approve_format_ids=[],
         )
         session.add(tenant)
+        session.flush()
+        seed_ad_server_record(session, tenant)
 
         # Create principal
         principal = ModelPrincipal.with_token(
@@ -110,7 +112,8 @@ def test_update_media_buy_with_database_persisted_buy(test_tenant_setup):
     media_buy_id = "buy_integration_test_001"
     today = date.today()
 
-    # Through the factory, so the buy carries an account, as every buy production creates does.
+    # Through the factory, so the buy books the product its package names, as every buy
+    # production creates does: an update reaches the ad server through that product (#2523).
     with get_db_session() as session, bind_factories_to_session(session):
         MediaBuyFactory(
             tenant=session.get(Tenant, tenant_id),

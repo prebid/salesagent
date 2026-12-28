@@ -34,7 +34,7 @@ def test_create_product_with_inventory_profile(integration_db):
         # The tenant and the two rows a product cannot exist without (CLAUDE.md's chain:
         # Tenant -> USD CurrencyLimit -> "all_inventory" PropertyTag).
         seed_tenant_with_product_prerequisites(
-            session, tenant_id, subdomain="test-profile", ad_server="mock", billing_plan="basic", is_active=True
+            session, tenant_id, subdomain="test-profile", billing_plan="basic", is_active=True
         )
 
         # Create inventory profile (using proper ADCP agent URL)
@@ -108,7 +108,6 @@ def test_product_creation_validates_profile_belongs_to_tenant(integration_db):
             name="Tenant 1",
             subdomain="tenant1",
             virtual_host=vhost_for(tenant1_id),
-            ad_server="mock",
             billing_plan="basic",
             is_active=True,
         )
@@ -117,7 +116,6 @@ def test_product_creation_validates_profile_belongs_to_tenant(integration_db):
             name="Tenant 2",
             subdomain="tenant2",
             virtual_host=vhost_for(tenant2_id),
-            ad_server="mock",
             billing_plan="basic",
             is_active=True,
         )

@@ -75,7 +75,7 @@ class TestTheLadderResolvesAClickDestination:
         """
         creative = _creative(UNNAMED, url_type="clickthrough")
 
-        assert extract_click_url(creative, None, apply_macro_substitution=False) == CLICK_URL
+        assert extract_click_url(creative, None) == CLICK_URL
 
     @pytest.mark.parametrize("asset_id", ["landing_page_url", "click_url", "landing_url", "final_url", "link"])
     def test_the_canonical_asset_group_id_and_its_aliases_resolve(self, asset_id: str) -> None:
@@ -92,7 +92,7 @@ class TestTheLadderResolvesAClickDestination:
         """
         creative = _creative(asset_id)
 
-        assert extract_click_url(creative, None, apply_macro_substitution=False) == CLICK_URL
+        assert extract_click_url(creative, None) == CLICK_URL
 
     def test_a_url_the_manifest_never_identifies_is_not_guessed_at(self) -> None:
         """The MUST NOT, as a value: a perfectly good URL is not made the destination.
@@ -103,7 +103,7 @@ class TestTheLadderResolvesAClickDestination:
         """
         creative = _creative(UNNAMED)
 
-        assert extract_click_url(creative, None, apply_macro_substitution=False) is None
+        assert extract_click_url(creative, None) is None
 
     def test_a_registry_role_this_seller_does_not_invoke_is_not_the_destination(self) -> None:
         """``privacy_policy_url`` is url-typed and real, and it is not a click destination.
@@ -114,7 +114,7 @@ class TestTheLadderResolvesAClickDestination:
         """
         creative = _creative("privacy_policy_url")
 
-        assert extract_click_url(creative, None, apply_macro_substitution=False) is None
+        assert extract_click_url(creative, None) is None
 
 
 class TestWhatIsIdentifiedIsWiderThanWhatIsInvokable:
@@ -289,7 +289,7 @@ class TestTheSentenceSaysWhatIsMissing:
         """
         creative = {"assets": {"landing_page": {"url": CLICK_URL, "url_type": "clickthrough"}}}
 
-        assert extract_click_url(creative, None, apply_macro_substitution=False) == CLICK_URL
+        assert extract_click_url(creative, None) == CLICK_URL
         assert unidentified_url_asset_reason(creative, None, "creative_0001") is None
 
     def test_a_format_declared_role_also_rescues_a_deprecated_name(self) -> None:
@@ -297,5 +297,5 @@ class TestTheSentenceSaysWhatIsMissing:
         creative = {"assets": {"landing_page": {"asset_type": "url", "url": CLICK_URL}}}
         spec = _spec_declaring("landing_page", "clickthrough")
 
-        assert extract_click_url(creative, spec, apply_macro_substitution=False) == CLICK_URL
+        assert extract_click_url(creative, spec) == CLICK_URL
         assert unidentified_url_asset_reason(creative, spec, "creative_0001") is None

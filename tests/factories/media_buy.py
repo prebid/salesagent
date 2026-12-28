@@ -20,7 +20,7 @@ from src.core.database.models import MediaBuy, MediaPackage, PricingOption, is_m
 from src.core.helpers.pricing_helpers import pricing_info_for
 from src.core.schemas import GetMediaBuysMediaBuy
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
-from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory, UpdatedInPlaceMixin
 from tests.factories.principal import PrincipalFactory
 from tests.factories.product import DEFAULT_PRICING_OPTION_ID, PricingOptionFactory
 from tests.factories.request import PackageRequestFactory
@@ -342,6 +342,43 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
         for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
             MediaPackageFactory(media_buy=obj, package_id=package["package_id"])
 
+    @factory.post_generation
+    def booked_products(obj, create, extracted, **kwargs):  # noqa: N805 — factory_boy hook signature
+        """Store each product the buy's packages book, when the tenant does not hold it yet.
+
+        A buy production created books products its tenant sells, and every call on a booked
+        buy reaches its ad server through those products (``adapter_factory.BuyAdapters``,
+        #2523). A factory buy naming a product the
+        tenant does not hold is a shape production cannot produce. Each stored product carries
+        the pricing options its packages name, since a product the catalog offers has at least
+        one. Runs after ``persisted_packages``, so the package rows are as before.
+        ``booked_products=False`` leaves the products out.
+        """
+        session = MediaBuyFactory._meta.sqlalchemy_session
+        if not create or extracted is False or session is None:
+            return
+        from src.core.database.models import Product
+        from tests.factories.product import priced_product
+
+        option_ids_by_product: dict[str, set[str]] = {}
+        for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
+            option_ids = option_ids_by_product.setdefault(package.get("product_id", FIXTURE_PRODUCT_ID), set())
+            if package.get("pricing_option_id"):
+                option_ids.add(package["pricing_option_id"])
+        for product_id, option_ids in option_ids_by_product.items():
+            if session.get(Product, (obj.tenant_id, product_id)) is not None:
+                continue
+            options = [option for option in map(pricing_option_for, sorted(option_ids)) if option is not None]
+            priced_product(
+                obj.tenant,
+                product_id=product_id,
+                pricing_options=[
+                    {"pricing_model": option.pricing_model, "currency": option.currency, "is_fixed": option.is_fixed}
+                    for option in options
+                ]
+                or [{}],
+            )
+
 
 def _ensure_default_account(tenant_id: str) -> str:
     """The tenant's default Account row, created if absent, returning its id.
@@ -383,29 +420,25 @@ def _first_request_package(media_buy) -> dict[str, Any]:
     return _request_package(media_buy, _first_package_id(media_buy))
 
 
-class MediaPackageFactory(ParentRowsFactory):
+class MediaPackageFactory(UpdatedInPlaceMixin, ParentRowsFactory):
     class Meta:
         model = MediaPackage
         sqlalchemy_session = None
         sqlalchemy_session_persistence = "commit"
 
     # ``(media_buy_id, package_id)`` is the primary key, and ``MediaBuyFactory`` already
-    # materializes a row for every package its ``raw_request`` names. A caller naming one
-    # of those packages is asking for THAT row — inserting a second is an IntegrityError,
-    # not a second package — so the row is updated in place with whatever the caller
-    # states and returned.
+    # materializes a row for every package its ``raw_request`` names: a caller naming one
+    # of those packages is asking for THAT row.
+    @classmethod
+    def _in_place_key(cls, kwargs):
+        return (kwargs["media_buy_id"], kwargs["package_id"])
+
     @classmethod
     def _create(cls, model_class, *args, **kwargs):
         session = cls._meta.sqlalchemy_session
         if session is not None and "package_config" in kwargs:
             kwargs["package_config"] = _with_booked_contract(session, kwargs)
-        existing = session.get(model_class, (kwargs["media_buy_id"], kwargs["package_id"])) if session else None
-        if existing is None:
-            return super()._create(model_class, *args, **kwargs)
-        for field, value in kwargs.items():
-            setattr(existing, field, value)
-        session.commit()
-        return existing
+        return super()._create(model_class, *args, **kwargs)
 
     class Params:
         #: The request package this row is the stored form of. Read off the buy's

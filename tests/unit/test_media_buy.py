@@ -55,6 +55,7 @@ from src.core.schemas import (
     UpdateMediaBuySuccess,
 )
 from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
+from tests.factories.core import AdapterConfigFactory
 from tests.factories.creative import stamp_format_identity
 from tests.factories.media_buy import (
     default_request_packages,
@@ -62,6 +63,7 @@ from tests.factories.media_buy import (
 )
 from tests.factories.principal import PrincipalFactory
 from tests.factories.product import PricingOptionFactory
+from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.unit_identity import fabricated_account_identity
 
 # ---------------------------------------------------------------------------
@@ -79,7 +81,7 @@ def _stored_assignment(creative_id: str) -> CreativeAssignment:
     return CreativeAssignment(creative_id=creative_id, weight=100)
 
 
-def _stub_media_buy_reads(repo, row, media_buy_id: str | None = None):
+def _stub_media_buy_reads(uow, row, media_buy_id: str | None = None):
     """Point BOTH row accessors at *row*.
 
     The update tool reads the row back through ``get_by_id_or_raise`` (the
@@ -91,6 +93,7 @@ def _stub_media_buy_reads(repo, row, media_buy_id: str | None = None):
     ``media_buy_id`` is read only on the ``row is None`` branch, where it becomes the
     ``details.media_buy_id`` the repository's own not-found refusal carries.
     """
+    repo = uow.media_buys
     repo.get_by_id.return_value = row
     if row is None:
         # Faithful to the repository: the *_or_raise accessor does not return None,
@@ -501,11 +504,14 @@ class TestCreateMediaBuyValidation:
         # in for the row: the impl reads it off ``identity.tenant`` in production too.
         identity = fabricated_account_identity(principal_id="principal_1", human_review_required=False)
 
-        # Build a mock UoW: the offered product, and a session whose .first() returns the
-        # currency limit then None
+        # Build a mock UoW: the offered product, on the seller's ad-server record (the mock, which
+        # takes any currency), and a session whose .first() returns the currency limit
+        record = AdapterConfigFactory.build(tenant_id=identity.tenant_id, adapter_type="mock")
+        product.tenant_id = identity.tenant_id
+        product.tenant.adapter_config = record
         session = MagicMock()
         scalars_result = MagicMock()
-        scalars_result.first = MagicMock(side_effect=[cl, None])
+        scalars_result.first = MagicMock(side_effect=[cl])
         session.scalars.return_value = scalars_result
 
         mock_uow = MagicMock()
@@ -1142,23 +1148,20 @@ class TestCreateMediaBuyAdapterInteraction:
         mock_adapter.validate_media_buy_request.return_value = []
         mock_adapter.create_media_buy.side_effect = RuntimeError("GAM API timeout")
 
-        # Two signature changes, both from the adapter-contract split (ecfdd7771 and
-        # a1b79d22d): the adapters read an AdapterCreateRequest projected from the buyer's
-        # DTO through one of its two constructors — nothing builds one by hand — and the
-        # function takes the one ResolvedIdentity rather than a loose principal, so the
-        # tenant and the principal cannot be handed over as a mismatched pair.
-        with patch("src.core.tools.media_buy_create.get_adapter", return_value=mock_adapter):
-            with pytest.raises(RuntimeError, match="GAM API timeout"):
-                _execute_adapter_media_buy_creation(
-                    request=AdapterCreateRequest.from_buyer_request(_make_request()),
-                    packages=[],
-                    start_time=datetime.now(UTC),
-                    end_time=datetime.now(UTC) + timedelta(days=7),
-                    package_pricing_info={},
-                    identity=_make_identity(),
-                    carriers={},
-                    named_packages=[],
-                )
+        # The adapters read an AdapterCreateRequest projected from the buyer's DTO through one
+        # of its two constructors — nothing builds one by hand (ecfdd7771) — and the function is
+        # handed the adapter of the buy's products' connection (#2523).
+        with pytest.raises(RuntimeError, match="GAM API timeout"):
+            _execute_adapter_media_buy_creation(
+                request=AdapterCreateRequest.from_buyer_request(_make_request()),
+                packages=[],
+                start_time=datetime.now(UTC),
+                end_time=datetime.now(UTC) + timedelta(days=7),
+                package_pricing_info={},
+                adapter=mock_adapter,
+                carriers={},
+                named_packages=[],
+            )
 
     # test_dry_run_skips_adapter (UC-002-AD03 / UC-002-MAIN-19) is REMOVED. It drove
     # _create_media_buy_impl with an identity whose testing context said dry_run=True and
@@ -1385,7 +1388,7 @@ class TestUpdateMediaBuyTiming:
 
         Spec: CONFIRMED -- update-media-buy-request.json has start_time and end_time properties
         https://github.com/adcontextprotocol/adcp/blob/8f26baf3549c00d2638341fed1d80abacb5d894a/schemas/media-buy/update-media-buy-request.json
-        Ported from test_update_media_buy_behavioral.py::test_valid_date_range_persists_to_db
+        The persisted range is graded on the wire by @T-UC-003-boundary-adapter-dispatch.
         Covers: UC-003-ALT-UPDATE-TIMING-01
         """
         # Schema accepts valid range
@@ -1398,8 +1401,6 @@ class TestUpdateMediaBuyTiming:
         )
         assert req.start_time is not None
         assert req.end_time is not None
-
-        # The identifier is STRUCTURED now: details/field, not prose.
 
         # The identifier is STRUCTURED now: details/field, not prose.
 
@@ -1477,7 +1478,7 @@ class TestUpdateMediaBuyIdentification:
             mock_uow.idempotency_attempts.count_active.return_value = (0, None)
             mock_uow.session = MagicMock()
             mock_uow.media_buys = MagicMock()
-            _stub_media_buy_reads(mock_uow.media_buys, None, media_buy_id="mb_nonexistent")
+            _stub_media_buy_reads(mock_uow, None, media_buy_id="mb_nonexistent")
             mock_uow.__enter__ = MagicMock(return_value=mock_uow)
             mock_uow.__exit__ = MagicMock(return_value=False)
             mock_uow_cls.return_value = mock_uow
@@ -1549,7 +1550,7 @@ class TestUpdateMediaBuyOwnership:
             mock_uow.idempotency_attempts.count_active.return_value = (0, None)
             mock_uow.session = MagicMock()
             mock_uow.media_buys = MagicMock()
-            _stub_media_buy_reads(mock_uow.media_buys, mock_buy)
+            _stub_media_buy_reads(mock_uow, mock_buy)
             mock_uow.__enter__ = MagicMock(return_value=mock_uow)
             mock_uow.__exit__ = MagicMock(return_value=False)
             mock_uow_cls.return_value = mock_uow
@@ -1638,7 +1639,7 @@ class TestDeliveryImplStatusFilter:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            ad_server_stand_in(adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]) as mock_get_buys,
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
             # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
@@ -1683,7 +1684,7 @@ class TestDeliveryImplStatusFilter:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            ad_server_stand_in(adapter_mock),
             # No buys match the status filter — returns empty, not error
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
@@ -1729,7 +1730,7 @@ class TestDeliveryImplDateRange:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            ad_server_stand_in(adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
             # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
@@ -1776,7 +1777,7 @@ class TestDeliveryImplDateRange:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            ad_server_stand_in(adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
             # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a
@@ -1814,18 +1815,13 @@ class TestDeliveryImplDateRange:
         """
         identity = _make_identity()
 
-        with (
-            patch("src.core.tools.media_buy_delivery.get_adapter") as mock_adapter,
-        ):
-            mock_adapter.return_value = MagicMock()
-
-            req = GetMediaBuyDeliveryRequest(
-                media_buy_ids=["mb_1"],
-                start_date="2026-03-20",
-                end_date="2026-03-10",
-            )
-            with pytest.raises(AdCPValidationError):
-                _get_media_buy_delivery_impl(req, identity)
+        req = GetMediaBuyDeliveryRequest(
+            media_buy_ids=["mb_1"],
+            start_date="2026-03-20",
+            end_date="2026-03-10",
+        )
+        with pytest.raises(AdCPValidationError):
+            _get_media_buy_delivery_impl(req, identity)
 
 
 class TestDeliveryImplErrors:
@@ -1852,7 +1848,7 @@ class TestDeliveryImplErrors:
 
         _PATCH = "src.core.tools.media_buy_delivery"
         with (
-            patch(f"{_PATCH}.get_adapter", return_value=adapter_mock),
+            ad_server_stand_in(adapter_mock),
             patch(f"{_PATCH}._get_target_media_buys", return_value=[]),
             patch(f"{_PATCH}.MediaBuyUoW") as mock_uow_cls,
             # ``get_max_sequence_number() -> int``: a mocked UoW hands the repository a

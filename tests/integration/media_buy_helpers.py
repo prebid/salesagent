@@ -144,7 +144,6 @@ def _get_tenant_dict(tenant_id: str) -> dict[str, Any]:
             "tenant_id": tenant.tenant_id,
             "name": tenant.name,
             "subdomain": tenant.subdomain,
-            "ad_server": tenant.ad_server,
             "human_review_required": tenant.human_review_required,
             "auto_create_media_buys": getattr(tenant, "auto_create_media_buys", True),
             "slack_webhook_url": getattr(tenant, "slack_webhook_url", None),

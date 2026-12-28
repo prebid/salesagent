@@ -13,7 +13,7 @@ from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 from src.core.database.models import PricingOption, Product, ProductPublisherSelection
 from src.core.helpers.publisher_property_helpers import AuthorizedPropertyRef
 from src.core.schemas.pricing import CpmPricingOption
-from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
+from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory, UpdatedInPlaceMixin
 from tests.factories.publisher import (  # noqa: F401 -- re-exported for the tests that seed selections
     SellsPublishersMixin,
     authorize_publishers,
@@ -179,7 +179,7 @@ def catalog_first_publisher_leaderboard(tenant) -> None:
     declare_format_options(tenant, FIRST_PUBLISHER_DOMAIN, [entry])
 
 
-class PricingOptionFactory(ParentRowsFactory):
+class PricingOptionFactory(UpdatedInPlaceMixin, ParentRowsFactory):
     """A ``PricingOption`` row. The ONLY way a test builds one.
 
     Takes a ``product``, or the ``tenant_id``/``product_id`` pair that names one, and builds
@@ -207,6 +207,12 @@ class PricingOptionFactory(ParentRowsFactory):
         lambda o: PricingOption.default_option_id(o.pricing_model, o.currency, o.is_fixed)
     )
 
+    # A product holds one option under a ``pricing_option_id`` (``uq_pricing_options_option_id``):
+    # a caller naming an option the product already holds is asking for that row.
+    @classmethod
+    def _in_place_key(cls, kwargs: Mapping[str, Any]) -> Any:
+        return {column: kwargs[column] for column in ("tenant_id", "product_id", "pricing_option_id")}
+
 
 def priced_product(
     tenant: Any,
@@ -225,6 +231,17 @@ def priced_product(
     return product, [PricingOptionFactory(product=product, **terms) for terms in pricing_options]
 
 
+def booked_product(tenant: Any, product_id: str) -> Product:
+    """The stored product *product_id* of *tenant*, which a factory buy booking it has stored.
+
+    ``MediaBuyFactory`` stores each product its packages book (``booked_products``), so a
+    step that prices a buy's own product reads that row instead of creating a second one.
+    """
+    product = ProductFactory._meta.sqlalchemy_session.get(Product, (tenant.tenant_id, product_id))
+    assert product is not None, f"tenant {tenant.tenant_id!r} holds no product {product_id!r}"
+    return product
+
+
 #: The id a default-shaped pricing option carries, read off the factory rather than
 #: restated. ``PackageRequestFactory`` names it, so a fixture package and the option row
 #: it selects cannot drift apart.
@@ -240,8 +257,8 @@ class PricingOptionRequestFactory(_RequestFactory):
     ``is_fixed`` is a DB column with no schema field, which is why feeding ORM kwargs to
     the schema reports ``extra_forbidden``.
 
-    HONEST ABOUT ITS WEIGHT TODAY: it replaces ONE site, ``_DEFAULT_PRICING_OPTION`` in
-    ``tests/harness/product_unit.py``. It is declared now because ``GATED_ITEMS``
+    HONEST ABOUT ITS WEIGHT TODAY: the one site it replaced, ``_DEFAULT_PRICING_OPTION`` in
+    the unit product env, went with that env. It is declared because ``GATED_ITEMS``
     (``tests/factories/malformed.py``) already names ``PricingOption`` as a graded item
     type, and because the fifteen pricing mutators that would make it earn its keep are
     scheduled work that needs the name to exist first (salesagent-b341x.4).

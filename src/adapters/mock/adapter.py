@@ -1,8 +1,9 @@
 import logging
 import random
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
 
@@ -15,13 +16,15 @@ from src.adapters.base import (
     AdapterCreateResult,
     AdapterUpdateResult,
     AdServerAdapter,
-    BaseConnectionConfig,
+    Advertiser,
     BaseProductConfig,
     TargetingCapabilities,
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
 from src.adapters.mock import ID
+from src.adapters.mock.settings import Settings, TestBehavior
 from src.adapters.utils.pricing import resolve_package_rate
+from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
     CapabilityRefusalDetails,
@@ -54,7 +57,9 @@ from src.core.security.webhook_egress import deliver_webhook
 from src.core.stored_package import StoredPackage, stored_package
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
 from src.core.validation_helpers import package_field_path
-from src.services.ai.config import SellerAIConfig
+
+if TYPE_CHECKING:
+    from src.core.resolved_identity import PublicIdentity
 
 
 def simulate_breakdowns(impressions: float, spend: float) -> tuple[list[dict], list[dict], list[dict]]:
@@ -103,16 +108,6 @@ def simulate_breakdowns(impressions: float, spend: float) -> tuple[list[dict], l
     return geo, device_type, placement
 
 
-class MockConnectionConfig(BaseConnectionConfig):
-    """Connection config for Mock adapter.
-
-    Adds nothing to the base: ``manual_approval_required`` is the whole of the mock
-    adapter's connection configuration. It once carried ``dry_run``, which the
-    adapter stopped reading when the testing-hook channel went away (a1b79d22d);
-    the field and the adapter-config column behind it are gone.
-    """
-
-
 class MockProductConfig(BaseProductConfig):
     """Product config for Mock adapter simulation parameters."""
 
@@ -123,13 +118,39 @@ class MockProductConfig(BaseProductConfig):
     scenario: str = Field(default="normal")
 
 
-class Adapter(AdServerAdapter):
+class _SimulatedCreativesManager:
+    """The simulator's creative service: what core asks of an ad server's creative manager.
+
+    Core pushes a creative to a booked order through ``adapter.creatives_manager`` (the
+    seller's approval of a buy or of a creative) and holds one through
+    ``set_creative_serving``. A sandbox account is answered by this simulator whatever ad
+    server the seller runs (``adapter_factory._build``), and sandbox.mdx (v3.2.7) :235 asks
+    for "realistic response shapes with simulated data", so when that ad server traffics
+    creatives the simulator answers both: the upload through its own
+    ``add_creative_assets``, the serving toggle as a no-op.
+    """
+
+    def __init__(self, adapter: "Adapter") -> None:
+        self._adapter = adapter
+
+    def add_creative_assets(
+        self,
+        media_buy_id: str,
+        assets: list[AdapterCreativeAsset],
+        today: datetime,
+        placement_targeting_map: dict[str, str] | None = None,
+    ) -> list[AssetStatus]:
+        return self._adapter.simulate_creative_upload(media_buy_id, assets)
+
+    def set_creative_serving(self, ad_server_creative_id: str, *, serving: bool) -> None:
+        self._adapter.log(f"Simulated: creative {ad_server_creative_id} serving set to {serving}")
+
+
+class Adapter(AdServerAdapter[Settings]):
     """
     A mock ad server that simulates the lifecycle of a media buy.
     It conforms to the AdServerAdapter interface.
     """
-
-    adapter_name = ID
 
     # Mock adapter supports all common channels for testing
     # V3 channel names: display, olv, streaming_audio, social
@@ -143,7 +164,6 @@ class Adapter(AdServerAdapter):
     _media_buys: dict[str, dict[str, Any]] = {}
 
     # Schema and capabilities
-    connection_config_class = MockConnectionConfig
     product_config_class = MockProductConfig
     capabilities = AdapterCapabilities(
         supports_inventory_sync=False,
@@ -155,35 +175,58 @@ class Adapter(AdServerAdapter):
         supported_pricing_models=["cpm", "vcpm", "cpcv", "cpp", "cpc", "cpv", "flat_rate"],
         supports_webhooks=False,
         supports_realtime_reporting=True,
+        supports_delivery_simulation=True,
     )
 
     # Supported targeting dimensions (mock supports everything)
     SUPPORTED_DEVICE_TYPES = {"mobile", "desktop", "tablet", "ctv", "dooh", "audio"}
     SUPPORTED_MEDIA_TYPES = {"olv", "display", "social", "streaming_audio", "dooh"}
 
-    def __init__(
-        self,
-        config,
-        principal,
-        creative_engine=None,
-        tenant_id=None,
-        *,
-        order_name_template: str | None,
-        tenant_ai_config: SellerAIConfig,
-    ):
-        """Initialize mock adapter with GAM-like objects.
+    def __init__(self, settings: Settings, identity: "PublicIdentity"):
+        """The simulating adapter, with the mock's *settings*, acting for *identity*.
 
-        ``order_name_template`` and ``tenant_ai_config`` come off the tenant
-        (``TenantContext``) for the order name; ``None`` is the default template and
-        "configured nothing". Both are required, so a construction that leaves them out
-        is a type error rather than a seller whose template and AI are silently dropped.
+        The order name reads the tenant's ``order_name_template`` and AI configuration off
+        ``identity.tenant``.
+
+        ``settings.traffics_creatives`` is set only by the factory, for a sandbox account whose
+        seller's ad server takes creatives onto booked orders (``adapter_factory._build``): the
+        push, the approval's upload and the hold then reach this simulator, never a live ad server.
         """
-        super().__init__(config, principal, creative_engine, tenant_id)
-        self._order_name_template = order_name_template
-        self._tenant_ai_config = tenant_ai_config
+        super().__init__(settings, identity)
+        self.audit_logger = get_audit_logger(ID, self.tenant_id)
+        self._order_name_template = identity.tenant.order_name_template
+        self.creatives_manager: _SimulatedCreativesManager | None = None
+        if settings.traffics_creatives:
+            self.capabilities = replace(type(self).capabilities, supports_creative_trafficking=True)
+            self.creatives_manager = _SimulatedCreativesManager(self)
 
         # Initialize HITL configuration from principal's platform_mappings
         self._initialize_hitl_config()
+
+    def _record_call(self, operation: str, details: dict[str, Any]) -> None:
+        """The simulated ad server's own record of *operation*, called for the buyer, in the audit log."""
+        self.audit_logger.log_operation(
+            operation=operation,
+            principal_name=self.buyer.name,
+            principal_id=self.buyer.principal_id,
+            adapter_id=self.buyer.get_adapter_id(ID) or "unknown",
+            success=True,
+            details=details,
+        )
+
+    def list_advertisers(
+        self, *, search_query: str | None = None, limit: int = 500, fetch_all: bool = False
+    ) -> list[Advertiser]:
+        """The simulated ad server's one advertiser, when *search_query* matches its name."""
+        advertiser = Advertiser(id="mock_advertiser", name="Mock Advertiser", type="ADVERTISER")
+        if search_query and search_query.strip().lower() not in advertiser.name.lower():
+            return []
+        return [advertiser]
+
+    def approve_order(self, order_id: str) -> bool:
+        """The simulated ad server approves every order."""
+        self.log(f"Simulated: order {order_id} approved")
+        return True
 
     @staticmethod
     def get_supported_pricing_models() -> set[str]:
@@ -298,7 +341,7 @@ class Adapter(AdServerAdapter):
     def _initialize_hitl_config(self):
         """Initialize Human-in-the-Loop configuration from principal platform_mappings."""
         # Extract HITL config from principal's mock platform mapping
-        mock_mapping = self.principal.platform_mappings.get(ID, {})
+        mock_mapping = self.principal.platform_mappings.get(ID, {}) if self.principal is not None else {}
         self.hitl_config = mock_mapping.get("hitl_config", {})
 
         # Parse HITL settings with defaults
@@ -341,16 +384,16 @@ class Adapter(AdServerAdapter):
                 self.log(f"   Operation overrides: {self.operation_modes}")
 
     @property
-    def _test_behavior(self) -> dict[str, Any]:
-        """The tenant's injected ``test_behavior``, as the adapter factory read it off ``adapter_config``.
+    def _test_behavior(self) -> TestBehavior:
+        """The tenant's injected ``test_behavior``, from the mock's settings.
 
-        BDD Given steps write it via ``AdapterConfigFactory`` so the Docker-hosted mock adapter
-        raises the faults the in-process mock raises through ``side_effect``. It arrives in
-        ``self.config`` (``_simulating_adapter_config``) rather than through a read of the
-        adapter's own: the adapter runs inside the caller's open unit of work, and the first
-        ``get_db_session()`` opened there closes that unit's session (#1644, #2647).
+        BDD Given steps store it on the tenant's record so the Docker-hosted mock adapter
+        raises the faults the in-process mock raises through ``side_effect``. It arrives in the
+        settings the factory read rather than through a read of the adapter's own: the adapter
+        runs inside the caller's open unit of work, and the first ``get_db_session()`` opened
+        there closes that unit's session (#1644, #2647).
         """
-        return self.config.get("test_behavior") or {}
+        return self.settings.test_behavior or TestBehavior()
 
     def _raise_injected_failure(self, flag: str, *, update_action: str | None = None) -> None:
         """Raise the DB-injected adapter failure when ``flag`` is set.
@@ -386,8 +429,8 @@ class Adapter(AdServerAdapter):
         )
 
         test_behavior = self._test_behavior
-        fires = bool(test_behavior.get(flag))
-        targeted = test_behavior.get("fail_on_update_action")
+        fires = bool(getattr(test_behavior, flag))
+        targeted = test_behavior.fail_on_update_action
         if update_action is not None and targeted is not None:
             if targeted not in REQUIRED_UPDATE_ACTIONS:
                 raise AdCPConfigurationError()
@@ -399,7 +442,7 @@ class Adapter(AdServerAdapter):
         # ``transient`` with SERVICE_UNAVAILABLE, so the recovery knob below cannot select it.
         # The knob carries the wait the ad server named, which the buyer receives as
         # ``retry_after``.
-        rate_limit_retry_after = test_behavior.get("rate_limit_retry_after")
+        rate_limit_retry_after = test_behavior.rate_limit_retry_after
         if rate_limit_retry_after is not None:
             raise AdCPRateLimitError(retry_after=int(rate_limit_retry_after))
 
@@ -413,18 +456,9 @@ class Adapter(AdServerAdapter):
             "terminal": AdCPConfigurationError,  # CONFIGURATION_ERROR
             "correctable": AdCPValidationError,  # VALIDATION_ERROR
         }
-        requested = test_behavior.get("recovery", "transient")
-        try:
-            error_cls = recovery_to_class[requested]
-        except KeyError:
-            # No Quiet Failures: a misspelt knob used to sail through as a free
-            # string on the wire (the "retryable" spelling did exactly that).
-            # Typed, not ValueError: a bad knob is deployment/test configuration,
-            # which is what CONFIGURATION_ERROR means, and src/ may not grow new
-            # bare ValueError raises (test_architecture_no_value_error_in_impl).
-            # The rejected spelling is a test fixture's own string and stays off
-            # the buyer's wire; the class and code are the whole diagnosis.
-            raise AdCPConfigurationError() from None
+        # The knob is typed (``TestBehavior.recovery``), so a misspelt one is refused when the
+        # settings are read and never reaches here.
+        error_cls = recovery_to_class[test_behavior.recovery]
 
         # The injected error_message is fault-injection text, not a cause: it
         # neither reaches the buyer's wire nor the server log. Selecting the
@@ -436,7 +470,7 @@ class Adapter(AdServerAdapter):
 
         Sibling of :meth:`_raise_injected_failure`, and it exists for the same reason: the
         E2E path runs this real adapter inside Docker, so a BDD Given can only reach it
-        through ``AdapterConfig.config_json["test_behavior"]``. Without this, a rejection
+        through the mock's settings (``test_behavior``). Without this, a rejection
         could only be produced in-process (via the harness MagicMock) and the e2e_rest
         transport would silently grade nothing.
 
@@ -451,11 +485,11 @@ class Adapter(AdServerAdapter):
         immediate create.
         """
         test_behavior = self._test_behavior
-        if not test_behavior.get("reject_on_create"):
+        if not test_behavior.reject_on_create:
             return
         from src.core.exceptions import AdCPMediaBuyRejectedError
 
-        reason = test_behavior.get("rejection_reason")
+        reason = test_behavior.rejection_reason
         raise AdCPMediaBuyRejectedError(details=RejectionReasonDetails(rejection_reason=reason) if reason else None)
 
     def _validate_targeting(self, targeting_overlay):
@@ -483,7 +517,7 @@ class Adapter(AdServerAdapter):
 
         # Create a context for async operations if needed
         context = ctx_manager.create_context(
-            tenant_id=self.tenant_id or "unknown", principal_id=self.principal.principal_id
+            tenant_id=self.tenant_id or "unknown", principal_id=self.buyer.principal_id
         )
 
         # Create workflow step
@@ -610,7 +644,7 @@ class Adapter(AdServerAdapter):
         payload = {
             "event": "task_completed",
             "step_id": step_id,
-            "principal_id": self.principal.principal_id,
+            "principal_id": self.buyer.principal_id,
             "status": "completed" if approved else "failed",
             "approved": approved,
             "rejection_reason": rejection_reason,
@@ -910,13 +944,9 @@ class Adapter(AdServerAdapter):
         priority = 4 if any(p.delivery_type == "guaranteed" for p in packages) else 8
 
         # Log operation start
-        self.audit_logger.log_operation(
-            operation="create_media_buy",
-            principal_name=self.principal.name,
-            principal_id=self.principal.principal_id,
-            adapter_id=self.adapter_principal_id or "unknown",
-            success=True,
-            details={
+        self._record_call(
+            "create_media_buy",
+            {
                 "media_buy_id": media_buy_id,
                 "po_number": request.po_number,
                 "flight_dates": f"{start_time.date()} to {end_time.date()}",
@@ -1097,9 +1127,29 @@ class Adapter(AdServerAdapter):
         self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime
     ) -> list[AssetStatus]:
         """Add creative assets immediately (original behavior)."""
-        from src.adapters.test_scenario_parser import has_test_keywords, parse_test_scenario
+        self._record_creative_upload(media_buy_id, assets)
+        if media_buy_id not in self._media_buys:
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
 
-        # Log operation. ``assets`` is the receipt: the dicts this ad server was HANDED,
+        self._media_buys[media_buy_id]["creatives"].extend(assets)
+        self.log(f"✓ Successfully uploaded {len(assets)} creatives")
+
+        return self._simulated_asset_statuses(assets)
+
+    def simulate_creative_upload(self, media_buy_id: str, assets: list[AdapterCreativeAsset]) -> list[AssetStatus]:
+        """The simulator's answer to a creative push onto a booked order, read from nothing in memory.
+
+        The server that answered the buyer booked the sandbox buy, and the admin process
+        approves it or pushes its creative, so this instance never booked it and its in-memory
+        ``_media_buys`` does not hold it. The push is recorded and answered as
+        :meth:`_add_creative_assets_immediate` answers it, without that lookup.
+        """
+        self._record_creative_upload(media_buy_id, assets)
+        return self._simulated_asset_statuses(assets)
+
+    def _record_creative_upload(self, media_buy_id: str, assets: list[AdapterCreativeAsset]) -> None:
+        """Record the creatives this ad server was handed for *media_buy_id*, whole."""
+        # ``assets`` is the receipt: the dicts this ad server was HANDED,
         # recorded whole rather than counted.
         #
         # A count cannot answer the one question an audit trail of a creative push exists to
@@ -1108,7 +1158,7 @@ class Adapter(AdServerAdapter):
         # (the buy succeeds and the line item ships unclickable). With only
         # ``creative_count`` here, neither the buyer nor the seller can establish after the
         # fact what was sent, and the in-memory ``_media_buys[...]["creatives"]`` record
-        # below dies with the process.
+        # dies with the process.
         #
         # It is also what makes the push observable across a process boundary, which is how
         # the e2e harness grades it: ``MediaBuyCreateEnv.uploaded_adapter_assets`` reads the
@@ -1119,13 +1169,8 @@ class Adapter(AdServerAdapter):
         # many creatives writes a large row. Unbounded deliberately -- a truncated receipt
         # is the failure mode this replaces -- and acceptable because this is the mock ad
         # server. A real adapter wanting the same record should bound it.
-        self.audit_logger.log_operation(
-            operation="add_creative_assets",
-            principal_name=self.principal.name,
-            principal_id=self.principal.principal_id,
-            adapter_id=self.adapter_principal_id or "unknown",
-            success=True,
-            details={"media_buy_id": media_buy_id, "creative_count": len(assets), "assets": assets},
+        self._record_call(
+            "add_creative_assets", {"media_buy_id": media_buy_id, "creative_count": len(assets), "assets": assets}
         )
 
         self.log(
@@ -1133,11 +1178,9 @@ class Adapter(AdServerAdapter):
         )
         self.log(f"Adding {len(assets)} creative assets")
 
-        if media_buy_id not in self._media_buys:
-            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
-
-        self._media_buys[media_buy_id]["creatives"].extend(assets)
-        self.log(f"✓ Successfully uploaded {len(assets)} creatives")
+    def _simulated_asset_statuses(self, assets: list[AdapterCreativeAsset]) -> list[AssetStatus]:
+        """Each asset's status as the simulator decides it: approved, unless its name asks otherwise."""
+        from src.adapters.test_scenario_parser import has_test_keywords, parse_test_scenario
 
         # Process each creative individually with keyword-based test scenarios
         # Keywords: [APPROVE], [REJECT:reason], [ASK:field needed]
@@ -1236,7 +1279,7 @@ class Adapter(AdServerAdapter):
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Simulates getting delivery data for a media buy with testing hooks support."""
         self.log(
-            f"[bold]mock.Adapter.get_media_buy_delivery[/bold] for principal '{self.principal.name}' and media buy '{media_buy_id}'",
+            f"[bold]mock.Adapter.get_media_buy_delivery[/bold] for principal '{self.buyer.name}' and media buy '{media_buy_id}'",
         )
         self.log(f"Reporting date: {today}")
 
@@ -1476,13 +1519,8 @@ class Adapter(AdServerAdapter):
           the mock does not model — no package record changes, so ``[]``.
         """
         # The ad server's own record of the call, written before the work can raise, as create's is.
-        self.audit_logger.log_operation(
-            operation="update_media_buy",
-            principal_name=self.principal.name,
-            principal_id=self.principal.principal_id,
-            adapter_id=self.adapter_principal_id or "unknown",
-            success=True,
-            details={"media_buy_id": media_buy_id, "action": action, "package_id": package_id},
+        self._record_call(
+            "update_media_buy", {"media_buy_id": media_buy_id, "action": action, "package_id": package_id}
         )
         # Check DB-driven test_behavior (injected by BDD Given steps for E2E)
         self._raise_injected_failure("fail_on_update", update_action=action)
@@ -1596,16 +1634,16 @@ class Adapter(AdServerAdapter):
             total_budget: Total campaign budget
         """
         # Get delivery simulation config from adapter config
-        delivery_sim_config = self.config.get("delivery_simulation", {})
+        delivery_sim_config = self.settings.delivery_simulation
 
         # Check if delivery simulation is enabled
-        if not delivery_sim_config.get("enabled", False):
+        if not delivery_sim_config.enabled:
             self.log("⏭️  Delivery simulation disabled in config")
             return
 
         # Get simulation parameters
-        time_acceleration = delivery_sim_config.get("time_acceleration", 3600)  # Default: 1 sec = 1 hour
-        update_interval = delivery_sim_config.get("update_interval_seconds", 1.0)  # Default: 1 second
+        time_acceleration = delivery_sim_config.time_acceleration
+        update_interval = delivery_sim_config.update_interval_seconds
 
         self.log(f"🚀 Starting delivery simulation (acceleration: {time_acceleration}x, interval: {update_interval}s)")
 
@@ -1615,7 +1653,7 @@ class Adapter(AdServerAdapter):
             delivery_simulator.start_simulation(
                 media_buy_id=media_buy_id,
                 tenant_id=tenant_id,
-                principal_id=self.principal.principal_id,
+                principal_id=self.buyer.principal_id,
                 start_time=start_time,
                 end_time=end_time,
                 total_budget=total_budget,

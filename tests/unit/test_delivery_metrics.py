@@ -21,13 +21,7 @@ def mock_principal():
 @pytest.fixture
 def gam_adapter(mock_principal):
     """Create a GAM adapter for testing."""
-    config = {
-        "network_code": "123456",
-        "trafficker_id": "101112",
-        "refresh_token": "test_token",
-        "enabled": True,
-    }
-    return build_gam_adapter(MagicMock(), principal=mock_principal, config=config, tenant_id="test_tenant")
+    return build_gam_adapter(MagicMock(), principal=mock_principal, tenant_id="test_tenant")
 
 
 def test_get_media_buy_delivery_media_buy_not_found(gam_adapter):

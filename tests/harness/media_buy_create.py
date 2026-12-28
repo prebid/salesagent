@@ -18,16 +18,19 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
 
 from src.adapters import mock
 from src.adapters.base import AdapterCreateResult, ResponsePackage
-from src.core.schemas import CreateMediaBuyRequest, Principal
+from src.core.schemas import CreateMediaBuyRequest
 from src.core.schemas._base import CreateMediaBuyResult
 from tests.factories.mint import mint, mint_id
+from tests.factories.principal import PrincipalFactory
 from tests.harness._base import IntegrationEnv, json_safe
+from tests.harness._mixins import AdServerRecordMixin, AdServerStandInMixin
 from tests.harness._realize import realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
@@ -53,7 +56,19 @@ OMIT_IDEMPOTENCY_KEY: Any = object()
 OMIT_ACCOUNT: Any = object()
 
 
-def _live_ad_server_on_the_live_stack(self: MediaBuyCreateEnv, adapter_type: str) -> None:
+def _no_ad_server_record_on_the_live_stack(self: MediaBuyCreateEnv) -> None:
+    """Realize ``remove_ad_server_record`` on the live e2e stack: delete the row the live server reads."""
+    AdServerRecordMixin.remove_ad_server_record(self)
+
+
+def _live_ad_server_on_the_live_stack(
+    self: MediaBuyCreateEnv,
+    adapter_type: str,
+    settings: Any = None,
+    *,
+    gam_network_code: str | None = "123456789",
+    gam_credential: bool = False,
+) -> None:
     """Realize ``run_ad_server`` on the live e2e stack: the row, and only the row.
 
     The live server runs with no patches, so the half of the in-process method that
@@ -67,11 +82,11 @@ def _live_ad_server_on_the_live_stack(self: MediaBuyCreateEnv, adapter_type: str
     and claiming to have set something in a process that is not the server's is the
     silent lie :func:`realize_e2e` exists to prevent.
     """
-    self._write_adapter_config(adapter_type)
+    self._write_adapter_config(adapter_type, settings, gam_network_code=gam_network_code, gam_credential=gam_credential)
 
 
 #: Audit operation the Mock adapter writes, one row per creative push, as
-#: ``"<adapter_name>.<operation>"`` — so the lookup below is a substring match.
+#: ``"<adapter id>.<operation>"`` — so the lookup below is a substring match.
 _CREATIVE_PUSH_OPERATION = "add_creative_assets"
 
 #: Audit operation ``mock.Adapter`` writes once per ``create_media_buy`` it is handed.
@@ -104,7 +119,7 @@ def _adapter_operation_receipts(self: MediaBuyCreateEnv, operation: str) -> list
     ``AdCP.create_media_buy`` and a failed call is audited again as
     ``<TRANSPORT>.create_media_buy`` (``src/core/tool_error_logging.py``), so a bare
     substring match would count that bookkeeping as an ad-server call. The adapter writes
-    under its own ``adapter_name`` (``AdServerAdapter.__init__``), which is the prefix kept.
+    under its own ``id`` (``AdServerAdapter.__init__``), which is the prefix kept.
     """
     from src.core.database.repositories.audit_log import AuditLogRepository
 
@@ -127,7 +142,7 @@ def _inject_create_failure_on_the_live_stack(self: MediaBuyCreateEnv, error: Exc
     """Realize ``fail_adapter_create`` on the live stack: the ``test_behavior`` row.
 
     The live server runs the real ``mock.Adapter``, which reads injected faults from
-    ``AdapterConfig.config_json["test_behavior"]``. *error* is the in-process carrier and has
+    the mock's settings (``test_behavior``). *error* is the in-process carrier and has
     no meaning in another process; *behavior* names the same fault in the adapter's knobs.
     """
     from tests.factories.core import set_adapter_test_behavior
@@ -188,7 +203,13 @@ def _restore_creative_ids(req: CreateMediaBuyRequest, flat: dict[str, Any]) -> N
 
 
 class MediaBuyCreateEnv(
-    GamSellerMixin, PublisherAdagentsMixin, AdminOperatorMixin, PeerCreativeAgentMixin, IntegrationEnv
+    AdServerRecordMixin,
+    AdServerStandInMixin,
+    GamSellerMixin,
+    PublisherAdagentsMixin,
+    AdminOperatorMixin,
+    PeerCreativeAgentMixin,
+    IntegrationEnv,
 ):
     """Integration test environment for _create_media_buy_impl.
 
@@ -204,7 +225,6 @@ class MediaBuyCreateEnv(
     """
 
     EXTERNAL_PATCHES = {
-        "adapter": "src.core.tools.media_buy_create.get_adapter",
         "slack": "src.core.tools.media_buy_create.get_slack_notifier",
         "context_mgr": "src.core.tools.media_buy_create.get_context_manager",
         "format_spec": "src.core.tools._creative_trafficking._get_format_spec_sync",
@@ -224,6 +244,9 @@ class MediaBuyCreateEnv(
         # None is what a real ad server that sets no deadline answers; see
         # ``report_creative_deadline``.
         self._reported_creative_deadline: datetime | None = None
+
+    #: The product and pricing option :meth:`setup_media_buy_data` seeded for sale.
+    product_for_sale: tuple[Any, Any]
 
     def setup_media_buy_data(self) -> tuple:
         """Create the full dependency chain needed for create_media_buy.
@@ -256,6 +279,7 @@ class MediaBuyCreateEnv(
         # UC-011's account-listing scenarios wrong ("0 accounts visible" saw one).
         self.setup_default_account()
         product, pricing_option = self.setup_product_chain(tenant)
+        self.product_for_sale = (product, pricing_option)
         return tenant, principal, product, pricing_option
 
     def setup_default_data(self, **tenant_kwargs: Any) -> tuple[Any, Any]:
@@ -464,6 +488,8 @@ class MediaBuyCreateEnv(
 
     def _configure_mocks(self) -> None:
         """Set up happy-path defaults for external mocks."""
+        # The ad server: every adapter the factory builds is the mock below.
+        self._stand_in_for_the_ad_server()
         # Adapter: mock create_media_buy — the side_effect returns one response
         # package per package the tool handed it, echoing each package_id.
         mock_adapter = MagicMock()
@@ -516,11 +542,10 @@ class MediaBuyCreateEnv(
         # The check reads nothing off the principal or the config, so the env's own ids
         # and an empty config are all it needs.
         mock_adapter.validate_media_buy_request.side_effect = mock.Adapter(
-            config={},
-            principal=Principal(principal_id=self._principal_id, name=self._principal_id, platform_mappings={}),
-            tenant_id=self._tenant_id,
-            order_name_template=None,
-            tenant_ai_config=None,
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=self._principal_id, tenant_id=self._tenant_id, platform_mappings={"mock": {}}
+            ),
         ).validate_media_buy_request
         mock_adapter.add_creative_assets.return_value = None
 
@@ -538,8 +563,11 @@ class MediaBuyCreateEnv(
         mock_adapter.manual_approval_required = False
         mock_adapter.manual_approval_operations = []
         # What the mock ad server declares, not a MagicMock answering truthy for every flag:
-        # core reads the adapter's capabilities to decide what it does before booking.
-        mock_adapter.capabilities = mock.Adapter.capabilities
+        # core reads the adapter's capabilities to decide what it does before booking. The one
+        # difference: this ad server takes creatives onto its booked orders, through the
+        # creatives manager above, because the approval replay and the retroactive push
+        # scenarios grade what it is handed, and core asks only such an ad server.
+        mock_adapter.capabilities = replace(mock.Adapter.capabilities, supports_creative_trafficking=True)
         self.mock["adapter"].return_value = mock_adapter
 
         # The audit logger is NOT patched: it is our own code, and the audit trail it writes
@@ -664,9 +692,9 @@ class MediaBuyCreateEnv(
         :class:`AdminClient` (``approve_creative_as_seller``), each with this env's adapter
         patch in force and production's engine pointed at the live server's database. So the
         call lands on this mock over e2e_rest too. The server leaves no trace to read
-        instead: ``mock.Adapter`` has no ``creatives_manager``, so a server-side approval
-        replay skips the upload ("Adapter does not support creative upload") and a
-        server-side push returns that refusal, writing nothing.
+        instead: a live ``mock.Adapter`` takes no creatives onto its orders
+        (``supports_creative_trafficking`` is False), so a server-side approval replay skips
+        the upload and a server-side push has nothing to push, writing nothing.
         """
         return self._assets_handed_to(lambda adapter: adapter.creatives_manager.add_creative_assets)
 
@@ -689,12 +717,11 @@ class MediaBuyCreateEnv(
         return uploaded
 
     def adapter_mocks(self) -> list[MagicMock]:
-        """Every ad-server adapter this env patches, one entry per production ``get_adapter``.
+        """The ad-server adapter this env stands in with, which every tool is handed.
 
         The one list a Given configuring the adapter and a Then reading what it received
-        both walk, so a module that gains its own patched ``get_adapter`` is added here once
-        and both sides see it. This env patches the create module's; a subclass that patches
-        another module's overrides this and appends its own.
+        both walk. The env stands in for the ad server at the factory's builders, so one
+        adapter answers create, update, delivery and the snapshot read alike.
         """
         return [self.mock["adapter"].return_value]
 
@@ -742,42 +769,55 @@ class MediaBuyCreateEnv(
         self.mock["adapter"].return_value.create_media_buy.side_effect = error
 
     @realize_e2e(_live_ad_server_on_the_live_stack)
-    def run_ad_server(self, adapter_type: str) -> None:
-        """Give the tenant a REAL ad-server configuration of *adapter_type*.
+    def run_ad_server(
+        self,
+        adapter_type: str,
+        settings: Any = None,
+        *,
+        gam_network_code: str | None = "123456789",
+        gam_credential: bool = False,
+    ) -> None:
+        """Give the tenant a REAL ad-server configuration of *adapter_type*, holding *settings* when given.
 
         Two halves, and the second is the reason this is not just a factory call.
 
-        1. The ``adapter_config`` row, so ``resolve_tenant_adapter_type`` answers
-           *adapter_type* instead of the ``tenant.ad_server`` default. For
+        1. The ``adapter_config`` row, so the factory builds *adapter_type* instead of the
+           mock default. For
            ``google_ad_manager`` a network code goes with it: without one,
            selection refuses at its own ``network_code is required`` check and the
            scenario would grade a half-configured tenant rather than a reachable
-           ad server. No credential is seeded, and that is the point — the one
+           ad server. No credential is seeded unless *gam_credential*, and that is the point — the one
            thing a deployment with no GAM credential can honestly do with a live
            GAM selection is refuse it:
            ``gam.Adapter.__init__`` raises
            ``AdCPConfigurationError(field="authentication")``
-           (google_ad_manager.py:176) before it builds a client manager, so the
-           refusal reaches the wire as CONFIGURATION_ERROR and costs no network
-           call at all.
+           (``GAMAuthManager``) before it builds a client, so the refusal reaches the
+           wire as CONFIGURATION_ERROR and costs no network call at all.
 
-        2. The fake adapter STOPS answering. ``EXTERNAL_PATCHES`` replaces
-           ``media_buy_create.get_adapter`` wholesale, so by default no scenario in
-           this env can see which adapter production would have chosen — the
-           decision is the thing being faked. Pointing the patched name's
-           ``side_effect`` at the real :func:`get_adapter` hands the decision back
-           to production while leaving the patch in place for the rest of the env.
-           A scenario that says the tenant runs google_ad_manager and is then
-           served by a MagicMock is not running that ad server, so the two halves
-           have to move together.
+        2. The fake adapter STOPS answering. The env stands in for the ad server where the
+           factory constructs an adapter, so by default every adapter is the env's MagicMock, whatever
+           the record names. Handing construction back to the real builders
+           (``run_the_real_ad_server``) makes the record's ad server the one built. A
+           scenario that says the tenant runs google_ad_manager and is then served by a
+           MagicMock is not running that ad server, so the two halves have to move together.
 
         The e2e branch does only half 1: the live server patches nothing, so the
         decision is already production's there.
         """
-        from src.core.helpers.adapter_helpers import get_adapter
+        self._write_adapter_config(
+            adapter_type, settings, gam_network_code=gam_network_code, gam_credential=gam_credential
+        )
+        self._run_the_tenant_adapter_here()
 
-        self._write_adapter_config(adapter_type)
-        self.mock["adapter"].side_effect = get_adapter
+    @realize_e2e(_no_ad_server_record_on_the_live_stack)
+    def remove_ad_server_record(self) -> None:
+        """The tenant has no ``adapter_config`` record: no ad server is configured for it.
+
+        A tenant whose record an operator removed. The record is deleted, and construction is
+        handed back to the real builders, which refuse a tenant with no record.
+        """
+        _no_ad_server_record_on_the_live_stack(self)
+        self._run_the_tenant_adapter_here()
 
     def get_currency_limit(self, currency: str) -> Any:
         """The tenant's ``CurrencyLimit`` row for ``currency``. Raises when there is none.
@@ -792,19 +832,24 @@ class MediaBuyCreateEnv(
         stmt = select(CurrencyLimit).filter_by(tenant_id=self._tenant_id, currency_code=currency)
         return self.get_session().scalars(stmt).one()
 
-    def _write_adapter_config(self, adapter_type: str) -> None:
-        """The ``adapter_config`` row naming *adapter_type*, committed."""
-        from tests.factories import AdapterConfigFactory
+    def _write_adapter_config(
+        self, adapter_type: str, settings: Any = None, *, gam_network_code: str | None, gam_credential: bool = False
+    ) -> None:
+        """The tenant's ``adapter_config`` record names *adapter_type* and holds *settings*, committed.
 
-        tenant, _principal = self.setup_default_data()
-        AdapterConfigFactory(
-            tenant=tenant,
-            adapter_type=adapter_type,
-            # Only read on the GAM branch; harmless on the others, and spelling it
-            # unconditionally keeps one call site rather than a per-adapter kwargs dict.
-            gam_network_code="123456789",
-        )
-        self._commit_factory_data()
+        With no *settings*, a GAM record holds GAM's settings with *gam_network_code*, and an OAuth
+        refresh token as its credential when *gam_credential*; any other record holds its adapter's
+        defaults.
+        """
+        from src.adapters import gam
+        from src.adapters.gam.settings import OAuth
+
+        self.setup_default_data()
+        if settings is None and adapter_type == gam.ID:
+            settings = gam.Settings(
+                network_code=gam_network_code, auth=OAuth.for_token("bdd-refresh-token") if gam_credential else None
+            )
+        self._store_ad_server_record(adapter_type, settings)
 
     def _default_account_id(self) -> str:
         """The seeded account's id, or a literal when there is no DB bound.

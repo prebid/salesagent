@@ -453,7 +453,7 @@ def test_pause_resume_reports_media_buy_not_found_when_the_row_vanishes_mid_tran
         tenant, principal, _product, _pricing = env.setup_media_buy_data()
         buy = _seed_buy(env, tenant, principal, status=seeded_status)
 
-        adapter = env.mock["update_adapter"].return_value
+        adapter = env.mock["adapter"].return_value
         adapter.update_media_buy.side_effect = vanish.arming(adapter.update_media_buy.side_effect)
 
         with vanish.patched():

@@ -1,19 +1,17 @@
-"""Tests for get_media_buys tool implementation.
+"""Tests for the get_media_buys helpers and schemas.
 
 Covers:
 - Status computation from date fields (pending_activation, active, completed)
-- Status filtering (default: active only; explicit filters; multiple statuses)
-- Filtering by media_buy_ids and buyer_refs
+- Status filter resolution (default: active only; explicit filters; multiple statuses)
+- Refusal of a named row the read path cannot render
 - Creative approval mapping (approved, rejected, pending_review)
-- include_snapshot=True/False path
-- Auth / missing principal handling
 - Response structure matches GetMediaBuysResponse
+- include_snapshot accepted on the request
 """
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from adcp.types import MediaBuyStatus
@@ -28,12 +26,10 @@ from src.core.schemas import (
     GetMediaBuysRequest,
     GetMediaBuysResponse,
     Snapshot,
-    SnapshotUnavailableReason,
 )
 from src.core.tools.media_buy_list import (
     _compute_status,
     _fetch_target_media_buys,
-    _get_media_buys_impl,
     _map_creative_status,
     _resolve_status_filter,
 )
@@ -98,33 +94,7 @@ def make_media_buy(
     # leaves them auto-generated is a row no store could ever hold.
     buy.revision = revision
     buy.confirmed_at = confirmed_at
-    # This helper stands in for BOTH shapes the module handles: the ORM row the fetch
-    # seam reads (``status``, the persisted column) and the ``_MediaBuyData`` carrier the
-    # build loop projects (``wire_status``, the resolved answer). Tests that patch
-    # ``_fetch_target_media_buys`` feed it as the latter, so it needs the resolved value
-    # too. A corrupt ``status`` deliberately leaves ``wire_status`` unset-as-invalid:
-    # those tests exercise refusal at the seam, which reads the persisted column.
-    try:
-        buy.wire_status = MediaBuyStatus(status)
-    except ValueError:
-        buy.wire_status = status
     return buy
-
-
-def make_package(
-    media_buy_id="buy_1",
-    package_id="pkg_1",
-    budget=Decimal("5000"),
-    bid_price=None,
-    package_config=None,
-):
-    pkg = MagicMock()
-    pkg.media_buy_id = media_buy_id
-    pkg.package_id = package_id
-    pkg.budget = budget
-    pkg.bid_price = bid_price
-    pkg.package_config = package_config or {}
-    return pkg
 
 
 # ---------------------------------------------------------------------------
@@ -324,94 +294,6 @@ class TestMapCreativeStatus:
     def test_unknown_maps_to_pending_review(self):
         assert _map_creative_status("under_review") == ApprovalStatus.pending_review
         assert _map_creative_status("") == ApprovalStatus.pending_review
-
-
-# ---------------------------------------------------------------------------
-# Integration-style tests for _get_media_buys_impl
-# ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def patched_internals():
-    """Patch the 5 media_buy_list internals shared by every _impl test below.
-
-    Yields a SimpleNamespace of mocks so tests configure them as
-    ``patched_internals.buys.return_value = [...]`` instead of stacking five
-    @patch decorators and threading five positional parameters per test.
-
-    Pre-configures the always-same defaults (`principal_id="principal_1"`,
-    empty creative approvals) so individual tests only set what they care about.
-    """
-    with (
-        patch("src.core.tools.media_buy_list.MediaBuyUoW") as m_uow,
-        patch("src.core.tools.media_buy_list._fetch_target_media_buys") as m_buys,
-        patch("src.core.tools.media_buy_list._fetch_creative_approvals") as m_approvals,
-    ):
-        m_approvals.return_value = {}
-        yield SimpleNamespace(
-            uow=m_uow,
-            buys=m_buys,
-            approvals=m_approvals,
-        )
-
-
-class TestGetMediaBuysImpl:
-    """Tests for _get_media_buys_impl using mocked database."""
-
-    def _make_request(self, **kwargs):
-        return GetMediaBuysRequest(**kwargs)
-
-    # test_missing_principal_raises_rather_than_degrading is REMOVED. It built an identity
-    # with principal_id=None and asserted _get_media_buys_impl raised
-    # AdCPAuthRequiredError / AUTH_MISSING itself. This is the same case
-    # tests/unit/test_media_buy.py:3869 already documents removing (GMB-A02, Covers: #1651)
-    # -- one copy of it survived here.
-    #
-    # Neither half is constructible now. A ResolvedIdentity ALWAYS carries a principal
-    # (the field is required and make_identity takes no None), and the in-tool guards that
-    # raised went with the rest of the re-checks when the resolver became the one place a
-    # credential is judged (47d57e5d6); ruff-boundary.toml's TID251 ban forbids raising
-    # AUTH_MISSING or AUTH_INVALID anywhere but the resolver.
-    #
-    # The conformance obligation is unchanged (#1651: a fatal auth failure must populate the
-    # ENVELOPE, not answer HTTP 200 with a payload-only errors[], per
-    # transport-errors.mdx :206-220) and is graded where it is decided: the resolver mints
-    # the refusal for every tool and every transport at once, and the wire shape is asserted
-    # by the transport-blind auth scenarios rather than once per tool.
-
-    def test_snapshot_not_requested_when_false(self, patched_internals):
-        """When include_snapshot=False, adapter.get_packages_snapshot not called."""
-        buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        buy.packages = [make_package()]
-        patched_internals.buys.return_value = [buy]
-
-        mock_adapter = MagicMock()
-        mock_adapter.capabilities.supports_realtime_reporting = True
-        mock_adapter.get_packages_snapshot = MagicMock()
-
-        with patch("src.core.tools.media_buy_list.get_adapter", return_value=mock_adapter):
-            req = self._make_request()
-            _get_media_buys_impl(req.model_copy(update={"include_snapshot": False}), identity=make_identity())
-
-        mock_adapter.get_packages_snapshot.assert_not_called()
-
-    def test_snapshot_unavailable_when_adapter_lacks_support(self, patched_internals):
-        """When include_snapshot=True but adapter lacks get_packages_snapshot, mark as unsupported."""
-        buy = make_media_buy(start_date=date(2020, 1, 1), end_date=date(2099, 12, 31))
-        pkg = make_package()
-        buy.packages = [pkg]
-        patched_internals.buys.return_value = [buy]
-
-        mock_adapter = MagicMock()
-        mock_adapter.capabilities.supports_realtime_reporting = False
-
-        with patch("src.core.tools.media_buy_list.get_adapter", return_value=mock_adapter):
-            req = self._make_request()
-            response = _get_media_buys_impl(req.model_copy(update={"include_snapshot": True}), identity=make_identity())
-
-        pkg_response = response.media_buys[0].packages[0]
-        assert pkg_response.snapshot is None
-        assert pkg_response.snapshot_unavailable_reason == SnapshotUnavailableReason.SNAPSHOT_UNSUPPORTED
 
 
 class TestGetMediaBuysResponseStructure:

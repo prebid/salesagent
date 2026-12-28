@@ -31,7 +31,6 @@ def test_tenant(integration_db, request):
             subdomain="test",
             virtual_host=vhost_for(tenant_id),
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()

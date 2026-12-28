@@ -19,6 +19,7 @@ Without DB columns, these fields:
 
 from decimal import Decimal
 
+from src.adapters.base import AdServerAdapter
 from src.core.database.models import PricingOption
 from src.core.database.models import Product as ProductModel
 from src.core.product_conversion import convert_product_model_to_schema, default_reporting_capabilities
@@ -165,7 +166,9 @@ class TestPropertyTargetingAllowedConversion:
         """property_targeting_allowed=True on DB model should appear in converted schema."""
         product_model = _make_db_product_for_conversion(property_targeting_allowed=True)
         product = convert_product_model_to_schema(
-            product_model, publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            product_model,
+            adapter_class=AdServerAdapter,
+            publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert product.property_targeting_allowed is True
 
@@ -173,6 +176,8 @@ class TestPropertyTargetingAllowedConversion:
         """property_targeting_allowed=False on DB model results in False (library default)."""
         product_model = _make_db_product_for_conversion()
         product = convert_product_model_to_schema(
-            product_model, publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+            product_model,
+            adapter_class=AdServerAdapter,
+            publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
         )
         assert product.property_targeting_allowed is False

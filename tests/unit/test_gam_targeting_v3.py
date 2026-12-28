@@ -6,8 +6,6 @@ geo_postal_areas) and their exclusion variants, handles had_city_targeting
 flag, and applies int() cast to FrequencyCap float arithmetic.
 """
 
-from unittest.mock import MagicMock, patch
-
 import pytest
 
 from src.adapters.gam.managers.targeting import GAMTargetingManager
@@ -17,29 +15,19 @@ from src.core.schemas import Targeting
 
 @pytest.fixture
 def gam_manager():
-    """Create a GAMTargetingManager with test geo mappings, bypassing DB/file I/O."""
-    with patch("src.core.database.database_session.get_db_session") as mock_session:
-        mock_db = MagicMock()
-        mock_session.return_value.__enter__.return_value = mock_db
-        mock_config = MagicMock()
-        mock_config.axe_include_key = None
-        mock_config.axe_exclude_key = None
-        mock_config.axe_macro_key = None
-        mock_config.custom_targeting_keys = {}
-        mock_db.scalars.return_value.first.return_value = mock_config
-
-        manager = GAMTargetingManager.__new__(GAMTargetingManager)
-        manager.tenant_id = "test"
-        manager.gam_client = None
-        manager.axe_include_key = None
-        manager.axe_exclude_key = None
-        manager.axe_macro_key = None
-        manager.custom_targeting_key_ids = {}
-        # Test geo mappings
-        manager.geo_country_map = {"US": "2840", "CA": "2124", "GB": "2826"}
-        manager.geo_region_map = {"US-CA": "21137", "US-NY": "21167", "US-TX": "21176", "GB-ENG": "20339"}
-        manager.geo_metro_map = {"501": "200501", "803": "200803"}
-        return manager
+    """Create a GAMTargetingManager with test geo mappings, bypassing the geo data file."""
+    manager = GAMTargetingManager.__new__(GAMTargetingManager)
+    manager.tenant_id = "test"
+    manager.gam_client = None
+    manager.axe_include_key = None
+    manager.axe_exclude_key = None
+    manager.axe_macro_key = None
+    manager.custom_targeting_key_ids = {}
+    # Test geo mappings
+    manager.geo_country_map = {"US": "2840", "CA": "2124", "GB": "2826"}
+    manager.geo_region_map = {"US-CA": "21137", "US-NY": "21167", "US-TX": "21176", "GB-ENG": "20339"}
+    manager.geo_metro_map = {"501": "200501", "803": "200803"}
+    return manager
 
 
 class TestBuildTargetingGeoCountries:
