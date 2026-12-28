@@ -38,7 +38,6 @@ from .health_check import (
     GAMHealthChecker,
     HealthCheckResult,
     HealthStatus,
-    create_health_check_endpoint,
 )
 from .logging import (
     GAMLogContext,
@@ -73,7 +72,6 @@ __all__ = [
     "HealthStatus",
     "HealthCheckResult",
     "GAMHealthChecker",
-    "create_health_check_endpoint",
     # Formatters
     "format_currency",
     "format_date_for_gam",

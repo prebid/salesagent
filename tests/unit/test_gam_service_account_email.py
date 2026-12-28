@@ -1,9 +1,9 @@
-"""``gam_service_account_email`` follows the stored GAM service-account key.
+"""A GAM service-account credential carries its key's ``client_email``.
 
-``tenant_status`` counts a GAM service-account tenant as configured only when both the key
-and the email are stored, so the ``AdapterConfig.gam_service_account_json`` setter keeps
-the pair in step for every writer (the admin paste path and GCP auto-provisioning), and
-``validate_gam_config`` refuses a key whose ``client_email`` could not fill it.
+The settings page shows the email the publisher adds to its network, so every writer of a
+key (the admin paste path and GCP auto-provisioning) stores it through
+``ServiceAccount.for_key``, which reads the email from the key, and ``validate_gam_config``
+refuses a key whose ``client_email`` could not fill it.
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ import json
 import pytest
 from cryptography.fernet import Fernet
 
+from src.adapters.gam.settings import ServiceAccount
 from src.admin.blueprints.gam import validate_gam_config
-from src.core.database.models import AdapterConfig
 from src.core.operator_errors import InvalidFormInput
 from tests.helpers.gam_credentials import service_account_key
 
@@ -30,35 +30,11 @@ def _key(**overrides) -> dict:
     return {**service_account_key(client_email=CLIENT_EMAIL), **overrides}
 
 
-def _config() -> AdapterConfig:
-    return AdapterConfig(tenant_id="t1", adapter_type="google_ad_manager")
-
-
 def test_storing_a_key_stores_its_client_email():
-    config = _config()
-    config.gam_service_account_json = json.dumps(_key())
+    credential = ServiceAccount.for_key(json.dumps(_key()))
 
-    assert config.gam_service_account_email == CLIENT_EMAIL
-
-
-@pytest.mark.parametrize("cleared", [None, ""])
-def test_clearing_the_key_clears_the_email(cleared):
-    config = _config()
-    config.gam_service_account_json = json.dumps(_key())
-
-    config.gam_service_account_json = cleared  # what configure_gam does on a switch to OAuth
-
-    assert config._gam_service_account_json is None
-    assert config.gam_service_account_email is None
-
-
-def test_replacing_the_key_replaces_the_email():
-    config = _config()
-    config.gam_service_account_json = json.dumps(_key())
-
-    config.gam_service_account_json = json.dumps(_key(client_email="other@p.iam.gserviceaccount.com"))
-
-    assert config.gam_service_account_email == "other@p.iam.gserviceaccount.com"
+    assert credential.client_email == CLIENT_EMAIL
+    assert json.loads(credential.key_json.reveal()) == _key()
 
 
 @pytest.mark.parametrize(
@@ -66,13 +42,10 @@ def test_replacing_the_key_replaces_the_email():
     ['{"type": "service_account"}', '{"client_email": ""}', '{"client_email": "   "}', "[1]", "not json"],
 )
 def test_a_key_without_a_usable_client_email_stores_no_email(stored):
-    config = _config()
-    config.gam_service_account_email = CLIENT_EMAIL
+    credential = ServiceAccount.for_key(stored)
 
-    config.gam_service_account_json = stored
-
-    assert config.gam_service_account_json == stored
-    assert config.gam_service_account_email is None
+    assert credential.key_json.reveal() == stored
+    assert credential.client_email is None
 
 
 def _service_account_form(document) -> dict:
@@ -92,9 +65,8 @@ def test_a_key_with_an_empty_or_non_string_client_email_is_refused(client_email)
     assert "client_email" in refused.value.issues[0].text
 
 
-def test_a_client_email_longer_than_the_column_is_refused():
-    # gam_service_account_email is String(255): refuse an over-long address here with a 400
-    # rather than let the setter store it and the commit fail with a 500.
+def test_a_client_email_longer_than_an_address_can_be_is_refused():
+    # No email address is longer than 254 characters (RFC 5321): refuse it with a 400.
     long_email = "a" * 250 + "@ex.iam.gserviceaccount.com"
     with pytest.raises(InvalidFormInput) as refused:
         validate_gam_config(_service_account_form(_key(client_email=long_email)))

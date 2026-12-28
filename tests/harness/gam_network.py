@@ -220,9 +220,14 @@ class ConfiguredGamNetwork:
             )
         )
 
+    def network_id(self, scenario_id: str) -> str:
+        """The network's id for the object the scenario named *scenario_id*."""
+        (network_id,) = [network for network, named in self._scenario_ids.items() if named == scenario_id]
+        return network_id
+
     def line_item(self, scenario_id: str) -> dict[str, Any]:
         """The line item the scenario named *scenario_id*, as the network holds it now."""
-        (network_id,) = [network for network, named in self._scenario_ids.items() if named == scenario_id]
+        network_id = self.network_id(scenario_id)
         (item,) = self._select("LineItemService", "getLineItemsByStatement", f"id = {int(network_id)}")
         return self._scenario_named([item])[0]
 
@@ -296,6 +301,15 @@ class ConfiguredGamNetwork:
         self._harness_ids.add(str(creative["id"]))
         self.name(str(creative["id"]), creative_id)
         return str(creative["id"])
+
+    def associate(self, *, creative_id: str, line_item_id: str) -> None:
+        """The network serves the scenario's creative *creative_id* on its line item *line_item_id*.
+
+        A new association is ACTIVE (``LineItemCreativeAssociation.status``, Ad Manager API).
+        """
+        self._service("LineItemCreativeAssociationService").createLineItemCreativeAssociations(
+            [{"creativeId": int(self.network_id(creative_id)), "lineItemId": int(self.network_id(line_item_id))}]
+        )
 
     def hold_template(self, *, template_id: str) -> str:
         """A native creative template the network holds, named *template_id*: its id on the network.

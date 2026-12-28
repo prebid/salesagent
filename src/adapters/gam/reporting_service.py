@@ -14,12 +14,14 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import cached_property
 from typing import Any, Literal
 from urllib.parse import urlparse
 
 import pytz
 
-from src.adapters.gam.client import current_network_time_zone
+from src.adapters.gam.client import GAMClientManager, current_network_time_zone
+from src.adapters.gam.settings import Settings
 from src.core.exceptions import AdCPAdapterError, AdCPSalesAgentError
 from src.core.security.outbound_http import OperatorEndpoint, OutboundError, send
 
@@ -64,26 +66,42 @@ class ReportingData:
 class GAMReportingService:
     """Service for getting comprehensive reporting data from Google Ad Manager"""
 
-    def __init__(self, gam_client, network_timezone: str = None):
-        """
-        Initialize the reporting service
+    def __init__(self, gam_client, network_timezone: str | None = None):
+        """The reporting service on *gam_client*'s network. Nothing asks GAM until a report is run.
 
         Args:
             gam_client: Initialized Google Ad Manager client
-            network_timezone: The timezone of the GAM network (will be auto-detected if not provided)
+            network_timezone: The timezone of the GAM network (asked of the network if not provided)
         """
         self.client = gam_client
-        self.report_service = self.client.GetService("ReportService")
+        self._stored_network_timezone = network_timezone
 
-        # Get network timezone from GAM if not provided
-        if network_timezone:
-            self.network_timezone = network_timezone
-        else:
-            try:
-                self.network_timezone = current_network_time_zone(self.client)
-            except Exception:
-                # Fallback to Eastern Time if we can't get network timezone
-                self.network_timezone = "America/New_York"
+    @classmethod
+    def for_settings(cls, settings: Settings) -> "GAMReportingService":
+        """The reporting service on the GAM network *settings* name, in the time zone they store.
+
+        The one way host code reaches a seller's GAM reports, with the settings of the connection
+        its route acts on. It asks GAM nothing until a report is run.
+
+        Raises:
+            The refusals of :meth:`GAMClientManager.for_settings`.
+        """
+        return cls(GAMClientManager.for_settings(settings).get_client(), settings.network_timezone)
+
+    @cached_property
+    def report_service(self):
+        """GAM's ``ReportService``, asked for when the first report runs."""
+        return self.client.GetService("ReportService")
+
+    @cached_property
+    def network_timezone(self) -> str:
+        """The network's time zone: the one given, else the network's own, else Eastern when GAM can't say."""
+        if self._stored_network_timezone:
+            return self._stored_network_timezone
+        try:
+            return current_network_time_zone(self.client)
+        except Exception:
+            return "America/New_York"
 
     def get_reporting_data(
         self,
@@ -119,7 +137,7 @@ class GAMReportingService:
         report_job = self._build_report_query(dimensions, start_date, end_date, advertiser_id, order_id, line_item_id)
 
         # Run the report
-        report_data = self._run_report(report_job)
+        report_data = self.run_report(report_job)
 
         # Calculate data freshness
         data_valid_until = self._calculate_data_validity(date_range, requested_timezone)
@@ -307,7 +325,7 @@ class GAMReportingService:
 
         return report_job
 
-    def _run_report(self, report_job: dict[str, Any]) -> list[dict[str, Any]]:
+    def run_report(self, report_job: dict[str, Any]) -> list[dict[str, Any]]:
         """Run the report and return the data"""
         try:
             # Start the report job - returns a ReportJob object with an 'id' field
@@ -701,7 +719,7 @@ class GAMReportingService:
             line_item_id=line_item_id,
         )
 
-        raw_data = self._run_report(report_query)
+        raw_data = self.run_report(report_query)
 
         logger.info(f"Country breakdown report returned {len(raw_data)} rows (aggregated, no DATE dimension)")
 
@@ -819,7 +837,7 @@ class GAMReportingService:
             else:
                 report_query["reportQuery"]["statement"] = {"query": f"WHERE COUNTRY_NAME = '{country}'"}
 
-        raw_data = self._run_report(report_query)
+        raw_data = self.run_report(report_query)
 
         logger.info(f"Ad unit breakdown report returned {len(raw_data)} rows (aggregated, no DATE dimension)")
 
