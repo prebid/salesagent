@@ -624,6 +624,24 @@ class MediaBuyRepository(SessionEffectsMixin):
         self._session.flush()
         return media_buy
 
+    def restore_state(
+        self, media_buy: MediaBuy, *, revision: int | None, confirmed_at: datetime.datetime | None
+    ) -> MediaBuy:
+        """Set the *revision* and *confirmed_at* a buy already reached, where given. Does NOT commit.
+
+        For a buy recorded at a known state rather than created by a buyer: the sandbox
+        compliance controller's ``seed_media_buy`` fixture states both
+        (comply-test-controller.mdx, seed_media_buy). Creation through :meth:`create` stamps
+        the defaults; this overwrites them with the stated ones, here because this repository
+        is the one writer of both fields.
+        """
+        if revision is not None:
+            media_buy.revision = revision
+        if confirmed_at is not None:
+            media_buy.confirmed_at = confirmed_at
+        self._session.flush()
+        return media_buy
+
     @staticmethod
     def _bump_revision(media_buy: MediaBuy) -> None:
         """Increment the persisted monotonic revision counter by 1.

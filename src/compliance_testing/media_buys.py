@@ -139,7 +139,10 @@ def _buy_shape(
     packages: list[MediaPackage],
     assignments: list[tuple[str, str, int, tuple[str, ...]]],
     fixture: Mapping[str, Any],
+    stated: tuple[int | None, datetime | None] | None = None,
 ) -> dict[str, Any]:
+    """The fields a re-seed is compared on. *stated* overrides the row's revision and confirmed_at
+    with the fixture's, for the buy a fixture describes before it is stored."""
     shape: dict[str, Any] = {
         "status": str(buy.status),
         "currency": buy.currency,
@@ -157,23 +160,17 @@ def _buy_shape(
         "creative_assignments": sorted(assignments),
     }
     shape.update({name: getattr(buy, name) for name in _STATED if name in fixture})
+    if stated is not None:
+        revision, confirmed_at = stated
+        shape.update({"revision": revision} if "revision" in fixture else {})
+        shape.update({"confirmed_at": confirmed_at} if "confirmed_at" in fixture else {})
     return shape
 
 
-def _with_stated_state(buy: MediaBuy, fixture: Mapping[str, Any]) -> MediaBuy:
-    """*buy* with the ``revision`` and ``confirmed_at`` the fixture states, set after construction.
-
-    ``MediaBuy`` refuses both in its constructor: they are the repository's to derive for a
-    buy a buyer creates. A fixture describes a buy at a state it already reached, so the
-    values it states are applied to the row as the repository applies its own, by
-    attribute, after ``create`` has stamped the defaults.
-    """
-    if fixture.get("revision") is not None:
-        buy.revision = int(fixture["revision"])
-    confirmed_at = _instant(fixture.get("confirmed_at"), "confirmed_at")
-    if confirmed_at is not None:
-        buy.confirmed_at = confirmed_at
-    return buy
+def _fixture_state(fixture: Mapping[str, Any]) -> tuple[int | None, datetime | None]:
+    """The ``revision`` and ``confirmed_at`` a fixture states, or None for each it omits."""
+    revision = fixture.get("revision")
+    return (int(revision) if revision is not None else None), _instant(fixture.get("confirmed_at"), "confirmed_at")
 
 
 def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
@@ -222,12 +219,15 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
                 for a in uow.assignments.get_by_media_buy(media_buy_id)
             ]
             stored = _buy_shape(existing, uow.media_buys.get_packages(media_buy_id), stored_assignments, fixture)
-            wanted = _buy_shape(_with_stated_state(buy, fixture), package_rows, wanted_assignments, fixture)
+            wanted = _buy_shape(buy, package_rows, wanted_assignments, fixture, _fixture_state(fixture))
             refuse_divergence("media buy", media_buy_id, diverging(stored, wanted))
             return SeedOutcome(created=False, message=f"media buy {media_buy_id!r} already seeded")
         _refuse_unseeded_parents(uow, identity, packages)
         uow.media_buys.create(buy)
-        _with_stated_state(buy, fixture)
+        revision, confirmed_at = _fixture_state(fixture)
+        # A fixture describes a buy at a state it already reached; MediaBuy refuses both
+        # values in its constructor, and the repository is their one writer.
+        uow.media_buys.restore_state(buy, revision=revision, confirmed_at=confirmed_at)
         for package_id, creative_id, weight, placement_ids in wanted_assignments:
             uow.assignments.create(
                 media_buy_id=media_buy_id,
