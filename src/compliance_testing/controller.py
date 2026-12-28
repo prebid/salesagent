@@ -13,6 +13,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
+from src.compliance_testing.account_seeding import seed_account
 from src.compliance_testing.schemas import (
     ComplyControllerError,
     ComplyListScenariosSuccess,
@@ -24,7 +25,6 @@ from src.compliance_testing.seeding import (
     SEED_SCOPES,
     ControllerFailure,
     SeedOutcome,
-    seed_account,
     seed_pricing_option,
     seed_product,
 )

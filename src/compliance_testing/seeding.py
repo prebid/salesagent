@@ -35,11 +35,9 @@ from adcp.types.domains.core.product_format_declaration import ProductFormatDecl
 from pydantic import TypeAdapter, ValidationError
 
 from src.core.creative_agent_registry import PUBLIC_DEFAULT_AGENT_URL
-from src.core.database.models import Account, PricingOption, Product, ProductPublisherSelection
-from src.core.database.repositories.account import AccountRepository, NaturalKey
-from src.core.database.repositories.uow import AccountUoW, ProductUoW
+from src.core.database.models import PricingOption, Product, ProductPublisherSelection
+from src.core.database.repositories.uow import ProductUoW
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
-from src.core.helpers.brand_key import brand_key_parts
 from src.core.json_validators import format_options_document
 from src.core.product_conversion import convert_product_model_to_schema
 from src.core.resolved_identity import AccountIdentity
@@ -82,11 +80,11 @@ class SeedOutcome:
     message: str
 
 
-def _diverging(stored: Mapping[str, Any], wanted: Mapping[str, Any]) -> list[str]:
+def diverging(stored: Mapping[str, Any], wanted: Mapping[str, Any]) -> list[str]:
     return sorted(field for field, value in wanted.items() if stored.get(field) != value)
 
 
-def _refuse_divergence(kind: str, entity_id: str, fields: list[str]) -> None:
+def refuse_divergence(kind: str, entity_id: str, fields: list[str]) -> None:
     if fields:
         raise ControllerFailure(
             "INVALID_PARAMS",
@@ -146,90 +144,10 @@ class SeedScopes:
 SEED_SCOPES = SeedScopes()
 
 
-# --------------------------------------------------------------------------- accounts
-
-
-def _account_shape(account: Account) -> dict[str, Any]:
-    return {
-        "brand_domain": brand_key_parts(account.brand)[0],
-        "operator": account.operator,
-        "sandbox": bool(account.sandbox),
-        "status": account.status,
-        "billing": account.billing,
-    }
-
-
-def _wanted_account_shape(fixture: Mapping[str, Any]) -> dict[str, Any]:
-    brand: Mapping[str, Any] = fixture.get("brand") or {}
-    wanted: dict[str, Any] = {
-        "brand_domain": brand.get("domain"),
-        "operator": fixture.get("operator"),
-        "sandbox": bool(fixture.get("sandbox", False)),
-        "status": fixture.get("status", "active"),
-    }
-    if fixture.get("billing") is not None:
-        wanted["billing"] = fixture["billing"]
-    return wanted
-
-
-def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
-    """Create *account_id* from *fixture* and grant the caller access, or confirm an equivalent one.
-
-    A persisted account that is NOT sandbox is never written to: a diverging fixture for it
-    is ``FORBIDDEN`` ("Production account referenced from a sandbox connection").
-    """
-    wanted = _wanted_account_shape(fixture)
-    if not wanted["brand_domain"] or not wanted["operator"]:
-        raise ControllerFailure("INVALID_PARAMS", "seed_account fixture requires brand.domain and operator")
-    principal_id = identity.principal.principal_id
-    with AccountUoW(identity.tenant_id) as uow:
-        assert uow.accounts is not None
-        repo = uow.accounts
-        existing = repo.get_by_id(account_id) or repo.get_by_natural_key(
-            NaturalKey.from_parts(
-                wanted["brand_domain"],
-                (fixture.get("brand") or {}).get("brand_id"),
-                wanted["operator"],
-                wanted["sandbox"],
-            )
-        )
-        if existing is not None:
-            stored = _account_shape(existing)
-            # A pre-provisioned row with no billing recorded holds no opinion to diverge from.
-            fields = [f for f in _diverging(stored, wanted) if not (f == "billing" and stored["billing"] is None)]
-            if fields and not existing.sandbox:
-                raise ControllerFailure(
-                    "FORBIDDEN",
-                    f"account {existing.account_id!r} is not a sandbox account; the controller will not change it",
-                )
-            _refuse_divergence("account", account_id, fields)
-            if not repo.has_access(principal_id, existing.account_id):
-                repo.grant_access(principal_id, existing.account_id)
-            alias = "" if existing.account_id == account_id else f" (held by {existing.account_id!r}, same natural key)"
-            return SeedOutcome(created=False, message=f"account {account_id!r} already seeded{alias}")
-
-        brand = fixture.get("brand") or {}
-        created_fields: dict[str, object] = {"sandbox": wanted["sandbox"]}
-        if "billing" in wanted:
-            created_fields["billing"] = wanted["billing"]
-        repo.create(
-            AccountRepository.build_row(
-                tenant_id=identity.tenant_id,
-                account_id=account_id,
-                name=f"{wanted['brand_domain']} via {wanted['operator']} (seeded)",
-                status=wanted["status"],
-                brand_domain=wanted["brand_domain"],
-                brand_id=brand.get("brand_id"),
-                operator=wanted["operator"],
-                principal_id=principal_id,
-                created_fields=created_fields,
-            )
-        )
-        repo.grant_access(principal_id, account_id)
-    return SeedOutcome(created=True, message=f"account {account_id!r} seeded")
-
-
 # --------------------------------------------------------------------------- pricing
+
+
+_CPA_EVENT_FIELDS = ("event_type", "custom_event_name", "event_source_id")
 
 
 def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingOption:
@@ -245,6 +163,12 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
     if fixture.get("floor_price") is not None:
         guidance["floor"] = fixture["floor_price"]
     min_spend = fixture.get("min_spend_per_package")
+    # The CPA event fields are top-level on the wire and stored in ``parameters``, where
+    # ``convert_pricing_option_to_adcp`` reads them back.
+    parameters = {
+        **(fixture.get("parameters") or {}),
+        **{name: fixture[name] for name in _CPA_EVENT_FIELDS if fixture.get(name) is not None},
+    }
     return PricingOption.create(
         pricing_option_id=pricing_option_id,
         pricing_model=str(fixture["pricing_model"]).lower(),
@@ -252,7 +176,7 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
         is_fixed=fixed is not None,
         rate=Decimal(str(fixed)) if fixed is not None else None,
         price_guidance=guidance or None,
-        parameters=fixture.get("parameters"),
+        parameters=parameters or None,
         min_spend_per_package=Decimal(str(min_spend)) if min_spend is not None else None,
     )
 
@@ -286,8 +210,8 @@ def seed_pricing_option(
             )
         for existing in product.pricing_options:
             if existing.pricing_option_id == pricing_option_id:
-                _refuse_divergence(
-                    "pricing option", pricing_option_id, _diverging(_pricing_shape(existing), _pricing_shape(row))
+                refuse_divergence(
+                    "pricing option", pricing_option_id, diverging(_pricing_shape(existing), _pricing_shape(row))
                 )
                 return SeedOutcome(created=False, message=f"pricing option {pricing_option_id!r} already seeded")
         uow.products.add_pricing_option(product_id, row)
@@ -380,6 +304,11 @@ def _product_shape(product: Product, fixture: Mapping[str, Any]) -> dict[str, An
         "format_options": product.format_options,
     }
     shape.update({column: getattr(product, column) for column in _PRODUCT_COLUMNS if column in fixture})
+    if "publisher_properties" in fixture:
+        shape["publishers"] = sorted(
+            (s.publisher_domain, s.selection_type, tuple(s.property_ids or ()), tuple(s.property_tags or ()))
+            for s in product.publisher_selections
+        )
     shape.update({f"pricing:{o.pricing_option_id}": _pricing_shape(o) for o in product.pricing_options})
     return shape
 
@@ -420,8 +349,8 @@ def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[st
         if existing is not None:
             # Compared on the fixture's fields only: options added later through
             # seed_pricing_option are not part of this fixture.
-            _refuse_divergence(
-                "product", product_id, _diverging(_product_shape(existing, fixture), _product_shape(wanted, fixture))
+            refuse_divergence(
+                "product", product_id, diverging(_product_shape(existing, fixture), _product_shape(wanted, fixture))
             )
             return SeedOutcome(created=False, message=f"product {product_id!r} already seeded{note}")
         try:

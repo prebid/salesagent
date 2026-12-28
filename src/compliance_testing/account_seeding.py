@@ -1,0 +1,102 @@
+"""``seed_account``: the controller's one write to accounts, kept in a module of its own.
+
+Seeding an account creates an account row by id and grants the caller access to it, which
+is managing accounts as data, the same work ``sync_accounts`` does. That needs
+``AccountRepository`` and ``AccountUoW``, which ``ruff-ownership.toml`` bans outside the
+modules that manage accounts as data; this module is listed there by name, so the product
+and pricing seeds in :mod:`src.compliance_testing.seeding` stay under the ban.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any
+
+from src.compliance_testing.seeding import ControllerFailure, SeedOutcome, diverging, refuse_divergence
+from src.core.database.models import Account
+from src.core.database.repositories.account import AccountRepository, NaturalKey
+from src.core.database.repositories.uow import AccountUoW
+from src.core.helpers.brand_key import brand_key_parts
+from src.core.resolved_identity import AccountIdentity
+
+
+def _account_shape(account: Account) -> dict[str, Any]:
+    return {
+        "brand_domain": brand_key_parts(account.brand)[0],
+        "brand_id": brand_key_parts(account.brand)[1],
+        "operator": account.operator,
+        "sandbox": bool(account.sandbox),
+        "status": account.status,
+        "billing": account.billing,
+    }
+
+
+def _wanted_account_shape(fixture: Mapping[str, Any]) -> dict[str, Any]:
+    brand: Mapping[str, Any] = fixture.get("brand") or {}
+    wanted: dict[str, Any] = {
+        "brand_domain": brand.get("domain"),
+        "brand_id": brand.get("brand_id"),
+        "operator": fixture.get("operator"),
+        "sandbox": bool(fixture.get("sandbox", False)),
+        "status": fixture.get("status", "active"),
+    }
+    if fixture.get("billing") is not None:
+        wanted["billing"] = fixture["billing"]
+    return wanted
+
+
+def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
+    """Create *account_id* from *fixture* and grant the caller access, or confirm an equivalent one.
+
+    A persisted account that is NOT sandbox is never written to: a diverging fixture for it
+    is ``FORBIDDEN`` ("Production account referenced from a sandbox connection").
+    """
+    wanted = _wanted_account_shape(fixture)
+    if not wanted["brand_domain"] or not wanted["operator"]:
+        raise ControllerFailure("INVALID_PARAMS", "seed_account fixture requires brand.domain and operator")
+    principal_id = identity.principal.principal_id
+    with AccountUoW(identity.tenant_id) as uow:
+        assert uow.accounts is not None
+        repo = uow.accounts
+        existing = repo.get_by_id(account_id) or repo.get_by_natural_key(
+            NaturalKey.from_parts(
+                wanted["brand_domain"],
+                (fixture.get("brand") or {}).get("brand_id"),
+                wanted["operator"],
+                wanted["sandbox"],
+            )
+        )
+        if existing is not None:
+            stored = _account_shape(existing)
+            # A pre-provisioned row with no billing recorded holds no opinion to diverge from.
+            fields = [f for f in diverging(stored, wanted) if not (f == "billing" and stored["billing"] is None)]
+            if fields and not existing.sandbox:
+                raise ControllerFailure(
+                    "FORBIDDEN",
+                    f"account {existing.account_id!r} is not a sandbox account; the controller will not change it",
+                )
+            refuse_divergence("account", account_id, fields)
+            if not repo.has_access(principal_id, existing.account_id):
+                repo.grant_access(principal_id, existing.account_id)
+            alias = "" if existing.account_id == account_id else f" (held by {existing.account_id!r}, same natural key)"
+            return SeedOutcome(created=False, message=f"account {account_id!r} already seeded{alias}")
+
+        brand = fixture.get("brand") or {}
+        created_fields: dict[str, object] = {"sandbox": wanted["sandbox"]}
+        if "billing" in wanted:
+            created_fields["billing"] = wanted["billing"]
+        repo.create(
+            AccountRepository.build_row(
+                tenant_id=identity.tenant_id,
+                account_id=account_id,
+                name=f"{wanted['brand_domain']} via {wanted['operator']} (seeded)",
+                status=wanted["status"],
+                brand_domain=wanted["brand_domain"],
+                brand_id=brand.get("brand_id"),
+                operator=wanted["operator"],
+                principal_id=principal_id,
+                created_fields=created_fields,
+            )
+        )
+        repo.grant_access(principal_id, account_id)
+    return SeedOutcome(created=True, message=f"account {account_id!r} seeded")

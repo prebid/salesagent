@@ -81,6 +81,13 @@ class ComplyTestControllerEnv(IntegrationEnv):
             req=ComplyTestControllerRequest.model_validate(payload), identity=self.identity
         )
 
+    def is_offered(self, product_id: str) -> bool:
+        """Whether ``get_products`` would offer *product_id*, without converting it (an unpriced row cannot be)."""
+        from src.core.database.repositories.uow import ProductUoW
+
+        with ProductUoW(self._tenant_id) as uow:
+            return bool(uow.list_offered([product_id]))
+
     def offered_product(self, product_id: str) -> Any:
         """The product as ``get_products`` would serve it, or ``None`` when buyers are not offered it."""
         from src.core.database.repositories.uow import ProductUoW

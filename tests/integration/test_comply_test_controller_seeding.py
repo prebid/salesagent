@@ -105,13 +105,13 @@ def test_a_live_account_is_refused_before_any_write(integration_db, scenario: st
             storyboard="later",
         )
         after = env.accessible_account_ids()
-        still_offered = env.offered_product("p_before")
-        written = env.offered_product("p_written")
+        still_offered = env.is_offered("p_before")
+        written = env.is_offered("p_written")
     assert (result.success, result.error) == (False, "FORBIDDEN")
     assert "live" in result.error_detail
     assert after == before
-    assert still_offered is not None
-    assert written is None
+    assert still_offered is True
+    assert written is False
 
 
 @pytest.mark.parametrize("scenario", _EVERY_SCENARIO)
@@ -142,15 +142,15 @@ def test_a_new_storyboard_starts_without_the_previous_ones_seeded_products(integ
             storyboard="first",
         )
         within = env.call_impl("seed_product", {"product_id": "p_second", "fixture": _PRODUCT}, storyboard="first")
-        first_kept = env.offered_product("p_first")
+        first_kept = env.is_offered("p_first")
         env.call_impl("seed_product", {"product_id": "p_third", "fixture": _PRODUCT}, storyboard="second")
-        first_gone = env.offered_product("p_first")
-        second_gone = env.offered_product("p_second")
-        third = env.offered_product("p_third")
+        first_gone = env.is_offered("p_first")
+        second_gone = env.is_offered("p_second")
+        third = env.is_offered("p_third")
     assert within.success is True
-    assert first_kept is not None
-    assert first_gone is None and second_gone is None
-    assert third is not None
+    assert first_kept is True
+    assert (first_gone, second_gone) == (False, False)
+    assert third is True
 
 
 def test_seed_account_creates_a_sandbox_account_the_caller_can_name(integration_db) -> None:
