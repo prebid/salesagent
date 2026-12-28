@@ -337,6 +337,15 @@ def registered_adapter_ids() -> frozenset[str]:
     return frozenset(ADAPTERS)
 
 
+def registered_posted_names() -> tuple[str, ...]:
+    """Every name a registered adapter's settings are posted under (its ``Settings.POSTED_NAMES``), in registry order.
+
+    For a page or API that takes the posted settings of whichever ad server a tenant runs; the
+    tenant's own ``Settings`` then refuse a name of another ad server (``posted_settings``).
+    """
+    return tuple(dict.fromkeys(name for module in ADAPTERS.values() for name in module.Settings.POSTED_NAMES))
+
+
 def seller_refusal(error: TenantNotConfiguredError | OperatorRefusal) -> OperatorRefusal:
     """How an operator page or a job names a seller the factory refuses: the refusal's operator face.
 

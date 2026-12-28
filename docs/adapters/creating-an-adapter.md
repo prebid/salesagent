@@ -143,6 +143,15 @@ adapter factory ([`src/core/adapter_factory.py`](../../src/core/adapter_factory.
 reads the record's settings with the module's `Settings` (`settings_of`) and
 builds `module.Adapter(settings, identity)`.
 
+An admin page or API that posts a setting under another name than its field's
+reads that name from your `Settings`: `POSTED_NAMES` maps each posted name to
+its field, `POSTED_OAUTH_TOKEN` names an OAuth token posted blank to remove it,
+`POSTED_NETWORK_ID` names the network id an answer carries, and
+`RECONFIGURED_BY_CLEARING` lists the fields the settings page clears to set the
+connection up again. The host builds its lists from the registry, so your
+posted names live in your module alone; the ast-grep rule
+`no-adapter-posted-name-in-host` refuses them anywhere else in `src/`.
+
 ## Translate targeting
 
 Targeting dimensions have a two-tier access model: buyer-settable **overlay**

@@ -53,7 +53,7 @@ from src.core.operator_errors import (
     StateConflict,
     TenantNotFound,
 )
-from src.core.posted_settings import OAUTH_TOKEN, save_posted_settings
+from src.core.posted_settings import save_posted_settings
 
 logger = logging.getLogger(__name__)
 
@@ -321,7 +321,7 @@ def configure_gam(tenant_id):
         posted["auth"] = ServiceAccount.for_key(service_account_json)
     else:
         # A service-account save without a key keeps the stored key, and drops an OAuth token.
-        posted[OAUTH_TOKEN] = None
+        posted[gam.Settings.POSTED_OAUTH_TOKEN] = None
 
     # Log what we received (without exposing sensitive credentials)
     logger.info(

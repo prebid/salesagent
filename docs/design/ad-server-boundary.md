@@ -357,7 +357,7 @@ allowlist can only shrink. Two sibling rules refuse the same question asked anot
 for a member, and allowlists nothing. `no-adapter-submodule-import` refuses an import of an
 adapter module's submodules; it allowlists only GAM's feature code outside the GAM module, each
 import with a `FIXME` naming the issue that moves it (#2941, and #2529 for the GAM inventory
-repository), and that allowlist can only shrink too. Host code that does an ad server's own work with that ad server's configuration (inventory and orders sync, order
+repository), and that allowlist can only shrink too. `no-adapter-posted-name-in-host` refuses the names an adapter's settings are posted under anywhere outside its module: each module's `Settings` declare them (`POSTED_NAMES`, `POSTED_OAUTH_TOKEN`, `POSTED_NETWORK_ID`), the admin pages and APIs derive their lists from the registry, and a tenant's own `Settings` refuse a name of another ad server. Host code that does an ad server's own work with that ad server's configuration (inventory and orders sync, order
 approval, the format metrics job, the admin pages and operator scripts that build a client) is
 that ad server's code in the wrong place. The work moves into the adapter module, behind an
 operation on the adapter. The host gets the tenant's adapter from the factory and calls the

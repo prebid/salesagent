@@ -28,22 +28,6 @@ from src.core.database.repositories.adapter_config import AdapterConfigRepositor
 from src.core.json_validators import PlatformMappingModel
 from src.core.operator_errors import FormIssue, InvalidFormInput
 
-#: The names the settings page, the create-tenant form, signup and the tenant management API post
-#: ad-server settings under, with the setting each one is. They stay until the admin views are
-#: rendered from the settings themselves (#2529); a name that is not here is the setting's own.
-POSTED_SETTINGS = {
-    "gam_network_code": "network_code",
-    "gam_trafficker_id": "trafficker_id",
-    "gam_refresh_token": "auth",
-    "gam_manual_approval_required": "manual_approval_required",
-    "gam_manual_approval": "manual_approval_required",
-    "mock_manual_approval": "manual_approval_required",
-}
-
-#: The name an OAuth token is posted under. Posted blank or null, it removes the stored token alone
-#: (:func:`posted_settings`).
-OAUTH_TOKEN = "gam_refresh_token"
-
 
 def validated_form_document[M: BaseModel](
     model: type[M], field: str | None, document: object, *, posted_as: Mapping[str, str] | None = None
@@ -64,29 +48,46 @@ def posted_settings(current: AdapterSettings, posted: Mapping[str, object], *, f
     """*current* once *posted* is applied and validated, not stored.
 
     *posted* is merged setting by setting, so one it does not name keeps its value, and the
-    adapter's ``Settings`` say what each may be. *field* is the field that held *posted*, or None
-    when its names are fields of the request itself.
+    adapter's ``Settings`` say what each may be and what each is posted as (``POSTED_NAMES``): a
+    name another ad server posts under is refused as any unknown name. *field* is the field that
+    held *posted*, or None when its names are fields of the request itself.
 
-    An :data:`OAUTH_TOKEN` posted blank or null removes the stored OAuth token and keeps any other
-    credential (``without_oauth``): a service account's key can't be read back to be entered again.
-    An ad server with no OAuth token has no such setting, and refuses its name as any other.
+    The adapter's ``POSTED_OAUTH_TOKEN`` posted blank or null removes the stored OAuth token and
+    keeps any other credential (``without_oauth``): a service account's key can't be read back to
+    be entered again. An ad server with no OAuth token has no such name, and refuses it as any other.
 
     Raises:
         InvalidFormInput: A value is refused, named as it was posted.
     """
-    token = posted.get(OAUTH_TOKEN)
-    if OAUTH_TOKEN in posted and (token is None or (isinstance(token, str) and not token.strip())):
+    token_name = type(current).POSTED_OAUTH_TOKEN
+    token = posted.get(token_name) if token_name is not None else None
+    if (
+        token_name is not None
+        and token_name in posted
+        and (token is None or (isinstance(token, str) and not token.strip()))
+    ):
         # Validated with no credential, so every posted name and value is checked, the token's too.
-        _merged(current, {**posted, OAUTH_TOKEN: None}, field=field)
-        others = {name: value for name, value in posted.items() if name != OAUTH_TOKEN}
+        _merged(current, {**posted, token_name: None}, field=field)
+        others = {name: value for name, value in posted.items() if name != token_name}
         return _merged(current, others, field=field).without_oauth()
     return _merged(current, posted, field=field)
 
 
+def answered_settings(settings: AdapterSettings) -> dict[str, object]:
+    """Each setting *settings* are posted under a name for, by the first such name, with its value; never the OAuth token."""
+    first: dict[str, str] = {}
+    for name, setting in type(settings).POSTED_NAMES.items():
+        first.setdefault(setting, name)
+    return {
+        name: getattr(settings, setting) for setting, name in first.items() if name != type(settings).POSTED_OAUTH_TOKEN
+    }
+
+
 def _merged(current: AdapterSettings, posted: Mapping[str, object], *, field: str | None) -> AdapterSettings:
     """*current* with *posted* merged in by setting name, validated as its adapter's ``Settings``."""
-    posted_as = {POSTED_SETTINGS.get(name, name): name for name in posted}
-    changes = {POSTED_SETTINGS.get(name, name): value for name, value in posted.items()}
+    names = type(current).POSTED_NAMES
+    posted_as = {names.get(name, name): name for name in posted}
+    changes = {names.get(name, name): value for name, value in posted.items()}
     return validated_form_document(type(current), field, {**dict(current), **changes}, posted_as=posted_as)
 
 
@@ -135,6 +136,7 @@ def save_posted_settings[SettingsT: AdapterSettings](
     *,
     field: str | None,
     module: AdapterModule[SettingsT],
+    reconfigure: bool = False,
 ) -> SettingsT: ...
 @overload
 def save_posted_settings(
@@ -144,6 +146,7 @@ def save_posted_settings(
     field: str | None,
     chosen: object = None,
     chosen_field: str = "adapter",
+    reconfigure: bool = False,
 ) -> AdapterSettings: ...
 def save_posted_settings(
     adapter_configs: AdapterConfigRepository,
@@ -153,13 +156,15 @@ def save_posted_settings(
     module: AdapterModule[Any] | None = None,
     chosen: object = None,
     chosen_field: str = "adapter",
+    reconfigure: bool = False,
 ) -> AdapterSettings:
     """Store the settings *posted* for the tenant of *adapter_configs*, and answer them all. The caller commits.
 
     The tenant's settings are read once, locked (``adapter_factory.settings_for_edit``, which says
     what each case means and refuses): the ad server the tenant runs, unless *module* names the one
     whose own route this is, or *chosen* is the id the operator posted as *chosen_field*. Then
-    :func:`posted_settings`, and the one store.
+    :func:`posted_settings`, and the one store. With *reconfigure*, the settings the adapter clears
+    to set its connection up again (``RECONFIGURED_BY_CLEARING``) are cleared first.
 
     Raises:
         InvalidFormInput: *chosen* names no ad server this seller runs, or a value is refused.
@@ -171,6 +176,8 @@ def save_posted_settings(
         current = settings_for_edit(adapter_configs, module)
     else:
         current = settings_for_edit(adapter_configs)
+    if reconfigure:
+        posted = {**dict.fromkeys(type(current).RECONFIGURED_BY_CLEARING), **posted}
     settings = posted_settings(current, posted, field=field)
     store_settings(adapter_configs, settings)
     return settings

@@ -319,6 +319,27 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | an OAuth token    | the tenant is onboarded to Google Ad Manager                                                                 | ""    | auth              | None                                   |
       | an OAuth token    | the tenant is onboarded to Google Ad Manager                                                                 | " "   | auth              | None                                   |
 
+  # The GAM page stores its settings under the same rule: a service-account save with no key keeps
+  # a service account's key, which can't be read back from the seller to be entered again, and
+  # removes an OAuth token, which is not a service account's credential.
+  @T-ADMIN-ADSETTINGS-040 @json
+  Scenario Outline: A service-account save on the GAM page with no key keeps a service account's key and removes an OAuth token - <credential>
+    Given another tenant of this seller, signed in to Google Ad Manager with <credential>
+    When the settings page saves that tenant's GAM configuration with:
+      | field         | value           |
+      | auth_method   | service_account |
+      | network_code  | 12345678        |
+      | trafficker_id | 7654321         |
+    Then the page returns status 200
+    And that tenant's ad server is built as "google_ad_manager" with:
+      | field     | value   |
+      | <setting> | <value> |
+
+    Examples:
+      | credential        | setting     | value           |
+      | a service account | auth.method | service_account |
+      | an OAuth token    | auth        | None            |
+
   # Google takes seconds to create the account and its key. What another operator saves in that
   # time is stored when the key arrives, so storing the key changes the credential alone. Google's
   # IAM service has no stand-in the live server could be pointed at, so this runs in process. The

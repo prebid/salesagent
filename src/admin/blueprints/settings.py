@@ -23,7 +23,7 @@ from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import caller_reads_json
 from src.admin.utils.secret_fields import KEEP, submitted_secret
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import adapter_id_of, edited_settings
+from src.core.adapter_factory import adapter_id_of, edited_settings, registered_posted_names
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -318,13 +318,10 @@ def update_general(tenant_id):
     return redirect(url_for("tenants.tenant_settings", tenant_id=tenant_id, section="general"))
 
 
-#: The ad-server settings this page posts, by the names it posts them under.
+#: The ad-server settings this page posts, by the names it posts them under: every name a registered
+#: adapter declares (``POSTED_NAMES``), and these settings, posted under their own names.
 _POSTED_BY_THE_PAGE = (
-    "gam_network_code",
-    "gam_trafficker_id",
-    "gam_refresh_token",
-    "gam_manual_approval",
-    "mock_manual_approval",
+    *registered_posted_names(),
     "order_name_template",
     "line_item_name_template",
     "network_currency",
@@ -342,12 +339,8 @@ def _posted_adapter_settings(source: Mapping[str, object], *, form: bool) -> dic
     A field it leaves blank keeps its value, so it is left out. The approval box of a form is the
     exception: an unticked one is absent, and turns approval off. The page's script sends JSON
     naming only what the operator changed, so there an absent approval setting keeps its value.
-    An ``action`` of ``edit_config`` clears the network code and trafficker id so the page shows
-    the configuration wizard again, and keeps the credential.
     """
     posted: dict[str, object] = {"manual_approval_required": False} if form else {}
-    if source.get("action") == "edit_config":
-        posted |= {"gam_network_code": None, "gam_trafficker_id": None}
     for name in _POSTED_BY_THE_PAGE:
         value = source.get(name)
         if isinstance(value, str):
@@ -376,6 +369,9 @@ def update_adapter(tenant_id):
             _posted_adapter_settings(source, form=not request.is_json),
             field=None,
             chosen=source.get("adapter") or None,
+            # Clears what the adapter clears to set its connection up again, so the page shows its
+            # configuration wizard; the credential is kept.
+            reconfigure=source.get("action") == "edit_config",
         )
         adapter_id = adapter_id_of(settings)
 

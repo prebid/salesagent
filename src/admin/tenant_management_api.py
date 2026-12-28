@@ -11,7 +11,7 @@ from src.adapters import gam
 from src.admin.auth_helpers import require_api_key_auth
 from src.admin.form_validation import json_object, json_object_body
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import stored_connection
+from src.core.adapter_factory import registered_posted_names, stored_connection
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -30,8 +30,7 @@ from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.core.posted_settings import (
-    OAUTH_TOKEN,
-    POSTED_SETTINGS,
+    answered_settings,
     new_tenant_settings,
     save_posted_settings,
     validated_form_document,
@@ -99,14 +98,9 @@ def _requested_advertising_policy(data: dict) -> AdvertisingPolicy | None:
     return validated_form_document(AdvertisingPolicy, "advertising_policy", document)
 
 
-#: The ad-server settings this API takes and answers, by its names for them (``POSTED_SETTINGS``).
-#: It also takes ``gam_refresh_token``, the OAuth credential, which it never answers.
-_SETTINGS_FIELDS = ("gam_network_code", "gam_trafficker_id", "gam_manual_approval_required")
-
-
 def _posted_settings(data: dict) -> dict[str, object]:
-    """The ad-server settings *data* sends; one it leaves out keeps its value."""
-    return {name: data[name] for name in (*_SETTINGS_FIELDS, OAUTH_TOKEN) if name in data}
+    """The ad-server settings *data* sends, by the names the adapters post them under; one it leaves out keeps its value."""
+    return {name: data[name] for name in registered_posted_names() if name in data}
 
 
 @tenant_management_api.route("/health", methods=["GET"])
@@ -340,7 +334,7 @@ def get_tenant(tenant_id):
     if adapter_data is not None and adapter_data["adapter_type"] == gam.ID:
         # Read after the session closes: the factory opens its own (#1644).
         settings = stored_connection(tenant_id).settings_of(gam)
-        adapter_data |= {name: getattr(settings, POSTED_SETTINGS[name]) for name in _SETTINGS_FIELDS}
+        adapter_data |= answered_settings(settings)
         adapter_data["has_refresh_token"] = settings.connection_summary().signs_in_with_oauth
         # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
 

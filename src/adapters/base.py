@@ -291,6 +291,18 @@ class AdapterSettings(BaseModel):
     # read back from it, and the adapter built from them, never share it with the caller.
     model_config = ConfigDict(extra="forbid", validate_assignment=True, revalidate_instances="always")
 
+    #: The names an operator page or API posts this adapter's settings under, with the setting each
+    #: one is (``src/core/posted_settings``); a setting posted under its own name needs no entry. The
+    #: first name a setting has here is the one an answer uses.
+    POSTED_NAMES: ClassVar[Mapping[str, str]] = {}
+    #: The name this adapter's OAuth token is posted under: posted blank or null, it removes the stored
+    #: token alone. ``None``: the adapter holds no OAuth token.
+    POSTED_OAUTH_TOKEN: ClassVar[str | None] = None
+    #: The name an answer gives the connection's network id (``connection_summary().network_id``).
+    POSTED_NETWORK_ID: ClassVar[str | None] = None
+    #: The settings an operator clears to set the connection up again (the settings page's ``edit_config``).
+    RECONFIGURED_BY_CLEARING: ClassVar[tuple[str, ...]] = ()
+
     manual_approval_required: bool = Field(
         default=False,
         description="Require human approval for operations like create_media_buy",

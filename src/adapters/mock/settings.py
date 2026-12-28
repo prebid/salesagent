@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from collections.abc import Mapping
+from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -54,6 +55,8 @@ class Settings(AdapterSettings):
     ``currencies`` are the currencies a buy may be in; ``None`` accepts any currency, as a real ad
     server does before its network currency is known.
     """
+
+    POSTED_NAMES: ClassVar[Mapping[str, str]] = {"mock_manual_approval": "manual_approval_required"}
 
     test_behavior: TestBehavior | None = None
     delivery_simulation: DeliverySimulation = Field(default_factory=DeliverySimulation)

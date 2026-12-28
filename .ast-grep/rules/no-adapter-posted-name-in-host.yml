@@ -1,0 +1,31 @@
+# No code outside an adapter module writes the names an ad server's settings are posted under (#2523).
+#
+# Part of the boundary rules; their reasons are in no-ad-server-id-branch.yml. Each adapter
+# module's Settings declare the names its settings are posted under (POSTED_NAMES), its OAuth
+# token's name (POSTED_OAUTH_TOKEN) and its network id's name (POSTED_NETWORK_ID). Host code
+# reads them from there, or from the registry (adapter_factory.registered_posted_names), so a new
+# ad server adds its names in its own module and nowhere else.
+#
+# WHAT THIS BANS, in src/ outside src/adapters/: a string literal whose whole value is one of the
+# posted names the registered adapters declare today. That covers every form the names took in
+# host code (dict keys, tuple items, a call's argument, a subscript); a name built at run time is
+# not matched. A new adapter's posted names join the regex with its module.
+#
+# No site is allowlisted, and none may be.
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: no-adapter-posted-name-in-host
+language: Python
+severity: error
+message: >-
+  No code outside an adapter module writes the name an ad server's setting is posted under. Read
+  it from the module's Settings (POSTED_NAMES, POSTED_OAUTH_TOKEN, POSTED_NETWORK_ID) or from
+  adapter_factory.registered_posted_names(). This rule matches a string literal whose whole value
+  is such a name.
+files:
+  - "src/**/*.py"
+ignores:
+  - "src/adapters/**"
+rule:
+  kind: string
+  regex: ^["'](gam_network_code|gam_trafficker_id|gam_refresh_token|gam_manual_approval_required|gam_manual_approval|mock_manual_approval)["']$

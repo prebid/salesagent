@@ -8,7 +8,8 @@ and a service-account key at once, or an auth method that disagrees with its cre
 from __future__ import annotations
 
 import json
-from typing import Annotated, Literal, Self
+from collections.abc import Mapping
+from typing import Annotated, ClassVar, Literal, Self
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
@@ -115,6 +116,17 @@ class Settings(AdapterSettings):
     custom-targeting key name the seller uses, with GAM's id for it, so a buy resolves the key
     without a GAM call.
     """
+
+    POSTED_NAMES: ClassVar[Mapping[str, str]] = {
+        "gam_network_code": "network_code",
+        "gam_trafficker_id": "trafficker_id",
+        "gam_refresh_token": "auth",
+        "gam_manual_approval_required": "manual_approval_required",
+        "gam_manual_approval": "manual_approval_required",
+    }
+    POSTED_OAUTH_TOKEN: ClassVar[str] = "gam_refresh_token"
+    POSTED_NETWORK_ID: ClassVar[str] = "gam_network_code"
+    RECONFIGURED_BY_CLEARING: ClassVar[tuple[str, ...]] = ("network_code", "trafficker_id")
 
     network_code: Text = None
     trafficker_id: Text = None

@@ -15,6 +15,7 @@ from typing import Any
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
+from src.adapters.base import AdapterSettings
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import form_number, json_object_body, refuse_unapplied_sync_limits
 from src.core.adapter_factory import inventory_syncing_sellers, seller_inventory_sync
@@ -48,6 +49,12 @@ require_sync_api_key = require_api_key_auth(
     config_key=SYNC_API_CONFIG_KEY,
     header="X-API-Key",
 )
+
+
+def _network_id_answer(settings: AdapterSettings) -> dict[str, str | None]:
+    """The connection's network id, under the name its adapter gives it (``POSTED_NETWORK_ID``); nothing when it names none."""
+    name = type(settings).POSTED_NETWORK_ID
+    return {} if name is None else {name: settings.connection_summary().network_id}
 
 
 def _sync_request(data: dict[str, Any], sync_type: str) -> tuple[bool, list[str], int, int | None]:
@@ -244,8 +251,8 @@ def list_tenants() -> tuple[Response, int]:
                         if last_sync
                         else None
                     ),
-                    # This API's field, for the tenant's connection to its ad server
-                    "gam_network_code": settings.connection_summary().network_id,
+                    # This API's field for the tenant's network id, under the name its adapter gives it
+                    **_network_id_answer(settings),
                 }
             )
         # A refused seller cannot be synced, so it is listed with its code and nothing in its place.
