@@ -27,7 +27,7 @@ from adcp.server import TestControllerError
 from adcp.types import AccountReferenceById, CreativeStatus
 from pydantic import ValidationError
 
-from src.compliance_testing.seeding import SeedOutcome, diverging, refuse_divergence
+from src.compliance_testing.seeding import SeedOutcome, refuse_divergence
 from src.core.creative_agent_registry import PUBLIC_DEFAULT_AGENT_URL
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.resolved_identity import AccountIdentity
@@ -78,32 +78,51 @@ def _upload(creative_id: str, fixture: Mapping[str, Any]) -> dict[str, Any]:
     return {"name": creative_id, **item, "creative_id": creative_id}
 
 
-def seed_creative(identity: AccountIdentity, creative_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
-    """Upload *creative_id* through the sync service and set the fixture's status, or confirm an equivalent one."""
-    principal_id = identity.principal.principal_id
-    status = _status(fixture, creative_id)
-    upload = _upload(creative_id, fixture)
-    with CreativeUoW(identity.tenant_id) as uow:
-        assert uow.creatives is not None
-        existing = uow.creatives.get_by_id(creative_id, principal_id)
-        if existing is not None:
-            wanted = {"name": upload["name"], **({"status": status.value} if status is not None else {})}
-            stored = {"name": existing.name, "status": existing.status}
-            refuse_divergence("creative", creative_id, diverging(stored, wanted))
-            return SeedOutcome(created=False, message=f"creative {creative_id!r} already seeded")
+def _sync(identity: AccountIdentity, upload: dict[str, Any], *, dry_run: bool) -> Any:
+    """The ``sync_creatives`` result for *upload*, as the service reports it for this caller."""
+    creative_id = upload["creative_id"]
     try:
         req = SyncCreativesRequest.model_validate(
             {
                 "account": AccountReferenceById(account_id=identity.account.account_id),
                 "creatives": [upload],
                 "idempotency_key": f"seed-creative-{uuid.uuid4()}",
+                "dry_run": dry_run,
             }
         )
     except ValidationError as exc:
         raise TestControllerError("INVALID_PARAMS", f"creative {creative_id!r}: {exc.errors()[0]['msg']}") from exc
-    result = sync_creatives(req, identity=identity, principal_id=principal_id, tenant=identity.tenant).creatives[0]
+    result = sync_creatives(
+        req, identity=identity, principal_id=identity.principal.principal_id, tenant=identity.tenant
+    ).creatives[0]
     if result.errors:
         raise TestControllerError("INVALID_PARAMS", f"creative {creative_id!r} was refused: {result.errors[0].message}")
+    return result
+
+
+def seed_creative(identity: AccountIdentity, creative_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
+    """Upload *creative_id* through the sync service and set the fixture's status, or confirm an equivalent one.
+
+    A re-seed is compared the way ``sync_creatives`` compares a resync: a dry-run sync of
+    the fixture reports ``unchanged`` for an equivalent one and ``updated``, with the
+    changed fields, for a diverging one, which is ``INVALID_PARAMS``. The status, which a
+    sync does not set, is compared on its own.
+    """
+    principal_id = identity.principal.principal_id
+    status = _status(fixture, creative_id)
+    upload = _upload(creative_id, fixture)
+    with CreativeUoW(identity.tenant_id) as uow:
+        assert uow.creatives is not None
+        existing = uow.creatives.get_by_id(creative_id, principal_id)
+        stored_status = existing.status if existing is not None else None
+    if existing is not None:
+        resync = _sync(identity, upload, dry_run=True)
+        fields = [] if resync.action == "unchanged" else sorted(str(c) for c in resync.changes or ()) or ["content"]
+        if status is not None and stored_status != status.value:
+            fields.append("status")
+        refuse_divergence("creative", creative_id, fields)
+        return SeedOutcome(created=False, message=f"creative {creative_id!r} already seeded")
+    _sync(identity, upload, dry_run=False)
     if status is not None:
         with CreativeUoW(identity.tenant_id) as uow:
             assert uow.creatives is not None
