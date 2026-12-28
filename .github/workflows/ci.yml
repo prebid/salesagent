@@ -643,8 +643,10 @@ jobs:
       # once this has published the CI-side number often enough to know it is the
       # same population as the box's, and comparing counts across environments
       # before then is what manufactures a failure with no defect behind it.
-      - name: Publish the storyboard runner score
+      - name: Publish the storyboard runner score and conformance gaps
         if: always()
+        env:
+          ADCP_BUNDLE: ${{ steps.bundle.outputs.bundle-dir }}
         # tee, not >>: the summary is readable by a person in the web UI and by
         # nothing else — GitHub exposes no API for a step summary. Sending the
         # table to stdout as well puts it in the job LOG, where `gh run view
@@ -659,9 +661,15 @@ jobs:
         # ABSENT artifact is not a crash and exits 0 by design — this catches the
         # instrument breaking, which is the one thing a reporting step must not
         # do quietly.
+        #
+        # The second command puts one warning annotation on the checks page for the
+        # conformance gaps, so they are visible without opening the summary. Gaps do not
+        # fail the job; a protocol below its pass floor does (test_storyboard_check).
         run: |
           set -o pipefail
-          uv run python scripts/audit/storyboard_runner_score.py --repo . --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run python scripts/audit/storyboard_runner_score.py --repo . --adcp "$ADCP_BUNDLE" --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run python scripts/audit/storyboard_runner_score.py --repo . --adcp "$ADCP_BUNDLE" --jsonl \
+            | jq -rs 'if length > 0 then "::warning title=Storyboard conformance gaps::\(length) failing checks in \(map(.storyboard_id) | unique | length) storyboards. Reported, not a regression: see the job summary." else empty end'
       # Publish the machinery's OUTPUT, not a committed copy of it (#1858).
       # These three reports used to live in docs/test-obligations/; a committed
       # report obliges you to prove regeneration is byte-identical, and the
