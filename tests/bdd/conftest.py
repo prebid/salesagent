@@ -4863,23 +4863,17 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         #     complete post-update state for each modified package". The paused resume and
         #     already-paused rows now start from a package created paused, so a seller that
         #     ignored the resume reports the stored pause and fails.
-        # The two "existing values preserved" REST rows stay routed below, with their own
-        # reason: their xpass is vacuous on the claim the row names. They XPASSED again in
-        # innet_291026_0257 on the same vacuous Then, so they are not graduated from it. The
-        # vacuity is now removed: the Given creates the package with catalogs, create records
-        # them in package_config, and _assert_unnamed_catalogs_preserved compares the
-        # snapshot's catalogs with the created ones (3.2.7 media-buy/package-update.json,
-        # "Omit to leave catalogs unchanged"). They graduate, with their a2a, mcp and
-        # e2e_rest siblings now graded by the same check, on the first box run of that change.
+        # Graduated: the two "existing values preserved" REST rows. Their xpass in
+        # innet_291026_0257 graded nothing, because the package was created with no catalogs.
+        # The Given now creates it with catalogs and _assert_unnamed_catalogs_preserved
+        # compares the update's snapshot with the catalogs the Given sent, with no silent
+        # return when the create's echo lacks them (3.2.7 media-buy/package-update.json,
+        # "Omit to leave catalogs unchanged"). Both rows xpassed on rest in innet_281226_0531,
+        # innet_281226_1353 and innet_281226_1509, with their a2a, mcp and e2e_rest siblings
+        # passing unrouted under the same check.
         _UC026_SHAPE_ROW_ANSWERED_UNSUPPORTED = (
             "answered UNSUPPORTED_FEATURE where the row expects INVALID_REQUEST, on a2a, mcp, "
             "rest and e2e_rest (innet_291026_0008)"
-        )
-        _UC026_PRESERVATION_UNGRADED = (
-            "the row's xpass in innet_291026_0257 graded nothing about preservation (the package "
-            "was created with no catalogs); the Given now seeds catalogs, create persists them and "
-            "the effect check compares them, so this row graduates on the first box run that "
-            "measures that change"
         )
         _UC026_PARTITION_SELECTIVE: list[tuple[str, set[str], str]] = [
             # Moved here from _UC026_XFAIL_TAGS, narrowed from the whole tag to one row.
@@ -5036,11 +5030,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 "pricing_option validation returns 'validation_error' instead of AdCP 'INVALID_REQUEST' / "
                 "max_bid pricing requires bid_price / last-entry pricing_option rejects valid id — spec-production gap",
             ),
-            # Replacement: the REST "existing values preserved" rows, which are routed for their own
-            # reason (_UC026_PRESERVATION_UNGRADED). Their a2a, mcp and e2e_rest siblings run
-            # unrouted; the Given now seeds catalogs and create persists them, so all four
-            # rows grade preservation (see the note above _UC026_SHAPE_ROW_ANSWERED_UNSUPPORTED).
-            #
             # Graduated: replace_catalogs on every transport, and the REST siblings
             # [rest-replace_catalogs / [rest-catalogs provided / [rest-only scalar fields
             # updated (salesagent-mx7a8). catalogs is now applied: 3.2
@@ -5058,8 +5047,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # no `kind`; an assignment to a creative never put in the library); the
             # @T-UC-003-*-optimization-goals and @T-UC-003-*-creative-replacement outlines
             # grade both replacements.
-            ("T-UC-026-partition-replacement", {"[rest-omit_array_fields"}, _UC026_PRESERVATION_UNGRADED),
-            ("T-UC-026-boundary-replacement", {"[rest-all array fields omitted"}, _UC026_PRESERVATION_UNGRADED),
         ]
         for tag, substrings, reason in _UC026_PARTITION_SELECTIVE:
             if tag in marker_names:
