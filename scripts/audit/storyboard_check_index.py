@@ -54,8 +54,9 @@ from scripts.audit import (  # noqa: E402
     storyboard_spec,
 )
 
-# A check whose storyboard needs this tool can never be graded here: the tool is
-# a production test-control backdoor we will not implement.
+# A check whose storyboard needs this tool is graded only by the storyboard deployment,
+# the one deployment that wires the sandbox-only controller (src/compliance_testing), and
+# only for the scenarios the controller implements. No other suite can reach it.
 CONTROLLER = "comply_test_controller"
 
 
@@ -229,16 +230,16 @@ def binding_buckets(repo: Path, adcp: Path) -> dict[str, str]:
 def _wire_fields(entry: dict[str, Any] | None, requires_controller: bool) -> dict[str, Any]:
     """Wireability columns for one check.
 
-    A controller-gated step needs no assessment and gets none: it is ungradable
-    by policy, so the verdict is deterministic and stating it as an assessed
-    judgement would misrepresent where it came from.
+    A controller-gated step needs no assessment and gets none: in-network BDD runs
+    against a deployment without the controller, so the verdict is deterministic and
+    stating it as an assessed judgement would misrepresent where it came from.
     """
     if requires_controller:
         return {
             "e2e_wireable": "not_wireable",
             "e2e_axes": {},
             "e2e_requires": [],
-            "e2e_blocker": "requires comply_test_controller, which will not be implemented",
+            "e2e_blocker": "requires comply_test_controller, which only the storyboard deployment wires",
             "e2e_source": "policy",
         }
     if entry is None:
@@ -372,8 +373,8 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
             # check the real conformance run reached and did NOT measure FAILING is a
             # graduation candidate — worth taking through the xpass-graduation
             # workflow. Two exclusions, for opposite reasons: `ungradable`
-            # (comply_test_controller-gated) can never graduate regardless of BDD
-            # status, and NOT MEASURED has no run behind it — offering a check nobody
+            # (comply_test_controller-gated) cannot graduate, because no BDD suite
+            # reaches the controller, and NOT MEASURED has no run behind it — offering a check nobody
             # has been shown to run as ready to graduate is how a candidate list
             # becomes a to-do list nobody can act on.
             graduation_candidate = measured == MEASURED_NOT_FAILING and any(f.ledgered for f in live_facts.values())
@@ -612,7 +613,7 @@ def render(result: dict[str, Any]) -> str:
         "",
         f"Measured status over the **{totals['graded_checks']}** graded checks, from the in-network "
         f"conformance ledger: **{totals['failing']}** FAILING · **{totals['not_failing']}** not failing "
-        f"(a run reached their storyboard) · **{totals['ungradable']}** permanently ungradable "
+        f"(a run reached their storyboard) · **{totals['ungradable']}** ungradable outside the storyboard deployment "
         f"(`comply_test_controller`) · **{totals['not_measured']} NOT MEASURED**. That last number is "
         "the one the old report hid: `tests/storyboard/known_failures.txt` records FAILURES only, so "
         'an empty result covers both "the run graded this and it passed" and "no run ever reached '

@@ -332,8 +332,9 @@ def render(result: dict[str, Any]) -> str:
         "storyboard's checks; the map's `note:` says what it leaves out. **TO FILE** means "
         "nothing in the tracker covers it.",
         "- **Divergence** — a storyboard whose `required_tools` name "
-        "`comply_test_controller` is permanently ungradable here by design: that tool "
-        "will not be implemented (it is a production test-control backdoor). Status says "
+        "`comply_test_controller` is graded only by the storyboard deployment, the one "
+        "deployment that wires the sandbox-only controller, and only for the scenarios the "
+        "controller implements; production deployments never expose it. Status says "
         "so for every such storyboard, derived from the pinned tree rather than from a "
         "list someone maintains. This column says which KIND of divergence it is — "
         "`DETERMINISTIC INJECTION` (dormant by design) or `PRIOR STATE ONLY` (reachable "
