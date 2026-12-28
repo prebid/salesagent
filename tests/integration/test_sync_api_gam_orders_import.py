@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import pytest
 
+from src.adapters import gam
 from tests.helpers.admin_session import admin_blueprint_app
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -44,7 +45,7 @@ def seeded_tenant(integration_db):
         AdapterConfigFactory(
             tenant=tenant,
             adapter_type="google_ad_manager",
-            gam_network_code="123456",
+            settings=gam.Settings(network_code="123456"),
         )
         yield env
 

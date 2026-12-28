@@ -15,6 +15,8 @@ from typing import Any
 from sqlalchemy import Engine, String, and_, delete, func, or_, select, text
 from sqlalchemy.orm import Session, scoped_session, sessionmaker
 
+# FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.inventory_discovery import (
     GAMInventoryDiscovery,
 )
@@ -67,6 +69,8 @@ class GAMInventoryService:
         logger.info(f"Starting streaming inventory sync for tenant {tenant_id}")
 
         # Create discovery instance for streaming sync
+        # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+        # ast-grep-ignore: no-adapter-submodule-import
         from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
         discovery = GAMInventoryDiscovery(gam_client, tenant_id)
@@ -307,7 +311,7 @@ class GAMInventoryService:
         self._flush_batch(to_insert, to_update)
 
     def _update_adapter_config_targeting_keys(self, tenant_id: str):
-        """Update adapter_config.custom_targeting_keys from gam_inventory table.
+        """Write GAM's custom-targeting key-id cache (``gam.Settings.custom_targeting_key_ids``) from gam_inventory.
 
         This ensures GAMTargetingManager.resolve_custom_targeting_key_id()
         can find the key name → GAM ID mapping needed for Media Buy approval.
@@ -327,19 +331,20 @@ class GAMInventoryService:
             key_mapping = {row.name: row.inventory_id for row in results}
 
             if key_mapping:
-                # Update adapter_config via repository
+                from src.adapters import gam
+                from src.core.adapter_factory import edited_settings
                 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
-                adapter_repo = AdapterConfigRepository(self.db, tenant_id)
-                adapter_repo.update_custom_targeting_keys(key_mapping)
+                with edited_settings(AdapterConfigRepository(self.db, tenant_id), gam) as settings:
+                    settings.custom_targeting_key_ids = key_mapping
                 self.db.commit()
                 logger.info(
-                    f"Updated adapter_config.custom_targeting_keys with {len(key_mapping)} keys for tenant {tenant_id}"
+                    f"Updated GAM's custom targeting key ids with {len(key_mapping)} keys for tenant {tenant_id}"
                 )
             else:
                 logger.info(f"No custom targeting keys found in gam_inventory for tenant {tenant_id}")
         except Exception as e:
-            logger.error(f"Failed to update adapter_config.custom_targeting_keys: {e}", exc_info=True)
+            logger.error(f"Failed to update GAM's custom targeting key ids: {e}", exc_info=True)
 
     def _flush_batch(self, to_insert: list, to_update: list):
         """Flush a batch of inserts and updates to database with timeout and connection recovery.
@@ -350,6 +355,8 @@ class GAMInventoryService:
         """
         from sqlalchemy.exc import DBAPIError, OperationalError
 
+        # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
+        # ast-grep-ignore: no-adapter-submodule-import
         from src.adapters.gam.utils.timeout_handler import timeout
         from src.core.exceptions import AdCPServiceUnavailableError
 

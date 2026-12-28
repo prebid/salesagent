@@ -16,10 +16,17 @@ from sqlalchemy import create_engine, or_, select
 from sqlalchemy.orm import Session, joinedload, scoped_session, sessionmaker
 
 from src.adapters import gam
+
+# FIXME(#2523): adapters/9-orders-sync stores GAM's orders through the adapter's orders sync and empties this service.
+# ast-grep-ignore: no-adapter-submodule-import
+from src.adapters.gam.client import GAMClientManager
+
+# FIXME(#2523): adapters/9-orders-sync stores GAM's orders through the adapter's orders sync and empties this service.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.orders_discovery import GAMOrdersDiscovery, LineItem, Order
 from src.core.database.db_config import DatabaseConfig
 from src.core.database.integrity import resolve_or_write
-from src.core.database.models import AdapterConfig, GAMLineItem, GAMOrder
+from src.core.database.models import GAMLineItem, GAMOrder
 
 # Create database session factory
 engine = create_engine(DatabaseConfig.get_connection_string())
@@ -61,20 +68,18 @@ class GAMOrdersService:
         return sync_summary
 
     def sync_tenant_orders_as_job(
-        self, adapter_config: AdapterConfig, *, triggered_by: str, triggered_by_id: str
+        self, tenant_id: str, client_manager: GAMClientManager, *, triggered_by: str, triggered_by_id: str
     ) -> dict[str, Any]:
-        """Sync the tenant's orders and line items from GAM, recorded as one orders ``SyncJob``.
+        """Sync *tenant_id*'s orders and line items from GAM, recorded as one orders ``SyncJob``.
 
-        The one orders sync both orders sync routes run. *adapter_config* is the tenant's
-        connection, as ``AdapterConfigRepository.require_gam_config`` returned it. Returns the
+        The one orders sync both orders sync routes run. *client_manager* is the seller's
+        (``GAMClientManager.for_settings``), which signs in when the sync starts. Returns the
         answer: ``sync_id``, ``status`` ("completed") and the sync's ``summary``. A failure
         marks the job failed and raises ``SyncFailed`` (:func:`recording_failure`).
         """
-        from src.adapters.gam.client import GAMClientManager
         from src.core.database.repositories.sync_job import SyncJobRepository
         from src.services.sync_jobs import recording_failure
 
-        tenant_id = adapter_config.tenant_id
         sync_jobs = SyncJobRepository(self.db, tenant_id)
         sync_job = sync_jobs.create(
             f"orders_sync_{tenant_id}_{int(datetime.now(UTC).timestamp())}",
@@ -87,8 +92,7 @@ class GAMOrdersService:
         self.db.commit()
 
         with recording_failure(self.db, sync_job, f"Orders sync failed for tenant {tenant_id}"):
-            client = GAMClientManager.for_adapter_config(adapter_config).get_client()
-            summary = self.sync_tenant_orders(tenant_id, client)
+            summary = self.sync_tenant_orders(tenant_id, client_manager.get_client())
             sync_jobs.mark_completed(sync_job.sync_id, summary)
             self.db.commit()
 
