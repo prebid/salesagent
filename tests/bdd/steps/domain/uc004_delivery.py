@@ -262,6 +262,20 @@ def given_package_pricing(ctx: dict, pkg_id: str, pricing_model: str, rate: floa
     _seed_package_terms(ctx, pkg_id, pricing_model=pricing_model, rate=rate, currency=currency, is_fixed=True)
 
 
+@given("the media buy carries exactly these fixed-price packages:")
+def given_fixed_price_packages(ctx: dict, datatable: list[list[str]]) -> None:
+    for index, row in enumerate(table_rows(datatable)):
+        _seed_package_terms(
+            ctx,
+            row["package"],
+            pricing_model=row["pricing_model"],
+            rate=float(row["rate"]),
+            currency=row["currency"],
+            is_fixed=True,
+            append=index > 0,
+        )
+
+
 @given(
     parsers.parse(
         'package "{pkg_id}" is bought at auction on pricing_model "{pricing_model}" '
@@ -460,6 +474,17 @@ def given_adapter_package_metrics(ctx: dict, impressions: int, spend: float, pkg
         impressions=impressions,
         spend=spend,
         packages=[{"package_id": pkg_id, "impressions": impressions, "spend": spend}],
+    )
+
+
+@given("the ad server adapter reports delivery for these packages:")
+def given_adapter_packages_metrics(ctx: dict, datatable: list[list[str]]) -> None:
+    ctx["env"].set_adapter_response(
+        media_buy_id=_latest_seeded_media_buy_id(ctx),
+        packages=[
+            {"package_id": row["package"], "impressions": int(row["impressions"]), "spend": float(row["spend"])}
+            for row in table_rows(datatable)
+        ],
     )
 
 
@@ -4143,6 +4168,7 @@ def _seed_package_terms(
     currency: str,
     is_fixed: bool,
     bid_price: float | None = None,
+    append: bool = False,
 ) -> None:
     """Give the buy seeded by the preceding Given exactly one package on these terms.
 
@@ -4150,6 +4176,7 @@ def _seed_package_terms(
     *pkg_id* and the option, and the ``MediaPackage`` row carries the matching
     ``pricing_info``. The buy's rows are its packages, so the factory's default package
     is dropped (delete-orphan) and the named one is the only row the buy carries.
+    With *append*, the packages already on the buy stay and this one is added to them.
     """
     env = ctx["env"]
     if env is None or not hasattr(env, "_session"):
@@ -4174,9 +4201,11 @@ def _seed_package_terms(
 
     buy = _seeded_media_buy(ctx, _latest_seeded_media_buy_id(ctx))
 
-    buy.raw_request = {**(buy.raw_request or {}), "packages": [package]}
+    earlier = buy.raw_request["packages"] if append else []
+    buy.raw_request = {**(buy.raw_request or {}), "packages": [*earlier, package]}
     attributes.flag_modified(buy, "raw_request")
-    buy.packages[:] = [row for row in buy.packages if row.package_id == pkg_id]
+    if not append:
+        buy.packages[:] = [row for row in buy.packages if row.package_id == pkg_id]
     MediaPackageFactory(media_buy=buy, package_id=pkg_id, pricing_option=option)
     env._session.commit()
 
