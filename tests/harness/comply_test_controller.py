@@ -142,3 +142,11 @@ class ComplyTestControllerEnv(IntegrationEnv):
             product = uow.products.get_by_id_with_pricing(product_id)
             assert product is not None
             return [selection.as_selector() for selection in product.publisher_selections]
+
+    def reported_delivery(self, media_buy_id: str) -> Any:
+        """The delivery report the mock ad server returns for *media_buy_id*, read as it reads it."""
+        from src.core.database.repositories.uow import MediaBuyUoW
+
+        with MediaBuyUoW(self._tenant_id) as uow:
+            assert uow.delivery_simulations is not None
+            return uow.delivery_simulations.load(media_buy_id)

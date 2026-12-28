@@ -11,12 +11,15 @@ boundary.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.core.database.models import DeliverySimulationConfig
+
+if TYPE_CHECKING:
+    from src.core.schemas.delivery import AdapterGetMediaBuyDeliveryResponse
 
 
 class DeliverySimulationConfigRepository:
@@ -65,3 +68,14 @@ class DeliverySimulationConfigRepository:
         else:
             row.response_payload = response_payload
         return row
+
+    def load(self, media_buy_id: str) -> AdapterGetMediaBuyDeliveryResponse | None:
+        """The seeded delivery for a media buy, as the model the Mock adapter returns, or None."""
+        from src.core.schemas.delivery import AdapterGetMediaBuyDeliveryResponse
+
+        row = self.get(media_buy_id)
+        return None if row is None else AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload)
+
+    def record(self, response: AdapterGetMediaBuyDeliveryResponse) -> DeliverySimulationConfig:
+        """Store *response* as the delivery the Mock adapter reports for its media buy. Does not commit."""
+        return self.upsert(response.media_buy_id, response.model_dump(mode="json"))

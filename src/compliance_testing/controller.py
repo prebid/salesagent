@@ -25,6 +25,7 @@ from src.compliance_testing.schemas import (
     ComplyControllerError,
     ComplyListScenariosSuccess,
     ComplySeedSuccess,
+    ComplySimulationSuccess,
     ComplyStateTransitionSuccess,
     ComplyTestControllerRequest,
     ComplyTestControllerResult,
@@ -49,7 +50,11 @@ SCENARIOS: tuple[str, ...] = implemented_scenarios(SalesAgentControllerStore)
 
 #: The response branches this controller returns, read off the SDK dispatcher's result.
 _RESULT: TypeAdapter[ComplyTestControllerResult] = TypeAdapter(
-    ComplyListScenariosSuccess | ComplyStateTransitionSuccess | ComplySeedSuccess | ComplyControllerError
+    ComplyListScenariosSuccess
+    | ComplyStateTransitionSuccess
+    | ComplySimulationSuccess
+    | ComplySeedSuccess
+    | ComplyControllerError
 )
 
 

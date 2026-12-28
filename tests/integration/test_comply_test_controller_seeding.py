@@ -446,3 +446,44 @@ def test_an_auction_cpv_floor_is_served_as_its_floor_price(integration_db) -> No
         served = env.offered_product("p_cpv")
     assert pricing.success is True, pricing
     assert served.pricing_options[0].floor_price == 0.02
+
+
+# --------------------------------------------------------------------------- simulate_delivery
+
+
+def test_simulate_delivery_adds_to_the_report_get_media_buy_delivery_serves(integration_db) -> None:
+    """§ simulate_delivery: additive counters, latest reach, and the running totals in the response."""
+    fixture = {**_MEDIA_BUY, "packages": [{"package_id": "pkg_1", "budget": 5000}]}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_delivering", "fixture": fixture})
+        first = env.call_impl(
+            "simulate_delivery",
+            {
+                "media_buy_id": "mb_delivering",
+                "impressions": 10000,
+                "clicks": 150,
+                "reach": 4000,
+                "reported_spend": {"amount": 150.0, "currency": "USD"},
+            },
+        )
+        second = env.call_impl(
+            "simulate_delivery",
+            {"media_buy_id": "mb_delivering", "impressions": 15000, "clicks": 230, "reach": 6000},
+        )
+        report = env.reported_delivery("mb_delivering")
+    assert first.success is True, first
+    assert second.simulated["impressions"] == 15000
+    assert (second.cumulative["impressions"], second.cumulative["clicks"]) == (25000, 380)
+    assert second.cumulative["reported_spend"] == {"amount": 150.0, "currency": "USD"}
+    assert (report.totals.impressions, report.totals.clicks, report.totals.reach) == (25000, 380, 6000)
+    assert [(p.package_id, p.impressions) for p in report.by_package] == [("pkg_1", 25000)]
+
+
+def test_simulate_delivery_for_a_buy_the_caller_does_not_hold_is_not_found(integration_db) -> None:
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        result = env.call_impl("simulate_delivery", {"media_buy_id": "never_seeded", "impressions": 1})
+        report = env.reported_delivery("never_seeded")
+    assert (result.success, result.error) == (False, "NOT_FOUND")
+    assert report is None

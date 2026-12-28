@@ -41,6 +41,7 @@ from src.core.database.repositories.adapter_config import AdapterConfigRepositor
 from src.core.database.repositories.audit_log import AuditLogRepository
 from src.core.database.repositories.creative import CreativeAssignmentRepository, CreativeRepository
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
+from src.core.database.repositories.delivery_simulation import DeliverySimulationConfigRepository
 from src.core.database.repositories.effects import begin_effects, drain_after_commit, end_effects
 from src.core.database.repositories.gam_inventory import GAMInventoryRepository
 from src.core.database.repositories.idempotency_attempt import IdempotencyAttemptRepository
@@ -265,6 +266,9 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
     # The tenant's adapter_config row, read on this unit's session so building the adapter
     # inside the unit opens no session of its own (``build_adapter``, #2647).
     adapter_configs: AdapterConfigRepository | None
+    # The delivery the mock ad server reports for a buy, where a sandbox deployment set it
+    # (comply_test_controller's simulate_delivery). Read by MockAdServer.
+    delivery_simulations: DeliverySimulationConfigRepository | None
 
     def _init_repos(self) -> None:
         assert self._session is not None
@@ -276,6 +280,7 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
         self.currency_limits = CurrencyLimitRepository(self._session, self._tenant_id)
         self.idempotency_attempts = IdempotencyAttemptRepository(self._session, self._tenant_id)
         self.adapter_configs = AdapterConfigRepository(self._session, self._tenant_id)
+        self.delivery_simulations = DeliverySimulationConfigRepository(self._session, self._tenant_id)
 
     def _clear_repos(self) -> None:
         self.media_buys = None
@@ -286,6 +291,7 @@ class MediaBuyUoW(_OffersProducts, BaseUoW):
         self.currency_limits = None
         self.idempotency_attempts = None
         self.adapter_configs = None
+        self.delivery_simulations = None
 
 
 class ProductUoW(_OffersProducts, BaseUoW):

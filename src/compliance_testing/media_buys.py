@@ -186,6 +186,23 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
     return SeedOutcome(created=True, message=f"media buy {media_buy_id!r} seeded")
 
 
+def held_media_buy(uow: MediaBuyUoW, identity: AccountIdentity, media_buy_id: str) -> MediaBuy:
+    """*media_buy_id*, when the caller holds it in the targeted sandbox account; ``NOT_FOUND`` otherwise.
+
+    comply-test-controller.mdx, Seeding semantics: "a seller that cannot see the parent ...
+    for the caller's account MUST return ``NOT_FOUND``".
+    """
+    assert uow.media_buys is not None
+    buy = uow.media_buys.get_by_id(media_buy_id)
+    if (
+        buy is None
+        or buy.principal_id != identity.principal.principal_id
+        or buy.account_id != identity.account.account_id
+    ):
+        raise TestControllerError("NOT_FOUND", f"media buy {media_buy_id!r} is not in the targeted sandbox account")
+    return buy
+
+
 def purge_media_buy(identity: AccountIdentity, media_buy_id: str) -> dict[str, str]:
     """Physically delete *media_buy_id*, leaving the idempotency ledger as it is.
 
@@ -197,11 +214,8 @@ def purge_media_buy(identity: AccountIdentity, media_buy_id: str) -> dict[str, s
     """
     with MediaBuyUoW(identity.tenant_id) as uow:
         assert uow.media_buys is not None
-        buy = uow.media_buys.get_by_id(media_buy_id)
-        if buy is None:
+        if uow.media_buys.get_by_id(media_buy_id) is None:
             return {"previous_state": "purged", "current_state": "purged"}
-        if buy.principal_id != identity.principal.principal_id or buy.account_id != identity.account.account_id:
-            raise TestControllerError("NOT_FOUND", f"media buy {media_buy_id!r} is not in the targeted sandbox account")
-        previous = str(buy.status)
+        previous = str(held_media_buy(uow, identity, media_buy_id).status)
         uow.media_buys.delete_by_ids([media_buy_id])
     return {"previous_state": previous, "current_state": "purged"}
