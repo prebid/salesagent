@@ -19,15 +19,20 @@ from adcp.types import ProductCardDetailed as LibraryProductCardDetailed
 from adcp.types.domains.core.media_buy_support_requirements import (
     ProductMediaBuySupportRequirements as LibraryProductMediaBuySupportRequirements,
 )
+from adcp.types.domains.media_buy.get_products_async_response_submitted import (
+    GetProductsSubmitted as LibraryGetProductsSubmitted,
+)
+from adcp.types.domains.media_buy.get_products_rejected import GetProductsRejected as LibraryGetProductsRejected
 from adcp.types.legacy import LegacyGetProductsRequest as LibraryGetProductsRequest
 from adcp.types.legacy import LegacyGetProductsResponse as LibraryGetProductsResponse
 from adcp.types.legacy import LegacyPlacement as LibraryPlacement
 from adcp.types.legacy import LegacyProduct as LibraryProduct
 from adcp.types.legacy import LegacyProductFilters as LibraryFilters
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Discriminator, Field, Tag, TypeAdapter, model_validator
 
 from src.core.config import get_pydantic_extra_mode
 from src.core.schemas._base import (
+    _BRANCH_ADAPTERS,
     BuyerRequest,
     FormatId,
     FormatIdSlot,
@@ -289,7 +294,17 @@ class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsReq
     ) = narrowed_from(LibraryGetProductsRequest, "required_media_buy_support")
 
 
-class GetProductsResponse(NestedModelSerializerMixin, LibraryGetProductsResponse, SalesAgentAdcpResponse):
+class GetProductsResult(SalesAgentAdcpResponse):
+    """The shapes a get_products response can take, as one nameable type. See ``CreateMediaBuyResult``.
+
+    A completed search is :class:`GetProductsResponse`. ``media-buy/get-products-rejected.json``
+    and ``media-buy/get-products-async-response-submitted.json`` are the two others the pin
+    defines; this seller returns them only to a sandbox account whose controller directive
+    asks for them (:mod:`src.core.sandbox_directives`).
+    """
+
+
+class GetProductsResponse(NestedModelSerializerMixin, LibraryGetProductsResponse, GetProductsResult):
     """Extends library GetProductsResponse - all fields inherited from AdCP spec.
 
     Per AdCP PR #113, this response contains ONLY domain data.
@@ -301,6 +316,31 @@ class GetProductsResponse(NestedModelSerializerMixin, LibraryGetProductsResponse
     # required. The SDK base declares it optional (list | None); redeclare it
     # required so the model cannot construct an under-specified shape (#1399 Plan-B).
     products: list[LibraryProduct]
+
+
+class GetProductsRejected(LibraryGetProductsRejected, GetProductsResult):
+    """A brief the seller understood and declined: ``status: rejected``, a reason, optional suggestions."""
+
+
+class GetProductsSubmitted(LibraryGetProductsSubmitted, GetProductsResult):
+    """Discovery queued as a task: ``status: submitted`` and the ``task_id`` the buyer polls."""
+
+
+def _get_products_branch(value: Any) -> str:
+    """Which get_products shape a stored response is: the two task outcomes carry a const ``status``."""
+    data = value if isinstance(value, dict) else value.__dict__
+    status = data.get("status")
+    return status if status in ("rejected", "submitted") else "completed"
+
+
+_BRANCH_ADAPTERS[GetProductsResult] = TypeAdapter(
+    Annotated[
+        Annotated[GetProductsResponse, Tag("completed")]
+        | Annotated[GetProductsRejected, Tag("rejected")]
+        | Annotated[GetProductsSubmitted, Tag("submitted")],
+        Discriminator(_get_products_branch),
+    ]
+)
 
 
 class ProductCatalog(SalesAgentBaseModel):

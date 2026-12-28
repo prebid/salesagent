@@ -56,6 +56,7 @@ __all__ = [
     "CreativeRejectionDetails",
     "TimeWindowDetails",
     "RejectionReasonDetails",
+    "StaleResponseDetails",
     "PolicyViolationDetails",
     "InvalidStateDetails",
     "ConflictDetails",
@@ -318,6 +319,27 @@ class FormatDeclarationDivergenceDetails(ErrorDetails):
     format_ids: list[str]
     format_options_summary: list[FormatOptionDivergenceSummary]
     divergence_reason: Literal["v1_format_ref_not_narrowed"] = "v1_format_ref_not_narrowed"
+
+
+class StaleUpstream(BaseModel):
+    """``error-details/stale-response.json``'s ``upstream``: the dependency that failed, by name."""
+
+    model_config = ConfigDict(extra=get_pydantic_extra_mode())
+
+    name: str
+
+
+class StaleResponseDetails(ErrorDetails):
+    """``STALE_RESPONSE``'s details: the payload came from cache, and how old that cache is.
+
+    ``error-details/stale-response.json``: ``served_from_cache`` is required and always true,
+    ``cache_age_seconds`` is required (an integer, at least 0), and ``upstream`` optionally
+    names the dependency whose failure sent the seller to its cache.
+    """
+
+    served_from_cache: Literal[True] = True
+    cache_age_seconds: int = Field(ge=0)
+    upstream: StaleUpstream | None = None
 
 
 class SelectorRouteSummary(BaseModel):

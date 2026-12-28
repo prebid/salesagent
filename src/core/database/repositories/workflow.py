@@ -76,6 +76,7 @@ def build_workflow_step(
     object_mappings: list[dict[str, str]] | None = None,
     initial_comment: str | None = None,
     request_metadata: dict[str, Any] | None = None,
+    step_id: str | None = None,
 ) -> WorkflowStep:
     """Construct a :class:`WorkflowStep` (+ any mappings) and add to ``session``.
 
@@ -84,9 +85,11 @@ def build_workflow_step(
     seeding and the ``completed_at`` rule all live here so that
     ``ContextManager`` and the repository cannot drift apart.
 
-    ``step_id`` is generated here and returned on the instance, so a caller
-    can pass it to :meth:`WorkflowRepository.add_mapping` with no read-back
-    (a read-back would force a flush the caller may not want yet).
+    ``step_id`` is generated here unless the caller names it, and returned on the
+    instance, so a caller can pass it to :meth:`WorkflowRepository.add_mapping` with
+    no read-back (a read-back would force a flush the caller may not want yet). A
+    named id is a task handle the buyer was already told (a sandbox account's forced
+    ``get_products`` task, :mod:`src.core.sandbox_directives`).
 
     Does NOT commit.
 
@@ -105,7 +108,7 @@ def build_workflow_step(
         comments.append({"user": "system", "timestamp": datetime.now(UTC).isoformat(), "text": initial_comment})
 
     step = WorkflowStep(
-        step_id=f"step_{uuid.uuid4().hex[:12]}",
+        step_id=step_id or f"step_{uuid.uuid4().hex[:12]}",
         context_id=context_id,
         step_type=step_type,
         owner=owner,
@@ -559,6 +562,18 @@ class WorkflowRepository(Repository):
                 f"not {self._tenant_id} — refusing to attach a workflow step across tenants"
             )
         return build_workflow_step(self._session, context_id=persistent_context.context_id, **fields)
+
+    def delete_step(self, step_id: str, *, principal_id: str) -> bool:
+        """Delete *principal_id*'s step *step_id* in this tenant; False when it holds none.
+
+        Scoped like the buyer-facing read (:meth:`get_by_step_id` with a principal), so a
+        caller can only remove a task the same principal could poll. Does NOT commit.
+        """
+        step = self.get_by_step_id(step_id, principal_id=principal_id)
+        if step is None:
+            return False
+        self._session.delete(step)
+        return True
 
     # ------------------------------------------------------------------
     # ObjectWorkflowMapping writes

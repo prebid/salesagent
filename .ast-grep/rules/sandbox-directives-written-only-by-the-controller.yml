@@ -1,0 +1,29 @@
+# Sandbox directives are written by comply_test_controller and by nothing else.
+#
+# src/core/sandbox_directives.py holds the per-account directives get_products obeys
+# (force_get_products_arm, force_upstream_unavailable). The module lives in src/core because
+# get_products reads it on every image, but the only legitimate WRITER is the controller in
+# src/compliance_testing, which release images do not contain and which runs behind the
+# per-request sandbox gate. A second writer would put a directive into a production process.
+#
+# WHAT THIS BANS. A call to either writer method, on any receiver, outside the controller
+# package and the module that defines them. The reader (take_get_products) is not banned.
+#
+# Tests may call the writers: they drive the store directly, and no test module is in an image.
+id: sandbox-directives-written-only-by-the-controller
+language: Python
+severity: error
+message: >-
+  Only src/compliance_testing may register a sandbox directive (force_get_products_arm,
+  force_upstream_unavailable). The controller is absent from release images and gated per request;
+  any other writer could shape a production get_products call.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/compliance_testing/**"
+  - "src/core/sandbox_directives.py"
+rule:
+  any:
+    - pattern: $RECEIVER.force_get_products_arm($$$)
+    - pattern: $RECEIVER.force_upstream_unavailable($$$)

@@ -1,0 +1,224 @@
+"""Sandbox directives: what ``comply_test_controller`` asks the next ``get_products`` call to do.
+
+AdCP ``comply-test-controller.mdx`` defines two scenarios that shape a LATER tool call rather
+than seed state. ``force_get_products_arm`` registers "a one-shot directive for the caller's
+sandbox account": the next brief-mode ``get_products`` returns the submitted task envelope or
+the structured rejection (``get_products_async.yaml``, ``get_products_rejected.yaml``).
+``force_upstream_unavailable`` marks an upstream unreachable, so ``get_products`` answers from
+"cache" with a ``STALE_RESPONSE`` advisory in ``errors[]`` (``stale-response-advisory.yaml``).
+
+The controller writes here, and ``get_products`` reads here, through one seam
+(:meth:`SandboxDirectives.take_get_products`). Production cannot be affected:
+
+* **Written only by the controller.** :data:`SANDBOX_DIRECTIVES`' ``force_*`` methods are
+  called from ``src/compliance_testing`` alone
+  (``.ast-grep/rules/sandbox-directives-written-only-by-the-controller.yml``), a package
+  release images do not contain.
+* **Scoped to one sandbox account.** A directive is keyed on ``(tenant, principal, account)``,
+  and the writer refuses an identity whose account is not sandbox.
+* **Never acted on for a live account.** The reader checks ``identity.in_sandbox`` (the one
+  sandbox predicate, ``ResolvedIdentity.in_sandbox``) FIRST and returns ``None`` for anything
+  else, so a directive stored under a live account's key is never read.
+* **Free when absent.** For a live or anonymous caller the read is that one attribute check,
+  with no lock, no database read and no I/O.
+* **One-shot, and expiring.** Taking a directive removes it, and one not taken within
+  :data:`DIRECTIVE_TTL_SECONDS` is discarded.
+
+Process memory, not a table: every storyboard that uses these scenarios registers the
+directive and makes the call it shapes within one run, against one server process
+(``scripts/run_server.py`` runs a single uvicorn worker), so nothing has to outlive the
+process. A deployment running several workers would need shared storage here.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+
+from adcp.types import BuyingMode
+
+from src.core.database.repositories.uow import WorkflowUoW
+from src.core.errors.codes import ErrorCode
+from src.core.errors.details import StaleResponseDetails, StaleUpstream
+from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
+from src.core.schemas import (
+    Error,
+    GetProductsRejected,
+    GetProductsRequest,
+    GetProductsResponse,
+    GetProductsResult,
+    GetProductsSubmitted,
+    LibraryErrorSource,
+)
+from src.core.webhooks.registration import accept_push_notification_config
+
+#: How long a registered directive waits for the call it shapes before it is discarded.
+DIRECTIVE_TTL_SECONDS = 15 * 60
+
+#: The cache age a forced outage reports when the controller names none.
+DEFAULT_CACHE_AGE_SECONDS = 300
+
+#: The tool ``force_upstream_unavailable`` can mark; the stale-cache answer is get_products'.
+GET_PRODUCTS = "get_products"
+
+Discover = Callable[[GetProductsRequest, PublicIdentity], Awaitable[GetProductsResponse]]
+
+
+@dataclass(frozen=True)
+class SubmittedArm:
+    """``force_get_products_arm`` with ``arm: submitted``: queue the next brief as task *task_id*."""
+
+    task_id: str
+    message: str | None = None
+
+    async def answer(self, req: GetProductsRequest, identity: ResolvedIdentity, discover: Discover) -> GetProductsResult:
+        """The submitted envelope, after opening the task ``get_task_status`` and ``list_tasks`` report."""
+        _open_submitted_task(req, identity, self.task_id)
+        return GetProductsSubmitted(task_id=self.task_id, message=self.message)
+
+
+@dataclass(frozen=True)
+class RejectedArm:
+    """``force_get_products_arm`` with ``arm: rejected``: decline the next brief with *reason*."""
+
+    reason: str
+    suggestions: tuple[str, ...] | None = None
+
+    async def answer(self, req: GetProductsRequest, identity: ResolvedIdentity, discover: Discover) -> GetProductsResult:
+        """``GetProductsRejected``: no products, proposals or errors, transport success kept."""
+        return GetProductsRejected(reason=self.reason, suggestions=list(self.suggestions) if self.suggestions else None)
+
+
+@dataclass(frozen=True)
+class UpstreamOutage:
+    """``force_upstream_unavailable`` for ``get_products``: serve the catalog as a stale cache hit."""
+
+    upstream_name: str | None
+    cache_age_seconds: int
+
+    async def answer(self, req: GetProductsRequest, identity: ResolvedIdentity, discover: Discover) -> GetProductsResult:
+        """The products, plus one ``STALE_RESPONSE`` advisory when there are any.
+
+        ``enums/error-code.json`` STALE_RESPONSE: sellers "MUST emit STALE_RESPONSE ONLY when
+        the response payload is non-empty", it "rides in ``errors[]`` on the payload", and
+        ``error.field`` SHOULD be ``products`` for get_products.
+        """
+        response = await discover(req, identity)
+        if not response.products:
+            return response
+        advisory = Error.of(  # structural-guard: forced STALE_RESPONSE advisory on a populated success
+            ErrorCode.STALE_RESPONSE,
+            field="products",
+            details=StaleResponseDetails(
+                cache_age_seconds=self.cache_age_seconds,
+                upstream=StaleUpstream(name=self.upstream_name) if self.upstream_name else None,
+            ),
+            source=LibraryErrorSource.producer,
+        )
+        response.errors = [*(response.errors or []), advisory]
+        return response
+
+
+GetProductsArm = SubmittedArm | RejectedArm
+GetProductsDirective = SubmittedArm | RejectedArm | UpstreamOutage
+
+#: ``(tenant_id, principal_id, account_id)``: the sandbox account and the caller holding it.
+_AccountKey = tuple[str, str, str]
+
+
+def _account_key(identity: ResolvedIdentity) -> _AccountKey:
+    assert identity.account is not None  # in_sandbox is True only with an account
+    return identity.tenant_id, identity.principal_id, identity.account.account_id
+
+
+class SandboxDirectives:
+    """The directives registered for sandbox accounts in this process.
+
+    *clock* is the monotonic clock expiry is measured on, injectable so a test can move it.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._arms: dict[_AccountKey, tuple[GetProductsArm, float]] = {}
+        self._outages: dict[tuple[_AccountKey, str], tuple[UpstreamOutage, float]] = {}
+
+    def force_get_products_arm(self, account: ResolvedIdentity, arm: GetProductsArm) -> None:
+        """Register *arm* for *account*'s next brief-mode get_products, replacing any pending one."""
+        key = _sandbox_key(account)
+        with self._lock:
+            self._arms[key] = (arm, self._clock() + DIRECTIVE_TTL_SECONDS)
+
+    def force_upstream_unavailable(self, account: ResolvedIdentity, tool: str, outage: UpstreamOutage) -> None:
+        """Mark *tool*'s upstream unavailable for *account*'s next call to it."""
+        key = _sandbox_key(account)
+        with self._lock:
+            self._outages[(key, tool)] = (outage, self._clock() + DIRECTIVE_TTL_SECONDS)
+
+    def take_get_products(self, req: GetProductsRequest, identity: PublicIdentity) -> GetProductsDirective | None:
+        """THE SEAM ``get_products`` reads: the directive this call consumes, or ``None``.
+
+        ``None`` for every caller whose account is not sandbox, decided before anything else
+        is read. A forced arm applies to a brief-mode call only (get_products_async.yaml: "A
+        buying_mode='wholesale' request is feed access and MUST NOT consume this directive"),
+        and wins over an outage, which applies to any mode.
+        """
+        if not identity.in_sandbox:
+            return None
+        assert isinstance(identity, ResolvedIdentity)  # in_sandbox is True only on a resolved account
+        key = _account_key(identity)
+        now = self._clock()
+        with self._lock:
+            if req.buying_mode != BuyingMode.wholesale and (arm := _take(self._arms, key, now)) is not None:
+                return arm
+            return _take(self._outages, (key, GET_PRODUCTS), now)
+
+
+def _sandbox_key(account: ResolvedIdentity) -> _AccountKey:
+    """*account*'s key, or ``ValueError`` when its account is not sandbox: a live account holds no directive."""
+    if not account.in_sandbox:
+        raise ValueError("sandbox directives are registered only for a sandbox account")
+    return _account_key(account)
+
+
+def _take[K, V](store: dict[K, tuple[V, float]], key: K, now: float) -> V | None:
+    """Remove and return *key*'s directive if it has not expired."""
+    entry = store.pop(key, None)
+    if entry is None or entry[1] < now:
+        return None
+    return entry[0]
+
+
+def _open_submitted_task(req: GetProductsRequest, identity: ResolvedIdentity, task_id: str) -> None:
+    """Persist the get_products task *task_id*, owned by the caller, for the task tools to report.
+
+    A workflow step under a context of the caller's principal, which is how ``get_task_status``
+    and ``list_tasks`` scope a task. ``pending`` reads as the spec's ``submitted``. A
+    ``push_notification_config`` passes the registration gate every protocol surface uses and
+    is stashed where the completion webhook reads it, as ``create_media_buy`` stores its own.
+    """
+    metadata = {}
+    if req.push_notification_config:
+        registration = accept_push_notification_config(
+            req.push_notification_config, field_prefix="push_notification_config"
+        )
+        metadata["push_notification_config"] = registration.to_stash()
+    with WorkflowUoW(identity.tenant_id) as uow:
+        assert uow.workflows is not None
+        context = uow.workflows.create_context(principal_id=identity.principal_id)
+        uow.workflows.create_step(
+            persistent_context=context,
+            step_id=task_id,
+            step_type="tool_call",
+            owner="system",
+            status="pending",
+            tool_name=GET_PRODUCTS,
+            request_data=req,
+            request_metadata=metadata,
+        )
+
+
+#: The directives of this process. ``get_products`` reads it through :meth:`SandboxDirectives.take_get_products`.
+SANDBOX_DIRECTIVES = SandboxDirectives()

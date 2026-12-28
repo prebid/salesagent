@@ -23,6 +23,7 @@ from pydantic import TypeAdapter
 from src.compliance_testing.accounts import caller_holds_a_sandbox_account
 from src.compliance_testing.schemas import (
     ComplyControllerError,
+    ComplyForcedDirectiveSuccess,
     ComplyListScenariosSuccess,
     ComplySeedSuccess,
     ComplyStateTransitionSuccess,
@@ -50,7 +51,11 @@ SCENARIOS: tuple[str, ...] = implemented_scenarios(SalesAgentControllerStore)
 
 #: The response branches this controller returns, read off the SDK dispatcher's result.
 _RESULT: TypeAdapter[ComplyTestControllerResult] = TypeAdapter(
-    ComplyListScenariosSuccess | ComplyStateTransitionSuccess | ComplySeedSuccess | ComplyControllerError
+    ComplyListScenariosSuccess
+    | ComplyStateTransitionSuccess
+    | ComplyForcedDirectiveSuccess
+    | ComplySeedSuccess
+    | ComplyControllerError
 )
 
 
