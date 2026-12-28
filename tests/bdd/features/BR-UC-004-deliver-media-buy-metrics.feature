@@ -657,6 +657,19 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
     And the response should indicate "mb-002" has partial_data or delayed metrics
     # Gap analysis: adapter fails for subset of media buys -- partial data indicator
 
+  # LOCAL EDIT (2026-12-22): the scenario above carries two claims, and the strict xfail on its
+  # partial-data indicator (a production gap) left the first one graded by nothing: a buy the ad
+  # server answers is reported beside one it fails. This scenario carries that claim alone, so a
+  # change that lets one buy's adapter failure drop the others turns it red.
+  @T-UC-004-local-adapter-partial-others-reported @edge-case
+  Scenario: Adapter partial failure - a media buy the ad server answers is reported beside one it fails
+    Given a media buy "mb-001" owned by "buyer-001"
+    And a media buy "mb-002" owned by "buyer-001"
+    And the ad server adapter returns data for "mb-001" but errors for "mb-002"
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001", "mb-002"]
+    Then the response is compliant with the get_media_buy_delivery spec
+    And the response should include delivery data for "mb-001"
+
   @T-UC-004-empty-period @edge-case
   Scenario: Media buy exists but no delivery data for requested period
     Given a media buy "mb-001" owned by "buyer-001" with status "active"

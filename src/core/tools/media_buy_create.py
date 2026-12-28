@@ -21,6 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 if TYPE_CHECKING:
+    from src.adapters.base import CreativeTrafficker
     from src.core.database.models import CreativeAssignment
     from src.core.database.models import MediaPackage as DBMediaPackage
     from src.core.database.repositories.media_buy import MediaBuyRepository
@@ -121,13 +122,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from src.adapters import gam
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
+from src.core.adapter_factory import Adapter, AdServerConnection, BuyAdapters
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
-from src.core.database.models import AdapterConfig, CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
 from src.core.database.models import Creative as DBCreative
+from src.core.database.models import CurrencyLimit, MediaBuy, PersistedMediaBuyStatus, Tenant
 from src.core.database.models import Product as ModelProduct
 from src.core.helpers import log_tool_activity
-from src.core.helpers.adapter_helpers import get_adapter
 from src.core.helpers.creative_helpers import (
     process_and_upload_package_creatives,
 )
@@ -624,7 +625,7 @@ def _execute_adapter_media_buy_creation(
     start_time: datetime,
     end_time: datetime,
     package_pricing_info: dict[str, dict[str, Any]],
-    identity: ResolvedIdentity,
+    adapter: Adapter,
     carriers: Mapping[CarrierKey, CreativeToTraffic],
     named_packages: Sequence[MediaPackage],
     on_refused_before_booking: Callable[[], None] | None = None,
@@ -643,7 +644,8 @@ def _execute_adapter_media_buy_creation(
         start_time: Resolved campaign start datetime
         end_time: Resolved campaign end datetime
         package_pricing_info: Pricing model info per package
-        identity: The caller the adapter acts for (from a request or from stored ids)
+        adapter: The adapter of the ad-server connection the buy's products sit on
+            (``adapter_factory.BuyAdapters``), acting for the caller.
         carriers: Each creative as the pre-adapter gate read it for each package naming it.
             The adapter's pre-booking check is handed them per package, and refuses a
             creative it cannot traffic on its package; its booking is handed the same value.
@@ -660,9 +662,6 @@ def _execute_adapter_media_buy_creation(
     Raises:
         Exception: If adapter creation fails (with detailed logging)
     """
-    principal = identity.principal
-    adapter = get_adapter(identity)
-
     # Both order-writing paths, the direct create and the manual approval, come through here,
     # so this is the one place an adapter checks a buy before its ad server is written: the
     # pricing models it sells, its own limits, and every creative on its package. It answers
@@ -1307,19 +1306,14 @@ def execute_approved_media_buy(
                 stored={db_pkg.package_id: db_pkg for db_pkg in db_packages},
             )
 
-        # Resolution from stored ids: this job acts as the buy's owner, on the buy's
-        # account (refused above if the row has none). Resolved HERE, after the unit above
-        # has closed, because identity_of opens its own sessions (TenantContext.load,
-        # get_principal_by_id, and the account read when one is named) and
-        # get_db_session() yields the THREAD-SCOPED session with no nesting refcount — so
-        # calling it inside the block left the outer unit holding a closed session, and
-        # anything it wrote afterwards committed on its own transaction or not at all
-        # (GH #1644). Only the two ids cross the boundary, which is why the capture above
-        # is separate from this line.
+        # This job acts as the buy's owner, on the buy's account: there is no request, so the owner
+        # is resolved here, once, with nothing open (GH #1644). A buy whose products the seller no
+        # longer holds is refused by ``StoredBuys.one`` with AdCPPersistedStateError, which the
+        # handler below answers as a store defect.
         identity = identity_of(tenant_id, buy_principal_id, buy_account_id)
-        # Resolved before the unit below opens: get_adapter reads the adapter config in a session
-        # of its own, which would close the unit's session and lose the enrichment written there.
-        adapter = get_adapter(identity)
+        with MediaBuyUoW(tenant_id) as uow:
+            assert uow.media_buys is not None
+            adapter = BuyAdapters(identity, uow).of(uow.media_buys.get_by_ids([media_buy_id])).one().adapter
         # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
         # pending_approval, because nothing was booked.
         carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, gate_packages))
@@ -1349,7 +1343,7 @@ def execute_approved_media_buy(
                 start_time,
                 end_time,
                 package_pricing_info,
-                identity,
+                adapter,
                 carriers,
                 gate_packages,
                 on_refused_before_booking=_nothing_booked,
@@ -1432,13 +1426,17 @@ def execute_approved_media_buy(
                 if assets:
                     logger.info(f"[APPROVAL] Uploading {len(assets)} creatives to adapter")
 
+                    # The approval goes on without the upload when the ad server takes creatives
+                    # but this adapter cannot upload them, as it did before the one decision.
+                    trafficker = _creative_trafficker(
+                        adapter, skip_unavailable_as=f"[APPROVAL] Creatives of media buy {media_buy_id} not uploaded"
+                    )
+
                     # Call adapter's add_creative_assets method
                     # For GAM, the media_buy_id is the GAM order ID
                     try:
-                        if hasattr(adapter, "creatives_manager") and adapter.creatives_manager and order_id:
-                            asset_statuses = adapter.creatives_manager.add_creative_assets(
-                                order_id, assets, datetime.now(UTC)
-                            )
+                        if trafficker is not None and order_id:
+                            asset_statuses = trafficker.add_creative_assets(order_id, assets, datetime.now(UTC))
                             logger.info(f"[APPROVAL] Creative upload completed: {len(asset_statuses)} assets processed")
 
                             # Enrich creatives (concept + platform id) on success; log failures.
@@ -1482,7 +1480,6 @@ def execute_approved_media_buy(
         # 2. Creatives may have been uploaded after the initial approval attempt
         logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} in GAM"))
         try:
-            adapter = get_adapter(identity)
             if hasattr(adapter, "orders_manager") and adapter.orders_manager:
                 approval_success = adapter.orders_manager.approve_order(order_id)
                 if approval_success:
@@ -1572,6 +1569,35 @@ def execute_approved_media_buy(
         return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(e))
 
 
+def _creative_trafficker(adapter: Adapter, *, skip_unavailable_as: str | None = None) -> "CreativeTrafficker | None":
+    """The service that takes creatives onto *adapter*'s booked orders, or None when it takes none.
+
+    The one place core decides creative trafficking, for the approval's upload, the push and
+    the hold. An ad server that takes no creatives onto its orders (the mock) answers
+    None, and the caller has nothing to do. A sandbox account's simulator carries the fact of
+    the ad server it stands in for (``adapter_factory._build``). The ``hasattr`` probe is
+    the pre-existing one, kept here alone until #2483 moves creatives behind the contract.
+
+    An ad server that takes creatives through an adapter that cannot upload them (GAM with no
+    advertiser) is refused, for the push, which reports it to the seller. A caller that goes on
+    without the upload (the approval, as on main, and the hold) names its work in
+    *skip_unavailable_as*: the refusal is logged under that label and answered as None.
+
+    Raises:
+        AdCPConfigurationError: The ad server takes creatives, but this adapter cannot upload
+            them, and *skip_unavailable_as* is None.
+    """
+    if not adapter.capabilities.supports_creative_trafficking:
+        return None
+    if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:
+        return adapter.creatives_manager
+    unavailable = AdCPConfigurationError(field="creatives_manager")
+    if skip_unavailable_as is None:
+        raise unavailable
+    logger.warning(log_safe(f"{skip_unavailable_as}: {unavailable!r}"))
+    return None
+
+
 @dataclass(frozen=True)
 class CreativePushFailure:
     """Why a push did not place a creative.
@@ -1586,6 +1612,7 @@ class CreativePushFailure:
 
 def push_creative_to_existing_buy(
     *,
+    identity: ResolvedIdentity | None,
     creative_id: str,
     media_buy_id: str,
     tenant_id: str,
@@ -1604,38 +1631,44 @@ def push_creative_to_existing_buy(
     ``package_ids`` limits the push to those of the creative's packages on the buy;
     ``None`` pushes to every package the creative is assigned to there.
 
-    The push acts as the buy's owner: it pushes that principal's creative, through that
-    principal's assignment rows.
+    ``identity`` is the caller of the request the push belongs to, whose own buy this is. ``None``
+    is a push no buyer asked for, after the seller approved the creative: it acts as the buy's
+    owner, resolved here, once. Either way it pushes that principal's
+    creative, through that principal's assignment rows, and a buy on a sandbox account is pushed
+    to the simulating adapter and never to a live ad server (sandbox.mdx 3.2.7 :232).
 
-    Returns None on success, and the failure otherwise.
+    Trafficking is decided by :func:`_creative_trafficker`: an ad server that takes no
+    creatives onto its orders has nothing to push, so the push returns None without asking it,
+    and one that takes them through an adapter that cannot upload them is a failure.
+
+    Returns None on success or when there is nothing to push, and the failure otherwise.
     """
     from src.core.database.repositories.uow import AdminCreativeUoW
 
     try:
-        # TWO PHASES, SEQUENTIAL, NEVER NESTED — and the ordering is load-bearing.
-        #
-        # identity_of opens its own sessions (TenantContext.load, get_principal_by_id, and
-        # the account read when one is named), and get_db_session() yields the
-        # THREAD-SCOPED session with no nesting refcount — so its exit runs
-        # session.close(); scoped.remove() on the SAME session object an enclosing unit
-        # holds. Called from inside the work block, as it was, it left that unit holding a
-        # closed session, and the reads and the update_data WRITE below ran against it:
-        # the push returned success while the enrichment was silently never persisted
-        # (GH #1644, graded by tests/integration/test_push_creative_to_existing_buy.py).
-        #
-        # The buy's owner is a fact of the stored buy, so phase one reads it and CLOSES,
-        # phase two resolves with nothing open, and the work block opens afterwards.
+        # SEQUENTIAL UNITS, NEVER NESTED (GH #1644, graded by
+        # tests/integration/test_push_creative_to_existing_buy.py): the buy's owner is read in a
+        # unit that closes and resolved with none open, before the work block opens.
+        # A buy whose products are gone is refused by ``StoredBuys.one``: the failure below reports it.
+        if identity is None:
+            with AdminCreativeUoW(tenant_id) as buy_uow:
+                assert buy_uow.media_buys is not None
+                buy = buy_uow.media_buys.get_by_id(media_buy_id)
+                if buy is None:
+                    return CreativePushFailure(f"Media buy {media_buy_id} not found")
+                buy_principal_id = buy.principal_id
+                buy_account_id = buy.account_id
+            identity = identity_of(tenant_id, buy_principal_id, buy_account_id)
+        buy_principal_id = identity.principal_id
         with AdminCreativeUoW(tenant_id) as buy_uow:
             assert buy_uow.media_buys is not None
-            buy = buy_uow.media_buys.get_by_id(media_buy_id)
-            if buy is None:
-                return CreativePushFailure(f"Media buy {media_buy_id} not found")
-            buy_principal_id = buy.principal_id
-
-        # Nothing is open here. This is the whole point of the split. get_adapter reads the
-        # adapter config in a session of its own, so it is resolved here too.
-        identity = identity_of(tenant_id, buy_principal_id)
-        adapter = get_adapter(identity)
+            adapter = BuyAdapters(identity, buy_uow).of(buy_uow.media_buys.get_by_ids([media_buy_id])).one().adapter
+        # Raises when the ad server takes creatives but its adapter cannot upload them: the
+        # failure below reports it.
+        trafficker = _creative_trafficker(adapter)
+        if trafficker is None:
+            # The buy's ad server takes no creatives onto its orders: nothing to push.
+            return None
 
         with AdminCreativeUoW(tenant_id) as uow:
             assert uow.creatives is not None
@@ -1664,10 +1697,6 @@ def push_creative_to_existing_buy(
             if not matching:
                 return CreativePushFailure(f"No assignment of creative {creative_id} to media buy {media_buy_id}")
 
-            # Resolved above, outside every unit. See the comment at the top of the try.
-            if not (hasattr(adapter, "creatives_manager") and adapter.creatives_manager):
-                return CreativePushFailure("Adapter does not support creative upload")
-
             packages = uow.media_buys.get_packages(media_buy_id)
             platform_order_id = _stored_order_id(packages)
             if not platform_order_id:
@@ -1686,27 +1715,19 @@ def push_creative_to_existing_buy(
             package_assignments = _package_assignments_by_creative(matching, packages, carriers)[creative_id]
             revision = creative.updated_at
 
-        # A new/outdated html5 bundle is fetched with nothing open, as on approval;
-        # a current platform creative is associated without fetching its original URL.
-        # No session waits on a counterparty (#2652). The read and the write are
-        # two units for that reason; the write reads the creative again, and pushes it only if
-        # it is still the revision read here.
-        try:
-            carriers = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, ()))
-        except AdCPSalesAgentError as refusal:
-            return CreativePushFailure(f"Creative {creative_id} is not trafficked: {refusal}", refusal)
-        return _upload_to_live_order(
-            adapter.creatives_manager.add_creative_assets,
+        # The read and the write are two units; the write reads the creative again, and pushes it
+        # only if it is still the revision read here.
+        return _push_to_ad_server(
+            adapter,
+            trafficker.add_creative_assets,
+            carriers,
             tenant_id=tenant_id,
             principal_id=buy_principal_id,
             creative_id=creative_id,
             revision=revision,
             media_buy_id=media_buy_id,
             platform_order_id=platform_order_id,
-            package_assignments=[
-                {**assignment, "creative": carriers[(assignment["package_id"], creative_id)]}
-                for assignment in package_assignments
-            ],
+            package_assignments=package_assignments,
         )
 
     except Exception as e:
@@ -1715,6 +1736,43 @@ def push_creative_to_existing_buy(
             exc_info=True,
         )
         return CreativePushFailure(str(e), adcp_error_for(e))
+
+
+def _push_to_ad_server(
+    adapter: Adapter,
+    upload: Callable[[str, list[AdapterCreativeAsset], datetime], list[AssetStatus]],
+    carriers: dict[CarrierKey, CreativeToTraffic],
+    *,
+    tenant_id: str,
+    principal_id: str,
+    creative_id: str,
+    revision: datetime | None,
+    media_buy_id: str,
+    platform_order_id: str,
+    package_assignments: list[PackageAssignmentDict],
+) -> CreativePushFailure | None:
+    """Push the creative through one of the buy's ad servers: fetch its new html5 bundle, then upload.
+
+    The bundle is fetched with nothing open, as on approval; a current platform creative is
+    associated without fetching its original URL. No session waits on a counterparty (#2652).
+    """
+    try:
+        fetched = run_async_in_sync_context(_with_html5_bundles(adapter, carriers, ()))
+    except AdCPSalesAgentError as refusal:
+        return CreativePushFailure(f"Creative {creative_id} is not trafficked: {refusal}", refusal)
+    return _upload_to_live_order(
+        upload,
+        tenant_id=tenant_id,
+        principal_id=principal_id,
+        creative_id=creative_id,
+        revision=revision,
+        media_buy_id=media_buy_id,
+        platform_order_id=platform_order_id,
+        package_assignments=[
+            {**assignment, "creative": fetched[(assignment["package_id"], creative_id)]}
+            for assignment in package_assignments
+        ],
+    )
 
 
 def _upload_to_live_order(
@@ -1783,7 +1841,7 @@ def _upload_to_live_order(
         return CreativePushFailure(f"Adapter did not report status for creative {creative_id}")
 
 
-def hold_creative_at_ad_server(*, tenant_id: str, principal_id: str, ad_server_creative_id: str) -> None:
+def hold_creative_at_ad_server(*, identity: ResolvedIdentity, creative_id: str, ad_server_creative_id: str) -> None:
     """Stop the ad server serving a creative whose changed content awaits the seller's review.
 
     docs/creative/task-reference/sync_creatives.mdx (v3.2.7), Creative revisions: "The prior
@@ -1792,17 +1850,32 @@ def hold_creative_at_ad_server(*, tenant_id: str, principal_id: str, ad_server_c
     approved". The approval's push (``push_creative_to_existing_buy``) serves it again. Runs
     once the sync has committed and nothing of it is open; a failure is logged, because the
     sync has already been answered.
+
+    The hold acts for the sync's caller, *identity*, on every buy of the creative the seller still
+    reaches, through their products' adapters (:class:`BuyAdapters`). A request on a sandbox
+    account reaches the simulator, so it makes no live call (sandbox.mdx 3.2.7 :232). A buy whose products are gone reaches no adapter, and is logged. Trafficking is
+    decided by :func:`_creative_trafficker`, as for the push.
     """
-    from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant
-    from src.core.tenant_context import TenantContext
+    from src.core.database.repositories.uow import AdminCreativeUoW
 
     try:
-        tenant = TenantContext.load(tenant_id)
-        if tenant is None or not get_adapter_class_for_tenant(tenant).capabilities.supports_creative_trafficking:
-            return
-        adapter = get_adapter(identity_of(tenant_id, principal_id))
-        if hasattr(adapter, "creatives_manager") and adapter.creatives_manager:
-            adapter.creatives_manager.set_creative_serving(ad_server_creative_id, serving=False)
+        with AdminCreativeUoW(identity.tenant_id) as uow:
+            assert uow.media_buys is not None
+            assigned = uow.media_buys.buy_packages_of_creative(creative_id, identity.principal_id)
+            stored = BuyAdapters(identity, uow).of(list(dict.fromkeys(buy for buy, _package in assigned)))
+        for unreached in stored.unreached:
+            logger.warning(
+                log_safe(
+                    f"[HOLD] Ad server creative {ad_server_creative_id} not held through media buy "
+                    f"{unreached.media_buy_id}: {unreached.cause}"
+                )
+            )
+        for group in stored.groups:
+            trafficker = _creative_trafficker(
+                group.adapter, skip_unavailable_as=f"[HOLD] Ad server creative {ad_server_creative_id} not held"
+            )
+            if trafficker is not None:
+                trafficker.set_creative_serving(ad_server_creative_id, serving=False)
     except Exception as e:
         logger.error(
             log_safe(f"[HOLD] Ad server creative {ad_server_creative_id} not held from serving during review: {e}"),
@@ -2766,18 +2839,15 @@ async def _create_media_buy_impl(
                     details=CapabilityRefusalDetails(capability="currency", rejected_value=request_currency),
                 )
 
-            # Check if currency is supported by GAM network (if GAM is configured)
-            # GAM only accepts: primary currency OR enabled secondary currencies
-            adapter_config_stmt = select(AdapterConfig).where(AdapterConfig.tenant_id == tenant.tenant_id)
-            adapter_config = session.scalars(adapter_config_stmt).first()
-            if adapter_config and adapter_config.gam_network_currency:
-                # Build list of supported currencies: primary + any secondary
-                supported_currencies = {adapter_config.gam_network_currency}
-                if adapter_config.gam_secondary_currencies:
-                    supported_currencies.update(adapter_config.gam_secondary_currencies)
-
-                if request_currency not in supported_currencies:
-                    # Same seller-capability gap as above, scoped to the GAM network.
+            # The ad-server connection each requested product sits on answers which currencies a
+            # buy on it may be in (GAM: the network's primary and secondary currencies); ``None``
+            # accepts any currency. A tenant with no ad server is refused here, as everywhere. The
+            # group's adapter is the one the buy is booked through, below.
+            group = BuyAdapters(identity, validation_uow).for_products(products).one()
+            for product in products:
+                supported_currencies = AdServerConnection.of_product(product).settings.supported_currencies()
+                if supported_currencies is not None and request_currency not in supported_currencies:
+                    # Same seller-capability gap as above, scoped to the ad server.
                     raise AdCPCapabilityNotSupportedError()
 
             # NEW: Validate pricing_model selections (AdCP PR #88)
@@ -2958,6 +3028,9 @@ async def _create_media_buy_impl(
                         budget_limit=Decimal(str(currency_limit.max_daily_package_spend)),
                     )
 
+            # The adapter of the ad-server connection the requested products sit on (the group above).
+            adapter = group.adapter
+
         # targeting_overlay is at package level per AdCP spec.
         refuse_invalid_package_overlays([pkg.targeting_overlay for pkg in req.packages or []])
 
@@ -3015,8 +3088,6 @@ async def _create_media_buy_impl(
                 if step:
                     ctx_manager.update_workflow_step(step.step_id, status="failed", error_message=str(e))
                 raise
-
-        adapter = get_adapter(identity)
 
         # Check if manual approval is required
         # Use tenant.human_review_required as the authoritative source, with adapter setting as fallback.
@@ -3716,7 +3787,7 @@ async def _create_media_buy_impl(
                 start_time,
                 end_time,
                 package_pricing_info,
-                identity,
+                adapter,
                 carriers,
                 packages,
                 on_refused_before_booking=(
