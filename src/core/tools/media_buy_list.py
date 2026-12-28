@@ -148,7 +148,7 @@ def _get_media_buys_impl(
     #
     # The resolver puts an account on the identity iff the REQUEST named one, so a None here
     # is exactly "omitted": a listing that spans all accessible accounts, as the spec says.
-    account_filter = identity.account.account_id if identity.account is not None else None
+    account_filter = identity.account_id
 
     # Both guards RAISE rather than degrading to an empty list plus a payload
     # advisory, and both now use the shared helpers every other media-buy tool
@@ -484,11 +484,7 @@ def _fetch_target_media_buys(
     # turns an AccountReference -- id, or a natural key of brand + operator -- into one id on
     # the identity, once, for every tool. Filtering here on the raw reference would re-do that
     # resolution in a read path and get a different answer for the natural-key form.
-    buys = uow.media_buys.get_by_principal(
-        principal_id,
-        media_buy_ids=req.media_buy_ids,
-        account_id=account_id,
-    )
+    buys = uow.media_buys.get_by_principal(principal_id, account_id=account_id, media_buy_ids=req.media_buy_ids)
 
     kept: list[tuple[MediaBuy, MediaBuyStatus, int]] = []
     for buy in buys:

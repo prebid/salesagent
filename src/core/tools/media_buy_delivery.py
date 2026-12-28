@@ -211,7 +211,7 @@ def get_media_buy_delivery(
         assert uow.media_buys is not None
         repo = uow.media_buys
 
-        target_media_buys = _get_target_media_buys(req, principal_id, repo, reference_date)
+        target_media_buys = _get_target_media_buys(req, identity, repo, reference_date)
 
         # Diff requested IDs vs found IDs to report missing ones
         not_found_errors: list[Error] = []
@@ -681,10 +681,12 @@ def _resolve_delivery_status_filter(
 
 def _get_target_media_buys(
     req: GetMediaBuyDeliveryRequest,
-    principal_id: str,
+    identity: ResolvedIdentity,
     repo: MediaBuyRepository,
     reference_date: date,
 ) -> list[tuple[str, MediaBuy]]:
+    """The caller's buys the request asks for and reaches (``get_by_principal``), each with its id."""
+    principal_id = identity.principal_id
     # The internal delivery filter vocabulary is exactly the canonical status
     # set (pending_creatives, pending_start, active, paused, completed,
     # rejected, canceled, plus delivery-only "failed").
@@ -699,11 +701,9 @@ def _get_target_media_buys(
     else:
         filter_statuses = _resolve_delivery_status_filter(req.status_filter, valid_internal_statuses)
 
-    # Fetch media buys by IDs or all for principal
-    if req.media_buy_ids:
-        fetched_buys = repo.get_by_principal(principal_id, media_buy_ids=req.media_buy_ids)
-    else:
-        fetched_buys = repo.get_by_principal(principal_id)
+    fetched_buys = repo.get_by_principal(
+        principal_id, account_id=identity.account_id, media_buy_ids=req.media_buy_ids or None
+    )
 
     # Filter on the persisted status (authoritative), date-refined against the same
     # reference date the reported status uses.

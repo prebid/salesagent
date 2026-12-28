@@ -648,6 +648,12 @@ class GamSellerMixin:
         self._commit_factory_data()
         return media_buy
 
+    def booked_buy_id(self, package_id: str) -> str:
+        """The id of the buyer's buy that books *package_id*."""
+        from src.core.database.models import MediaPackage
+
+        return str(self.get_one(MediaPackage, package_id=package_id).media_buy_id)
+
     def pause_booked_package(self, package_id: str) -> None:
         """Pause *package_id* of the env's buyer's booked buy, in the column ``update_media_buy`` writes."""
         from src.core.database.models import MediaPackage

@@ -713,6 +713,18 @@ def given_buyer_holds_booked_buy(
         ctx["other_buyers_media_buy"] = media_buy
 
 
+@given(
+    parsers.re(
+        r"the account of the buyer's buy with package \"(?P<package_id>[^\"]+)\" is (?P<status>\w+)"
+        r"(?P<sandbox>, and a sandbox)?$"
+    )
+)
+def given_booked_buy_account_status(ctx: dict, package_id: str, status: str, sandbox: str | None) -> None:
+    """The buyer's buy booking *package_id* is on an account of its own, in *status* (enums/account-status.json)."""
+    env = ctx["env"]
+    env.put_buy_on_account(env.booked_buy_id(package_id), status=status, sandbox=True if sandbox else None)
+
+
 @given(parsers.re(r'the buyer has (?P<state>paused|left) package "(?P<package>[^"]+)" of the buy$'))
 def given_buyer_set_package_paused(ctx: dict, state: str, package: str) -> None:
     """The package's stored ``paused``, as ``update_media_buy`` leaves it; "left" is a package not paused."""
