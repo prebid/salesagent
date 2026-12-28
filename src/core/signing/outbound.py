@@ -285,6 +285,9 @@ def _warn_unsignable_challenge(tenant_id: str) -> None:
 def signing_repo(tenant_id: str | None) -> Iterator[SigningKeyRepository | None]:
     """The tenant-scoped signing repository, on a session THIS function owns.
 
+    Use a separate session. Closing a thread-scoped one inside creative verification
+    would close the caller's savepoint and discard its writes.
+
     It always opens its own and takes none from a caller. A ``repo=`` parameter used to
     let a caller donate one built on ITS session, which is how the webhook delivery loop
     came to hold a pooled connection across ``time.sleep`` and a POST to a buyer-supplied
@@ -299,10 +302,10 @@ def signing_repo(tenant_id: str | None) -> Iterator[SigningKeyRepository | None]
         yield None
         return
 
-    from src.core.database.database_session import get_db_session
+    from src.core.database.database_session import get_separate_session
     from src.core.database.repositories.signing_key import SigningKeyRepository
 
-    with get_db_session() as session:
+    with get_separate_session() as session:
         yield SigningKeyRepository(session, tenant_id)
 
 

@@ -875,7 +875,7 @@ class TestUC003UpdateCreativeIds:
         # Build creative mocks
         creatives = []
         for i, cid in enumerate(creative_ids):
-            c = MagicMock()
+            c = MagicMock(data={})
             c.creative_id = cid
             c.status = statuses[i] if statuses else "active"
             # The four stored identity columns, through the production mapping. A MagicMock
@@ -912,7 +912,7 @@ class TestUC003UpdateCreativeIds:
             env.mock["uow"].return_value.media_buys.get_by_id.return_value = mock_mb
 
             # Only C1 found, C999 missing
-            c1 = MagicMock()
+            c1 = MagicMock(data={})
             c1.creative_id = "C1"
             c1.status = "active"
             env.mock["uow"].return_value.creatives.get_by_ids.side_effect = None
@@ -940,7 +940,7 @@ class TestUC003UpdateCreativeIds:
             self._setup_creative_mocks(env, ["C1"], statuses=["error"])
 
             # Product with no format restriction (to isolate the status check).
-            mock_product = MagicMock()
+            mock_product = MagicMock(creative_policy=None)
             mock_product.format_ids = []
             mock_product.name = "Test Product"
             env.mock["uow"].return_value.products.get_by_id.return_value = mock_product
@@ -965,7 +965,7 @@ class TestUC003UpdateCreativeIds:
         with MediaBuyUpdateEnv(principal_id="principal_test", tenant_id="tenant_test") as env:
             self._setup_creative_mocks(env, ["C1"], statuses=["rejected"])
 
-            mock_product = MagicMock()
+            mock_product = MagicMock(creative_policy=None)
             mock_product.format_ids = []
             mock_product.name = "Test Product"
             env.mock["uow"].return_value.products.get_by_id.return_value = mock_product
@@ -998,7 +998,7 @@ class TestUC003UpdateCreativeIds:
             mock_mb.approved_at = None
             uow.media_buys.get_by_id.return_value = mock_mb
 
-            c1 = MagicMock()
+            c1 = MagicMock(data={})
             c1.creative_id = "C1"
             c1.status = "active"
             stamp_format_identity(c1, format_id="display_300x250")
@@ -1008,7 +1008,7 @@ class TestUC003UpdateCreativeIds:
             mock_pkg = stub_package_row(package_config={"product_id": "prod_1"})
             uow.media_buys.get_package.return_value = mock_pkg
 
-            mock_product = MagicMock()
+            mock_product = MagicMock(creative_policy=None)
             mock_product.format_ids = []  # no restriction
             mock_product.name = "Test Product"
             uow.products.get_by_id.return_value = mock_product

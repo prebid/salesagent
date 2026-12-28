@@ -176,7 +176,7 @@ class TestPlacementIdsValidation:
 
             # Creative validation: c1 exists, approved, no format restriction so
             # the placement check is the one that rejects.
-            mock_creative = MagicMock(creative_id="c1", status="approved")
+            mock_creative = MagicMock(creative_id="c1", status="approved", data={})
             # The FOUR stored identity columns, through the production mapping.
             # ``agent_url=`` and ``format=`` were loose names the Creative model does
             # not carry; CreativeFormatIdentity.from_row reads legacy_format_id /
@@ -184,7 +184,7 @@ class TestPlacementIdsValidation:
             # with a Mock, which is not a state those columns can hold.
             stamp_format_identity(mock_creative, format_id="display_300x250")
             mock_uow.creatives.get_by_ids.return_value = [mock_creative]
-            mock_uow.products.get_by_id.return_value = MagicMock(format_ids=[])
+            mock_uow.products.get_by_id.return_value = MagicMock(format_ids=[], creative_policy=None)
 
             # 3. product lookup via session (not in repo)
             mock_product = MagicMock()
@@ -290,7 +290,7 @@ class TestPlacementIdsValidation:
 
             # Creative validation: c1 exists, approved, no format restriction so
             # the placement-support check is the one that rejects.
-            mock_creative = MagicMock(creative_id="c1", status="approved")
+            mock_creative = MagicMock(creative_id="c1", status="approved", data={})
             # The FOUR stored identity columns, through the production mapping.
             # ``agent_url=`` and ``format=`` were loose names the Creative model does
             # not carry; CreativeFormatIdentity.from_row reads legacy_format_id /
@@ -300,7 +300,7 @@ class TestPlacementIdsValidation:
             mock_uow.creatives.get_by_ids.return_value = [mock_creative]
             # The package's product: no format restriction, and NO placements (empty list)
             mock_uow.products.get_by_id.return_value = MagicMock(
-                format_ids=[], placements=[], product_id="prod_no_placements"
+                format_ids=[], placements=[], product_id="prod_no_placements", creative_policy=None
             )
 
             req = UpdateMediaBuyRequest(
