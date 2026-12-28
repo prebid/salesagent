@@ -1723,10 +1723,38 @@ def then_gam_approved_created_order(ctx: dict, times: str) -> None:
 
 @then("the seller started no background approval of the order")
 def then_no_background_approval(ctx: dict) -> None:
-    """No background approval job exists for the one order GAM created, in any status."""
+    """No approval job exists for the one order GAM created, in any status."""
     (order,) = _orders_created(ctx)
-    jobs = ctx["env"].background_order_approvals_of(str(order["id"]))
-    assert jobs == [], f"the seller started background approvals {jobs} of order {order['id']}"
+    jobs = ctx["env"].order_approval_jobs_of(str(order["id"]))
+    assert jobs == [], f"the seller recorded approval jobs {jobs} of order {order['id']}"
+
+
+@then("the seller recorded the approval of the order it created as failed")
+def then_order_approval_recorded_failed(ctx: dict) -> None:
+    """One approval job exists for the one order GAM created, and it failed."""
+    (order,) = _orders_created(ctx)
+    jobs = ctx["env"].order_approval_jobs_of(str(order["id"]))
+    assert jobs == ["failed"], f"expected one failed approval job of order {order['id']}; the seller holds {jobs}"
+
+
+@given("the buyer registers an HMAC-signed webhook with the create, and its endpoint answers")
+def given_buyer_webhook_answers(ctx: dict) -> None:
+    from tests.bdd.steps.generic.given_config import attach_push_notification_config
+    from tests.factories.webhook import hmac_authentication
+
+    attach_push_notification_config(ctx, ctx["env"].answer_buyer_webhooks(), authentication=hmac_authentication())
+
+
+@then("the buyer was told by webhook that the approval of the order it created failed")
+def then_buyer_told_approval_failed(ctx: dict) -> None:
+    """Exactly one order-approval webhook reached the buyer, saying the order's approval failed."""
+    (order,) = _orders_created(ctx)
+    told = [
+        (body.get("status"), body.get("order_id"))
+        for body in ctx["env"].buyer_webhooks()
+        if body.get("event") == "order_approval_update"
+    ]
+    assert told == [("failed", str(order["id"]))], f"expected one failed approval webhook; the buyer got {told}"
 
 
 @then("Google Ad Manager associated that creative with both line items it created")

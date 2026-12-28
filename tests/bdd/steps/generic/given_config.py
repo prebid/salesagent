@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from typing import Any
 
 from adcp.types.domains.core.requirements.image_asset_requirements import (  # no stable alias in adcp.types
     ImageAssetRequirements,
@@ -432,7 +433,7 @@ def push_notification_config_with_url(ctx: dict, url: str) -> None:
     attach_push_notification_config(ctx, url)
 
 
-def attach_push_notification_config(ctx: dict, url: str) -> dict:
+def attach_push_notification_config(ctx: dict, url: str, **fields: Any) -> dict:
     """Put a push_notification_config on the context, ONE way, and return it.
 
     THE OWNER OF THE CTX PROTOCOL, not just of the payload shape. The factory
@@ -456,7 +457,7 @@ def attach_push_notification_config(ctx: dict, url: str) -> dict:
     stopped falling back to it, nothing read it, and a second spelling of a fact
     is how the two sentences disagreed in the first place.
     """
-    config = PushNotificationConfigRequestFactory.payload(url=url)
+    config = PushNotificationConfigRequestFactory.payload(url=url, **fields)
     ctx["push_notification_config"] = config
     if "request_kwargs" in ctx:
         ctx["request_kwargs"]["push_notification_config"] = config

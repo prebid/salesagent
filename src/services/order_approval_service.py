@@ -135,8 +135,10 @@ def approve_on_booking(adapter: Adapter, order_id: str, *, product_id: str | Non
 
     Called by ``create_media_buy`` after an adapter that approves orders (``supports_order_approval``)
     booked *order_id* for the buyer it acts for. The background approval starts only when the ad
-    server answers NOT_YET. Not approving the order does not fail the booking: the order and its
-    line items exist, so each failure here is logged.
+    server answers NOT_YET. A refusal is not asked again: it is recorded as a failed approval job and
+    the buyer is told by webhook, through the one writer of a failed approval
+    (:func:`_mark_approval_failed`), as the background approval does when it gives up. Not approving
+    the order does not fail the booking: the order and its line items exist, and the buy keeps its status.
 
     Args:
         adapter: The adapter that booked the order, acting for the buyer
@@ -150,17 +152,30 @@ def approve_on_booking(adapter: Adapter, order_id: str, *, product_id: str | Non
         if answer is ApprovalAttempt.APPROVED:
             logger.info(f"Approved order {order_id}")
             return
+        assert isinstance(adapter.identity, ResolvedIdentity), "an order is booked for a buyer"
+        identity = adapter.identity
         if answer is ApprovalAttempt.REFUSED:
-            logger.error(f"The ad server refused to approve order {order_id}; it stays unapproved")
+            logger.error(f"The ad server refused to approve order {order_id}; recording the failed approval")
+            approval_id = _record_approval_job(
+                order_id,
+                order_id,  # The adapter answers the order id as the media buy id
+                identity,
+                adapter_id=adapter_id_of(adapter.settings),
+                webhook_url=webhook_url,
+                attempts=1,
+                max_attempts=1,
+            )
+            _mark_approval_failed(
+                approval_id, _refused_message(1, 1), webhook_url, identity.tenant_id, identity.principal_id, order_id
+            )
             return
         logger.info(f"Order {order_id} cannot be approved yet - starting background approval task")
-        assert isinstance(adapter.identity, ResolvedIdentity), "an order is booked for a buyer"
         assert product_id is not None, "a booked package names its product"
         try:
             approval_id = start_order_approval_background(
                 order_id=order_id,
                 media_buy_id=order_id,  # The adapter answers the order id as the media buy id
-                identity=adapter.identity,
+                identity=identity,
                 product_id=product_id,
                 adapter_id=adapter_id_of(adapter.settings),
                 webhook_url=webhook_url,
@@ -214,28 +229,15 @@ def start_order_approval_background(
             if approval.progress and approval.progress.get("order_id") == order_id:
                 raise ValueError(f"Approval already running for order {order_id}: {approval.sync_id}")
 
-        # Create new approval job
-        from src.core.database.repositories.sync_job import SyncJobRepository
-
-        approval_id = f"approval_{order_id}_{int(datetime.now(UTC).timestamp())}"
-        SyncJobRepository(db, identity.tenant_id).create(
-            approval_id,
-            "order_approval",
-            adapter_type=adapter_id,
-            status="running",
-            triggered_by="order_creation",
-            triggered_by_id=media_buy_id,
-            progress={
-                "order_id": order_id,
-                "media_buy_id": media_buy_id,
-                "principal_id": identity.principal_id,
-                "webhook_url": webhook_url,
-                "attempts": 0,
-                "max_attempts": max_attempts,
-                "phase": "Starting approval polling",
-            },
-        )
-        db.commit()
+    approval_id = _record_approval_job(
+        order_id,
+        media_buy_id,
+        identity,
+        adapter_id=adapter_id,
+        webhook_url=webhook_url,
+        attempts=0,
+        max_attempts=max_attempts,
+    )
 
     # Reserve the stop signal BEFORE starting the thread, so a cancel racing the
     # start still lands: the worker reads the signal, and a caller that cancels
@@ -268,6 +270,51 @@ def start_order_approval_background(
     logger.info(f"Started background approval polling thread: {approval_id}")
 
     return approval_id
+
+
+def _record_approval_job(
+    order_id: str,
+    media_buy_id: str,
+    identity: ResolvedIdentity,
+    *,
+    adapter_id: str,
+    webhook_url: str | None,
+    attempts: int,
+    max_attempts: int,
+) -> str:
+    """Record a running ``order_approval`` job for *order_id*, committed, and answer its id.
+
+    The one record of an approval: the background approval updates it as it asks, and
+    :func:`_mark_approval_failed` or :func:`_mark_approval_complete` ends it.
+    """
+    from src.core.database.repositories.sync_job import SyncJobRepository
+
+    approval_id = f"approval_{order_id}_{int(datetime.now(UTC).timestamp())}"
+    with get_db_session() as db:
+        SyncJobRepository(db, identity.tenant_id).create(
+            approval_id,
+            "order_approval",
+            adapter_type=adapter_id,
+            status="running",
+            triggered_by="order_creation",
+            triggered_by_id=media_buy_id,
+            progress={
+                "order_id": order_id,
+                "media_buy_id": media_buy_id,
+                "principal_id": identity.principal_id,
+                "webhook_url": webhook_url,
+                "attempts": attempts,
+                "max_attempts": max_attempts,
+                "phase": "Starting approval polling",
+            },
+        )
+        db.commit()
+    return approval_id
+
+
+def _refused_message(attempts: int, max_attempts: int) -> str:
+    """What a failed approval job and the buyer's webhook say when the ad server refused the order."""
+    return f"The ad server refused to approve the order (attempt {attempts} of {max_attempts})."
 
 
 def _approving_adapter(identity: ResolvedIdentity, product_id: str) -> Adapter:
@@ -340,8 +387,14 @@ def _run_approval_thread(
             return
 
         if answer is ApprovalAttempt.REFUSED:
-            error_msg = f"The ad server refused to approve the order (attempt {attempts} of {max_attempts})."
-            _mark_approval_failed(approval_id, error_msg, webhook_url, tenant_id, principal_id, media_buy_id)
+            _mark_approval_failed(
+                approval_id,
+                _refused_message(attempts, max_attempts),
+                webhook_url,
+                tenant_id,
+                principal_id,
+                media_buy_id,
+            )
             return
         if answer is ApprovalAttempt.NOT_YET:
             error_msg = (
