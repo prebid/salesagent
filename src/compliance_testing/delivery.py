@@ -26,6 +26,7 @@ KNOWN CEILINGS:
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from adcp.server import TestControllerError
@@ -99,11 +100,15 @@ def simulate_delivery(identity: AccountIdentity, media_buy_id: str, params: dict
             )
         previous = uow.delivery_simulations.load(media_buy_id)
         totals = _running_totals(previous.totals if previous is not None else None, given)
-        totals["spend"] = float(totals.get("spend") or 0) + float(spend.get("amount") or 0)
+        amount = Decimal(str(totals.get("spend") or 0)) + Decimal(str(spend.get("amount") or 0))
+        totals["spend"] = float(amount)
         packages = package_ids or [f"{media_buy_id}_pkg_1"]
         impressions = _split(int(totals["impressions"]), len(packages))
-        # Split in cents with the remainder on the first package, so the packages sum to the total.
-        spends = [cents / 100 for cents in _split(round(totals["spend"] * 100), len(packages))]
+        # Preserve sub-cent amounts. Split whole units of the finest reported
+        # precision (at least cents) and leave the remainder on the first package.
+        scale = max(2, -int(amount.as_tuple().exponent))
+        units = _split(int(amount.scaleb(scale)), len(packages))
+        spends = [float(Decimal(share).scaleb(-scale)) for share in units]
         report = AdapterGetMediaBuyDeliveryResponse(
             media_buy_id=media_buy_id,
             reporting_period=_period(buy.start_time, buy.end_time),

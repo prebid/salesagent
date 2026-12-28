@@ -197,6 +197,51 @@ def test_a_new_storyboard_starts_without_the_previous_ones_seeded_products(integ
     assert third is True
 
 
+def test_failed_seed_cannot_claim_an_ordinary_product_or_mutate_its_prices(integration_db, monkeypatch):
+    from adcp.server import TestControllerError
+
+    from src.compliance_testing import seeding
+    from src.core.database.models import PricingOption, Product
+    from tests.factories import ProductFactory
+
+    def refuse(*args):
+        raise TestControllerError("INVALID_PARAMS", "rejected after insert")
+
+    with ComplyTestControllerEnv() as env:
+        tenant = _authorized_tenant(env)
+        with monkeypatch.context() as m:
+            m.setattr(seeding, "_refuse_unoffered", refuse)
+            result = env.call_impl("seed_product", {"product_id": "ordinary", "fixture": _PRODUCT})
+        assert not result.success
+        ProductFactory(tenant=tenant, product_id="ordinary")
+        price = env.call_impl(
+            "seed_pricing_option", {"product_id": "ordinary", "pricing_option_id": "foreign", "fixture": _PRICING}
+        )
+        assert (price.success, price.error) == (False, "INVALID_PARAMS")
+        assert not env.query(PricingOption, product_id="ordinary", pricing_option_id="foreign")
+        assert env.call_impl("seed_product", {"product_id": "other", "fixture": _PRODUCT}, storyboard="next").success
+        assert env.query(Product, product_id="ordinary")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://untrusted.example/mcp",
+        "https://test-agent.adcontextprotocol.org/governance/creative-features/mcp?redirect=1",
+        "https://governance.encypher.seller.example",
+    ],
+)
+def test_a_fixture_cannot_authorize_its_own_verifier(integration_db, url):
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        policy = {"accepted_verifiers": [{"agent_url": url, "feature_id": "ai_generated"}]}
+        result = env.call_impl(
+            "seed_product", {"product_id": "untrusted", "fixture": {**_PRODUCT, "creative_policy": policy}}
+        )
+        assert (result.success, result.error) == (False, "INVALID_PARAMS")
+        assert not env.is_offered("untrusted")
+
+
 def test_seed_account_creates_a_sandbox_account_the_caller_can_name(integration_db) -> None:
     with ComplyTestControllerEnv() as env:
         env.setup_caller()
@@ -338,6 +383,42 @@ def test_seed_media_buy_stores_the_buy_under_the_targeted_sandbox_account(integr
     assert (diverged.success, diverged.error) == (False, "INVALID_PARAMS")
     assert "status" in diverged.error_detail
     assert stored == ("active", env.caller_account_id(True), ["pkg_1"])
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [{"bid_price": 5}, {"paused": True}, {"start_time": "2026-09-01T00:00:00Z"}, {"end_time": "2026-09-30T00:00:00Z"}],
+)
+def test_seeded_package_replays_only_with_the_same_terms(integration_db, changed):
+    from src.core.database.repositories.uow import MediaBuyUoW
+    from src.core.format_resolver import booked_format_contract
+
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        option = {**_PRICING, "pricing_option_id": "opt1"}
+        assert env.call_impl(
+            "seed_product", {"product_id": "seed_inline", "fixture": {**_PRODUCT, "pricing_options": [option]}}
+        ).success
+        package = {
+            "package_id": "pkg_1",
+            "product_id": "seed_inline",
+            "pricing_option_id": "opt1",
+            "budget": 5000,
+            "bid_price": 2,
+            "paused": False,
+        }
+        params = {"media_buy_id": "mb_terms", "fixture": {**_MEDIA_BUY, "packages": [package]}}
+        assert env.call_impl("seed_media_buy", params).success
+        assert env.call_impl("seed_media_buy", params).success
+        package.update(changed)
+        replay = env.call_impl("seed_media_buy", params)
+        assert (replay.success, replay.error) == (False, "INVALID_PARAMS")
+        with MediaBuyUoW(env.identity.tenant_id) as uow:
+            assert uow.media_buys is not None
+            row = uow.media_buys.get_packages("mb_terms")[0]
+            assert row.bid_price == 2
+            assert not row.package_config["paused"]
+            assert booked_format_contract(row).format_options[0]["format_option_id"] == "video_30s"
 
 
 def test_seed_media_buy_before_its_product_or_creative_is_refused(integration_db) -> None:
@@ -534,11 +615,16 @@ def test_an_auction_cpv_floor_is_served_as_its_floor_price(integration_db) -> No
             {
                 "product_id": "p_cpv",
                 "pricing_option_id": "cpv_auction",
-                "fixture": {"pricing_model": "cpv", "currency": "USD", "floor_price": 0.02},
+                "fixture": {
+                    "pricing_model": "cpv",
+                    "currency": "USD",
+                    "floor_price": 0.02,
+                    "parameters": {"view_threshold": 0.5},
+                },
             },
         )
+        assert pricing.success is True, pricing.error_detail
         served = env.offered_product("p_cpv")
-    assert pricing.success is True, pricing
     assert served.pricing_options[0].floor_price == 0.02
 
 
@@ -598,6 +684,28 @@ def test_purging_a_buy_clears_its_simulated_delivery(integration_db) -> None:
         again = env.call_impl("simulate_delivery", {"media_buy_id": "mb_reused", "impressions": 10})
     assert cleared is None
     assert again.cumulative["impressions"] == 10
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_simulated_subcent_spend_survives_repeated_increments(integration_db, count):
+    from decimal import Decimal
+
+    fixture = {**_MEDIA_BUY, "packages": [{"package_id": f"pkg_{n}", "budget": 1000} for n in range(count)]}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        assert env.call_impl("seed_media_buy", {"media_buy_id": "mb_cost", "fixture": fixture}).success
+        for expected in ("0.004", "0.008", "0.012"):
+            assert env.call_impl(
+                "simulate_delivery",
+                {"media_buy_id": "mb_cost", "impressions": 5, "reported_spend": {"amount": 0.004, "currency": "USD"}},
+            ).success
+            report = env.reported_delivery("mb_cost")
+            assert len(report.by_package) == count
+            assert (
+                sum(Decimal(str(p.spend)) for p in report.by_package)
+                == Decimal(str(report.totals.spend))
+                == Decimal(expected)
+            )
 
 
 def test_simulated_spend_split_across_packages_sums_to_the_total(integration_db) -> None:

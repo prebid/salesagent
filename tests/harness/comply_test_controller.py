@@ -7,7 +7,7 @@ implementation directly (``call_impl``) against a real database, and reads the s
 back through the SAME reads production serves: ``ProductUoW.list_offered`` plus the wire
 conversion ``get_products`` uses, and the access-scoped account lookup.
 
-Nothing external is patched: the controller writes only this seller's own tables.
+Creative sync uses the captured reference registry, as in CreativeSyncEnv.
 """
 
 from __future__ import annotations
@@ -21,7 +21,12 @@ from tests.harness._base import IntegrationEnv
 class ComplyTestControllerEnv(IntegrationEnv):
     """A mock-adapter tenant that declares sandbox accounts, and its principal."""
 
-    EXTERNAL_PATCHES: dict[str, str] = {}
+    EXTERNAL_PATCHES: dict[str, str] = {"registry": "src.core.creative_agent_registry.get_creative_agent_registry"}
+
+    def _configure_mocks(self) -> None:
+        from tests.harness.creative_sync import HarnessCreativeAgentRegistry
+
+        self.mock["registry"].return_value = HarnessCreativeAgentRegistry()
 
     def __init__(self, **kwargs: Any) -> None:
         kwargs.setdefault("tenant_id", "ctc_tenant")
