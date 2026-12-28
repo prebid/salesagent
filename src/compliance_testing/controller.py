@@ -13,7 +13,7 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from src.compliance_testing.account_seeding import seed_account
+from src.compliance_testing.accounts import caller_holds_a_sandbox_account, seed_account
 from src.compliance_testing.schemas import (
     ComplyControllerError,
     ComplyListScenariosSuccess,
@@ -78,15 +78,22 @@ _SEEDS: dict[str, Callable[[ComplyTestControllerRequest, AccountIdentity], SeedO
 SCENARIOS: tuple[str, ...] = tuple(_SEEDS)
 
 
-def _sandbox_gate(req: ComplyTestControllerRequest, identity: ResolvedIdentity) -> AccountIdentity:
-    """The caller with the sandbox account the request targets, or ``FORBIDDEN``.
+def _sandbox_gate(req: ComplyTestControllerRequest, identity: ResolvedIdentity) -> AccountIdentity | None:
+    """The caller with the sandbox account the request targets, None when it targets none, or ``FORBIDDEN``.
 
     THE GATE every scenario runs behind, before it reads or writes anything of its own.
     comply-test-controller.mdx, Sandbox gating: "Sandbox gating is enforced per-request on the
     account reference", and the request's ``account`` schema: the seller "MUST refuse the
     request ... if the targeted account is not a sandbox account in the seller's persisted
-    records". The account is resolved through the resolver's own lookup, scoped to this
-    principal's grants, so an account it does not hold is refused like a live one.
+    records".
+
+    An account the request names is resolved through the resolver's own lookup, scoped to
+    this principal's grants, so an account it does not hold is refused like a live one.
+    The bare ``{sandbox: true}`` assertion names none (the runner sends it on its negative
+    controller probes); then the caller must hold a sandbox account, which a live-mode
+    principal does not ("The denial here comes from the seller resolving the auth principal
+    to a live-mode account", comply-controller-mode-gate.yaml), and the request may not write:
+    every seed needs the account it targets.
     """
     tenant = identity.tenant
     if tenant.ad_server != _SEEDABLE_ADAPTER:
@@ -97,9 +104,11 @@ def _sandbox_gate(req: ComplyTestControllerRequest, identity: ResolvedIdentity) 
         raise ControllerFailure("FORBIDDEN", "this tenant does not declare sandbox accounts (account.sandbox)")
     reference = req.account.reference() if req.account is not None else None
     if reference is None:
-        raise ControllerFailure(
-            "FORBIDDEN", "account must name the sandbox account to act on (account_id, or brand and operator)"
-        )
+        if not caller_holds_a_sandbox_account(identity):
+            raise ControllerFailure(
+                "FORBIDDEN", "comply_test_controller requires a sandbox account; the caller holds only live accounts"
+            )
+        return None
     try:
         scoped = with_account(identity, reference)
     except AdCPSalesAgentError as exc:
@@ -135,6 +144,11 @@ def _comply_test_controller_impl(
         if seed is None:
             # Open-for-extension enum: an unknown scenario is a coverage gap, never a schema error.
             raise ControllerFailure("UNKNOWN_SCENARIO", f"scenario {req.scenario!r} is not implemented")
+        if scoped is None:
+            raise ControllerFailure(
+                "FORBIDDEN",
+                f"{req.scenario} writes to an account: name the sandbox account (account_id, or brand and operator)",
+            )
         SEED_SCOPES.enter(scoped.tenant_id, _seed_scope(req))
         outcome = seed(req, scoped)
     except ControllerFailure as failure:

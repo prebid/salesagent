@@ -124,9 +124,30 @@ def test_an_account_the_caller_does_not_hold_is_refused(integration_db, scenario
     assert "ACCOUNT_NOT_FOUND" in result.error_detail
 
 
-def test_an_assertion_naming_no_account_is_refused(integration_db) -> None:
+def test_a_bare_assertion_discovers_but_never_writes(integration_db) -> None:
+    """``{sandbox: true}`` names no account: the runner's negative probes send it.
+
+    A caller holding a sandbox account may discover and be told a scenario is unknown
+    (deterministic-testing.yaml, controller_validation), but a seed needs the account it
+    targets, so it is refused and writes nothing.
+    """
+    bare = {"sandbox": True}
     with ComplyTestControllerEnv() as env:
-        env.setup_caller()
+        _authorized_tenant(env)
+        listed = env.call_impl("list_scenarios", account=bare)
+        unknown = env.call_impl("nonexistent_scenario", {}, account=bare)
+        seeded = env.call_impl("seed_product", {"product_id": "p_bare", "fixture": _PRODUCT}, account=bare)
+        written = env.is_offered("p_bare")
+    assert listed.success is True
+    assert (unknown.success, unknown.error) == (False, "UNKNOWN_SCENARIO")
+    assert (seeded.success, seeded.error) == (False, "FORBIDDEN")
+    assert written is False
+
+
+def test_a_bare_assertion_from_a_live_mode_caller_is_refused(integration_db) -> None:
+    """comply-controller-mode-gate.yaml: the denial comes from the caller's own accounts being live."""
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller(sandbox=False)
         result = env.call_impl("list_scenarios", account={"sandbox": True})
     assert (result.success, result.error) == (False, "FORBIDDEN")
 

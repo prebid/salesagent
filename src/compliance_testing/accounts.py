@@ -1,10 +1,11 @@
-"""``seed_account``: the controller's one write to accounts, kept in a module of its own.
+"""The controller's account reads and writes, kept in a module of their own.
 
-Seeding an account creates an account row by id and grants the caller access to it, which
-is managing accounts as data, the same work ``sync_accounts`` does. That needs
-``AccountRepository`` and ``AccountUoW``, which ``ruff-ownership.toml`` bans outside the
-modules that manage accounts as data; this module is listed there by name, so the product
-and pricing seeds in :mod:`src.compliance_testing.seeding` stay under the ban.
+``seed_account`` creates an account row by id and grants the caller access to it, and the
+gate asks which accounts a caller holds: both manage accounts as data, the work
+``sync_accounts`` does. They need ``AccountRepository`` and ``AccountUoW``, which
+``ruff-ownership.toml`` bans outside the modules that manage accounts as data; this module
+is listed there by name, so the product and pricing seeds in
+:mod:`src.compliance_testing.seeding` stay under the ban.
 """
 
 from __future__ import annotations
@@ -17,7 +18,19 @@ from src.core.database.models import Account
 from src.core.database.repositories.account import AccountRepository, NaturalKey
 from src.core.database.repositories.uow import AccountUoW
 from src.core.helpers.brand_key import brand_key_parts
-from src.core.resolved_identity import AccountIdentity
+from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
+
+
+def caller_holds_a_sandbox_account(identity: ResolvedIdentity) -> bool:
+    """Whether the caller is granted at least one sandbox account in this tenant.
+
+    The gate for a request whose ``account`` is the bare ``{sandbox: true}`` assertion and
+    names no account (see ``controller._sandbox_gate``): such a request may only discover
+    (``list_scenarios``) or be told a scenario is unknown, never write.
+    """
+    with AccountUoW(identity.tenant_id) as uow:
+        assert uow.accounts is not None
+        return any(account.sandbox for account in uow.accounts.list_for_agent(identity.principal_id))
 
 
 def _account_shape(account: Account) -> dict[str, Any]:
