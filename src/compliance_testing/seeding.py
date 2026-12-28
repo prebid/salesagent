@@ -32,6 +32,7 @@ from typing import Any
 
 from adcp.server import TestControllerError
 from adcp.types import PricingOption as LibraryPricingOption
+from adcp.types import ReportingCapabilities as LibraryReportingCapabilities
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 from pydantic import TypeAdapter, ValidationError
 
@@ -40,7 +41,7 @@ from src.core.database.models import PricingOption, Product, ProductPublisherSel
 from src.core.database.repositories.uow import ProductUoW
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
 from src.core.json_validators import format_options_document
-from src.core.product_conversion import convert_product_model_to_schema
+from src.core.product_conversion import convert_product_model_to_schema, default_reporting_capabilities
 from src.core.resolved_identity import AccountIdentity
 from src.services.tenant_provisioning import whole_publisher_selectors
 
@@ -54,13 +55,20 @@ _PRODUCT_COLUMNS = (
     "property_targeting_allowed",
     "signal_targeting_allowed",
     "is_custom",
-    "reporting_capabilities",
 )
 #: The ``core/publisher-property-selector.json`` fields a product's publisher selection stores.
 _SELECTOR_FIELDS = ("publisher_domain", "selection_type", "property_ids", "property_tags")
 #: Product-fixture fields consumed by the builder itself (not copied verbatim).
 _PRODUCT_BUILT = frozenset(
-    {"name", "description", "delivery_type", "format_options", "pricing_options", "publisher_properties"}
+    {
+        "name",
+        "description",
+        "delivery_type",
+        "format_options",
+        "pricing_options",
+        "publisher_properties",
+        "reporting_capabilities",
+    }
 )
 
 
@@ -265,6 +273,29 @@ def _declarations(fixture: Mapping[str, Any]) -> list[Any]:
     return [_DEFAULT_DECLARATIONS[bool(_VIDEO_CHANNELS & set(fixture.get("channels") or ()))]]
 
 
+def _reporting_capabilities(product_id: str, value: Any) -> LibraryReportingCapabilities | None:
+    """The fixture's ``reporting_capabilities`` over the seller's defaults, or None when it states none.
+
+    ``core/product.json`` requires several of its fields, and fixtures commonly state only the
+    ones a storyboard grades (``vendor_metrics``, say); the rest take the values a product
+    with no stored capabilities is served with ("Sellers MAY fill in defaults for omitted
+    fields"). A row read back from the column is a document; both forms compare as the model.
+    """
+    if value is None:
+        return None
+    if isinstance(value, LibraryReportingCapabilities):
+        return value
+    default = default_reporting_capabilities()
+    try:
+        return LibraryReportingCapabilities.model_validate(
+            {**{name: getattr(default, name) for name in default.model_fields_set}, **dict(value)}
+        )
+    except ValidationError as exc:
+        raise TestControllerError(
+            "INVALID_PARAMS", f"product {product_id!r} reporting_capabilities: {exc.errors()[0]['msg']}"
+        ) from exc
+
+
 def _build_product(
     tenant_id: str, product_id: str, fixture: Mapping[str, Any], selectors: list[dict[str, Any]]
 ) -> Product:
@@ -292,6 +323,7 @@ def _build_product(
         implementation_config=None,
         publisher_selections=ProductPublisherSelection.from_selectors(tenant_id, selectors),
         pricing_options=pricing,
+        reporting_capabilities=_reporting_capabilities(product_id, fixture.get("reporting_capabilities")),
         **{column: fixture[column] for column in _PRODUCT_COLUMNS if column in fixture},
     )
 
@@ -306,6 +338,8 @@ def _product_shape(product: Product, fixture: Mapping[str, Any]) -> dict[str, An
         "format_options": product.format_options,
     }
     shape.update({column: getattr(product, column) for column in _PRODUCT_COLUMNS if column in fixture})
+    if "reporting_capabilities" in fixture:
+        shape["reporting_capabilities"] = _reporting_capabilities(product.product_id, product.reporting_capabilities)
     if "publisher_properties" in fixture:
         shape["publishers"] = sorted(
             (s.publisher_domain, s.selection_type, tuple(s.property_ids or ()), tuple(s.property_tags or ()))

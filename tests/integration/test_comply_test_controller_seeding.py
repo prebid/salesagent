@@ -266,6 +266,23 @@ def test_seeded_reporting_capabilities_are_served(integration_db) -> None:
     assert [metric.value for metric in served.reporting_capabilities.available_metrics] == ["impressions", "clicks"]
 
 
+def test_a_partial_reporting_capabilities_fixture_takes_the_seller_defaults(integration_db) -> None:
+    """Fixtures state the fields a storyboard grades; the rest take the NULL-row defaults, and a re-seed matches."""
+    fixture = {**_PRODUCT, "reporting_capabilities": {"supports_webhooks": True}}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_product", {"product_id": "p_partial_reporting", "fixture": fixture})
+        priced = env.call_impl(
+            "seed_pricing_option",
+            {"product_id": "p_partial_reporting", "pricing_option_id": "cpm", "fixture": _PRICING},
+        )
+        again = env.call_impl("seed_product", {"product_id": "p_partial_reporting", "fixture": fixture})
+        served = env.offered_product("p_partial_reporting")
+    assert (priced.success, again.success) == (True, True), (priced, again)
+    assert served.reporting_capabilities.supports_webhooks is True
+    assert served.reporting_capabilities.expected_delay_minutes == 1440
+
+
 def test_reseeding_a_product_with_a_diverging_fixture_is_refused(integration_db) -> None:
     with ComplyTestControllerEnv() as env:
         _authorized_tenant(env)
