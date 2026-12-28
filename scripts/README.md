@@ -16,7 +16,6 @@ Utility scripts for setup, deployment, and operations.
 - `aggregate_format_metrics.py` - Aggregate format metrics from GAM
 - `check_migration_heads.py` - Check for multiple Alembic migration heads
 - `auto_merge_migrations.sh` - Auto-merge multiple migration heads
-- `gam_helper.py` - GAM OAuth client utilities (used by reporting API)
 
 ### `/deploy/` - Deployment
 - `run_all_services.py` - Main Docker container entrypoint (orchestrates all services)

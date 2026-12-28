@@ -1,0 +1,18 @@
+# Part of the service-ownership rules; their reasons are in delivery-read-by-the-delivery-service.yml.
+id: buy-booking-by-the-create-service
+language: Python
+severity: error
+message: >-
+  An adapter's booking of a buy (its pre-booking check, the booking, the creative upload onto the
+  order) is called by the create_media_buy service alone (src/core/tools/media_buy_create.py).
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/adapters/**"
+  - "src/core/tools/media_buy_create.py"
+rule:
+  any:
+    - pattern: $A.validate_media_buy_request($$$)
+    - pattern: $A.create_media_buy($$$)
+    - pattern: $A.add_creative_assets($$$)
