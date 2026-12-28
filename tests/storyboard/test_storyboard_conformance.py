@@ -16,8 +16,10 @@ prefixed ``mcp::`` / ``a2a::``) — sharing any of the three would have the seco
 run silently overwrite the first.
 
 Runner-reported skips (``missing_test_controller``, ``missing_tool``,
-``prerequisite_failed``, ...) become native ``pytest.skip()`` calls — they are
-never ledger entries. Only a genuine check FAILURE is ledgered.
+``prerequisite_failed``, ...) become native ``pytest.skip()`` calls. A check the runner
+grades as failing is a conformance gap, reported (xfail, and a table in the job summary)
+rather than failed; the job fails on a regression below ``.storyboard-pass-floor``. See
+:func:`test_storyboard_check`.
 
 Requires a live in-network stack and the runner's npm deps + the pinned
 compliance/schema bundle (see ``tests/storyboard/runner/``; CI downloads it via
@@ -838,16 +840,30 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     metafunc.parametrize("storyboard_check", checks, ids=ids)
 
 
-def test_storyboard_check(storyboard_check: dict[str, Any]) -> None:
-    """One assertion per measured (protocol, track, storyboard_id, step_id) check.
+#: The checks this module builds itself, each a REGRESSION rather than a conformance gap: a
+#: protocol that graded fewer passes than ``.storyboard-pass-floor`` (a passing check now
+#: fails, is skipped, or stopped running), a run that graded nothing, a stale ledger entry,
+#: or a missing bundle. Every other failing check is the runner grading a gap.
+_REGRESSION_KINDS = frozenset({"below_pass_floor", "no_graded_checks", "ledger", "config"})
 
-    Known failures xfail(strict=False) via tests/storyboard/conftest.py's
-    ledger loader (matched on this test's nodeid) — an un-ledgered failure is
-    the regression signal this job exists to catch. The protocol is part of the
-    ledger identity: an MCP-only fix must not silently graduate its A2A twin.
+
+def test_storyboard_check(storyboard_check: dict[str, Any]) -> None:
+    """One item per measured (protocol, track, storyboard_id, step_id) check.
+
+    A check the runner grades as failing is a CONFORMANCE GAP: reported, as an xfail
+    carrying the runner's reason, and listed with its tracking issue in the job summary
+    (``scripts/audit/storyboard_runner_score.py``), but not a job failure. Gaps are closed
+    by fixing them, and a newly graded storyboard surfaces its gaps rather than turning the
+    job red. The job fails on a REGRESSION (:data:`_REGRESSION_KINDS`), above all the pass
+    floor: a protocol graded fewer passes than ``.storyboard-pass-floor`` records.
     """
     if storyboard_check["status"] == "skip":
         pytest.skip(f"{storyboard_check['reason_kind']}: {storyboard_check['reason']}")
+    if storyboard_check["status"] == "fail" and storyboard_check["reason_kind"] not in _REGRESSION_KINDS:
+        pytest.xfail(
+            f"conformance gap: {storyboard_check['protocol']}/{storyboard_check['storyboard_id']}/"
+            f"{storyboard_check['step_id']} ({storyboard_check['reason_kind']}) — {storyboard_check['reason']}"
+        )
     assert storyboard_check["status"] != "fail", (
         f"storyboard check failed: {storyboard_check['protocol']}/{storyboard_check['track']}/"
         f"{storyboard_check['storyboard_id']}/{storyboard_check['step_id']} "
