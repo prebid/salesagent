@@ -5,12 +5,13 @@ import uuid
 from datetime import UTC, datetime
 
 from flask import Blueprint, jsonify, request
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, select
 
-from src.adapters import gam, mock
+from src.adapters import gam
 from src.admin.auth_helpers import require_api_key_auth
-from src.admin.form_validation import json_object_body, validated_form_document
+from src.admin.form_validation import json_object, json_object_body
 from src.admin.utils.url_policy import require_allowed_url
+from src.core.adapter_factory import adapter_id_of, registered_posted_names, stored_connection
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -23,12 +24,19 @@ from src.core.database.models import (
     User,
 )
 from src.core.database.repositories import TenantLookupRepository
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.http_utils import validate_virtual_host
 from src.core.operator_errors import FormIssue, InvalidFormInput
+from src.core.posted_settings import (
+    answered_settings,
+    new_tenant_settings,
+    save_posted_settings,
+    validated_form_document,
+)
 from src.core.schemas.advertising_policy import AdvertisingPolicy
-from src.services.tenant_provisioning import TenantSetup, build_adapter_config, build_tenant
+from src.services.tenant_provisioning import TenantSetup, add_tenant, build_tenant, default_platform_mappings
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +98,11 @@ def _requested_advertising_policy(data: dict) -> AdvertisingPolicy | None:
     return validated_form_document(AdvertisingPolicy, "advertising_policy", document)
 
 
+def _posted_settings(data: dict) -> dict[str, object]:
+    """The ad-server settings *data* sends, by the names the adapters post them under; one it leaves out keeps its value."""
+    return {name: data[name] for name in registered_posted_names() if name in data}
+
+
 @tenant_management_api.route("/health", methods=["GET"])
 @require_tenant_management_api_key
 def health_check():
@@ -104,7 +117,7 @@ def list_tenants():
     from src.core.database.models import AdapterConfig
 
     with get_db_session() as db_session:
-        # Query with left join and group by
+        # adapter_config is keyed by tenant_id, so the left join keeps one row per tenant.
         stmt = (
             select(
                 Tenant.tenant_id,
@@ -112,12 +125,10 @@ def list_tenants():
                 Tenant.subdomain,
                 Tenant.is_active,
                 Tenant.billing_plan,
-                Tenant.ad_server,
                 Tenant.created_at,
-                func.count(AdapterConfig.tenant_id).label("has_adapter"),
+                AdapterConfig.adapter_type,
             )
             .outerjoin(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
-            .group_by(Tenant.tenant_id)
             .order_by(Tenant.created_at.desc())
         )
         tenants_query = db_session.execute(stmt)
@@ -131,9 +142,9 @@ def list_tenants():
                     "subdomain": row.subdomain,
                     "is_active": bool(row.is_active),
                     "billing_plan": row.billing_plan,
-                    "ad_server": row.ad_server,
+                    "ad_server": row.adapter_type,
                     "created_at": row.created_at.isoformat() if row.created_at else None,
-                    "adapter_configured": bool(row.has_adapter),
+                    "adapter_configured": row.adapter_type is not None,
                 }
             )
 
@@ -148,12 +159,13 @@ def create_tenant():
     with get_db_session() as db_session:
         data = request.get_json()
 
-        # Validate required fields. virtual_host is among them because it is the only
-        # way a request can name the tenant being created, and nothing derives one.
-        required_fields = ["name", "subdomain", "ad_server", "virtual_host"]
-        for field in required_fields:
-            if field not in data:
-                return jsonify({"error": f"Missing required field: {field}"}), 400
+        # Each required field is given, and null is not a value. virtual_host is among them because
+        # it is the only way a request can name the tenant being created, and nothing derives one;
+        # ad_server because the default principal is mapped to the tenant's ad server.
+        if missing := [
+            field for field in ("name", "subdomain", "ad_server", "virtual_host") if data.get(field) is None
+        ]:
+            raise InvalidFormInput(*(FormIssue.required(field) for field in missing))
 
         # Presence is not shape. The key being there admits "" and "https://evil.com";
         # validate_virtual_host raises InvalidVirtualHost for those, which the admin error
@@ -212,17 +224,7 @@ def create_tenant():
             auto_approve_format_ids=data.get("auto_approve_format_ids", ["display_300x250_image"]),
             human_review_required=data.get("human_review_required", True),
             measurement_providers={"providers": ["Publisher Ad Server"], "default": "Publisher Ad Server"},
-            adapter=data["ad_server"],
             advertising_policy=advertising_policy,
-            gam_network_code=data.get("gam_network_code"),
-            gam_refresh_token=data.get("gam_refresh_token"),
-            gam_trafficker_id=data.get("gam_trafficker_id"),
-            gam_manual_approval_required=data.get("gam_manual_approval_required", False),
-            kevel_network_id=data.get("kevel_network_id"),
-            kevel_api_key=data.get("kevel_api_key"),
-            kevel_manual_approval_required=data.get("kevel_manual_approval_required", False),
-            triton_station_id=data.get("triton_station_id"),
-            triton_api_key=data.get("triton_api_key"),
         )
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
@@ -243,48 +245,33 @@ def create_tenant():
                 return jsonify({"error": "Subdomain already exists"}), 409
             return None
 
-        # Only the tenant INSERT is contested. The adapter config and default
-        # principal are added after, so a conflict returns 409 before they
-        # are ever staged.
+        # A taken host answers 409 before a refused ad-server setting answers 400.
+        if (taken := host_or_subdomain_taken()) is not None:
+            return taken
+        settings = new_tenant_settings(tenant_id, data["ad_server"], _posted_settings(data))
+
+        # Only the tenant INSERT is contested. The default principal is added after, so a
+        # conflict returns 409 before it is staged.
         conflict = resolve_or_write(
             db_session,
             conflict=host_or_subdomain_taken,
-            write=lambda: db_session.add(new_tenant),
+            write=lambda: add_tenant(db_session, new_tenant, settings),
             constraint=("tenants_subdomain_key", "ux_tenants_virtual_host_name"),
         )
         if conflict is not None:
             return conflict
-
-        # Create adapter config
-        adapter_type = data["ad_server"]
-
-        new_adapter = build_adapter_config(tenant_setup)
-
-        db_session.add(new_adapter)
+        adapter_id = adapter_id_of(settings) if settings is not None else None
 
         # Create default principal if requested
         principal_token = None
         if data.get("create_default_principal", True):
             principal_id = f"principal_{uuid.uuid4().hex[:8]}"
 
-            # Add a default platform mapping based on the adapter type
-            default_mappings = {}
-            if adapter_type == gam.ID:
-                # For GAM, add a placeholder advertiser ID
-                default_mappings = {gam.ID: {"advertiser_id": "placeholder"}}
-            elif adapter_type == "kevel":
-                default_mappings = {"kevel": {"advertiser_id": "placeholder"}}
-            elif adapter_type == "triton":
-                default_mappings = {"triton": {"advertiser_id": "placeholder"}}
-            else:
-                # For mock and others
-                default_mappings = {mock.ID: {"advertiser_id": "default"}}
-
             # The token is returned once, in the result; the row keeps its hash.
             new_principal, principal_token = PrincipalRepository(db_session, tenant_id).issue(
                 principal_id=principal_id,
                 name=f"{data['name']} Default Principal",
-                platform_mappings=default_mappings,
+                platform_mappings=default_platform_mappings(tenant_id, adapter_id),
                 created_at=datetime.now(UTC),
             )
 
@@ -327,7 +314,7 @@ def get_tenant(tenant_id):
             "is_active": bool(tenant.is_active),
             "billing_plan": tenant.billing_plan,
             "billing_contact": tenant.billing_contact,
-            "ad_server": tenant.ad_server,
+            "ad_server": tenant.adapter_type,
             "created_at": tenant.created_at.isoformat() if tenant.created_at else None,
             "updated_at": tenant.updated_at.isoformat() if tenant.updated_at else None,
             "settings": {
@@ -350,40 +337,27 @@ def get_tenant(tenant_id):
         # Get adapter config
         stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
         adapter = db_session.scalars(stmt).first()
+        adapter_data = None
         if adapter:
             adapter_data = {
                 "adapter_type": adapter.adapter_type,
                 "created_at": adapter.created_at.isoformat() if adapter.created_at else None,
             }
-
-            if adapter.adapter_type == gam.ID:
-                adapter_data.update(
-                    {
-                        "gam_network_code": adapter.gam_network_code,
-                        "has_refresh_token": bool(adapter._gam_refresh_token),
-                        "gam_trafficker_id": adapter.gam_trafficker_id,
-                        "gam_manual_approval_required": bool(adapter.gam_manual_approval_required),
-                    }
-                )
-                # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
-            elif adapter.adapter_type == "kevel":
-                adapter_data.update(
-                    {
-                        "kevel_network_id": adapter.kevel_network_id,
-                        "has_api_key": bool(adapter.kevel_api_key),
-                        "kevel_manual_approval_required": bool(adapter.kevel_manual_approval_required),
-                    }
-                )
-            elif adapter.adapter_type == "triton":
-                adapter_data.update(
-                    {"triton_station_id": adapter.triton_station_id, "has_api_key": bool(adapter.triton_api_key)}
-                )
             result["adapter_config"] = adapter_data
 
         # Get principals count
         result["principals_count"] = PrincipalRepository(db_session, tenant_id).count()
 
-        return jsonify(result)
+    # FIXME(#2931): the admin views ask which ad server the record names; the adapter answers instead.
+    # ast-grep-ignore: no-ad-server-id-branch
+    if adapter_data is not None and adapter_data["adapter_type"] == gam.ID:
+        # Read after the session closes: the factory opens its own (#1644).
+        settings = stored_connection(tenant_id).settings_of(gam)
+        adapter_data |= answered_settings(settings)
+        adapter_data["has_refresh_token"] = settings.connection_summary().signs_in_with_oauth
+        # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
+
+    return jsonify(result)
 
 
 @tenant_management_api.route("/tenants/<tenant_id>", methods=["PUT"])
@@ -440,41 +414,8 @@ def update_tenant(tenant_id):
 
         # Update adapter config if provided
         if "adapter_config" in data:
-            adapter_data = data["adapter_config"]
-
-            # Get current adapter
-            stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-            adapter = db_session.scalars(stmt).first()
-
-            if adapter:
-                if adapter.adapter_type == gam.ID:
-                    if "gam_network_code" in adapter_data:
-                        adapter.gam_network_code = adapter_data["gam_network_code"]
-                    if "gam_refresh_token" in adapter_data:
-                        adapter.gam_refresh_token = adapter_data["gam_refresh_token"]
-                    # NOTE: gam_company_id removed - advertiser_id is per-principal in platform_mappings
-                    if "gam_trafficker_id" in adapter_data:
-                        adapter.gam_trafficker_id = adapter_data["gam_trafficker_id"]
-                    if "gam_manual_approval_required" in adapter_data:
-                        adapter.gam_manual_approval_required = adapter_data["gam_manual_approval_required"]
-
-                elif adapter.adapter_type == "kevel":
-                    if "kevel_network_id" in adapter_data:
-                        adapter.kevel_network_id = adapter_data["kevel_network_id"]
-                    if "kevel_api_key" in adapter_data:
-                        adapter.kevel_api_key = adapter_data["kevel_api_key"]
-                    if "kevel_manual_approval_required" in adapter_data:
-                        adapter.kevel_manual_approval_required = adapter_data["kevel_manual_approval_required"]
-
-                elif adapter.adapter_type == "triton":
-                    if "triton_station_id" in adapter_data:
-                        adapter.triton_station_id = adapter_data["triton_station_id"]
-                    if "triton_api_key" in adapter_data:
-                        adapter.triton_api_key = adapter_data["triton_api_key"]
-
-                # The mock adapter has no connection fields this API can set.
-
-                adapter.updated_at = datetime.now(UTC)
+            posted = _posted_settings(json_object("adapter_config", data["adapter_config"]))
+            save_posted_settings(AdapterConfigRepository(db_session, tenant_id), posted, field="adapter_config")
 
         db_session.commit()
 

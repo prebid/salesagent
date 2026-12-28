@@ -13,6 +13,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, Principal, Tenant
 from tests.factories.principal import plaintext_token_for
 from tests.utils.database_helpers import seed_buyer_account
+from tests.utils.tenant_setup import seed_ad_server_record
 
 
 @pytest.mark.requires_db
@@ -54,6 +55,9 @@ class TestTenantDashboard:
                 auto_approve_format_ids=["display_300x250"],
             )
             db_session.add(tenant)
+            db_session.flush()
+            # Every production tenant has an ad-server record; the dashboard's checklist reads it.
+            seed_ad_server_record(db_session, tenant)
 
             # Create principal with valid platform mapping
             principal = Principal.with_token(
@@ -109,6 +113,9 @@ class TestTenantDashboard:
                 is_active=True,
             )
             db_session.add(tenant)
+            db_session.flush()
+            # Every production tenant has an ad-server record; the dashboard's checklist reads it.
+            seed_ad_server_record(db_session, tenant)
 
             # Create principals first (required for foreign key)
             for i in range(3):
@@ -171,6 +178,9 @@ class TestTenantDashboard:
                 auto_approve_format_ids=["display_300x250", "video_16x9"],
             )
             db_session.add(tenant)
+            db_session.flush()
+            # Every production tenant has an ad-server record; the dashboard's checklist reads it.
+            seed_ad_server_record(db_session, tenant)
             db_session.commit()
 
             # Retrieve and check
@@ -231,6 +241,9 @@ class TestTenantDashboard:
                 is_active=True,
             )
             db_session.add(tenant)
+            db_session.flush()
+            # Every production tenant has an ad-server record; the dashboard's checklist reads it.
+            seed_ad_server_record(db_session, tenant)
             db_session.commit()
 
         response = authenticated_admin_session.get("/tenant/empty_tenant")

@@ -34,7 +34,6 @@ def tenant_a(integration_db):
             name="Tenant A",
             subdomain="tenant-a",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()
@@ -50,7 +49,6 @@ def tenant_b(integration_db):
             name="Tenant B",
             subdomain="tenant-b",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()

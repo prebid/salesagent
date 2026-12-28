@@ -15,7 +15,10 @@ from pydantic import ValidationError
 from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import joinedload
 
-from src.adapters import gam, mock
+from src.adapters import gam
+
+# FIXME(#2523): adapters/12-product-configuration reads custom targeting through the adapter and drops this import.
+# ast-grep-ignore: no-adapter-submodule-import
 from src.adapters.gam.implementation_config_schema import CustomTargeting
 from src.admin.form_validation import (
     FORMAT_OPTIONS,
@@ -29,6 +32,7 @@ from src.admin.form_validation import (
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.operator_errors import flash_refusal
+from src.core.adapter_factory import stored_connection
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import (
@@ -40,10 +44,12 @@ from src.core.database.models import (
     Tenant,
 )
 from src.core.database.product_pricing import get_product_pricing_options
+from src.core.database.repositories.currency_limit import CurrencyLimitRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.product import offer_refusal
 from src.core.database.repositories.publisher import PublisherRepository
+from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.format_resolver import linked_format_contract
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
 from src.core.helpers.publisher_property_helpers import (
@@ -798,6 +804,8 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
         principals = PrincipalRepository(db_session, tenant_id).list_all()
         principals_list = [{"principal_id": p.principal_id, "name": p.name} for p in principals]
 
+        # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         if adapter_type == gam.ID:
             # Check if inventory has been synced
             inventory_count = db_session.scalar(
@@ -847,29 +855,33 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
             )
 
 
+def _product_form_context(tenant_id: str) -> tuple[Tenant, str, list[str]] | None:
+    """The tenant, its ad server's id and the currencies its products may price in (USD when it has
+    none), for the product forms; None when no tenant has this id.
+
+    The forms are the ad server's, so a seller with none, or with an unknown one, is refused.
+    """
+    with get_db_session() as db_session:
+        tenant = TenantLookupRepository(db_session).find_by_id(tenant_id)
+        if tenant is None:
+            return None
+        currencies = CurrencyLimitRepository(db_session, tenant_id).currency_codes() or ["USD"]
+    # Read after the session closes: the factory opens its own (#1644).
+    connection = stored_connection(tenant_id)
+    return tenant, connection.adapter_id, currencies
+
+
 # FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
 @products_bp.route("/add", methods=["GET", "POST"])
 @log_admin_action("add_product")
 @require_tenant_access()
 def add_product(tenant_id):
     """Add a new product - adapter-specific form."""
-    # Get tenant's adapter type and currencies
-    with get_db_session() as db_session:
-        tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-        if not tenant:
-            flash("Tenant not found", "error")
-            return redirect(url_for("products.list_products", tenant_id=tenant_id))
-
-        adapter_type = tenant.ad_server or mock.ID
-
-        # Get tenant's supported currencies from currency_limits
-        from src.core.database.models import CurrencyLimit
-
-        currency_limits = db_session.scalars(select(CurrencyLimit).filter_by(tenant_id=tenant_id)).all()
-        currencies = [limit.currency_code for limit in currency_limits]
-        # Default to USD if no currencies configured
-        if not currencies:
-            currencies = ["USD"]
+    context = _product_form_context(tenant_id)
+    if context is None:
+        flash("Tenant not found", "error")
+        return redirect(url_for("products.list_products", tenant_id=tenant_id))
+    tenant, adapter_type, currencies = context
 
     if request.method == "POST":
         # Sanitize form data
@@ -959,6 +971,8 @@ def add_product(tenant_id):
 
                 # Build implementation config based on adapter type
                 implementation_config = {}
+                # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+                # ast-grep-ignore: no-ad-server-id-branch
                 if adapter_type == gam.ID:
                     # Parse GAM-specific fields from unified form
                     gam_config_service = GAMProductConfigService()
@@ -1075,6 +1089,8 @@ def add_product(tenant_id):
                 custom_targeting = CustomTargeting()
                 if targeting_template.get("key_value_pairs"):
                     implementation_config["custom_targeting_keys"] = targeting_template["key_value_pairs"]
+                    # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+                    # ast-grep-ignore: no-ad-server-id-branch
                     if adapter_type == gam.ID:
                         read = _read_gam_custom_targeting(implementation_config["custom_targeting_keys"])
                         if read is None:
@@ -1236,6 +1252,8 @@ def add_product(tenant_id):
                         db_session.add(pricing_option)
 
                 # Create inventory mappings for GAM ad units and placements
+                # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+                # ast-grep-ignore: no-ad-server-id-branch
                 if adapter_type == gam.ID:
                     # Save ad unit mappings
                     if validated_ad_unit_ids:
@@ -1300,23 +1318,11 @@ def edit_product(tenant_id, product_id):
     """Edit an existing product."""
     from sqlalchemy import select
 
-    # Get tenant's adapter type and currencies
-    with get_db_session() as db_session:
-        tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-        if not tenant:
-            flash("Tenant not found", "error")
-            return redirect(url_for("products.list_products", tenant_id=tenant_id))
-
-        adapter_type = tenant.ad_server or mock.ID
-
-        # Get tenant's supported currencies from currency_limits
-        from src.core.database.models import CurrencyLimit
-
-        currency_limits = db_session.scalars(select(CurrencyLimit).filter_by(tenant_id=tenant_id)).all()
-        currencies = [limit.currency_code for limit in currency_limits]
-        # Default to USD if no currencies configured
-        if not currencies:
-            currencies = ["USD"]
+    context = _product_form_context(tenant_id)
+    if context is None:
+        flash("Tenant not found", "error")
+        return redirect(url_for("products.list_products", tenant_id=tenant_id))
+    tenant, adapter_type, currencies = context
 
     # The canonical arm, parsed in the same pre-session window and for the same reason.
     # Presence of the KEY is the operator's intent: the editor is always submitted, so a
@@ -1467,6 +1473,8 @@ def edit_product(tenant_id, product_id):
             # pricing options it replaces below, and an edit that changes the product's
             # format declarations leaves the seeded ``creative_placeholders`` stale. A
             # reseed must key on the declarations having changed, never on a GAM form field.
+            # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+            # ast-grep-ignore: no-ad-server-id-branch
             if adapter_type == gam.ID:
                 # Start with existing config to preserve fields not in the form
                 base_config = product.implementation_config.copy() if product.implementation_config else {}
@@ -1764,6 +1772,8 @@ def edit_product(tenant_id, product_id):
 
         # The widget edits only the groups format, written by the model, so it never decides
         # for itself whether a stored value is an ID or a name
+        # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         if adapter_type == gam.ID and targeting_template.get("key_value_pairs"):
             shown = _read_gam_custom_targeting(targeting_template["key_value_pairs"])
             if shown is None:
@@ -1835,6 +1845,8 @@ def edit_product(tenant_id, product_id):
         }
 
         # Show adapter-specific form
+        # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+        # ast-grep-ignore: no-ad-server-id-branch
         if adapter_type == gam.ID:
             from src.core.database.models import GAMInventory
 

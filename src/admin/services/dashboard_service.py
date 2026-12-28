@@ -8,8 +8,10 @@ table for activity data, eliminating dependencies on workflow_steps, tasks, etc.
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from src.adapters import gam
 from src.admin.services.business_activity_service import get_business_activities
 from src.admin.services.media_buy_readiness_service import MediaBuyReadinessService
+from src.core.adapter_factory import route_answers
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative, PersistedMediaBuyStatus, Product, Tenant
 from src.core.database.repositories import MediaBuyRepository
@@ -36,22 +38,29 @@ class DashboardService:
         if self._tenant is None:
             with get_db_session() as db_session:
                 from sqlalchemy import select
+                from sqlalchemy.orm import joinedload
 
-                stmt = select(Tenant).filter_by(tenant_id=self.tenant_id)
+                # The record is loaded with the tenant: the dashboard reads its adapter_type
+                # after this session closes.
+                stmt = select(Tenant).options(joinedload(Tenant.adapter_config)).filter_by(tenant_id=self.tenant_id)
                 self._tenant = db_session.scalars(stmt).first()
                 # Read while the row is attached: the property loads adapter_config lazily,
                 # and the row this method returns outlives its session.
-                self._uses_gam = self._tenant is not None and self._tenant.is_gam_tenant
+                # FIXME(#2932): setup and readiness ask which ad server the record names; the adapter answers instead.
+                # ast-grep-ignore: no-ad-server-id-branch
+                self._uses_gam = self._tenant is not None and self._tenant.adapter_type == gam.ID
         return self._tenant
 
-    def uses_gam(self) -> bool:
-        """Whether the tenant is on Google Ad Manager (``Tenant.is_gam_tenant``).
+    def reporting_available(self) -> bool:
+        """Whether the GAM reporting page answers: the tenant's ``adapter_config`` record names Google
+        Ad Manager (``gam.ID``) and :func:`route_answers`, the configured gate the page asks.
 
         The dashboard shows its Reports link on this answer, and ``operations.reporting``
-        refuses on the same property, so the link is shown exactly when the page answers.
+        refuses on the same two, so the link is shown exactly when the page answers.
         """
         self.get_tenant()
-        return self._uses_gam
+        # Asked after get_tenant's session closes: the factory opens its own (#1644).
+        return self._uses_gam and route_answers(self.tenant_id)
 
     def get_dashboard_metrics(self) -> dict[str, Any]:
         """Get all dashboard metrics using single data source pattern.

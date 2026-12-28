@@ -41,7 +41,6 @@ class TestInventoryProfileTransitions:
                 tenant_id="test_transitions",
                 name="Inventory Profile Transitions Test",
                 subdomain="transitions",
-                ad_server="mock",
                 is_active=True,
             )
             session.add(tenant)

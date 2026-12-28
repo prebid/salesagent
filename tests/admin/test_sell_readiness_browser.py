@@ -176,10 +176,13 @@ def _set_mock_manual_approval(live_server: dict[str, str], required: bool) -> No
             assert tenant_row, f"Tenant {TENANT_ID} not found"
             cursor.execute(
                 """
-                INSERT INTO adapter_config (tenant_id, adapter_type, mock_manual_approval_required)
-                VALUES (%s, 'mock', %s)
+                INSERT INTO adapter_config (tenant_id, adapter_type, config_json)
+                VALUES (%s, 'mock', jsonb_build_object('manual_approval_required', %s))
                 ON CONFLICT (tenant_id)
-                DO UPDATE SET adapter_type = 'mock', mock_manual_approval_required = EXCLUDED.mock_manual_approval_required
+                DO UPDATE SET adapter_type = 'mock', config_json = CASE
+                    WHEN adapter_config.adapter_type = 'mock' THEN adapter_config.config_json || EXCLUDED.config_json
+                    ELSE EXCLUDED.config_json
+                END
                 """,
                 (tenant_row[0], required),
             )
@@ -215,7 +218,7 @@ def _get_media_buy_state(live_server: dict[str, str], media_buy_id: str) -> dict
 def restore_auto_approval(live_server):
     """Guarantee the shared ci-test tenant returns to auto-approval after the test.
 
-    _create_pending_media_buy flips mock_manual_approval_required on the shared
+    _create_pending_media_buy flips the mock's manual_approval_required setting on the shared
     tenant's AdapterConfig row; without this restore, every later create on the
     stack routes to the manual-approval SUBMITTED envelope (the leak class fixed
     for tests/e2e in this same change set).

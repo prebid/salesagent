@@ -9,6 +9,7 @@ import asyncio
 from flask import Blueprint, Response, jsonify, request
 from pydantic import BaseModel
 
+from src.adapters import gam, mock
 from src.admin.utils import require_auth, tenant_access_refusal
 from src.core.creative_agent_registry import get_creative_agent_registry
 from src.core.database.database_session import get_db_session
@@ -176,15 +177,17 @@ def get_format_templates():
     that can be configured with width/height/duration parameters.
 
     Query parameters:
-        adapter_type: Optional adapter type filter ('gam' or 'mock')
+        adapter_type: Optional adapter id filter (``AdServerAdapter.id``)
 
     Returns:
         JSON object with templates and common sizes from GAM_STANDARD_SIZES
     """
-    adapter_type = request.args.get("adapter_type", "mock")
+    adapter_type = request.args.get("adapter_type", mock.ID)
 
     # Import GAM standard sizes for common size quick-picks
     try:
+        # FIXME(#2523): adapters/12-product-configuration removes this unused route, and this import with it.
+        # ast-grep-ignore: no-adapter-submodule-import
         from src.adapters.gam.utils.constants import GAM_STANDARD_SIZES
     except ImportError:
         GAM_STANDARD_SIZES = {}
@@ -234,7 +237,9 @@ def get_format_templates():
     }
 
     # Filter for GAM adapter (no audio support)
-    if adapter_type == "gam":
+    # FIXME(#2523): adapters/12-product-configuration removes this unused route, and this branch with it.
+    # ast-grep-ignore: no-ad-server-id-branch
+    if adapter_type == gam.ID:
         templates = {k: v for k, v in templates.items() if v.get("gam_supported", True)}
 
     # Convert GAM_STANDARD_SIZES to list format
