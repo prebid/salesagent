@@ -612,3 +612,20 @@ def test_simulated_spend_split_across_packages_sums_to_the_total(integration_db)
         report = env.reported_delivery("mb_three")
     assert round(sum(p.spend for p in report.by_package), 2) == 1.0
     assert sum(p.impressions for p in report.by_package) == 10
+
+
+def test_a_price_the_seller_would_round_is_refused(integration_db) -> None:
+    """rate is DECIMAL(10, 2): a third decimal would be served rounded, so the seed refuses it."""
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_product", {"product_id": "p_precise", "fixture": _PRODUCT})
+        result = env.call_impl(
+            "seed_pricing_option",
+            {
+                "product_id": "p_precise",
+                "pricing_option_id": "cpm_precise",
+                "fixture": {"pricing_model": "cpm", "currency": "USD", "fixed_price": 0.015},
+            },
+        )
+    assert (result.success, result.error) == (False, "INVALID_PARAMS")
+    assert "precision" in result.error_detail
