@@ -52,6 +52,7 @@ from src.core.schemas import (
     GetProductsSubmitted,
     LibraryErrorSource,
 )
+from src.core.schemas.notification import PushNotificationConfig
 from src.core.webhooks.registration import accept_push_notification_config
 
 #: How long a registered directive waits for the call it shapes before it is discarded.
@@ -73,7 +74,9 @@ class SubmittedArm:
     task_id: str
     message: str | None = None
 
-    async def answer(self, req: GetProductsRequest, identity: ResolvedIdentity, discover: Discover) -> GetProductsResult:
+    async def answer(
+        self, req: GetProductsRequest, identity: ResolvedIdentity, discover: Discover
+    ) -> GetProductsResult:
         """The submitted envelope, after opening the task ``get_task_status`` and ``list_tasks`` report."""
         _open_submitted_task(req, identity, self.task_id)
         return GetProductsSubmitted(task_id=self.task_id, message=self.message)
@@ -86,7 +89,9 @@ class RejectedArm:
     reason: str
     suggestions: tuple[str, ...] | None = None
 
-    async def answer(self, req: GetProductsRequest, identity: ResolvedIdentity, discover: Discover) -> GetProductsResult:
+    async def answer(
+        self, req: GetProductsRequest, identity: ResolvedIdentity, discover: Discover
+    ) -> GetProductsResult:
         """``GetProductsRejected``: no products, proposals or errors, transport success kept."""
         return GetProductsRejected(reason=self.reason, suggestions=list(self.suggestions) if self.suggestions else None)
 
@@ -98,7 +103,9 @@ class UpstreamOutage:
     upstream_name: str | None
     cache_age_seconds: int
 
-    async def answer(self, req: GetProductsRequest, identity: ResolvedIdentity, discover: Discover) -> GetProductsResult:
+    async def answer(
+        self, req: GetProductsRequest, identity: ResolvedIdentity, discover: Discover
+    ) -> GetProductsResult:
         """The products, plus one ``STALE_RESPONSE`` advisory when there are any.
 
         ``enums/error-code.json`` STALE_RESPONSE: sellers "MUST emit STALE_RESPONSE ONLY when
@@ -201,8 +208,11 @@ def _open_submitted_task(req: GetProductsRequest, identity: ResolvedIdentity, ta
     """
     metadata = {}
     if req.push_notification_config:
+        # get_products' DTO carries the SDK's block; the gate takes the local subtype every
+        # registration site names, adopted from the instance.
         registration = accept_push_notification_config(
-            req.push_notification_config, field_prefix="push_notification_config"
+            PushNotificationConfig.model_validate(req.push_notification_config, from_attributes=True),
+            field_prefix="push_notification_config",
         )
         metadata["push_notification_config"] = registration.to_stash()
     with WorkflowUoW(identity.tenant_id) as uow:

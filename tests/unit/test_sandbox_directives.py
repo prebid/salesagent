@@ -208,3 +208,29 @@ def test_an_outage_never_marks_an_empty_answer_stale() -> None:
     outage = UpstreamOutage(upstream_name=None, cache_age_seconds=60)
     answered = asyncio.run(outage.answer(_brief(), _caller(sandbox=True), _discovered()))
     assert to_wire(answered).get("errors") is None
+
+
+@pytest.mark.parametrize(
+    ("scenario", "params"),
+    [
+        ("force_get_products_arm", {"arm": "rejected", "reason": _REJECTED.reason}),
+        ("force_upstream_unavailable", {"tool": "get_products", "upstream_name": "inventory-service"}),
+    ],
+)
+def test_a_bare_assertion_registers_no_directive(
+    monkeypatch: pytest.MonkeyPatch, scenario: str, params: dict[str, Any]
+) -> None:
+    """The store's write needs the account the gate resolved; ``{sandbox: true}`` names none."""
+    from src.compliance_testing.scenarios import directives as directive_scenarios
+    from src.compliance_testing.schemas import ComplyTestControllerRequest
+    from src.compliance_testing.sdk import dispatch
+    from src.compliance_testing.store import SalesAgentControllerStore
+
+    store = SandboxDirectives()
+    monkeypatch.setattr(directive_scenarios, "SANDBOX_DIRECTIVES", store)
+    req = ComplyTestControllerRequest.model_validate(
+        {"scenario": scenario, "params": params, "account": {"sandbox": True}}
+    )
+    result = asyncio.run(dispatch(SalesAgentControllerStore(None, "storyboard"), req, sandbox=True))
+    assert (result["success"], result["error"]) == (False, "FORBIDDEN")
+    assert store._arms == {} and store._outages == {}
