@@ -338,6 +338,29 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable  |
       | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerNotConfigured |
 
+  # The GAM page takes the settings gam.Settings declares an operator posts under their own names
+  # (POSTED_AS_NAMED). One the save leaves out keeps its value: the page's network-code save sends
+  # the network code alone, and keeps the trafficker, the naming template and the AXE keys.
+  @T-ADMIN-ADSETTINGS-043 @json
+  Scenario: A GAM page save that names only the network code keeps the seller's other GAM settings
+    Given the seller runs the "google_ad_manager" ad server with:
+      | field               | value               |
+      | network_code        | 12345678            |
+      | trafficker_id       | 7654321             |
+      | order_name_template | BDD {campaign_name} |
+      | axe_include_key     | bdd_axe_include     |
+    When the settings page saves the seller's GAM configuration with:
+      | field        | value           |
+      | auth_method  | service_account |
+      | network_code | 87654321        |
+    Then the page returns status 200
+    And the seller's ad server is built as "google_ad_manager" with:
+      | field               | value               |
+      | network_code        | 87654321            |
+      | trafficker_id       | 7654321             |
+      | order_name_template | BDD {campaign_name} |
+      | axe_include_key     | bdd_axe_include     |
+
   # The GAM page stores its settings under the same rule: a service-account save with no key keeps
   # a service account's key, which can't be read back from the seller to be entered again, and
   # removes an OAuth token, which is not a service account's credential.

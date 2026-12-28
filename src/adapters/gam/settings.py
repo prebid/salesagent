@@ -127,6 +127,18 @@ class Settings(AdapterSettings):
     POSTED_OAUTH_TOKEN: ClassVar[str] = "gam_refresh_token"
     POSTED_NETWORK_ID: ClassVar[str] = "gam_network_code"
     RECONFIGURED_BY_CLEARING: ClassVar[tuple[str, ...]] = ("network_code", "trafficker_id")
+    POSTED_AS_NAMED: ClassVar[tuple[str, ...]] = (
+        "network_code",
+        "trafficker_id",
+        "order_name_template",
+        "line_item_name_template",
+        "network_currency",
+        "secondary_currencies",
+        "network_timezone",
+        "axe_include_key",
+        "axe_exclude_key",
+        "axe_macro_key",
+    )
 
     network_code: Text = None
     trafficker_id: Text = None

@@ -346,6 +346,15 @@ def registered_posted_names() -> tuple[str, ...]:
     return tuple(dict.fromkeys(name for module in ADAPTERS.values() for name in module.Settings.POSTED_NAMES))
 
 
+def registered_named_settings() -> tuple[str, ...]:
+    """Every setting a registered adapter's operator pages post under its own name (``Settings.POSTED_AS_NAMED``), in registry order.
+
+    For a page that takes the posted settings of whichever ad server a tenant runs, beside
+    :func:`registered_posted_names`; the tenant's own ``Settings`` refuse a setting of another ad server.
+    """
+    return tuple(dict.fromkeys(name for module in ADAPTERS.values() for name in module.Settings.POSTED_AS_NAMED))
+
+
 def seller_refusal(error: TenantNotConfiguredError | OperatorRefusal) -> OperatorRefusal:
     """How an operator page or a job names a seller the factory refuses: the refusal's operator face.
 

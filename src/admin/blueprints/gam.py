@@ -286,18 +286,6 @@ def detect_gam_network(tenant_id):
     )
 
 
-#: The settings the GAM configuration form posts besides the credential; a blank one is cleared.
-_CONFIGURED_BY_THE_PAGE = (
-    "network_code",
-    "trafficker_id",
-    "order_name_template",
-    "line_item_name_template",
-    "network_currency",
-    "secondary_currencies",
-    "network_timezone",
-)
-
-
 @gam_bp.route("/configure", methods=["POST"])
 @log_admin_action("configure_gam")
 @require_tenant_access(role=UserRole.ADMIN)
@@ -312,8 +300,11 @@ def configure_gam(tenant_id):
     validate_gam_config(data)
 
     auth_method = data.get("auth_method", "oauth")
-    posted = {name: data.get(name) for name in _CONFIGURED_BY_THE_PAGE}
-    posted["secondary_currencies"] = data.get("secondary_currencies") or []
+    # The settings GAM's Settings declare an operator posts under their own names, besides the
+    # credential. One the body leaves out keeps its value; one it sends blank is cleared.
+    posted = {name: data[name] for name in gam.Settings.POSTED_AS_NAMED if name in data}
+    if "secondary_currencies" in posted:
+        posted["secondary_currencies"] = posted["secondary_currencies"] or []
     service_account_json = data.get("service_account_json", "").strip() if auth_method == "service_account" else None
     if auth_method == "oauth":
         posted["auth"] = data["refresh_token"]
@@ -326,11 +317,11 @@ def configure_gam(tenant_id):
     # Log what we received (without exposing sensitive credentials)
     logger.info(
         f"GAM config save - auth_method: {auth_method}, "
-        + ", ".join(f"{name}: {posted[name]}" for name in _CONFIGURED_BY_THE_PAGE)
+        + ", ".join(f"{name}: {posted[name]}" for name in gam.Settings.POSTED_AS_NAMED if name in posted)
     )
 
     # If network code or trafficker_id not provided, try to auto-detect them
-    if not posted["trafficker_id"]:
+    if not posted.get("trafficker_id"):
         logger.warning(f"No trafficker_id provided for tenant {tenant_id}")
 
     with get_db_session() as db_session:

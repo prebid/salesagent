@@ -145,7 +145,9 @@ builds `module.Adapter(settings, identity)`.
 
 An admin page or API that posts a setting under another name than its field's
 reads that name from your `Settings`: `POSTED_NAMES` maps each posted name to
-its field, `POSTED_OAUTH_TOKEN` names an OAuth token posted blank to remove it,
+its field, `POSTED_AS_NAMED` lists the settings an operator page posts under
+their own names (a page drops any setting in neither),
+`POSTED_OAUTH_TOKEN` names an OAuth token posted blank to remove it,
 `POSTED_NETWORK_ID` names the network id an answer carries, and
 `RECONFIGURED_BY_CLEARING` lists the fields the settings page clears to set the
 connection up again. The host builds its lists from the registry, so your

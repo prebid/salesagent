@@ -23,7 +23,13 @@ from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import caller_reads_json
 from src.admin.utils.secret_fields import KEEP, submitted_secret
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import adapter_id_of, edited_settings, registered_posted_names, settings_for_edit
+from src.core.adapter_factory import (
+    adapter_id_of,
+    edited_settings,
+    registered_named_settings,
+    registered_posted_names,
+    settings_for_edit,
+)
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -319,18 +325,8 @@ def update_general(tenant_id):
 
 
 #: The ad-server settings this page posts, by the names it posts them under: every name a registered
-#: adapter declares (``POSTED_NAMES``), and these settings, posted under their own names.
-_POSTED_BY_THE_PAGE = (
-    *registered_posted_names(),
-    "order_name_template",
-    "line_item_name_template",
-    "network_currency",
-    "secondary_currencies",
-    "network_timezone",
-    "axe_include_key",
-    "axe_exclude_key",
-    "axe_macro_key",
-)
+#: adapter declares, under another name (``POSTED_NAMES``) or its own (``POSTED_AS_NAMED``).
+_POSTED_BY_THE_PAGE = (*registered_posted_names(), *registered_named_settings())
 
 
 def _posted_adapter_settings(source: Mapping[str, object], *, form: bool) -> dict[str, object]:

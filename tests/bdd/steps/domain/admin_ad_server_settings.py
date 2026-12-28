@@ -372,6 +372,12 @@ def then_page_links_back(ctx: dict, page: str) -> None:
     assert links == [f"/tenant/{_env(ctx).tenant_id}{path}"], f"the page links back to {links}"
 
 
+@when("the settings page saves the seller's GAM configuration with:")
+def when_gam_page_saves_seller_configuration(ctx: dict, datatable: list) -> None:
+    env = _env(ctx)
+    ctx["admin_page"] = env.fetch_tenant_route(env.tenant_id, "gam/configure", _datatable_to_form(datatable))
+
+
 @when(parsers.parse("the adapter settings save the body {posted}"))
 def when_adapter_settings_save_body(ctx: dict, posted: str) -> None:
     ctx["admin_page"] = _env(ctx).post_adapter_config(json.loads(posted))

@@ -303,6 +303,10 @@ class AdapterSettings(BaseModel):
     POSTED_NETWORK_ID: ClassVar[str | None] = None
     #: The settings an operator clears to set the connection up again (the settings page's ``edit_config``).
     RECONFIGURED_BY_CLEARING: ClassVar[tuple[str, ...]] = ()
+    #: The settings an operator page posts under the setting's own name (the settings page, the
+    #: adapter's own page). With :attr:`POSTED_NAMES` they are every name such a page takes; a page
+    #: drops any other. A setting the seller's own work writes (a sync's cache) is not one.
+    POSTED_AS_NAMED: ClassVar[tuple[str, ...]] = ()
 
     manual_approval_required: bool = Field(
         default=False,
