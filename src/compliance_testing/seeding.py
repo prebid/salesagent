@@ -134,6 +134,12 @@ class SeedScopes:
                 uow.products.delete_by_ids(scope.product_ids)
             self._by_tenant[tenant_id] = _Scope(name=name)
 
+    def owns_product(self, tenant_id: str, product_id: str) -> bool:
+        """Only a product this controller committed in this scope can receive new options."""
+        with self._lock:
+            scope = self._by_tenant.get(tenant_id)
+            return scope is not None and product_id in scope.product_ids
+
     def created(self, tenant_id: str, product_id: str) -> None:
         with self._lock:
             self._by_tenant.setdefault(tenant_id, _Scope()).product_ids.add(product_id)
@@ -241,6 +247,8 @@ def seed_pricing_option(
                     "pricing option", pricing_option_id, diverging(_pricing_shape(existing), _pricing_shape(row))
                 )
                 return SeedOutcome(created=False, message=f"pricing option {pricing_option_id!r} already seeded")
+        if not SEED_SCOPES.owns_product(identity.tenant_id, product_id):
+            raise TestControllerError("INVALID_PARAMS", f"product {product_id!r} is not owned by this seed scope")
         uow.products.add_pricing_option(product_id, row)
         _refuse_unservable(uow, identity, product_id)
     return SeedOutcome(created=True, message=f"pricing option {pricing_option_id!r} seeded on {product_id!r}")
@@ -319,9 +327,32 @@ def _reporting_capabilities(product_id: str, value: Any) -> LibraryReportingCapa
         ) from exc
 
 
+# AdCP 3.2.7 provenance_truth_of_claim and provenance_audit_observation use the
+# conformance service. The structural scenario names a non-routable marker provider.
+# Sandbox fixtures must never extend the seller's outbound trust to other endpoints.
+_CONFORMANCE_VERIFIER = "https://test-agent.adcontextprotocol.org/governance/creative-features/mcp"
+_MARKER_PROVIDER = "https://governance.encypher.seller.example"
+
+
+def _check_verifier_destinations(policy: Any) -> None:
+    if policy is None:
+        return
+    if not isinstance(policy, Mapping) or not isinstance(policy.get("accepted_verifiers", []), list):
+        raise TestControllerError("INVALID_PARAMS", "Invalid creative policy or verifier list")
+    for entry in policy.get("accepted_verifiers", []):
+        if isinstance(entry, Mapping):
+            url = entry.get("agent_url")
+            if url == _CONFORMANCE_VERIFIER:
+                continue
+            if url == _MARKER_PROVIDER and entry.get("feature_id") == "encypher.markers_present_v2":
+                continue
+        raise TestControllerError("INVALID_PARAMS", "Verifier is not approved for conformance testing")
+
+
 def _build_product(
     tenant_id: str, product_id: str, fixture: Mapping[str, Any], selectors: list[dict[str, Any]]
 ) -> Product:
+    _check_verifier_destinations(fixture.get("creative_policy"))
     try:
         format_options = _FORMAT_OPTIONS.validate_python(_declarations(fixture))
     except ValidationError as exc:
@@ -416,7 +447,6 @@ def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[st
             uow.products.create(wanted)
         except FormatOptionsOutsideCommonIntersection as exc:
             raise TestControllerError("INVALID_PARAMS", f"product {product_id!r}: {exc}") from exc
-        SEED_SCOPES.created(identity.tenant_id, product_id)
         # A product with no pricing yet is unservable by definition (core/product.json requires
         # pricing_options); the runner seeds its options next, and seed_pricing_option runs
         # the served-shape check then. CEILING: if that seed never comes, the row
@@ -425,4 +455,6 @@ def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[st
             _refuse_unservable(uow, identity, product_id)
         else:
             _refuse_unoffered(uow, product_id)
+    # Only a successful commit gives scope cleanup permission to delete this id.
+    SEED_SCOPES.created(identity.tenant_id, product_id)
     return SeedOutcome(created=True, message=f"product {product_id!r} seeded{note}")

@@ -65,5 +65,8 @@ class ScenarioBase(TestControllerStore):
                 "FORBIDDEN",
                 f"{scenario} writes to an account: name the sandbox account (account_id, or brand and operator)",
             )
+        from src.core.sandbox_directives import SANDBOX_DIRECTIVES
+
         SEED_SCOPES.enter(self._account.tenant_id, self._seed_scope)
+        SANDBOX_DIRECTIVES.enter_format_scope(self._account, self._seed_scope)
         return self._account

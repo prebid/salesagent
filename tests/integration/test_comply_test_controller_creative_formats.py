@@ -64,7 +64,14 @@ def _setup(env: CreativeFormatsEnv) -> None:
     env.declare_reference_formats("video_vast", "display_300x250_image")
 
 
-def _seed(env: CreativeFormatsEnv, format_id: str, fixture: dict, *, account: dict | None = None):
+def _seed(
+    env: CreativeFormatsEnv,
+    format_id: str,
+    fixture: dict,
+    *,
+    account: dict | None = None,
+    storyboard: str = "pagination_integrity_creative_formats",
+):
     from src.compliance_testing import ComplyTestControllerRequest, _comply_test_controller_impl
 
     env._commit_factory_data()
@@ -72,7 +79,7 @@ def _seed(env: CreativeFormatsEnv, format_id: str, fixture: dict, *, account: di
         "scenario": "seed_creative_format",
         "params": {"format_id": format_id, "fixture": fixture},
         "account": account or {"account_id": _SANDBOX, "sandbox": True},
-        "context": {"correlation_id": "pagination_integrity_creative_formats--seed"},
+        "context": {"correlation_id": f"{storyboard}--seed"},
     }
     return asyncio.run(
         _comply_test_controller_impl(req=ComplyTestControllerRequest.model_validate(payload), identity=env.identity)
@@ -176,8 +183,20 @@ def test_a_seed_naming_a_catalogue_format_does_not_list_it_twice(integration_db)
     """The products already list display_300x250_image; a seed under the same identity is not a second entry."""
     with _env() as env:
         _setup(env)
-        _seed(env, "display_300x250_image", {"name": "A different definition"})
+        collision = _seed(env, "display_300x250_image", {"name": "A different definition"})
+        assert (collision.success, collision.error) == (False, "INVALID_PARAMS")
         listed = _listed(env, _SANDBOX)
     ids = [f.format_id.id for f in listed.formats]
     assert ids.count("display_300x250_image") == 1
     assert "A different definition" not in [f.name for f in listed.formats]
+
+
+def test_new_story_can_reuse_a_format_without_inheriting_other_formats(integration_db):
+    with _env() as env:
+        _setup(env)
+        assert _seed(env, "fixture_1", _FORMAT_A).success
+        assert _seed(env, "fixture_2", _FORMAT_B).success
+        assert _seed(env, "fixture_1", _FORMAT_B, storyboard="next").success
+        listed = _listed(env, _SANDBOX, name_search="Pagination Integrity Format")
+    assert [(f.format_id.id, f.name) for f in listed.formats] == [("fixture_1", _FORMAT_B["name"])]
+    assert listed.pagination.total_count == 1

@@ -25,6 +25,7 @@ from src.core.sandbox_directives import SANDBOX_DIRECTIVES
 
 SANDBOX_DIRECTIVES.force_get_products_arm(identity, arm)
 SANDBOX_DIRECTIVES.force_upstream_unavailable(identity, "get_products", outage)
+SANDBOX_DIRECTIVES.enter_format_scope(identity, "story")
 SANDBOX_DIRECTIVES.seed_creative_format(identity, seeded)
 """
 
@@ -58,7 +59,7 @@ def test_a_writer_outside_the_controller_is_refused(staged: Path, rel_dir: str) 
     probe = write_ast_grep_probe(staged, rel_dir, _WRITERS)
     found = _scan(probe, cwd=staged)
     assert {m["ruleId"] for m in found} == {RULE_ID}
-    assert len({m["range"]["start"]["line"] for m in found}) == 3, found
+    assert len({m["range"]["start"]["line"] for m in found}) == 4, found
 
 
 def test_the_reader_is_not_refused(staged: Path) -> None:

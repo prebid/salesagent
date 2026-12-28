@@ -54,8 +54,17 @@ class CreativeFormatScenarios(ScenarioBase):
         identity = self._writable("seed_creative_format")
         seeded_id = required(format_id, "format_id")
         wanted = dict(fixture or {})
+        from src.core.tools.creative_formats import _declared_formats
+
+        candidate = _seeded_format(seeded_id, wanted)
+        registry = get_creative_agent_registry()
+        # A declared identity belongs to the catalogue. The listing gives it
+        # precedence, so a controller fixture could never override its definition.
+        declared = _declared_formats(identity.tenant_id)
+        if any(registry.lists_format(candidate, url, seeded_id) for url in declared.get(seeded_id, ())):
+            raise TestControllerError("INVALID_PARAMS", f"format {seeded_id!r} is reserved by the seller catalogue")
         previous = SANDBOX_DIRECTIVES.seed_creative_format(
-            identity, SeededFormat(format=_seeded_format(seeded_id, wanted), fixture=wanted)
+            identity, SeededFormat(format=candidate, fixture=wanted, storyboard=self._seed_scope)
         )
         if previous is None:
             return {"message": f"creative format {seeded_id!r} seeded"}

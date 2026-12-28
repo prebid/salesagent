@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from typing import cast as type_cast
 
-from sqlalchemy import ColumnElement, Select, SQLColumnExpression, case, func, literal, select, update
+from sqlalchemy import ColumnElement, Select, SQLColumnExpression, case, func, literal, or_, select, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session
 
@@ -278,7 +278,9 @@ class WorkflowRepository(Repository):
             conditions.append(DBContext.principal_id == principal_id)
         return self._session.scalars(select(WorkflowStep).join(DBContext).where(*conditions)).first()
 
-    def get_by_step_id_or_raise(self, step_id: str, principal_id: str | None = None) -> WorkflowStep:
+    def get_by_step_id_or_raise(
+        self, step_id: str, principal_id: str | None = None, *, sandbox_account_id: str | None = None
+    ) -> WorkflowStep:
         """Get a workflow step by ID or raise ``AdCPTaskNotFoundError``.
 
         Collapses the task fetch-and-raise guard shared by get_task_status/complete_task.
@@ -293,7 +295,8 @@ class WorkflowRepository(Repository):
         account or principal" requires.
         """
         step = self.get_by_step_id(step_id, principal_id=principal_id)
-        if step is None:
+        owner = (step.request_data or {}).get("sandbox_account_id") if step is not None else None
+        if step is None or (owner is not None and owner != sandbox_account_id):
             from src.core.exceptions import AdCPTaskNotFoundError
 
             raise AdCPTaskNotFoundError(details=EntityRefDetails(step_id=step_id))
@@ -310,6 +313,7 @@ class WorkflowRepository(Repository):
         offset: int = 0,
         limit: int = 20,
         principal_id: str | None = None,
+        sandbox_account_id: str | None = None,
         order: StepOrder = _NEWEST_FIRST,
     ) -> list[WorkflowStep]:
         """List workflow steps for the tenant, with optional filters.
@@ -336,6 +340,7 @@ class WorkflowRepository(Repository):
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
+            sandbox_account_id=sandbox_account_id,
         )
         stmt = stmt.order_by(*order.clauses()).offset(offset).limit(limit)
         return list(self._session.scalars(stmt).all())
@@ -349,6 +354,7 @@ class WorkflowRepository(Repository):
         object_type: str | None = None,
         object_id: str | None = None,
         principal_id: str | None = None,
+        sandbox_account_id: str | None = None,
     ) -> int:
         """Count workflow steps matching the given filters.
 
@@ -364,6 +370,7 @@ class WorkflowRepository(Repository):
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
+            sandbox_account_id=sandbox_account_id,
         )
         result = self._session.scalar(select(func.count()).select_from(stmt.subquery()))
         return result or 0
@@ -377,12 +384,17 @@ class WorkflowRepository(Repository):
         object_type: str | None,
         object_id: str | None,
         principal_id: str | None,
+        sandbox_account_id: str | None,
     ) -> Select[tuple[WorkflowStep]]:
         """The tenant-scoped step selection both :meth:`list_by_tenant` and :meth:`count_by_tenant` read."""
         stmt = select(WorkflowStep).join(DBContext).where(DBContext.tenant_id == self._tenant_id)
 
         if principal_id is not None:
             stmt = stmt.where(DBContext.principal_id == principal_id)
+            # Forced sandbox steps are private to the resolved account. Ordinary
+            # steps have no marker and keep their existing principal visibility.
+            owner = WorkflowStep.request_data["sandbox_account_id"].as_string()
+            stmt = stmt.where(or_(owner.is_(None), owner == sandbox_account_id))
         if statuses is not None:
             stmt = stmt.where(WorkflowStep.status.in_(list(statuses)))
         if tool_names is not None:
