@@ -373,23 +373,27 @@ function displayOrderInfo(order, lineItem) {
 
 function displayPricingInfo(lineItem) {
     const tbody = document.getElementById('pricingInfo');
-    // The stored cost per unit is in currency units, not GAM micros.
-    const cpm = lineItem.cost_per_unit || 0;
-    const impressionsDelivered = lineItem.impressions_delivered || 0;
-    const clicksDelivered = lineItem.clicks_delivered || 0;
-    const goal = lineItem.goal_units || 0;
-    const deliveryPercentage = goal > 0 ? (impressionsDelivered / goal * 100).toFixed(1) : 0;
+    const money = value => value == null ? 'N/A' : `$${value.toFixed(2)}`;
+    const percentage = lineItem.delivery_percentage;
+
+    function delivered(unit, count) {
+        const value = orNA(count?.toLocaleString());
+        return unit === lineItem.goal_unit && percentage != null ? `${value} (${percentage.toFixed(1)}%)` : value;
+    }
 
     tbody.innerHTML = `
         <tr><td><strong>Cost Type:</strong></td><td>${escapeHtml(orNA(lineItem.cost_type))}</td></tr>
-        <tr><td><strong>CPM:</strong></td><td>$${escapeHtml(cpm.toFixed(2))}</td></tr>
+        <tr><td><strong>Rate:</strong></td><td>${escapeHtml(money(lineItem.cost_per_unit))}</td></tr>
         <tr><td><strong>Goal Type:</strong></td><td>${escapeHtml(orNA(lineItem.goal_type))}</td></tr>
-        <tr><td><strong>Units Bought (Goal):</strong></td><td>${escapeHtml(goal.toLocaleString())}</td></tr>
-        <tr><td><strong>Impressions Delivered:</strong></td><td>${escapeHtml(impressionsDelivered.toLocaleString())} (${escapeHtml(deliveryPercentage)}%)</td></tr>
-        <tr><td><strong>Clicks Delivered:</strong></td><td>${escapeHtml(clicksDelivered.toLocaleString())}</td></tr>
+        <tr><td><strong>Goal Unit:</strong></td><td>${escapeHtml(orNA(lineItem.goal_unit))}</td></tr>
+        <tr><td><strong>Units Bought (Goal):</strong></td><td>${escapeHtml(orNA(lineItem.goal_units?.toLocaleString()))}</td></tr>
+        <tr><td><strong>Impressions Delivered:</strong></td><td>${escapeHtml(delivered('IMPRESSIONS', lineItem.impressions_delivered))}</td></tr>
+        <tr><td><strong>Clicks Delivered:</strong></td><td>${escapeHtml(delivered('CLICKS', lineItem.clicks_delivered))}</td></tr>
+        <tr><td><strong>Viewable Impressions Delivered:</strong></td><td>${escapeHtml(delivered('VIEWABLE_IMPRESSIONS', lineItem.viewable_impressions_delivered))}</td></tr>
+        ${percentage == null ? '<tr><td><strong>Goal Delivery:</strong></td><td>N/A</td></tr>' : ''}
         <tr><td><strong>CTR:</strong></td><td>${escapeHtml(orNA(lineItem.ctr))}</td></tr>
-        <tr><td><strong>Total Budget:</strong></td><td>$${escapeHtml(((goal) * cpm / 1000).toFixed(2))}</td></tr>
-        <tr><td><strong>Spent (Est.):</strong></td><td>$${escapeHtml(((impressionsDelivered) * cpm / 1000).toFixed(2))}</td></tr>
+        <tr><td><strong>Total Budget:</strong></td><td>${escapeHtml(money(lineItem.total_budget))}</td></tr>
+        <tr><td><strong>Spent (Est.):</strong></td><td>${escapeHtml(money(lineItem.estimated_spend))}</td></tr>
     `;
 }
 

@@ -10,11 +10,12 @@ This service:
 
 import logging
 from datetime import UTC, date, datetime
-from typing import Any, cast
+from typing import Any, TypedDict, cast
 
 from sqlalchemy import create_engine, or_, select
 from sqlalchemy.orm import Session, joinedload, scoped_session, sessionmaker
 
+from src.adapters.gam.pricing_compatibility import SHARE_OF_VOICE_TYPES
 from src.adapters.gam_orders_discovery import GAMOrdersDiscovery, LineItem, Order
 from src.core.database.db_config import DatabaseConfig
 from src.core.database.integrity import resolve_or_write
@@ -27,6 +28,58 @@ SessionLocal = sessionmaker(bind=engine)
 db_session = scoped_session(SessionLocal)
 
 logger = logging.getLogger(__name__)
+
+
+class LineItemPricing(TypedDict):
+    goal_type: str | None
+    goal_unit: str | None
+    total_budget: float | None
+    estimated_spend: float | None
+    delivery_percentage: float | None
+
+
+# GAM rates are in currency units per this many events. The sync has no count of billed days for CPD.
+_BILLING_UNITS = {"CPM": ("IMPRESSIONS", 1000), "CPC": ("CLICKS", 1), "VCPM": ("VIEWABLE_IMPRESSIONS", 1000)}
+
+
+def line_item_pricing(item: GAMLineItem) -> LineItemPricing:
+    """Price billed events and measure progress against the independently configured GAM goal."""
+    delivered = {
+        "IMPRESSIONS": item.stats_impressions,
+        "CLICKS": item.stats_clicks,
+        "VIEWABLE_IMPRESSIONS": item.stats_viewable_impressions,
+    }
+    billing_unit, divisor = _BILLING_UNITS.get(item.cost_type or "", (None, 1))
+
+    def cost(count: int | None) -> float | None:
+        if count is None or item.cost_per_unit is None:
+            return None
+        return count * item.cost_per_unit / divisor
+
+    # The sync stores the period and count in columns, but keeps unitType in the original goal.
+    primary_goal = (item.line_item_metadata or {}).get("primaryGoal") or {}
+    goal_type = item.primary_goal_type or item.goal_type
+    # Some stored rows use the goal type for the unit (as in the orders browser).
+    # If the sync stored no unit, use the cost type's usual goal.
+    goal_unit = primary_goal.get("unitType") or (goal_type if goal_type in delivered else billing_unit)
+    goal = item.primary_goal_units
+    budget = percentage = None
+    # Cumulative counts cannot measure a daily target or a percentage of available inventory.
+    lifetime = goal_type in (None, "LIFETIME") or goal_type in delivered
+    if goal_unit and goal and goal > 0 and lifetime and item.line_item_type not in SHARE_OF_VOICE_TYPES:
+        if goal_unit == billing_unit:
+            budget = cost(goal)
+        progress = delivered.get(goal_unit)
+        if progress is not None:
+            percentage = progress / goal * 100
+
+    return {
+        "goal_type": goal_type,
+        "goal_unit": goal_unit,
+        "total_budget": budget,
+        "estimated_spend": cost(delivered.get(billing_unit)) if billing_unit else None,
+        "delivery_percentage": percentage,
+    }
 
 
 class GAMOrdersService:
@@ -572,15 +625,8 @@ class GAMOrdersService:
             elif li.impression_limit:
                 total_goal += li.impression_limit
 
-            # Calculate spend (assuming CPM for now, could be enhanced)
-            if li.cost_type == "CPM" and li.cost_per_unit and li.stats_impressions:
-                # CPM = cost per thousand impressions
-                spend = (li.stats_impressions / 1000.0) * li.cost_per_unit
-                total_spend += spend
-            elif li.cost_type == "CPC" and li.cost_per_unit and li.stats_clicks:
-                # CPC = cost per click
-                spend = li.stats_clicks * li.cost_per_unit
-                total_spend += spend
+            if li.cost_type in ("CPM", "CPC"):
+                total_spend += line_item_pricing(li)["estimated_spend"] or 0
             elif li.cost_type == "CPD" and li.cost_per_unit:
                 # CPD = cost per day, calculate based on days elapsed
                 if li.start_date and li.end_date:

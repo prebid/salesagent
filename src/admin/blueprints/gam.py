@@ -805,6 +805,8 @@ def test_gam_connection(tenant_id):
 @require_tenant_access()
 def get_gam_line_item_api(tenant_id, line_item_id):
     """The GAM line item the orders sync stored, as JSON."""
+    from src.services.gam_orders_service import line_item_pricing
+
     with get_db_session() as db_session:
         line_items = GAMLineItemRepository(db_session, tenant_id)
         line_item = line_items.require(line_items.get, line_item_id)
@@ -834,9 +836,10 @@ def get_gam_line_item_api(tenant_id, line_item_id):
                     "priority": line_item.priority,
                     "cost_type": line_item.cost_type,
                     "cost_per_unit": line_item.cost_per_unit,
-                    "goal_type": line_item.goal_type,
+                    **line_item_pricing(line_item),
                     "goal_units": line_item.primary_goal_units,
                     "impressions_delivered": line_item.stats_impressions,
+                    "viewable_impressions_delivered": line_item.stats_viewable_impressions,
                     "clicks_delivered": line_item.stats_clicks,
                     "ctr": line_item.stats_ctr,
                     "delivery_rate_type": line_item.delivery_rate_type,
