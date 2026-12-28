@@ -14,13 +14,17 @@ from collections.abc import Mapping
 from typing import Any
 
 from adcp.server import TestControllerError
+from adcp.types import AccountReference
+from pydantic import ValidationError
 
+from src.compliance_testing.schemas import ControllerAccount
 from src.compliance_testing.seeding import SeedOutcome, diverging, refuse_divergence
 from src.core.database.models import Account
 from src.core.database.repositories.account import AccountRepository, NaturalKey
 from src.core.database.repositories.uow import AccountUoW
+from src.core.exceptions import AdCPSalesAgentError
 from src.core.helpers.brand_key import brand_key_parts
-from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
+from src.core.resolved_identity import AccountIdentity, ResolvedIdentity, with_account
 
 
 def caller_holds_a_sandbox_account(identity: ResolvedIdentity) -> bool:
@@ -33,6 +37,44 @@ def caller_holds_a_sandbox_account(identity: ResolvedIdentity) -> bool:
     with AccountUoW(identity.tenant_id) as uow:
         assert uow.accounts is not None
         return any(account.sandbox for account in uow.accounts.list_for_agent(identity.principal_id))
+
+
+def sandbox_account(identity: ResolvedIdentity, reference: AccountReference) -> AccountIdentity:
+    """*identity* scoped to the account *reference* names, or ``FORBIDDEN`` unless it is a sandbox account it holds.
+
+    The account is resolved through the resolver's own access-checked lookup
+    (:func:`src.core.resolved_identity.with_account`), so an account the caller does not hold
+    is refused like a live one. comply-test-controller.mdx, Sandbox gating: "Sandbox gating
+    is enforced per-request on the account reference".
+    """
+    try:
+        scoped = with_account(identity, reference)
+    except AdCPSalesAgentError as exc:
+        raise TestControllerError(
+            "FORBIDDEN", f"the targeted account is not a sandbox account this caller holds ({exc.error_code})"
+        ) from exc
+    if not scoped.in_sandbox:
+        raise TestControllerError(
+            "FORBIDDEN", "comply_test_controller requires a sandbox account; this account is live"
+        )
+    return scoped
+
+
+def fixture_account(identity: ResolvedIdentity, value: Any) -> AccountIdentity | None:
+    """The sandbox account a seed fixture's own ``account`` names, or None when it names none.
+
+    A fixture that places its entity in an account (``core/media-buy.json`` ``account``) is
+    held to the same rule as the request: a sandbox account the caller holds.
+    """
+    if not isinstance(value, Mapping):
+        return None
+    try:
+        reference = ControllerAccount.model_validate({**value, "sandbox": True}).reference()
+    except ValidationError as exc:
+        raise TestControllerError("INVALID_PARAMS", f"fixture account: {exc.errors()[0]['msg']}") from exc
+    if value.get("sandbox") is False:
+        raise TestControllerError("FORBIDDEN", "the fixture places the entity in a live account")
+    return sandbox_account(identity, reference) if reference is not None else None
 
 
 def _account_shape(account: Account) -> dict[str, Any]:

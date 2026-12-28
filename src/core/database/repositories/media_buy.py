@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy.orm import Session, joinedload
 
 from src.core.database.models import (
@@ -909,6 +909,26 @@ class MediaBuyRepository(SessionEffectsMixin):
         self._bump_revision(media_buy)
         self._session.flush()
         return packages
+
+    def delete_by_ids(self, media_buy_ids: Collection[str]) -> None:
+        """Delete *media_buy_ids* in this tenant, with their packages and creative assignments. Does NOT commit.
+
+        The assignments and packages are deleted first, by statement: neither foreign key to
+        ``media_buys`` cascades in the database. Nothing else is touched: the creatives stay in
+        the library, and the idempotency ledger (``idempotency_attempts``), which is keyed by
+        request rather than by row, keeps every entry.
+        """
+        ids = list(media_buy_ids)
+        if not ids:
+            return
+        owned = select(MediaBuy.media_buy_id).where(
+            MediaBuy.tenant_id == self._tenant_id, MediaBuy.media_buy_id.in_(ids)
+        )
+        self._session.execute(delete(CreativeAssignment).where(CreativeAssignment.media_buy_id.in_(owned)))
+        self._session.execute(delete(MediaPackage).where(MediaPackage.media_buy_id.in_(owned)))
+        self._session.execute(
+            delete(MediaBuy).where(MediaBuy.tenant_id == self._tenant_id, MediaBuy.media_buy_id.in_(ids))
+        )
 
     # ------------------------------------------------------------------
     # Cross-tenant queries (for system-level schedulers)

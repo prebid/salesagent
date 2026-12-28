@@ -1,0 +1,207 @@
+"""``seed_media_buy`` and ``force_media_buy_purge``, written through ``MediaBuyUoW``.
+
+Spec: comply-test-controller.mdx § seed_media_buy ("Creates a media buy fixture at a
+specified lifecycle state, bypassing the ``create_media_buy`` flow"), § force_media_buy_purge,
+and § "Seeding semantics and ordering". The fixture is a ``core/media-buy.json`` shape.
+
+A seeded buy is stored as ``create_media_buy`` stores one: a ``media_buys`` row whose
+``raw_request`` is the fixture, and one ``media_packages`` row per package carrying the
+``package_config`` keys ``get_media_buys`` reads. No adapter is called: the buy exists only
+in this seller's records, which is what "bypassing the create_media_buy flow" asks for.
+
+KNOWN CEILINGS:
+
+- Fields the fixture states and this seller has no column or config key for (a package's
+  ``context``, ``targeting_overlay`` beyond what the config carries, ``format_ids``) are
+  stored only in ``raw_request``; ``get_media_buys`` serves what it reads off the rows.
+- A buy whose fixture omits ``start_time`` / ``end_time`` runs from the seed instant for
+  :data:`_DEFAULT_FLIGHT`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+from adcp.server import TestControllerError
+
+from src.compliance_testing import seeding
+from src.compliance_testing.accounts import fixture_account
+from src.compliance_testing.seeding import SeedOutcome, diverging, refuse_divergence
+from src.core.database.models import MediaBuy, MediaPackage, PersistedMediaBuyStatus
+from src.core.database.repositories.uow import MediaBuyUoW
+from src.core.resolved_identity import AccountIdentity
+
+#: The flight a fixture without dates gets ("Sellers MAY fill in defaults for omitted fields").
+_DEFAULT_FLIGHT = timedelta(days=30)
+
+
+def _money(value: Any, where: str) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        return Decimal(str(value))
+    except InvalidOperation as exc:
+        raise TestControllerError("INVALID_PARAMS", f"{where} is not a number: {value!r}") from exc
+
+
+def _instant(value: Any, where: str) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value))
+    except ValueError as exc:
+        raise TestControllerError("INVALID_PARAMS", f"{where} is not an ISO 8601 date-time: {value!r}") from exc
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _creative_ids(package: Mapping[str, Any]) -> list[str]:
+    """The creatives a fixture package names, under either spelling ``core/package.json`` allows."""
+    named = [str(a["creative_id"]) for a in package.get("creative_assignments") or [] if a.get("creative_id")]
+    return named + [str(c) for c in package.get("creative_ids") or []]
+
+
+def _status(fixture: Mapping[str, Any], media_buy_id: str) -> PersistedMediaBuyStatus:
+    try:
+        return PersistedMediaBuyStatus.parse(str(fixture.get("status") or "active"), media_buy_id=media_buy_id)
+    except ValueError as exc:
+        raise TestControllerError("INVALID_PARAMS", f"media buy {media_buy_id!r}: {exc}") from exc
+
+
+def _package_row(media_buy_id: str, index: int, package: Mapping[str, Any], currency: str) -> MediaPackage:
+    package_id = str(package.get("package_id") or f"{media_buy_id}_pkg_{index + 1}")
+    budget = _money(package.get("budget"), f"packages[{index}].budget")
+    return MediaPackage(
+        media_buy_id=media_buy_id,
+        package_id=package_id,
+        budget=budget,
+        bid_price=_money(package.get("bid_price"), f"packages[{index}].bid_price"),
+        package_config={
+            "package_id": package_id,
+            "product_id": package.get("product_id"),
+            "pricing_option_id": package.get("pricing_option_id"),
+            "budget": {"total": float(budget), "currency": currency} if budget is not None else None,
+            "creative_ids": _creative_ids(package) or None,
+            "paused": bool(package.get("paused", False)),
+            "start_time": package.get("start_time"),
+            "end_time": package.get("end_time"),
+        },
+    )
+
+
+def _refuse_unseeded_parents(uow: MediaBuyUoW, identity: AccountIdentity, packages: list[Mapping[str, Any]]) -> None:
+    """``INVALID_PARAMS`` for a package naming a product or creative that was not seeded first.
+
+    comply-test-controller.mdx, Seeding semantics and ordering: "a ``seed_media_buy``
+    referencing a creative/product/plan that was not seeded first, MUST return
+    ``INVALID_PARAMS`` rather than auto-create the parent".
+    """
+    assert uow.products is not None and uow.creatives is not None
+    for index, package in enumerate(packages):
+        product_id = package.get("product_id")
+        if product_id and uow.products.get_by_id(str(product_id)) is None:
+            raise TestControllerError(
+                "INVALID_PARAMS", f"packages[{index}].product_id {product_id!r} was not seeded before the media buy"
+            )
+        named = _creative_ids(package)
+        held = {c.creative_id for c in uow.creatives.get_by_ids(named, identity.principal.principal_id)}
+        missing = [creative_id for creative_id in named if creative_id not in held]
+        if missing:
+            raise TestControllerError(
+                "INVALID_PARAMS", f"packages[{index}] names creatives not seeded before the media buy: {missing}"
+            )
+
+
+def _buy_shape(buy: MediaBuy, packages: list[MediaPackage]) -> dict[str, Any]:
+    return {
+        "status": str(buy.status),
+        "currency": buy.currency,
+        "budget": Decimal(str(buy.budget)) if buy.budget is not None else None,
+        "account_id": buy.account_id,
+        "packages": sorted(
+            (
+                p.package_id,
+                (p.package_config or {}).get("product_id"),
+                Decimal(str(p.budget)) if p.budget is not None else None,
+            )
+            for p in packages
+        ),
+    }
+
+
+def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
+    """Create *media_buy_id* from *fixture* under the caller and its sandbox account, or confirm an equivalent one."""
+    account = fixture_account(identity, fixture.get("account")) or identity
+    currency = str(fixture.get("currency") or "USD")
+    packages = [p for p in fixture.get("packages") or [] if isinstance(p, Mapping)]
+    package_rows = [_package_row(media_buy_id, i, p, currency) for i, p in enumerate(packages)]
+    total = _money(fixture.get("total_budget", fixture.get("budget")), "total_budget")
+    if total is None:
+        total = sum((row.budget for row in package_rows if row.budget is not None), Decimal(0))
+    start = _instant(fixture.get("start_time"), "start_time") or datetime.now(UTC)
+    end = _instant(fixture.get("end_time"), "end_time") or start + _DEFAULT_FLIGHT
+    buy = MediaBuy(
+        media_buy_id=media_buy_id,
+        tenant_id=identity.tenant_id,
+        principal_id=identity.principal.principal_id,
+        account_id=account.account.account_id,
+        order_name=f"Order-{media_buy_id}",
+        name=fixture.get("name"),
+        advertiser_name=identity.principal.name,
+        budget=total,
+        currency=currency,
+        start_date=start.date(),
+        end_date=end.date(),
+        start_time=start,
+        end_time=end,
+        status=_status(fixture, media_buy_id),
+        revision=int(fixture.get("revision") or 1),
+        confirmed_at=_instant(fixture.get("confirmed_at"), "confirmed_at"),
+        raw_request=dict(fixture),
+        packages=package_rows,
+    )
+    with MediaBuyUoW(identity.tenant_id) as uow:
+        assert uow.media_buys is not None
+        existing = uow.media_buys.get_by_id(media_buy_id)
+        if existing is not None:
+            if existing.principal_id != identity.principal.principal_id:
+                raise TestControllerError("NOT_FOUND", f"media buy {media_buy_id!r} is not this caller's")
+            stored = _buy_shape(existing, uow.media_buys.get_packages(media_buy_id))
+            refuse_divergence("media buy", media_buy_id, diverging(stored, _buy_shape(buy, package_rows)))
+            return SeedOutcome(created=False, message=f"media buy {media_buy_id!r} already seeded")
+        _refuse_unseeded_parents(uow, identity, packages)
+        uow.media_buys.create(buy)
+        assert uow.assignments is not None
+        for row, package in zip(package_rows, packages, strict=True):
+            for creative_id in _creative_ids(package):
+                uow.assignments.create(
+                    media_buy_id=media_buy_id,
+                    package_id=row.package_id,
+                    creative_id=creative_id,
+                    principal_id=identity.principal.principal_id,
+                )
+    seeding.SEED_SCOPES.created_media_buy(identity.tenant_id, media_buy_id)
+    return SeedOutcome(created=True, message=f"media buy {media_buy_id!r} seeded")
+
+
+def purge_media_buy(identity: AccountIdentity, media_buy_id: str) -> dict[str, str]:
+    """Physically delete *media_buy_id*, leaving the idempotency ledger as it is.
+
+    comply-test-controller.mdx § force_media_buy_purge: "MUST NOT delete, shorten, or rewrite
+    an idempotency entry". The ledger is ``idempotency_attempts``, keyed by request, which
+    :meth:`MediaBuyRepository.delete_by_ids` does not touch. "Repeating the controller call is
+    naturally idempotent": a buy already gone answers ``purged`` again. Only a buy the caller
+    holds under the targeted sandbox account may be purged; any other is ``NOT_FOUND``.
+    """
+    with MediaBuyUoW(identity.tenant_id) as uow:
+        assert uow.media_buys is not None
+        buy = uow.media_buys.get_by_id(media_buy_id)
+        if buy is None:
+            return {"previous_state": "purged", "current_state": "purged"}
+        if buy.principal_id != identity.principal.principal_id or buy.account_id != identity.account.account_id:
+            raise TestControllerError("NOT_FOUND", f"media buy {media_buy_id!r} is not in the targeted sandbox account")
+        previous = str(buy.status)
+        uow.media_buys.delete_by_ids([media_buy_id])
+    return {"previous_state": previous, "current_state": "purged"}

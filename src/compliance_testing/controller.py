@@ -20,7 +20,7 @@ import logging
 from adcp.server import TestControllerError
 from pydantic import TypeAdapter
 
-from src.compliance_testing.accounts import caller_holds_a_sandbox_account
+from src.compliance_testing.accounts import caller_holds_a_sandbox_account, sandbox_account
 from src.compliance_testing.schemas import (
     ComplyControllerError,
     ComplyListScenariosSuccess,
@@ -31,8 +31,7 @@ from src.compliance_testing.schemas import (
 )
 from src.compliance_testing.sdk import dispatch, implemented_scenarios
 from src.compliance_testing.store import SalesAgentControllerStore
-from src.core.exceptions import AdCPSalesAgentError
-from src.core.resolved_identity import AccountIdentity, ResolvedIdentity, with_account
+from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
 
 logger = logging.getLogger(__name__)
 
@@ -85,17 +84,7 @@ def _sandbox_gate(req: ComplyTestControllerRequest, identity: ResolvedIdentity) 
                 "FORBIDDEN", "comply_test_controller requires a sandbox account; the caller holds only live accounts"
             )
         return None
-    try:
-        scoped = with_account(identity, reference)
-    except AdCPSalesAgentError as exc:
-        raise TestControllerError(
-            "FORBIDDEN", f"the targeted account is not a sandbox account this caller holds ({exc.error_code})"
-        ) from exc
-    if not scoped.in_sandbox:
-        raise TestControllerError(
-            "FORBIDDEN", "comply_test_controller requires a sandbox account; this account is live"
-        )
-    return scoped
+    return sandbox_account(identity, reference)
 
 
 def _seed_scope(req: ComplyTestControllerRequest) -> str | None:

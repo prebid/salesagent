@@ -9,9 +9,9 @@ Semantics follow ``comply-test-controller.mdx`` § "Seeding semantics and orderi
 
 KNOWN CEILINGS, each a deliberate limit rather than an oversight:
 
-- Seeded products are scoped to the storyboard that seeded them (:class:`SeedScopes`), held
-  in this process. A server restart forgets the scope, so products seeded before it stay
-  until a later reseed; and a storyboard that seeds nothing still sees the products the
+- Seeded products and media buys are scoped to the storyboard that seeded them (:class:`SeedScopes`), held
+  in this process. A server restart forgets the scope, so rows seeded before it stay
+  until a later reseed; and a storyboard that seeds nothing still sees the rows the
   previous seeding storyboard left, until the next one seeds. Seeded accounts are not
   scoped: an account is found again by its natural key, so a later storyboard reuses it.
 - A product fixture maps onto the columns this seller stores. Fields with no column
@@ -37,7 +37,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from src.core.creative_agent_registry import PUBLIC_DEFAULT_AGENT_URL
 from src.core.database.models import PricingOption, Product, ProductPublisherSelection
-from src.core.database.repositories.uow import ProductUoW
+from src.core.database.repositories.uow import MediaBuyUoW, ProductUoW
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
 from src.core.json_validators import format_options_document
 from src.core.product_conversion import convert_product_model_to_schema
@@ -88,17 +88,18 @@ def refuse_divergence(kind: str, entity_id: str, fields: list[str]) -> None:
 class _Scope:
     name: str | None = None
     product_ids: set[str] = field(default_factory=set)
+    media_buy_ids: set[str] = field(default_factory=set)
 
 
 class SeedScopes:
-    """Which storyboard's seeded products each tenant's catalogue holds, so the next one starts clean.
+    """Which storyboard's seeded products and media buys each tenant holds, so the next one starts clean.
 
     comply-test-controller.mdx scopes a seed to the session that made it; this seller's
     catalogue has no per-session visibility, so a product one storyboard seeds would otherwise
     be served to every later storyboard's ``get_products``. The scope is the storyboard, named
     by the prefix of the runner's ``context.correlation_id`` (``<storyboard>--<step>``, the
     split the runner's own seeding uses). When a seed arrives under a new scope, the products
-    the controller CREATED under the previous one are deleted first. Rows the controller did
+    and media buys the controller CREATED under the previous one are deleted first. Rows the controller did
     not create, such as the tenant's own catalogue, are never touched. A seed with no
     correlation id keeps the current scope.
 
@@ -110,7 +111,7 @@ class SeedScopes:
         self._by_tenant: dict[str, _Scope] = {}
 
     def enter(self, tenant_id: str, name: str | None) -> None:
-        """Delete the previous storyboard's products when *name* starts a new scope.
+        """Delete the previous storyboard's media buys and products when *name* starts a new scope.
 
         Its own unit of work, committed before the seed that follows runs, so a seed that
         fails afterwards cannot roll the deletion back while the scope has already moved on.
@@ -119,6 +120,9 @@ class SeedScopes:
             scope = self._by_tenant.setdefault(tenant_id, _Scope())
             if name is None or name == scope.name:
                 return
+            with MediaBuyUoW(tenant_id) as buys:
+                assert buys.media_buys is not None
+                buys.media_buys.delete_by_ids(scope.media_buy_ids)
             with ProductUoW(tenant_id) as uow:
                 assert uow.products is not None
                 uow.products.delete_by_ids(scope.product_ids)
@@ -127,6 +131,10 @@ class SeedScopes:
     def created(self, tenant_id: str, product_id: str) -> None:
         with self._lock:
             self._by_tenant.setdefault(tenant_id, _Scope()).product_ids.add(product_id)
+
+    def created_media_buy(self, tenant_id: str, media_buy_id: str) -> None:
+        with self._lock:
+            self._by_tenant.setdefault(tenant_id, _Scope()).media_buy_ids.add(media_buy_id)
 
 
 SEED_SCOPES = SeedScopes()

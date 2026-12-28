@@ -111,3 +111,24 @@ class ComplyTestControllerEnv(IntegrationEnv):
         with AccountUoW(self._tenant_id) as uow:
             assert uow.accounts is not None
             return uow.accounts.list_accessible_account_ids(self._principal_id)
+
+    def media_buy(self, media_buy_id: str) -> Any:
+        """The stored media buy row's (status, account_id, package ids), or ``None`` when there is none."""
+        from src.core.database.repositories.uow import MediaBuyUoW
+
+        with MediaBuyUoW(self._tenant_id) as uow:
+            assert uow.media_buys is not None
+            buy = uow.media_buys.get_by_id(media_buy_id)
+            if buy is None:
+                return None
+            packages = sorted(p.package_id for p in uow.media_buys.get_packages(media_buy_id))
+            return (str(buy.status), buy.account_id, packages)
+
+    def creative_status(self, creative_id: str) -> str | None:
+        """The stored status of this env principal's creative, or ``None`` when there is none."""
+        from src.core.database.repositories.uow import CreativeUoW
+
+        with CreativeUoW(self._tenant_id) as uow:
+            assert uow.creatives is not None
+            creative = uow.creatives.get_by_id(creative_id, self._principal_id)
+            return creative.status if creative is not None else None

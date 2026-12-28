@@ -45,6 +45,8 @@ _PRODUCT = {
     ],
 }
 _PRICING = {"pricing_model": "cpm", "currency": "USD", "floor_price": 22.0}
+_CREATIVE = {"status": "approved", "format_kind": "image"}
+_MEDIA_BUY = {"status": "active", "currency": "USD", "total_budget": 5000}
 
 
 def _authorized_tenant(env: ComplyTestControllerEnv, *, sandbox: bool = True):
@@ -60,7 +62,14 @@ def test_list_scenarios_names_exactly_what_is_implemented(integration_db) -> Non
         env.setup_caller()
         result = env.call_impl("list_scenarios")
     assert result.success is True
-    assert result.scenarios == ["seed_product", "seed_pricing_option", "seed_account"]
+    assert result.scenarios == [
+        "force_media_buy_purge",
+        "seed_product",
+        "seed_pricing_option",
+        "seed_creative",
+        "seed_media_buy",
+        "seed_account",
+    ]
 
 
 def test_unknown_scenario_is_a_coverage_gap_not_a_schema_error(integration_db) -> None:
@@ -82,13 +91,20 @@ _ANY_PARAMS = {
     "account_id": "acct_written",
     "product_id": "p_written",
     "pricing_option_id": "po_written",
-    "creative_id": "c1",
+    "creative_id": "c_written",
+    "media_buy_id": "mb_written",
     "status": "approved",
 }
 
 
 def _params_for(scenario: str) -> dict:
-    fixtures = {"seed_account": _SANDBOX_ACCOUNT, "seed_product": _PRODUCT, "seed_pricing_option": _PRICING}
+    fixtures = {
+        "seed_account": _SANDBOX_ACCOUNT,
+        "seed_product": _PRODUCT,
+        "seed_pricing_option": _PRICING,
+        "seed_creative": _CREATIVE,
+        "seed_media_buy": _MEDIA_BUY,
+    }
     return {**_ANY_PARAMS, "fixture": fixtures.get(scenario, {})}
 
 
@@ -115,11 +131,14 @@ def test_a_live_account_is_refused_before_any_write(integration_db, scenario: st
         after = env.accessible_account_ids()
         still_offered = env.is_offered("p_before")
         written = env.is_offered("p_written")
+        buy_written = env.media_buy("mb_written")
+        creative_written = env.creative_status("c_written")
     assert (result.success, result.error) == (False, "FORBIDDEN")
     assert "live" in result.error_detail
     assert after == before
     assert still_offered is True
     assert written is False
+    assert (buy_written, creative_written) == (None, None)
 
 
 @pytest.mark.parametrize("scenario", _EVERY_SCENARIO)
@@ -286,3 +305,82 @@ def test_a_tenant_on_a_real_ad_server_is_refused(integration_db) -> None:
         env.setup_caller()
         result = env.call_impl("seed_product", {"product_id": "p1", "fixture": _PRODUCT})
     assert (result.success, result.error) == (False, "FORBIDDEN")
+
+
+# --------------------------------------------------------------------------- slice 2
+
+
+def test_seed_media_buy_stores_the_buy_under_the_targeted_sandbox_account(integration_db) -> None:
+    """§ seed_media_buy, and § Seeding semantics: an equivalent re-seed succeeds, a diverging one is refused."""
+    fixture = {**_MEDIA_BUY, "packages": [{"package_id": "pkg_1", "budget": 5000}]}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        first = env.call_impl("seed_media_buy", {"media_buy_id": "mb_seeded", "fixture": fixture})
+        again = env.call_impl("seed_media_buy", {"media_buy_id": "mb_seeded", "fixture": fixture})
+        diverged = env.call_impl(
+            "seed_media_buy", {"media_buy_id": "mb_seeded", "fixture": {**fixture, "status": "paused"}}
+        )
+        stored = env.media_buy("mb_seeded")
+    assert (first.success, again.success) == (True, True)
+    assert (diverged.success, diverged.error) == (False, "INVALID_PARAMS")
+    assert "status" in diverged.error_detail
+    assert stored == ("active", env.caller_account_id(True), ["pkg_1"])
+
+
+def test_seed_media_buy_before_its_product_or_creative_is_refused(integration_db) -> None:
+    """§ Seeding semantics: a child seeded before its parent is INVALID_PARAMS, never an auto-created parent."""
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        no_product = env.call_impl(
+            "seed_media_buy",
+            {"media_buy_id": "mb_orphan", "fixture": {**_MEDIA_BUY, "packages": [{"product_id": "never_seeded"}]}},
+        )
+        no_creative = env.call_impl(
+            "seed_media_buy",
+            {
+                "media_buy_id": "mb_orphan",
+                "fixture": {**_MEDIA_BUY, "packages": [{"creative_assignments": [{"creative_id": "never_seeded"}]}]},
+            },
+        )
+        stored = env.media_buy("mb_orphan")
+    assert (no_product.success, no_product.error) == (False, "INVALID_PARAMS")
+    assert (no_creative.success, no_creative.error) == (False, "INVALID_PARAMS")
+    assert stored is None
+
+
+def test_seed_creative_uploads_through_the_sync_service_and_sets_its_status(integration_db) -> None:
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        first = env.call_impl("seed_creative", {"creative_id": "c_seeded", "fixture": _CREATIVE})
+        again = env.call_impl("seed_creative", {"creative_id": "c_seeded", "fixture": _CREATIVE})
+        diverged = env.call_impl(
+            "seed_creative", {"creative_id": "c_seeded", "fixture": {**_CREATIVE, "status": "rejected"}}
+        )
+        status = env.creative_status("c_seeded")
+    assert (first.success, again.success) == (True, True), first
+    assert (diverged.success, diverged.error) == (False, "INVALID_PARAMS")
+    assert status == "approved"
+
+
+def test_force_media_buy_purge_removes_the_buy_and_repeats_cleanly(integration_db) -> None:
+    """§ force_media_buy_purge: StateTransitionSuccess, current_state purged, naturally idempotent."""
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_purge", "fixture": _MEDIA_BUY})
+        purged = env.call_impl("force_media_buy_purge", {"media_buy_id": "mb_purge"})
+        repeated = env.call_impl("force_media_buy_purge", {"media_buy_id": "mb_purge"})
+        stored = env.media_buy("mb_purge")
+    assert (purged.success, purged.previous_state, purged.current_state) == (True, "active", "purged")
+    assert (repeated.success, repeated.current_state) == (True, "purged")
+    assert stored is None
+
+
+def test_a_new_storyboard_starts_without_the_previous_ones_seeded_media_buys(integration_db) -> None:
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_first", "fixture": _MEDIA_BUY}, storyboard="first")
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_second", "fixture": _MEDIA_BUY}, storyboard="second")
+        first = env.media_buy("mb_first")
+        second = env.media_buy("mb_second")
+    assert first is None
+    assert second is not None
