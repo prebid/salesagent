@@ -15,7 +15,7 @@ language: Python
 severity: error
 message: >-
   Only src/compliance_testing may register a sandbox directive (force_get_products_arm,
-  force_upstream_unavailable). The controller is absent from release images and gated per request;
+  force_upstream_unavailable, force_upstream_unavailable_for_caller). The controller is absent from release images and gated per request;
   any other writer could shape a production get_products call.
 files:
   - "src/**/*.py"
@@ -27,3 +27,4 @@ rule:
   any:
     - pattern: $RECEIVER.force_get_products_arm($$$)
     - pattern: $RECEIVER.force_upstream_unavailable($$$)
+    - pattern: $RECEIVER.force_upstream_unavailable_for_caller($$$)

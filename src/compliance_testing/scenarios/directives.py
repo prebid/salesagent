@@ -103,8 +103,12 @@ class DirectiveScenarios(ScenarioBase):
         """Mark *tool*'s upstream unavailable for the targeted account's next call to it.
 
         Only ``get_products`` has a stale-cache answer here; another tool is ``INVALID_PARAMS``.
+        The scenario's spec signature has no ``account`` parameter, and
+        ``stale-response-advisory.yaml`` sends a bare ``{sandbox: true}`` assertion. So a bare
+        assertion the gate admitted registers the outage for the caller's principal instead
+        of one account (:meth:`ScenarioBase._bare_sandbox_caller`); it is still applied only
+        to that principal's sandbox accounts.
         """
-        identity = self._writable("force_upstream_unavailable")
         if tool != GET_PRODUCTS:
             raise TestControllerError(
                 "INVALID_PARAMS", f"this seller forces an upstream outage for {GET_PRODUCTS} only, not {tool!r}"
@@ -112,8 +116,12 @@ class DirectiveScenarios(ScenarioBase):
         age = DEFAULT_CACHE_AGE_SECONDS if cache_age_seconds is None else cache_age_seconds
         if age < 0:
             raise TestControllerError("INVALID_PARAMS", "params.cache_age_seconds must be at least 0")
-        SANDBOX_DIRECTIVES.force_upstream_unavailable(
-            identity, tool, UpstreamOutage(upstream_name=upstream_name, cache_age_seconds=age)
-        )
+        outage = UpstreamOutage(upstream_name=upstream_name, cache_age_seconds=age)
+        if self._account is None:
+            SANDBOX_DIRECTIVES.force_upstream_unavailable_for_caller(
+                self._bare_sandbox_caller("force_upstream_unavailable"), tool, outage
+            )
+        else:
+            SANDBOX_DIRECTIVES.force_upstream_unavailable(self._writable("force_upstream_unavailable"), tool, outage)
         upstream = f" {upstream_name!r}" if upstream_name else ""
         return {"message": f"{tool}'s upstream{upstream} is unavailable for the next call"}
