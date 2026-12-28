@@ -73,8 +73,11 @@ def posted_settings(current: AdapterSettings, posted: Mapping[str, object], *, f
     return _merged(current, posted, field=field)
 
 
-def answered_settings(settings: AdapterSettings) -> dict[str, object]:
-    """Each setting *settings* are posted under a name for, by the first such name, with its value; never the OAuth token."""
+def answered_settings(settings: AdapterSettings) -> dict[str, Any]:
+    """Each setting *settings* are posted under a name for, by the first such name, with its value; never the OAuth token.
+
+    Each value has its own setting's type, read by the setting's name.
+    """
     first: dict[str, str] = {}
     for name, setting in type(settings).POSTED_NAMES.items():
         first.setdefault(setting, name)
