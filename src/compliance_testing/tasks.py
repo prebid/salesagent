@@ -17,8 +17,8 @@ from adcp.server import TestControllerError
 from adcp.types import AccountReference
 from adcp.types.domains.compliance.get_creative_features_completion import GetCreativeFeaturesComplianceCompletion
 from adcp.types.domains.media_buy.create_media_buy_response import CreateMediaBuyResponse1
-from adcp.types.domains.media_buy.get_products_response import GetProductsResponse
-from adcp.types.domains.signals.get_signals_response import GetSignalsResponse
+from adcp.types.domains.media_buy.get_products_response import GetProductsResponse as LibraryGetProductsResponse
+from adcp.types.domains.signals.get_signals_response import GetSignalsResponse as LibraryGetSignalsResponse
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from src.core.context_manager import get_context_manager
@@ -28,10 +28,13 @@ from src.core.resolved_identity import AccountIdentity, with_account
 from src.core.tools.task_management import _spec_task_status, _spec_task_type
 
 #: compliance/task-completion-data.json: the completion branch for each task type the
-#: scenario supports. A result for a task of another type has no branch to match.
+#: scenario supports. A result for a task of another type has no branch to match. The
+#: pinned wire shapes, not this seller's response models: the result is the caller's
+#: document (it carries ``context``, which a response model refuses), and only its
+#: acceptance is decided here.
 _COMPLETION_BRANCH: dict[str, type[BaseModel]] = {
-    "get_products": GetProductsResponse,
-    "get_signals": GetSignalsResponse,
+    "get_products": LibraryGetProductsResponse,
+    "get_signals": LibraryGetSignalsResponse,
     "create_media_buy": CreateMediaBuyResponse1,
     "get_creative_features": GetCreativeFeaturesComplianceCompletion,
 }
