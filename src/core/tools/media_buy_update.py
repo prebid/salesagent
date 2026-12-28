@@ -591,6 +591,7 @@ def _validate_creatives_for_assignment(
     contract: "FormatContract | None",
     field: str,
     product_name: str | None = None,
+    sandbox: bool = False,
 ) -> None:
     """Validate a set of creatives is assignable to a package.
 
@@ -746,7 +747,7 @@ def _validate_creatives_for_assignment(
         )
 
     for creative in creatives_list:
-        check_assignment(creative, [product])
+        check_assignment(creative, [product], local_only=sandbox)
 
 
 def _validated_package_budget(uow: "MediaBuyUoW", req: UpdateMediaBuyRequest, pkg_update: Any, pkg_index: int) -> float:
@@ -1266,6 +1267,7 @@ def _update_media_buy_impl(
                             pkg_update.creative_ids,
                             uow=uow,
                             principal_id=principal_id,
+                            sandbox=identity.in_sandbox,
                             product=product,
                             contract=contract,
                             field=package_field_path("creative_ids", pkg_index),
@@ -1460,6 +1462,7 @@ def _update_media_buy_impl(
                             [ca.creative_id for ca in pkg_update.creative_assignments],
                             uow=uow,
                             principal_id=principal_id,
+                            sandbox=identity.in_sandbox,
                             product=ca_product,
                             contract=ca_contract,
                             field=package_field_path("creative_assignments", pkg_index),

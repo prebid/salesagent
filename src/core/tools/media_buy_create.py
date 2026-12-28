@@ -1310,15 +1310,6 @@ def execute_approved_media_buy(
                 package.model_copy(update={"creative_ids": assigned_ids.get(package.package_id)})
                 for package in packages
             ]
-            # The creatives as the gate read them, per package: the adapter's check below is
-            # handed them, and so is its upload after booking. Nothing reads the rows again.
-            carriers = _validate_creatives_before_adapter_call(
-                gate_packages,
-                tenant_id,
-                buy_principal_id,
-                session=session,
-                stored={db_pkg.package_id: db_pkg for db_pkg in db_packages},
-            )
 
         # Resolution from stored ids: this job acts as the buy's owner, on the buy's
         # account (refused above if the row has none). Resolved HERE, after the unit above
@@ -1330,6 +1321,18 @@ def execute_approved_media_buy(
         # (GH #1644). Only the two ids cross the boundary, which is why the capture above
         # is separate from this line.
         identity = identity_of(tenant_id, buy_principal_id, buy_account_id)
+        # Resolve the account before verification. The gate reads its immutable
+        # booked contracts and creatives together, after the resolver has closed.
+        with MediaBuyUoW(tenant_id) as gate:
+            assert gate.media_buys is not None and gate.session is not None
+            carriers = _validate_creatives_before_adapter_call(
+                gate_packages,
+                tenant_id,
+                buy_principal_id,
+                session=gate.session,
+                stored={pkg.package_id: pkg for pkg in gate.media_buys.get_packages(media_buy_id)},
+                sandbox=identity.in_sandbox,
+            )
         # Resolved before the unit below opens: get_adapter reads the adapter config in a session
         # of its own, which would close the unit's session and lose the enrichment written there.
         adapter = get_adapter(identity)
@@ -3115,6 +3118,7 @@ async def _create_media_buy_impl(
                 principal_id,
                 ctx_manager,
                 step,
+                sandbox=identity.in_sandbox,
             )
             # Update existing workflow step to require approval
             ctx_manager.update_workflow_step(
@@ -3709,7 +3713,9 @@ async def _create_media_buy_impl(
 
         # PRE-VALIDATE: Check all creatives have required fields BEFORE calling adapter
         # This prevents GAM order creation when creatives are invalid (all-or-nothing approach)
-        carriers = _pre_validate_package_creatives(packages, tenant.tenant_id, principal_id, ctx_manager, step)
+        carriers = _pre_validate_package_creatives(
+            packages, tenant.tenant_id, principal_id, ctx_manager, step, sandbox=identity.in_sandbox
+        )
         carriers = await _with_html5_bundles(adapter, carriers, packages)
 
         # What the adapters read, projected off the buyer's request ONCE and handed to

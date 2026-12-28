@@ -518,6 +518,13 @@ class SigningKeyUoW(BaseUoW):
     _REPOSITORIES: ClassVar[Mapping[str, type]] = {"signing_keys": SigningKeyRepository}
 
 
+class SigningKeyReadUoW(SigningKeyUoW):
+    """A short outbound key lookup that cannot close a caller's active transaction."""
+
+    def _open_session(self) -> AbstractContextManager[Session]:
+        return get_separate_session()
+
+
 class TrustRootUoW(BaseUoW):
     """Unit of Work for what this agent publishes about itself (#1291 A3, D1).
 

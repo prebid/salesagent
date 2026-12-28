@@ -302,11 +302,11 @@ def signing_repo(tenant_id: str | None) -> Iterator[SigningKeyRepository | None]
         yield None
         return
 
-    from src.core.database.database_session import get_separate_session
-    from src.core.database.repositories.signing_key import SigningKeyRepository
+    from src.core.database.repositories.uow import SigningKeyReadUoW
 
-    with get_separate_session() as session:
-        yield SigningKeyRepository(session, tenant_id)
+    with SigningKeyReadUoW(tenant_id) as uow:
+        assert uow.signing_keys is not None
+        yield uow.signing_keys
 
 
 def _agent_origin(repo: SigningKeyRepository) -> str | None:

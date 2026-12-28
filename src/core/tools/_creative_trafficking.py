@@ -208,6 +208,7 @@ def _validate_creatives_before_adapter_call(
     session: "Session",
     *,
     stored: "Mapping[str, DBMediaPackage] | None",
+    sandbox: bool = False,
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """Validate all creatives have required fields BEFORE calling adapter.
 
@@ -411,7 +412,7 @@ def _validate_creatives_before_adapter_call(
         destinations.setdefault(creative.creative_id, []).append(product)
     for _, _, creative, _ in pairing_verdicts:
         if creative.creative_id in destinations:
-            check_assignment(creative, destinations.pop(creative.creative_id))
+            check_assignment(creative, destinations.pop(creative.creative_id), local_only=sandbox)
     return carriers
 
 
@@ -706,6 +707,8 @@ def _pre_validate_package_creatives(
     principal_id: str,
     ctx_manager: Any,
     step: Any,
+    *,
+    sandbox: bool,
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """Run pre-adapter creative validation inside its own UoW, and return the creatives it read.
 
@@ -724,7 +727,7 @@ def _pre_validate_package_creatives(
             assert pre_validate_uow.session is not None
             # On create the buy is being booked now: its products' contracts are the booked ones.
             return _validate_creatives_before_adapter_call(
-                packages, tenant_id, principal_id, session=pre_validate_uow.session, stored=None
+                packages, tenant_id, principal_id, session=pre_validate_uow.session, stored=None, sandbox=sandbox
             )
     except AdCPSalesAgentError:
         # Validation failed - creative validation errors already logged

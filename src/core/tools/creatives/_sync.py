@@ -234,6 +234,8 @@ def sync_creatives(
         # otherwise: the error shape forbids the field, and a production account's
         # response simply has none.
         sandbox = identity.sandbox_echo
+        local_only = dry_run or identity.in_sandbox
+        prior_policies: dict[str, list[dict]] = {}
 
         common_policy = library_policy(creative_repo.get_provenance_policies())
 
@@ -325,10 +327,21 @@ def sync_creatives(
                     # existing destinations, even when the buyer sends no assignments.
                     cid = validated_creative.creative_id
                     policies = creative_repo.assigned_policies(cid, principal_id) if existing_creative else []
-                    if not policies and not assigned_by_caller and cid not in assigned_creative_ids and common_policy:
+                    if cid in assigned_creative_ids:
+                        # Let the assignment gate combine old and new requirements after
+                        # it has checked the booked formats. Evaluate each claim once.
+                        prior_policies[cid] = policies
+                        policies = []
+                    elif not policies and not assigned_by_caller and common_policy:
                         policies = [common_policy]
                     observations = (
-                        check_upload(creative, policies, creative_id=cid, tenant_id=tenant.tenant_id, dry_run=dry_run)
+                        check_upload(
+                            creative,
+                            policies,
+                            creative_id=cid,
+                            tenant_id=tenant.tenant_id,
+                            dry_run=local_only or assigned_by_caller,
+                        )
                         if policies
                         else []
                     )
@@ -548,7 +561,8 @@ def sync_creatives(
         # (sync-creatives-request.json: "'strict' fails entire sync on any validation error").
         assignment_list = _process_assignments(
             assignments=req.assignments,
-            dry_run=dry_run,
+            local_only=local_only,
+            prior_policies=prior_policies,
             results=results,
             principal_id=principal_id,
             uow=uow,

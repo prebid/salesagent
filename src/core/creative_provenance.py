@@ -45,8 +45,8 @@ def library_policy(policies: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
 
 def _claims(manifest: dict[str, Any]) -> Iterator[tuple[str, Provenance, dict[str, Any]]]:
     """core/provenance.json: a slot declaration replaces inherited provenance in full."""
-    if manifest.get("provenance") is not None:
-        yield "provenance", Provenance.model_validate(manifest["provenance"]), manifest
+    inherited: dict[str, Any] = {}
+    overrides = []
     for key, slot in manifest["assets"].items():
         assets = getattr(slot, "root", slot)
         multiple = isinstance(assets, list)
@@ -59,7 +59,15 @@ def _claims(manifest: dict[str, Any]) -> Iterator[tuple[str, Provenance, dict[st
                 resolved = Provenance.model_validate(claim, from_attributes=True)
                 # A detection on a different item in the same array cannot refute this claim.
                 target = {**manifest, "assets": {key: [item] if multiple else item}, "provenance": resolved}
-                yield f"{path}.provenance", resolved, target
+                overrides.append((f"{path}.provenance", resolved, target))
+            elif multiple:
+                inherited.setdefault(key, []).append(item)
+            else:
+                inherited[key] = item
+    # Never send an overriding asset as evidence about its parent's claim.
+    if manifest.get("provenance") is not None and (inherited or not overrides):
+        yield "provenance", Provenance.model_validate(manifest["provenance"]), {**manifest, "assets": inherited}
+    yield from overrides
 
 
 def _require_fields(path: str, claim: Provenance, rules: ProvenanceRequirements, details: EntityRefDetails) -> None:
@@ -189,11 +197,18 @@ def check_upload(
     return check_provenance_policy(manifest, policies, creative_id=creative_id, tenant_id=tenant_id, dry_run=dry_run)
 
 
-def check_assignment(creative: Any, products: Iterable[Any], *, dry_run: bool = False) -> None:
+def check_assignment(
+    creative: Any,
+    products: Iterable[Any],
+    *,
+    local_only: bool,
+    prior_policies: Iterable[dict[str, Any]] = (),
+) -> None:
     """Recheck a library creative against its destination products before committing."""
     # A product without a verifier list grants no authority to send this creative
     # elsewhere, even when another destination would accept the nominated agent.
     policies = [product.creative_policy or {} for product in products]
+    policies.extend(prior_policies)
     if not policies:
         return
     data = creative.data or {}
@@ -210,7 +225,7 @@ def check_assignment(creative: Any, products: Iterable[Any], *, dry_run: bool = 
     if data.get("provenance") is not None:
         manifest["provenance"] = data["provenance"]
     observations = check_provenance_policy(
-        manifest, policies, creative_id=creative.creative_id, tenant_id=creative.tenant_id, dry_run=dry_run
+        manifest, policies, creative_id=creative.creative_id, tenant_id=creative.tenant_id, dry_run=local_only
     )
     if observations:
         creative.data = {**data, "audit_observations": audit_records(observations)}

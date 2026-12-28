@@ -187,7 +187,8 @@ def _process_assignments(
     principal_id: str,
     uow: CreativeUoW,
     tenant: TenantContext,
-    dry_run: bool = False,
+    local_only: bool,
+    prior_policies: dict[str, list[dict]],
 ) -> list:
     """Process creative-to-package assignments and update results in-place.
 
@@ -223,6 +224,7 @@ def _process_assignments(
     # (creative_id, media_buy_id) -> the packages to traffic into the ad server once committed
     ad_server_pushes: dict[tuple[str, str], list[str]] = {}
 
+    pending_checks: list[tuple[Any, list[Any]]] = []
     assignments = _assignment_terms(assignments)
 
     # Creatives whose sync failed were never persisted; we must not attempt to
@@ -396,7 +398,7 @@ def _process_assignments(
                 if actual_package_id is not None:
                     assignments_by_creative[creative_id].append(actual_package_id)
 
-            check_assignment(creative_row, destinations, dry_run=dry_run)
+            pending_checks.append((creative_row, destinations))
 
         # core/product.json format_options: "the selected creative set MUST cover every
         # included placement; uncovered inventory MUST be rejected or refined, never
@@ -405,6 +407,16 @@ def _process_assignments(
         # routes it -- because coverage is a property of the set, not of one creative.
         for (mb_id, pkg_id), (pkg_product, pkg_contract) in packages_to_cover.items():
             require_package_covered(assignment_repo, mb_id, pkg_id, pkg_product, pkg_contract, field="assignments")
+
+        # Verify only after every requested package has passed the local format
+        # and placement checks. A refusal rolls back this same unit of work.
+        for creative_row, destinations in pending_checks:
+            check_assignment(
+                creative_row,
+                destinations,
+                local_only=local_only,
+                prior_policies=prior_policies.get(creative_row.creative_id, ()),
+            )
 
         # Update media buy status if needed (draft -> pending_creatives).
         for mb_id, mb_obj in media_buys_with_new_assignments.items():
