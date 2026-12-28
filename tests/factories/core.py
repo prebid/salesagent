@@ -418,9 +418,9 @@ class SyncJobFactory(factory.alchemy.SQLAlchemyModelFactory):
     adapter_type = "google_ad_manager"
     sync_type = "inventory"
     status = "running"
+    # Started a moment ago, so it is not taken for a job that stopped (src/services/sync_jobs.py STALE_AFTER).
     started_at = factory.LazyFunction(lambda: datetime.now(UTC))
     triggered_by = "admin_ui"
-    # A running sync with progress is never taken for a dead one (start_inventory_sync_background).
     progress = factory.LazyFunction(lambda: {"phase": "Starting"})
 
 
