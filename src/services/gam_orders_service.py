@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 
 class LineItemPricing(TypedDict):
+    currency_code: str | None
     goal_type: str | None
     goal_unit: str | None
     total_budget: float | None
@@ -42,7 +43,7 @@ class LineItemPricing(TypedDict):
 _BILLING_UNITS = {"CPM": ("IMPRESSIONS", 1000), "CPC": ("CLICKS", 1), "VCPM": ("VIEWABLE_IMPRESSIONS", 1000)}
 
 
-def line_item_pricing(item: GAMLineItem) -> LineItemPricing:
+def line_item_pricing(item: GAMLineItem, *, order_currency: str | None = None) -> LineItemPricing:
     """Price billed events and measure progress against the independently configured GAM goal."""
     delivered = {
         "IMPRESSIONS": item.stats_impressions,
@@ -57,7 +58,9 @@ def line_item_pricing(item: GAMLineItem) -> LineItemPricing:
         return count * item.cost_per_unit / divisor
 
     # The sync stores the period and count in columns, but keeps unitType in the original goal.
-    primary_goal = (item.line_item_metadata or {}).get("primaryGoal") or {}
+    metadata = item.line_item_metadata or {}
+    primary_goal = metadata.get("primaryGoal") or {}
+    rate = metadata.get("costPerUnit") or {}
     goal_type = item.primary_goal_type or item.goal_type
     # Some stored rows use the goal type for the unit (as in the orders browser).
     # If the sync stored no unit, use the cost type's usual goal.
@@ -74,6 +77,7 @@ def line_item_pricing(item: GAMLineItem) -> LineItemPricing:
             percentage = progress / goal * 100
 
     return {
+        "currency_code": rate.get("currencyCode") or order_currency,
         "goal_type": goal_type,
         "goal_unit": goal_unit,
         "total_budget": budget,

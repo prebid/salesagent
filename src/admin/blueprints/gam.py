@@ -836,7 +836,7 @@ def get_gam_line_item_api(tenant_id, line_item_id):
                     "priority": line_item.priority,
                     "cost_type": line_item.cost_type,
                     "cost_per_unit": line_item.cost_per_unit,
-                    **line_item_pricing(line_item),
+                    **line_item_pricing(line_item, order_currency=order.currency_code if order else None),
                     "goal_units": line_item.primary_goal_units,
                     "impressions_delivered": line_item.stats_impressions,
                     "viewable_impressions_delivered": line_item.stats_viewable_impressions,

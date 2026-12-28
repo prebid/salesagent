@@ -373,7 +373,14 @@ function displayOrderInfo(order, lineItem) {
 
 function displayPricingInfo(lineItem) {
     const tbody = document.getElementById('pricingInfo');
-    const money = value => value == null ? 'N/A' : `$${value.toFixed(2)}`;
+    const currency = lineItem.currency_code;
+    const formatter = /^[A-Z]{3}$/.test(currency)
+        ? new Intl.NumberFormat('en-US', { style: 'currency', currency })
+        : null;
+    function money(value) {
+        if (value == null) return 'N/A';
+        return formatter ? formatter.format(value) : value.toFixed(2);
+    }
     const percentage = lineItem.delivery_percentage;
 
     function delivered(unit, count) {

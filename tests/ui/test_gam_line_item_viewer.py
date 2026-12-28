@@ -59,7 +59,9 @@ def open_line_item(server_seeding, server_tenant, member_page, base_url):
             tenant = server_tenant("ui_line_item")
             AdapterConfigFactory(tenant=tenant, adapter_type="mock")
             UserFactory(tenant=tenant, email=ADMIN_EMAIL, role="admin")
-            GAMOrderFactory(tenant=tenant, order_id=ORDER_ID, name=ORDER_NAME, advertiser_name=ADVERTISER_NAME)
+            GAMOrderFactory(
+                tenant=tenant, order_id=ORDER_ID, name=ORDER_NAME, advertiser_name=ADVERTISER_NAME, currency_code="USD"
+            )
             GAMLineItemFactory(tenant=tenant, line_item_id=LINE_ITEM_ID, order_id=ORDER_ID, **fields)
             tenant_id = tenant.tenant_id
         page = member_page(ADMIN_EMAIL, tenant_id)
@@ -149,6 +151,20 @@ def test_cpc_prices_clicks_and_tracks_the_click_goal(open_line_item):
     _expect_price(page, "Rate", "$0.50")
     _expect_price(page, "Clicks Delivered", "100 (10.0%)")
     expect(page.locator("#pricingInfo")).not_to_contain_text("CPM")
+
+
+def test_the_rate_currency_takes_precedence_over_the_order(open_line_item):
+    page = open_line_item(
+        cost_type="CPC",
+        cost_per_unit=0.50,
+        primary_goal_type="LIFETIME",
+        primary_goal_units=1000,
+        line_item_metadata={"costPerUnit": {"currencyCode": "EUR"}, "primaryGoal": {"unitType": "CLICKS"}},
+        stats_clicks=100,
+    )
+    _expect_price(page, "Rate", "€0.50")
+    _expect_price(page, "Total Budget", "€500.00")
+    _expect_price(page, "Spent (Est.)", "€50.00")
 
 
 def test_cpc_cannot_price_an_impression_goal(open_line_item):
