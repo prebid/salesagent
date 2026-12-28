@@ -504,75 +504,6 @@ class GAMAutomationTester:
             print(f"❌ Guaranteed order test failed: {str(e)}")
             return {"test": "guaranteed_ignores_automation", "success": False, "error": str(e)}
 
-    def test_lifecycle_activate_order(self) -> dict[str, Any]:
-        """Test activate_order lifecycle action with real GAM calls."""
-        print("\n🔄 Testing Lifecycle: Activate Order...")
-
-        adapter = gam.Adapter(
-            self.gam_settings,
-            PrincipalFactory.make_identity(
-                principal_id=self.principal.principal_id,
-                tenant_id=self.test_tenant_id,
-                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
-            ),
-        )
-
-        # Create a non-guaranteed order first
-        package = MediaPackage(
-            package_id="gam_test_lifecycle_network",
-            name="Lifecycle Activate Test Package",
-            impressions=500,
-            cpm=1.50,
-            format="display",
-        )
-
-        request = CreateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            brand={"domain": "testbrand.com"},
-            po_number="LIFECYCLE001",
-            total_budget=7.50,
-            targeting_overlay=Targeting(),
-        )
-
-        start_time = datetime.now() + timedelta(hours=2)
-        end_time = start_time + timedelta(days=1)
-
-        try:
-            # Create the order (should be pending_activation)
-            response = adapter.create_media_buy(request, [package], start_time, end_time)
-            self.created_orders.append(response.media_buy_id)
-            order_id = response.media_buy_id
-
-            print(f"✅ Order created: {order_id}")
-            print(f"   Initial Status: {response.status}")
-
-            # Test activate_order action
-            activate_response = adapter.update_media_buy(
-                media_buy_id=order_id, action="activate_order", package_id=None, budget=None, today=datetime.now()
-            )
-
-            result = {
-                "test": "lifecycle_activate_order",
-                "success": activate_response.status == "accepted",
-                "order_id": order_id,
-                "initial_status": response.status,
-                "activation_status": activate_response.status,
-                "activation_detail": activate_response.detail,
-            }
-
-            if activate_response.status == "accepted":
-                print("✅ Order activation successful")
-                print(f"   Detail: {activate_response.detail}")
-            else:
-                print(f"❌ Order activation failed: {activate_response.reason}")
-                result["error"] = activate_response.reason
-
-            return result
-
-        except Exception as e:
-            print(f"❌ Failed to test activate_order: {str(e)}")
-            return {"test": "lifecycle_activate_order", "success": False, "error": str(e)}
-
     def test_lifecycle_submit_for_approval(self) -> dict[str, Any]:
         """Test submit_for_approval lifecycle action with real GAM calls."""
         print("\n📋 Testing Lifecycle: Submit for Approval...")
@@ -639,77 +570,6 @@ class GAMAutomationTester:
         except Exception as e:
             print(f"❌ Failed to test submit_for_approval: {str(e)}")
             return {"test": "lifecycle_submit_for_approval", "success": False, "error": str(e)}
-
-    def test_lifecycle_activation_blocking(self) -> dict[str, Any]:
-        """Test that guaranteed orders block activate_order action."""
-        print("\n🚫 Testing Lifecycle: Activation Blocking...")
-
-        adapter = gam.Adapter(
-            self.gam_settings,
-            PrincipalFactory.make_identity(
-                principal_id=self.principal.principal_id,
-                tenant_id=self.test_tenant_id,
-                platform_mappings={gam.ID: {"advertiser_id": self.advertiser_id}},
-            ),
-        )
-
-        # Create a guaranteed order (should block activation)
-        package = MediaPackage(
-            package_id="gam_test_lifecycle_standard_block",
-            name="Lifecycle Blocking Test Package",
-            impressions=500,
-            cpm=3.00,
-            format="display",
-        )
-
-        request = CreateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            brand={"domain": "testbrand.com"},
-            po_number="LIFECYCLE003",
-            total_budget=15.00,
-            targeting_overlay=Targeting(),
-        )
-
-        start_time = datetime.now() + timedelta(hours=2)
-        end_time = start_time + timedelta(days=1)
-
-        try:
-            # Create the order
-            response = adapter.create_media_buy(request, [package], start_time, end_time)
-            self.created_orders.append(response.media_buy_id)
-            order_id = response.media_buy_id
-
-            print(f"✅ Guaranteed order created: {order_id}")
-
-            # Test activate_order action (should be blocked)
-            activate_response = adapter.update_media_buy(
-                media_buy_id=order_id, action="activate_order", package_id=None, budget=None, today=datetime.now()
-            )
-
-            # Success means the blocking worked correctly
-            success = activate_response.status == "failed" and "guaranteed line items" in activate_response.reason
-
-            result = {
-                "test": "lifecycle_activation_blocking",
-                "success": success,
-                "order_id": order_id,
-                "blocking_status": activate_response.status,
-                "blocking_reason": activate_response.reason,
-                "expected_behavior": "Should block activation with clear error message",
-            }
-
-            if success:
-                print("✅ Activation correctly blocked")
-                print(f"   Reason: {activate_response.reason}")
-            else:
-                print("❌ Blocking failed - activation should have been prevented")
-                result["error"] = "Guaranteed order activation was not blocked as expected"
-
-            return result
-
-        except Exception as e:
-            print(f"❌ Failed to test activation blocking: {str(e)}")
-            return {"test": "lifecycle_activation_blocking", "success": False, "error": str(e)}
 
     def test_lifecycle_archive_order(self) -> dict[str, Any]:
         """Test archive_order lifecycle action with real GAM calls."""
@@ -846,9 +706,7 @@ class GAMAutomationTester:
                 self.test_manual_mode(),
                 self.test_guaranteed_ignores_automation(),
                 # New Issue #117 lifecycle tests
-                self.test_lifecycle_activate_order(),
                 self.test_lifecycle_submit_for_approval(),
-                self.test_lifecycle_activation_blocking(),
                 self.test_lifecycle_archive_order(),
             ]
 

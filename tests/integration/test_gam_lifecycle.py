@@ -79,8 +79,8 @@ class TestGAMOrderLifecycleIntegration:
         """Test lifecycle action workflows with business validation.
 
         After the error-emission architecture migration, the GAM adapter raises typed AdCPSalesAgentError subclasses for
-        unsupported actions and authorization failures. Only ``approve_order``,
-        ``activate_order``, and ``update_package_budget`` are supported.
+        unsupported actions and authorization failures. Only ``approve_order`` and
+        ``update_package_budget`` are supported.
         """
         # Test regular user with different actions
         regular_adapter = build_gam_adapter(
