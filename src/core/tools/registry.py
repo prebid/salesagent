@@ -352,7 +352,7 @@ def _install_compliance_testing() -> None:
     """Add the sandbox-only ``comply_test_controller`` row, when BOTH locks are open.
 
     THE ONE IMPORT of :mod:`src.compliance_testing` in the application
-    (``tests/unit/test_architecture_compliance_testing_isolation.py``). Runs once, while this
+    (``.ast-grep/rules/compliance-testing-imported-only-by-its-install-hook.yml``). Runs once, while this
     module is being imported, which is before MCP registration, the A2A card and the REST
     router read :data:`TOOLS` -- so every surface derives from the same answer and none can
     disagree with another.

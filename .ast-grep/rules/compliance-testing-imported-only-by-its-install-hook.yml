@@ -1,0 +1,46 @@
+# The sandbox-only comply_test_controller package is imported in ONE place.
+#
+# src/compliance_testing is the comply_test_controller tool, which the AdCP spec forbids on
+# production deployments "to anyone, on any surface" (comply-test-controller.mdx, Sandbox
+# gating). Two locks keep it off production: the Dockerfile's `source` stage drops the package
+# from every image not built with INCLUDE_COMPLY_TEST_CONTROLLER=true, and
+# src/core/tools/registry.py::_install_compliance_testing imports it only after the
+# ADCP_COMPLY_TEST_CONTROLLER setting asks for it (refused at startup on production).
+#
+# A second importer would defeat the runtime lock: it would load the package whatever the
+# setting says, and crash the default image, which does not contain it, at import. So the
+# install hook is the only importer outside the package itself.
+#
+# WHAT THIS BANS. Every spelling that loads the package: `import src.compliance_testing...`,
+# `from src.compliance_testing... import ...`, `from src import compliance_testing`, and a
+# string naming the dotted module, which is how `importlib.import_module` (the hook's own
+# spelling) reaches it.
+#
+# WHY AST-GREP AND NOT RUFF. TID251 bans an imported NAME; it does not see a module named in
+# a string passed to importlib. One rule covers both.
+#
+# Tests may import the package: they drive the controller directly, and no test module is
+# in an image.
+id: compliance-testing-imported-only-by-its-install-hook
+language: Python
+severity: error
+message: >-
+  Only src/core/tools/registry.py::_install_compliance_testing may import src.compliance_testing,
+  after ADCP_COMPLY_TEST_CONTROLLER is checked. Release images do not contain the package, and a
+  second importer would load it whatever the setting says.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/compliance_testing/**"
+  - "src/core/tools/registry.py"
+rule:
+  any:
+    - kind: import_statement
+      regex: '\bsrc\.compliance_testing\b'
+    - kind: import_from_statement
+      regex: '^from\s+src\.compliance_testing\b'
+    - kind: import_from_statement
+      regex: '^from\s+src\s+import\b[^#]*\bcompliance_testing\b'
+    - kind: string
+      regex: '^[rbuRBU]?["'']src\.compliance_testing\b'

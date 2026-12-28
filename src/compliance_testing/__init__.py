@@ -15,7 +15,7 @@ production:
    nothing, and a call by name gets the transport's ordinary unknown-tool error.
 
 No module outside this package imports it except that hook
-(``tests/unit/test_architecture_compliance_testing_isolation.py``).
+(``.ast-grep/rules/compliance-testing-imported-only-by-its-install-hook.yml``).
 
 Implemented scenarios (slice 1): ``list_scenarios``, ``seed_account``, ``seed_product``,
 ``seed_pricing_option``. Everything else answers ``UNKNOWN_SCENARIO``, which the spec makes

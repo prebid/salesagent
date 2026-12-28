@@ -6,7 +6,10 @@ gating). Two locks keep it off production, and each has a guard here:
 
 - the runtime lock is only as good as the claim that nothing else imports the package: a
   second importer would wire it whatever the setting says, or fail to start in an image
-  that does not contain it. So the registry's install hook is the one importer.
+  that does not contain it. The ENFORCEMENT is the ast-grep rule
+  ``.ast-grep/rules/compliance-testing-imported-only-by-its-install-hook.yml``, run by
+  ``make quality``; the cases below prove it fires on every spelling, fails the build, and
+  that its one exemption still has a subject.
 - the build-time lock is the Dockerfile's ``source`` stage, which removes the package unless
   ``INCLUDE_COMPLY_TEST_CONTROLLER=true``. The runtime stage must copy the PRUNED tree; a
   ``COPY . .`` there would ship the package in a layer even if a later step deleted it.
@@ -18,61 +21,77 @@ fails there; this file is the static half that runs on every commit.
 
 from __future__ import annotations
 
-import ast
+import json
 import re
+import subprocess
 from pathlib import Path
 
+import pytest
+
+from tests.unit._architecture_helpers import repo_root, stage_ast_grep_root, venv_ast_grep, write_ast_grep_probe
+
 _REPO = Path(__file__).resolve().parents[2]
-_PACKAGE = "src.compliance_testing"
-_PACKAGE_DIR = _REPO / "src" / "compliance_testing"
-#: The install hook (``_install_compliance_testing``) is the one importer outside the package.
-_ALLOWED_IMPORTERS = {_REPO / "src" / "core" / "tools" / "registry.py"}
+RULE_ID = "compliance-testing-imported-only-by-its-install-hook"
+RULE_FILE = f".ast-grep/rules/{RULE_ID}.yml"
+
+#: Every spelling that loads the package, one per line, so each must be its own match.
+_IMPORTERS = """\
+import importlib
+
+from src.compliance_testing import TOOL_NAME
+import src.compliance_testing.controller
+from src import compliance_testing
+
+importlib.import_module("src.compliance_testing")
+"""
+_IMPORTER_LINES = 4
+
+#: Naming the package in a sentence, or importing a sibling, is not an import.
+_CLEAN = """\
+from src.core import config
+
+NOTE = "the controller lives in src/compliance_testing"
+"""
 
 
-def _imports_package(tree: ast.AST) -> bool:
-    """Any import of the package: ``import``, ``from ... import``, ``from src import compliance_testing``,
-    or a string naming it (``importlib.import_module("src.compliance_testing")``)."""
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module:
-            if node.module.startswith(_PACKAGE):
-                return True
-            if node.module == "src" and any(a.name == "compliance_testing" for a in node.names):
-                return True
-        if isinstance(node, ast.Import) and any(a.name.startswith(_PACKAGE) for a in node.names):
-            return True
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.startswith(_PACKAGE):
-            return True
-    return False
-
-
-def importers_of_package(roots: list[Path]) -> set[Path]:
-    found = set()
-    for root in roots:
-        for path in root.rglob("*.py"):
-            if _PACKAGE_DIR in path.parents:
-                continue
-            if _imports_package(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
-                found.add(path)
-    return found
-
-
-def test_only_the_install_hook_imports_the_controller_package() -> None:
-    importers = importers_of_package([_REPO / "src", _REPO / "scripts"])
-    assert importers == _ALLOWED_IMPORTERS, (
-        f"{sorted(str(p.relative_to(_REPO)) for p in importers - _ALLOWED_IMPORTERS)} import {_PACKAGE}; "
-        "only src/core/tools/registry.py::_install_compliance_testing may, after the runtime setting is checked"
+def _scan(*paths: str, cwd: Path) -> list[dict]:
+    proc = subprocess.run(
+        [str(venv_ast_grep()), "scan", "--rule", RULE_FILE, *paths, "--json=compact"],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        check=False,
     )
+    # 0 is clean and 1 is "violations found"; anything else means the rule did not run, and a
+    # parse of its empty stdout would read as a clean scan.
+    assert proc.returncode in (0, 1), f"ast-grep exited {proc.returncode}: {proc.stderr[:400]!r}"
+    return json.loads(proc.stdout or "[]")
 
 
-def test_the_guard_sees_a_second_importer(tmp_path: Path) -> None:
-    (tmp_path / "leak.py").write_text("from src.compliance_testing import TOOL_NAME\n", encoding="utf-8")
-    (tmp_path / "leak2.py").write_text("import src.compliance_testing.controller\n", encoding="utf-8")
-    (tmp_path / "leak3.py").write_text("from src import compliance_testing\n", encoding="utf-8")
-    (tmp_path / "leak4.py").write_text(
-        "import importlib\nimportlib.import_module('src.compliance_testing')\n", encoding="utf-8"
+@pytest.fixture
+def staged(tmp_path: Path) -> Path:
+    return stage_ast_grep_root(tmp_path)
+
+
+@pytest.mark.parametrize("rel_dir", ["src/core/tools", "scripts/setup"])
+def test_every_spelling_of_an_import_is_refused(staged: Path, rel_dir: str) -> None:
+    probe = write_ast_grep_probe(staged, rel_dir, _IMPORTERS)
+    found = _scan(probe, cwd=staged)
+    assert {m["ruleId"] for m in found} == {RULE_ID}
+    assert len({m["range"]["start"]["line"] for m in found}) == _IMPORTER_LINES, found
+
+
+def test_a_mention_or_a_sibling_import_is_clean(staged: Path) -> None:
+    probe = write_ast_grep_probe(staged, "src/core/tools", _CLEAN)
+    assert _scan(probe, cwd=staged) == []
+
+
+def test_the_install_hook_exemption_is_live_not_prose() -> None:
+    registry = "src/core/tools/registry.py"
+    assert '"src.compliance_testing"' in (repo_root() / registry).read_text(encoding="utf-8"), (
+        f"{registry} no longer imports the package, so its `ignores:` entry in {RULE_FILE} has no subject"
     )
-    (tmp_path / "clean.py").write_text("from src.core import config\n", encoding="utf-8")
-    assert importers_of_package([tmp_path]) == {tmp_path / f"leak{n}.py" for n in ("", "2", "3", "4")}
+    assert _scan(registry, cwd=repo_root()) == []
 
 
 def _stages(dockerfile: str) -> dict[str, str]:
