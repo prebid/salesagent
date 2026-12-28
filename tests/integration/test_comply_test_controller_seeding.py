@@ -230,6 +230,31 @@ def test_seeded_product_and_pricing_option_are_served_by_get_products(integratio
     assert options["cpm_non_guaranteed"].currency == "USD"
 
 
+def test_seeded_reporting_capabilities_are_served(integration_db) -> None:
+    """A fixture's ``reporting_capabilities`` is stored, not replaced by the NULL-row default."""
+    reporting = {
+        "available_reporting_frequencies": ["hourly"],
+        "expected_delay_minutes": 60,
+        "timezone": "UTC",
+        "supports_webhooks": False,
+        "available_metrics": ["impressions", "clicks"],
+        "date_range_support": "date_range",
+    }
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl(
+            "seed_product", {"product_id": "p_reporting", "fixture": {**_PRODUCT, "reporting_capabilities": reporting}}
+        )
+        env.call_impl(
+            "seed_pricing_option",
+            {"product_id": "p_reporting", "pricing_option_id": "cpm", "fixture": _PRICING},
+        )
+        served = env.offered_product("p_reporting")
+    assert served is not None
+    assert served.reporting_capabilities.expected_delay_minutes == 60
+    assert [metric.value for metric in served.reporting_capabilities.available_metrics] == ["impressions", "clicks"]
+
+
 def test_reseeding_a_product_with_a_diverging_fixture_is_refused(integration_db) -> None:
     with ComplyTestControllerEnv() as env:
         _authorized_tenant(env)

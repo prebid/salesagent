@@ -23,8 +23,9 @@
 # unwireable. An earlier verdict set that treated them as unwireable was wrong
 # and was corrected before this file was written.
 #
-# Steps requiring comply_test_controller are NOT listed here: they are
-# ungradable by policy, so the index marks them not_wireable deterministically.
+# Steps requiring comply_test_controller are NOT listed here: the storyboard
+# deployment grades them through the sandbox-only controller
+# (src/compliance_testing), and the index classifies them deterministically.
 #
 # Produced by a 42-agent assess+verify pass over the pinned steps; the
 # adversarial pass corrected 11 verdicts, every one of them an over-conservative

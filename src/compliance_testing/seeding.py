@@ -54,6 +54,7 @@ _PRODUCT_COLUMNS = (
     "property_targeting_allowed",
     "signal_targeting_allowed",
     "is_custom",
+    "reporting_capabilities",
 )
 #: Product-fixture fields consumed by the builder itself (not copied verbatim).
 _PRODUCT_BUILT = frozenset(
