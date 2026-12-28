@@ -101,8 +101,13 @@ def _seller_connection_refusal(e: TenantNotConfiguredError) -> OperatorRefusal:
 
 
 def _link_back_to_ad_server_settings(tenant_id: str | None) -> None:
-    """The error page links back to the tenant's ad-server settings, where the operator fixes the ad server."""
-    if tenant_id:
+    """The error page links back to the tenant's ad-server settings, where the operator fixes the ad server.
+
+    Only a browser gets the error page (:func:`_answer`). A JSON caller, such as the sync API,
+    gets no link, so none is built: an app serving that API alone has no settings page to
+    name.
+    """
+    if tenant_id and not caller_reads_json():
         g.error_page_back_url = url_for("tenants.tenant_settings", tenant_id=tenant_id, section="adapter")
 
 
