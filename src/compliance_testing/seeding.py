@@ -148,6 +148,28 @@ SEED_SCOPES = SeedScopes()
 _CPA_EVENT_FIELDS = ("event_type", "custom_event_name", "event_source_id")
 
 
+#: The scale of ``PricingOption.rate`` and ``min_spend_per_package`` (``DECIMAL(10, 2)``).
+_STORED_SCALE = Decimal("0.01")
+
+
+def _stored_amount(pricing_option_id: str, name: str, value: Any) -> Decimal | None:
+    """*value* as the column stores it, or ``INVALID_PARAMS`` when the column would round it.
+
+    A seed that stored a rounded amount would serve a price the fixture did not state, and
+    refuse an identical re-seed as diverging.
+    """
+    if value is None:
+        return None
+    amount = Decimal(str(value))
+    if amount != amount.quantize(_STORED_SCALE):
+        raise TestControllerError(
+            "INVALID_PARAMS",
+            f"pricing option {pricing_option_id!r}: {name} {value} has more precision than this seller stores "
+            "(two decimal places)",
+        )
+    return amount
+
+
 def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingOption:
     """The stored row for a wire ``PricingOption`` fixture (the inverse of ``convert_pricing_option_to_adcp``)."""
     try:
@@ -160,11 +182,12 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
     fixed = fixture.get("fixed_price")
     floor = fixture.get("floor_price")
     guidance = dict(fixture.get("price_guidance") or {})
-    # An auction CPV option keeps its floor in ``rate``, where ``convert_pricing_option_to_adcp``
-    # reads it back as ``floor_price``; every other auction model keeps it in the guidance.
-    cpv_floor = pricing_model == "cpv" and fixed is None and floor is not None
-    if floor is not None and not cpv_floor:
+    # Every auction option keeps its floor in the guidance (the ``check_auction_has_price_guidance``
+    # constraint requires ``price_guidance.floor`` on an auction row); an auction CPV option also
+    # keeps it in ``rate``, where ``convert_pricing_option_to_adcp`` reads it back as ``floor_price``.
+    if floor is not None:
         guidance["floor"] = floor
+    cpv_floor = pricing_model == "cpv" and fixed is None and floor is not None
     rate = fixed if fixed is not None else (floor if cpv_floor else None)
     min_spend = fixture.get("min_spend_per_package")
     # The CPA event fields are top-level on the wire and stored in ``parameters``, where
@@ -178,10 +201,10 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
         pricing_model=pricing_model,
         currency=str(fixture["currency"]),
         is_fixed=fixed is not None,
-        rate=Decimal(str(rate)) if rate is not None else None,
+        rate=_stored_amount(pricing_option_id, "rate", rate),
         price_guidance=guidance or None,
         parameters=parameters or None,
-        min_spend_per_package=Decimal(str(min_spend)) if min_spend is not None else None,
+        min_spend_per_package=_stored_amount(pricing_option_id, "min_spend_per_package", min_spend),
     )
 
 

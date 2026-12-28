@@ -88,15 +88,48 @@ def test_a_force_naming_a_live_account_registers_nothing(integration_db, _fresh_
     assert nothing is True
 
 
-@pytest.mark.parametrize("scenario", sorted(_FORCES))
-def test_a_bare_assertion_registers_nothing(integration_db, _fresh_state, scenario: str) -> None:
-    """``{sandbox: true}`` names no account, and a directive needs the account it shapes."""
+def test_a_bare_assertion_cannot_force_an_arm(integration_db, _fresh_state) -> None:
+    """force_get_products_arm takes an account, so ``{sandbox: true}`` alone writes nothing (slice 1's rule)."""
     with ComplyTestControllerEnv() as env:
         env.setup_caller()
-        result = env.call_impl(scenario, _FORCES[scenario], account={"sandbox": True})
+        result = env.call_impl("force_get_products_arm", _FORCES["force_get_products_arm"], account={"sandbox": True})
         nothing = _nothing_pending(_fresh_state, env)
     assert (result.success, result.error) == (False, "FORBIDDEN")
     assert nothing is True
+
+
+def test_a_bare_assertion_outage_reaches_only_the_callers_sandbox_account(integration_db, _fresh_state) -> None:
+    """force_upstream_unavailable has no account in its signature: a bare assertion registers it for the principal.
+
+    The caller holds a sandbox account and a live one. Neither the live account nor an
+    account-less call consumes the outage; the sandbox account's next get_products does.
+    """
+    from src.core.sandbox_directives import UpstreamOutage
+
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller(sandbox=True)
+        env.setup_caller(sandbox=False)
+        result = env.call_impl(
+            "force_upstream_unavailable",
+            {"tool": "get_products", "upstream_name": "inventory-service", "cache_age_seconds": 60},
+            account={"sandbox": True},
+        )
+        on_live = _fresh_state.take_get_products(_brief(), _account(env, sandbox=False))
+        account_less = _fresh_state.take_get_products(_brief(), env.identity)
+        on_sandbox = _fresh_state.take_get_products(_brief(), _account(env))
+    assert result.success is True
+    assert (on_live, account_less) == (None, None)
+    assert on_sandbox == UpstreamOutage(upstream_name="inventory-service", cache_age_seconds=60)
+
+
+def test_a_bare_assertion_outage_from_a_caller_with_no_sandbox_account_is_refused(integration_db, _fresh_state) -> None:
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller(sandbox=False)
+        result = env.call_impl(
+            "force_upstream_unavailable", _FORCES["force_upstream_unavailable"], account={"sandbox": True}
+        )
+    assert (result.success, result.error) == (False, "FORBIDDEN")
+    assert _fresh_state._caller_outages == {}
 
 
 def test_the_rejected_arm_shapes_the_next_brief_once(integration_db, _fresh_state) -> None:

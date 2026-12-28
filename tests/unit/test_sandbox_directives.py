@@ -259,3 +259,81 @@ def test_a_bare_assertion_registers_no_directive(
     result = asyncio.run(dispatch(SalesAgentControllerStore(None, "storyboard"), req, sandbox=True))
     assert (result["success"], result["error"]) == (False, "FORBIDDEN")
     assert store._arms == {} and store._outages == {}
+
+
+def _outage() -> UpstreamOutage:
+    return UpstreamOutage(upstream_name="inventory-service", cache_age_seconds=60)
+
+
+def test_a_caller_outage_applies_only_to_that_principals_sandbox_accounts() -> None:
+    """A bare-assertion outage: the principal's sandbox account consumes it; nothing else ever sees it."""
+    store = SandboxDirectives()
+    store.force_upstream_unavailable_for_caller(
+        PrincipalFactory.make_identity(principal_id="runner", tenant_id="t1"), GET_PRODUCTS, _outage()
+    )
+    assert store.take_get_products(_brief(), _caller(sandbox=False)) is None
+    assert (
+        store.take_get_products(_brief(), PrincipalFactory.make_identity(principal_id="runner", tenant_id="t1")) is None
+    )
+    assert store.take_get_products(_brief(), PrincipalFactory.make_public_identity(tenant_id="t1")) is None
+    assert store.take_get_products(_brief(), _caller(sandbox=True, principal_id="someone_else")) is None
+    assert store.take_get_products(_brief(), _caller(sandbox=True, account_id="acct_any_sandbox")) == _outage()
+    assert store.take_get_products(_brief(), _caller(sandbox=True)) is None
+
+
+def test_an_account_outage_is_taken_before_a_caller_outage() -> None:
+    store = SandboxDirectives()
+    account_outage = UpstreamOutage(upstream_name="account-scoped", cache_age_seconds=5)
+    store.force_upstream_unavailable_for_caller(
+        PrincipalFactory.make_identity(principal_id="runner", tenant_id="t1"), GET_PRODUCTS, _outage()
+    )
+    store.force_upstream_unavailable(_caller(sandbox=True), GET_PRODUCTS, account_outage)
+    assert store.take_get_products(_brief(), _caller(sandbox=True)) == account_outage
+    assert store.take_get_products(_brief(), _caller(sandbox=True)) == _outage()
+
+
+def test_a_bare_assertion_on_force_upstream_unavailable_registers_for_the_admitted_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The one account-less scenario: a bare assertion the gate admitted writes a principal-keyed outage, in memory."""
+    from src.compliance_testing.scenarios import directives as directive_scenarios
+    from src.compliance_testing.schemas import ComplyTestControllerRequest
+    from src.compliance_testing.sdk import dispatch
+    from src.compliance_testing.store import SalesAgentControllerStore
+
+    store = SandboxDirectives()
+    monkeypatch.setattr(directive_scenarios, "SANDBOX_DIRECTIVES", store)
+    caller = PrincipalFactory.make_identity(principal_id="runner", tenant_id="t1")
+    req = ComplyTestControllerRequest.model_validate(
+        {
+            "scenario": "force_upstream_unavailable",
+            "params": {"tool": "get_products", "upstream_name": "inventory-service", "cache_age_seconds": 60},
+            "account": {"sandbox": True},
+        }
+    )
+    result = asyncio.run(dispatch(SalesAgentControllerStore(None, "storyboard", caller=caller), req, sandbox=True))
+    assert result["success"] is True
+    assert store._outages == {} and store._arms == {}
+    assert store.take_get_products(_brief(), _caller(sandbox=True)) == _outage()
+
+
+def test_a_bare_assertion_on_force_get_products_arm_still_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """force_get_products_arm takes an account, so slice 1's rule holds even with an admitted caller."""
+    from src.compliance_testing.scenarios import directives as directive_scenarios
+    from src.compliance_testing.schemas import ComplyTestControllerRequest
+    from src.compliance_testing.sdk import dispatch
+    from src.compliance_testing.store import SalesAgentControllerStore
+
+    store = SandboxDirectives()
+    monkeypatch.setattr(directive_scenarios, "SANDBOX_DIRECTIVES", store)
+    caller = PrincipalFactory.make_identity(principal_id="runner", tenant_id="t1")
+    req = ComplyTestControllerRequest.model_validate(
+        {
+            "scenario": "force_get_products_arm",
+            "params": {"arm": "rejected", "reason": _REJECTED.reason},
+            "account": {"sandbox": True},
+        }
+    )
+    result = asyncio.run(dispatch(SalesAgentControllerStore(None, "storyboard", caller=caller), req, sandbox=True))
+    assert (result["success"], result["error"]) == (False, "FORBIDDEN")
+    assert store._arms == {} and store._caller_outages == {}

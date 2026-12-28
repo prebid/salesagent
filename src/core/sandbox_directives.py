@@ -19,7 +19,10 @@ through :meth:`SandboxDirectives.take_get_products`, ``list_creative_formats`` t
   (``.ast-grep/rules/sandbox-directives-written-only-by-the-controller.yml``), a package
   release images do not contain.
 * **Scoped to one sandbox account.** A directive is keyed on ``(tenant, principal, account)``,
-  and the writer refuses an identity whose account is not sandbox.
+  and the writer refuses an identity whose account is not sandbox. The one exception is an
+  outage registered by a bare ``{sandbox: true}`` assertion (``force_upstream_unavailable``
+  has no account in its spec signature): it is keyed on ``(tenant, principal)``, and still
+  applied only to a call whose resolved account is one of that principal's sandbox accounts.
 * **Never acted on for a live account.** Each reader checks ``identity.in_sandbox`` (the one
   sandbox predicate, ``ResolvedIdentity.in_sandbox``) FIRST and returns nothing for anything
   else, so a directive stored under a live account's key is never read.
@@ -164,6 +167,14 @@ GetProductsDirective = SubmittedArm | RejectedArm | UpstreamOutage
 _AccountKey = tuple[str, str, str]
 
 
+#: ``(tenant_id, principal_id)``: a caller, for a directive registered with no account.
+_CallerKey = tuple[str, str]
+
+
+def _caller_key(identity: ResolvedIdentity) -> _CallerKey:
+    return identity.tenant_id, identity.principal_id
+
+
 def _account_key(identity: ResolvedIdentity) -> _AccountKey:
     assert identity.account is not None  # in_sandbox is True only with an account
     return identity.tenant_id, identity.principal_id, identity.account.account_id
@@ -181,6 +192,7 @@ class SandboxDirectives:
         self._arms: dict[_AccountKey, tuple[GetProductsArm, float]] = {}
         self._outages: dict[tuple[_AccountKey, str], tuple[UpstreamOutage, float]] = {}
         self._formats: dict[_AccountKey, dict[str, tuple[SeededFormat, float]]] = {}
+        self._caller_outages: dict[tuple[_CallerKey, str], tuple[UpstreamOutage, float]] = {}
 
     def force_get_products_arm(self, account: ResolvedIdentity, arm: GetProductsArm) -> None:
         """Register *arm* for *account*'s next brief-mode get_products, replacing any pending one.
@@ -205,6 +217,20 @@ class SandboxDirectives:
         key = _sandbox_key(account)
         with self._lock:
             self._outages[(key, tool)] = (outage, self._clock() + DIRECTIVE_TTL_SECONDS)
+
+    def force_upstream_unavailable_for_caller(
+        self, caller: ResolvedIdentity, tool: str, outage: UpstreamOutage
+    ) -> None:
+        """Mark *tool*'s upstream unavailable for the next call from any of *caller*'s sandbox accounts.
+
+        For a bare ``{sandbox: true}`` assertion on ``force_upstream_unavailable``, whose spec
+        signature carries no account: the controller's gate admitted it because the caller
+        holds a sandbox account. Keyed on ``(tenant, principal)``; :meth:`take_get_products`
+        acts on it only for a call whose resolved account is sandbox, so never for the same
+        principal's live account, an account-less call, or another principal.
+        """
+        with self._lock:
+            self._caller_outages[(_caller_key(caller), tool)] = (outage, self._clock() + DIRECTIVE_TTL_SECONDS)
 
     def seed_creative_format(self, account: ResolvedIdentity, seeded: SeededFormat) -> SeededFormat | None:
         """Hold *seeded* for *account*'s ``list_creative_formats``, unless a different fixture holds its id.
@@ -260,7 +286,8 @@ class SandboxDirectives:
         ``None`` for every caller whose account is not sandbox, decided before anything else
         is read. A forced arm applies to a brief-mode call only (get_products_async.yaml: "A
         buying_mode='wholesale' request is feed access and MUST NOT consume this directive"),
-        and wins over an outage, which applies to any mode get_products serves. A mode it
+        and wins over an outage, which applies to any mode get_products serves. An outage
+        registered for this account wins over one registered for the caller's principal. A mode it
         refuses (``refine``) consumes nothing, so its refusal is unchanged and the directive
         stays pending.
         """
@@ -273,7 +300,8 @@ class SandboxDirectives:
             if req.buying_mode in _BRIEF_MODES and (arm := _take(self._arms, key, now)) is not None:
                 return arm
             if req.buying_mode in _SERVED_MODES:
-                return _take(self._outages, (key, GET_PRODUCTS), now)
+                outage = _take(self._outages, (key, GET_PRODUCTS), now)
+                return outage or _take(self._caller_outages, (_caller_key(identity), GET_PRODUCTS), now)
             return None
 
 
