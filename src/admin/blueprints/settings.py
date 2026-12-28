@@ -28,14 +28,14 @@ from src.core.adapter_factory import (
     edited_settings,
     registered_named_settings,
     registered_posted_names,
-    settings_for_edit,
+    stored_connection,
 )
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, UserRole
 from src.core.database.repositories import TenantLookupRepository
-from src.core.database.repositories.adapter_config import AdapterConfigRepository
+from src.core.database.repositories.adapter_config import AdapterConfigRepository, read_adapter_config
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.operator_errors import (
     FormIssue,
@@ -1026,11 +1026,8 @@ def update_business_rules(tenant_id):
         # anything is written, so settings the factory refuses (a record naming an ad server this
         # deployment doesn't run, settings that do not validate) refuse the whole form, and the
         # policies below are not stored either.
-        if manual_approval_value is not None:
-            with get_db_session() as db_session:
-                adapter_configs = AdapterConfigRepository(db_session, tenant_id)
-                if adapter_configs.find_by_tenant() is not None:
-                    settings_for_edit(adapter_configs)
+        if manual_approval_value is not None and read_adapter_config(tenant_id) is not None:
+            _ = stored_connection(tenant_id).settings
 
         # Update policies using service (validates and saves atomically)
         PolicyService.update_policies(tenant_id, updates)
