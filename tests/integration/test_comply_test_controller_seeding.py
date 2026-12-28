@@ -566,12 +566,15 @@ def test_simulate_delivery_adds_to_the_report_get_media_buy_delivery_serves(inte
             {"media_buy_id": "mb_delivering", "impressions": 15000, "clicks": 230, "reach": 6000},
         )
         report = env.reported_delivery("mb_delivering")
+        served = env.delivery("mb_delivering")
     assert first.success is True, first
     assert second.simulated["impressions"] == 15000
     assert (second.cumulative["impressions"], second.cumulative["clicks"]) == (25000, 380)
     assert second.cumulative["reported_spend"] == {"amount": 150.0, "currency": "USD"}
     assert (report.totals.impressions, report.totals.clicks, report.totals.reach) == (25000, 380, 6000)
     assert [(p.package_id, p.impressions) for p in report.by_package] == [("pkg_1", 25000)]
+    totals = served.media_buy_deliveries[0].totals
+    assert (totals.impressions, totals.clicks, totals.reach) == (25000, 380, 6000)
 
 
 def test_simulate_delivery_for_a_buy_the_caller_does_not_hold_is_not_found(integration_db) -> None:
@@ -581,3 +584,31 @@ def test_simulate_delivery_for_a_buy_the_caller_does_not_hold_is_not_found(integ
         report = env.reported_delivery("never_seeded")
     assert (result.success, result.error) == (False, "NOT_FOUND")
     assert report is None
+
+
+def test_purging_a_buy_clears_its_simulated_delivery(integration_db) -> None:
+    """A buy re-seeded under a purged id starts from no delivery, not the purged buy's totals."""
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_reused", "fixture": _MEDIA_BUY})
+        env.call_impl("simulate_delivery", {"media_buy_id": "mb_reused", "impressions": 100})
+        env.call_impl("force_media_buy_purge", {"media_buy_id": "mb_reused"})
+        cleared = env.reported_delivery("mb_reused")
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_reused", "fixture": _MEDIA_BUY})
+        again = env.call_impl("simulate_delivery", {"media_buy_id": "mb_reused", "impressions": 10})
+    assert cleared is None
+    assert again.cumulative["impressions"] == 10
+
+
+def test_simulated_spend_split_across_packages_sums_to_the_total(integration_db) -> None:
+    fixture = {**_MEDIA_BUY, "packages": [{"package_id": f"pkg_{n}", "budget": 1000} for n in (1, 2, 3)]}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_three", "fixture": fixture})
+        env.call_impl(
+            "simulate_delivery",
+            {"media_buy_id": "mb_three", "impressions": 10, "reported_spend": {"amount": 1.0, "currency": "USD"}},
+        )
+        report = env.reported_delivery("mb_three")
+    assert round(sum(p.spend for p in report.by_package), 2) == 1.0
+    assert sum(p.impressions for p in report.by_package) == 10

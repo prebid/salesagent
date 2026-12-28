@@ -102,7 +102,8 @@ def simulate_delivery(identity: AccountIdentity, media_buy_id: str, params: dict
         totals["spend"] = float(totals.get("spend") or 0) + float(spend.get("amount") or 0)
         packages = package_ids or [f"{media_buy_id}_pkg_1"]
         impressions = _split(int(totals["impressions"]), len(packages))
-        spends = [round(totals["spend"] / len(packages), 2) for _ in packages]
+        # Split in cents with the remainder on the first package, so the packages sum to the total.
+        spends = [cents / 100 for cents in _split(round(totals["spend"] * 100), len(packages))]
         report = AdapterGetMediaBuyDeliveryResponse(
             media_buy_id=media_buy_id,
             reporting_period=_period(buy.start_time, buy.end_time),

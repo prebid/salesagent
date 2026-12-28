@@ -171,3 +171,11 @@ class ComplyTestControllerEnv(IntegrationEnv):
             buy = uow.media_buys.get_by_id(media_buy_id)
             assert buy is not None
             return buy.revision, buy.confirmed_at
+
+    def delivery(self, media_buy_id: str) -> Any:
+        """``get_media_buy_delivery`` for *media_buy_id*, as this env's caller, through the real mock adapter."""
+        from src.core.schemas.delivery import GetMediaBuyDeliveryRequest
+        from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
+
+        self._commit_factory_data()
+        return _get_media_buy_delivery_impl(GetMediaBuyDeliveryRequest(media_buy_ids=[media_buy_id]), self.identity)

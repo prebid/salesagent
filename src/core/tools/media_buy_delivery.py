@@ -261,7 +261,7 @@ def get_media_buy_delivery(
         total_spend = 0.0
         total_impressions = 0
         media_buy_count = 0
-        total_clicks = 0
+        total_clicks: float = 0
         # Spec-optional ("if applicable") — stay None (omitted) unless at least
         # one buy reports the metric; never zeroed.
         total_conversions: float | None = None
@@ -308,6 +308,8 @@ def get_media_buy_delivery(
                 adapter_conversions: float | None = None
                 adapter_conversion_value: float | None = None
                 adapter_viewability: float | None = None
+                adapter_clicks: float | None = None
+                adapter_reported: dict[str, Any] = {}
                 expected_availability: datetime | None = None
 
                 # Call adapter to get per-package delivery metrics
@@ -346,6 +348,14 @@ def get_media_buy_delivery(
                     raw_conversion_value = getattr(adapter_response.totals, "conversion_value", None)
                     adapter_conversion_value = float(raw_conversion_value) if raw_conversion_value is not None else None
                     adapter_viewability = getattr(adapter_response.totals, "viewability", None)
+                    adapter_clicks = totals.clicks
+                    # Metrics an adapter may report beyond the ones derived below, carried to
+                    # the buy's totals as the adapter states them (core/delivery-metrics.json).
+                    adapter_reported = {
+                        name: getattr(totals, name)
+                        for name in _ADAPTER_REPORTED_METRICS
+                        if getattr(totals, name, None) is not None
+                    }
 
                     # The ad server has not finished reporting the period. Any buy, not only an
                     # active one: a buy that completed yesterday still has figures to come.
@@ -446,7 +456,7 @@ def get_media_buy_delivery(
 
                 # Calculate clicks and CTR (click-through rate) where applicable
 
-                clicks = 0
+                clicks = adapter_clicks if adapter_clicks is not None else 0
 
                 ctr = (clicks / impressions) if clicks is not None and impressions > 0 else None
 
@@ -471,6 +481,7 @@ def get_media_buy_delivery(
                         conversions=adapter_conversions,  # From adapter totals
                         conversion_value=adapter_conversion_value,  # From adapter totals
                         viewability=adapter_viewability,  # From adapter totals
+                        **adapter_reported,
                     ),
                     by_package=package_deliveries,
                     daily_breakdown=None,  # Optional field, not calculated in this implementation
@@ -755,6 +766,9 @@ def _resolve_attribution_window(
         model=model,
     )
 
+
+#: Buy-level metrics passed through from the adapter's totals when it reports them.
+_ADAPTER_REPORTED_METRICS = ("reach", "reach_unit", "reach_window", "frequency", "plays", "commissionable_value")
 
 _BREAKDOWN_SORTABLE_METRICS = {"impressions", "spend", "clicks"}
 
