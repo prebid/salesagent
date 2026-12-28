@@ -153,6 +153,10 @@ class SeededFormat:
     fixture: Mapping[str, Any]
 
 
+class TaskIdReserved(ValueError):
+    """Another sandbox account's pending submitted arm already names this ``task_id``."""
+
+
 GetProductsArm = SubmittedArm | RejectedArm
 GetProductsDirective = SubmittedArm | RejectedArm | UpstreamOutage
 
@@ -179,10 +183,22 @@ class SandboxDirectives:
         self._formats: dict[_AccountKey, dict[str, tuple[SeededFormat, float]]] = {}
 
     def force_get_products_arm(self, account: ResolvedIdentity, arm: GetProductsArm) -> None:
-        """Register *arm* for *account*'s next brief-mode get_products, replacing any pending one."""
+        """Register *arm* for *account*'s next brief-mode get_products, replacing any pending one.
+
+        A submitted arm reserves its ``task_id``: :class:`TaskIdReserved` when another
+        account's unexpired submitted arm already names it, because the second task could
+        never be stored under the same primary key. Replacing or expiring an arm releases it.
+        """
         key = _sandbox_key(account)
+        now = self._clock()
         with self._lock:
-            self._arms[key] = (arm, self._clock() + DIRECTIVE_TTL_SECONDS)
+            if isinstance(arm, SubmittedArm) and any(
+                other_key != key and isinstance(other, SubmittedArm) and other.task_id == arm.task_id
+                for other_key, (other, expires) in self._arms.items()
+                if expires >= now
+            ):
+                raise TaskIdReserved(arm.task_id)
+            self._arms[key] = (arm, now + DIRECTIVE_TTL_SECONDS)
 
     def force_upstream_unavailable(self, account: ResolvedIdentity, tool: str, outage: UpstreamOutage) -> None:
         """Mark *tool*'s upstream unavailable for *account*'s next call to it."""

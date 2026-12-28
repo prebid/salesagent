@@ -155,6 +155,21 @@ def test_a_refine_request_consumes_nothing() -> None:
     assert store.take_get_products(_brief(), _caller(sandbox=True)) == _REJECTED
 
 
+def test_a_pending_submitted_arm_reserves_its_task_id() -> None:
+    """Two accounts cannot both be promised one task id; replacing or expiring the first releases it."""
+    from src.core.sandbox_directives import DIRECTIVE_TTL_SECONDS, TaskIdReserved
+
+    clock = _Clock()
+    store = SandboxDirectives(clock=clock)
+    submitted = SubmittedArm(task_id="task_async_products_acme_q3")
+    store.force_get_products_arm(_caller(sandbox=True), submitted)
+    store.force_get_products_arm(_caller(sandbox=True), submitted)  # the same account re-registers freely
+    with pytest.raises(TaskIdReserved):
+        store.force_get_products_arm(_caller(sandbox=True, account_id="acct_other"), submitted)
+    clock.now += DIRECTIVE_TTL_SECONDS + 1
+    store.force_get_products_arm(_caller(sandbox=True, account_id="acct_other"), submitted)
+
+
 def test_a_forced_arm_is_taken_before_an_outage() -> None:
     store = SandboxDirectives()
     outage = UpstreamOutage(upstream_name="inventory-service", cache_age_seconds=60)
