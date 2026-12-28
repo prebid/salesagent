@@ -2775,10 +2775,7 @@ class CreativePolicy(LibraryCreativePolicy):
     Article 50 compliance". It is not an extension: the pin declares it, and the parent
     carries it with the same annotation, the same default, the same metadata and the same
     optionality, so the redeclaration duplicated the field byte for byte and is now
-    inherited. The docstring it replaces also undercounted the parent, which provides six
-    fields, not three -- ``accepted_verifiers`` and ``provenance_requirements`` are pinned
-    too and this repo has never implemented either. Implementing them is feature work
-    tracked upstream, not something to start from a comment.
+    inherited. The same applies to ``accepted_verifiers`` and ``provenance_requirements``.
 
     The duplication was not inert, which is why deleting it matters beyond tidiness. A
     redeclaration replaces the parent's DESCRIPTION, and ours said the creative must

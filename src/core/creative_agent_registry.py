@@ -23,14 +23,17 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import uuid4
 
 from adcp.types import AssetContentType as AssetType
+from adcp.types.domains.creative.get_creative_features_request import GetCreativeFeaturesRequest
+from adcp.types.domains.creative.get_creative_features_terminal_success import GetCreativeFeaturesSuccess
 from pydantic import ValidationError
 
 from src.core.config import get_settings
 from src.core.database.models import CreativeAgent as DBCreativeAgent
 from src.core.errors.codes import AppErrorCode
-from src.core.exceptions import AdCPConfigurationError, AdCPValidationError
+from src.core.exceptions import AdCPConfigurationError, AdCPServiceUnavailableError, AdCPValidationError
 from src.core.format_cache import DEFAULT_AGENT_URL as REFERENCE_FORMATS_AGENT_URL
 from src.core.format_cache import load_reference_formats
 
@@ -56,6 +59,32 @@ from src.core.signing.canonical import TargetUriMalformedError, origin_of
 from src.core.utils.operator_mcp import ProbeResult, call_operator_mcp_tool, probe_failure
 
 logger = logging.getLogger(__name__)
+
+
+async def get_creative_features(
+    agent_url: str, feature_id: str, manifest: dict[str, Any], *, tenant_id: str
+) -> GetCreativeFeaturesSuccess:
+    """Evaluate once at the seller's exact endpoint. Retries share a single evaluation key."""
+    request = GetCreativeFeaturesRequest.model_validate(
+        {
+            "idempotency_key": str(uuid4()),
+            "creative_manifest": manifest,
+            "feature_ids": [feature_id],
+        }
+    )
+    payload = await call_operator_mcp_tool(
+        agent_url=agent_url,
+        tool="get_creative_features",
+        label="the provenance verifier",
+        arguments=request.model_dump(mode="json", by_alias=True, exclude_none=True),
+        exact_endpoint=True,
+        sign=request_signer_for_tenant(tenant_id=tenant_id),
+    )
+    try:
+        return GetCreativeFeaturesSuccess.model_validate(payload)
+    except ValidationError as exc:
+        # A submitted task, error envelope or malformed result proves nothing about the claim.
+        raise AdCPServiceUnavailableError(internal_detail=exc) from exc
 
 
 @dataclass(frozen=True)

@@ -10,6 +10,7 @@ from adcp.types import CreativeAction
 from adcp.types.legacy import LegacyCreativeAsset as CreativeAsset
 from pydantic import BaseModel
 
+from src.core.creative_provenance import check_upload, library_policy
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.errors.details import CapabilityRefusalDetails, ValidationDetails
 from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPGoneError, AdCPSalesAgentError, adcp_error_for
@@ -34,7 +35,6 @@ from ._processing import (
 from ._validation import (
     _get_field,
     _validate_creative_input,
-    check_provenance_policy,
     check_representation_selection,
     check_unassigned_manifest,
 )
@@ -235,14 +235,7 @@ def sync_creatives(
         # response simply has none.
         sandbox = identity.sandbox_echo
 
-        # Check if any product in this tenant requires AI provenance metadata
-        provenance_policies = creative_repo.get_provenance_policies()
-        tenant_requires_provenance = len(provenance_policies) > 0
-        if tenant_requires_provenance:
-            logger.info(
-                f"[sync_creatives] Tenant {tenant.tenant_id} has "
-                f"{len(provenance_policies)} product(s) requiring AI provenance"
-            )
+        common_policy = library_policy(creative_repo.get_provenance_policies())
 
         # Process each creative with proper transaction isolation
         for creative_index, raw_creative in enumerate(creatives):
@@ -299,19 +292,6 @@ def sync_creatives(
                         creative, index=creative_index, creative_id=validated_creative.creative_id
                     )
 
-                # The product's provenance policy (core/creative-policy.json, EU AI Act
-                # Article 50): a creative that does not meet it is a per-item PROVENANCE_*
-                # failure, caught below with every other correctable typed error. The first
-                # policy is the tenant-wide one.
-                if tenant_requires_provenance:
-                    # The REQUEST item is inspected -- that is where the pin declares
-                    # ``provenance`` -- with the resolved id for the refusal to name.
-                    check_provenance_policy(
-                        creative,
-                        provenance_policies[0],
-                        creative_id=validated_creative.creative_id,
-                    )
-
                 # A selected output must be the output its lineage describes, before anything
                 # is written (sync-creatives-request.json ``representation_set_projection``).
                 check_representation_selection(
@@ -340,6 +320,19 @@ def sync_creatives(
                     # creative identified by format_kind reached review as "format: None".
                     incoming_identity = incoming_identity_of(creative, all_formats)
 
+                    # New assignments are checked after format validation at the package
+                    # gate. Replacing an already assigned creative must also satisfy its
+                    # existing destinations, even when the buyer sends no assignments.
+                    cid = validated_creative.creative_id
+                    policies = creative_repo.assigned_policies(cid, principal_id) if existing_creative else []
+                    if not policies and not assigned_by_caller and cid not in assigned_creative_ids and common_policy:
+                        policies = [common_policy]
+                    observations = (
+                        check_upload(creative, policies, creative_id=cid, tenant_id=tenant.tenant_id, dry_run=dry_run)
+                        if policies
+                        else []
+                    )
+
                     if existing_creative:
                         update_result, needs_approval = _update_existing_creative(
                             creative=creative,
@@ -353,6 +346,7 @@ def sync_creatives(
                             registry=registry,
                             principal_id=principal_id,
                             incoming_identity=incoming_identity,
+                            observations=observations,
                         )
 
                         # Handle failed updates
@@ -405,6 +399,7 @@ def sync_creatives(
                             registry=registry,
                             principal_id=principal_id,
                             incoming_identity=incoming_identity,
+                            observations=observations,
                         )
 
                         # Handle failed creates
@@ -553,6 +548,7 @@ def sync_creatives(
         # (sync-creatives-request.json: "'strict' fails entire sync on any validation error").
         assignment_list = _process_assignments(
             assignments=req.assignments,
+            dry_run=dry_run,
             results=results,
             principal_id=principal_id,
             uow=uow,

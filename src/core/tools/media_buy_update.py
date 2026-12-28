@@ -19,6 +19,7 @@ from adcp.server.helpers import MEDIA_BUY_STATE_MACHINE, is_terminal_status
 from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from adcp.types import MediaBuyStatus
 
+from src.core.creative_provenance import check_assignment
 from src.core.tools._media_buy_status import UNSUPPORTED_ACTIONS, seller_valid_actions
 from src.core.tools._media_buy_transitions import advance_past_pending_creatives
 from src.core.tools.media_buy_list import _compute_status
@@ -743,6 +744,9 @@ def _validate_creatives_for_assignment(
                 accepted_values=[", ".join(first_refusal.accepted_values)], product_id=display_name
             ),
         )
+
+    for creative in creatives_list:
+        check_assignment(creative, [product])
 
 
 def _validated_package_budget(uow: "MediaBuyUoW", req: UpdateMediaBuyRequest, pkg_update: Any, pkg_index: int) -> float:

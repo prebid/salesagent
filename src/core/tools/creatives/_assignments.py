@@ -6,6 +6,7 @@ from typing import Any
 
 from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 
+from src.core.creative_provenance import check_assignment
 from src.core.database.models import CreativeAssignment, PersistedMediaBuyStatus
 from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeAssignmentRepository
 from src.core.database.repositories.media_buy import stored_line_item_id
@@ -186,6 +187,7 @@ def _process_assignments(
     principal_id: str,
     uow: CreativeUoW,
     tenant: TenantContext,
+    dry_run: bool = False,
 ) -> list:
     """Process creative-to-package assignments and update results in-place.
 
@@ -281,6 +283,7 @@ def _process_assignments(
                     field="assignments",
                 )
 
+            destinations = []
             for package_id, (requested_weight, placement_ids) in terms_by_package.items():
                 # Find which of the caller's media buys this package belongs to
                 pkg_result = uow.media_buys.find_package_with_media_buy(package_id, principal_id)
@@ -309,6 +312,7 @@ def _process_assignments(
                 contract = booked_format_contract(db_package) if product is not None else None
                 if contract is not None:
                     _refuse_format_the_product_does_not_take(creative_row, contract, creative_id, package_id)
+                    destinations.append(product)
 
                 # actual_package_id is always set when media_buy_id is set (guard above)
                 assert actual_package_id is not None
@@ -391,6 +395,8 @@ def _process_assignments(
                 # Track successful assignment
                 if actual_package_id is not None:
                     assignments_by_creative[creative_id].append(actual_package_id)
+
+            check_assignment(creative_row, destinations, dry_run=dry_run)
 
         # core/product.json format_options: "the selected creative set MUST cover every
         # included placement; uncovered inventory MUST be rejected or refined, never

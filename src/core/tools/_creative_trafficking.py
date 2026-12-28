@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from adcp.types.legacy import LegacyPackageRequest as AdcpPackageRequest
 
+from src.core.creative_provenance import check_assignment
 from src.core.creative_to_traffic import TrafficRefusal, read_creative_to_traffic
 from src.core.database.repositories.creative import CreativeRepository
 from src.core.errors.codes import ErrorCode
@@ -405,6 +406,12 @@ def _validate_creatives_before_adapter_call(
             product_id=product.product_id,
             package_index=index,
         )
+    destinations: dict[str, list[Any]] = {}
+    for _, product, creative, _ in pairing_verdicts:
+        destinations.setdefault(creative.creative_id, []).append(product)
+    for _, _, creative, _ in pairing_verdicts:
+        if creative.creative_id in destinations:
+            check_assignment(creative, destinations.pop(creative.creative_id))
     return carriers
 
 

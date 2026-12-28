@@ -16,9 +16,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from adcp.types.domains.core.provenance import Provenance
 from adcp.types.domains.core.representation_selection import (
     RepresentationSelection as LibraryRepresentationSelection,
 )
+from adcp.types.domains.creative.audit_observation import CreativeAuditObservation
 from adcp.types.legacy import LegacyCreativeAsset as CreativeAsset
 
 from src.core.errors.details import (
@@ -196,6 +198,8 @@ class PriorCreativeState:
     #: with the incoming one by value. ``None`` for a creative not resolved from a set.
     representation_selection: LibraryRepresentationSelection | None
 
+    provenance: Provenance | None = None
+
     @classmethod
     def from_row(cls, existing_creative) -> PriorCreativeState:
         row_data = existing_creative.data or {}
@@ -205,6 +209,9 @@ class PriorCreativeState:
             identity=CreativeFormatIdentity.from_row(existing_creative),
             upsert_fields={key: row_data.get(key) for key in _UPSERT_FIELDS},
             assets=row_data.get("assets"),
+            provenance=Provenance.model_validate(row_data["provenance"])
+            if row_data.get("provenance") is not None
+            else None,
             assets_are_buyer_submitted=bool(row_data.get("assets_are_buyer_submitted")),
             representation_selection=None
             if selection is None
@@ -248,6 +255,8 @@ def comparison_changes(
     ``_update_existing_creative`` derive from one projection by construction.
     """
     changes: list[str] = []
+    if creative.provenance != prior.provenance:
+        changes.append("provenance")
     if creative.name != prior.name:
         changes.append("name")
 
@@ -757,6 +766,7 @@ def _update_existing_creative(
     registry: Any,
     principal_id: str,
     incoming_identity: CreativeFormatIdentity,
+    observations: list[CreativeAuditObservation] | None = None,
 ) -> tuple[SyncCreativeResult, bool]:
     """Update an existing creative with upsert semantics .
 
@@ -810,7 +820,7 @@ def _update_existing_creative(
     # Store creative properties in data field
     # Full upsert semantics (replace all data, not merge)
     url = _extract_url_from_assets(creative)
-    data = _build_creative_data(creative, url)
+    data = _build_creative_data(creative, url, observations)
     # The ad server's id for the creative is the seller's record, not the buyer's content: a
     # re-sync keeps it, so the creative is not created in the ad server a second time. It and
     # whether the ad server still holds older content are carried over here until they have a
@@ -1104,6 +1114,7 @@ def _create_new_creative(
     registry: Any,
     principal_id: str,
     incoming_identity: CreativeFormatIdentity,
+    observations: list[CreativeAuditObservation] | None = None,
 ) -> tuple[SyncCreativeResult, bool]:
     """Create a new creative and persist it to the database .
 
@@ -1122,7 +1133,7 @@ def _create_new_creative(
 
     # Prepare data field with all creative properties
     url = _extract_url_from_assets(creative)
-    data = _build_creative_data(creative, url)
+    data = _build_creative_data(creative, url, observations)
 
     # Store user-provided assets for preservation check
     user_provided_assets = creative.assets

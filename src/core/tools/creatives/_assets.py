@@ -7,10 +7,12 @@ scattering the same RootModel-unwrapping logic across multiple modules.
 import logging
 from typing import Any
 
+from adcp.types.domains.creative.audit_observation import CreativeAuditObservation
 from adcp.types.domains.creative.list_creatives_response import Creative as LibraryCreative
 from adcp.types.legacy import LegacyCreativeAsset as CreativeAsset
 from pydantic import TypeAdapter, ValidationError
 
+from src.core.database.mapping.creative import audit_records
 from src.core.exceptions import AdCPAdapterError
 from src.core.helpers.creative_helpers import asset_value_attr as _extract_attr_from_asset_value
 
@@ -126,7 +128,9 @@ def _extract_url_from_assets(creative: CreativeAsset) -> str | None:
     return None
 
 
-def _build_creative_data(creative: CreativeAsset, url: str | None) -> dict[str, Any]:
+def _build_creative_data(
+    creative: CreativeAsset, url: str | None, observations: list[CreativeAuditObservation] | None = None
+) -> dict[str, Any]:
     """Build the data dict for a creative from a CreativeAsset model.
 
     Extracts standard fields (url, click_url, width, height, duration) and
@@ -164,6 +168,8 @@ def _build_creative_data(creative: CreativeAsset, url: str | None) -> dict[str, 
     template_variables = getattr(creative, "template_variables", None)
     if template_variables:
         data["template_variables"] = template_variables
+    if observations:
+        data["audit_observations"] = audit_records(observations)
     # Store AI provenance metadata (EU AI Act Article 50). The model goes in as it is:
     # the JSON column type serializes it at flush.
     provenance = getattr(creative, "provenance", None)

@@ -17,10 +17,6 @@ from src.core.exceptions import (
     AdCPCreativeValidationFailedError,
     AdCPFormatNotFoundError,
     AdCPInvalidRequestError,
-    AdCPProvenanceDigitalSourceTypeMissingError,
-    AdCPProvenanceDisclosureMissingError,
-    AdCPProvenanceEmbeddedMissingError,
-    AdCPProvenanceRequiredError,
     AdCPValidationError,
 )
 from src.core.format_resolver import is_dialled_agent_url
@@ -28,7 +24,6 @@ from src.core.format_satisfaction import creative_refusal, kind_manifest_verdict
 from src.core.idempotency_canonical import selected_output_digest
 from src.core.schemas import (
     Creative,
-    CreativePolicy,
     CreativeStatusEnum,
     canonical_agent_url,
 )
@@ -124,7 +119,7 @@ def _validate_creative_input(
     # No provenance copy. The listing model this builds declares no ``provenance`` field --
     # the pin declares it on the REQUEST item (core/creative-asset.json) and not on
     # list-creatives-response.json's ``creatives[]`` -- and the only consumer,
-    # :func:`check_provenance_policy`, now reads the request item it came from. The persisted
+    # :func:`check_upload`, now reads the request item it came from. The persisted
     # document is written from that same request item (``_assets.py``), so nothing that
     # stores or enforces provenance went through here.
 
@@ -322,82 +317,3 @@ def check_representation_selection(
                 ],
             ),
         )
-
-
-def _assets_carry_provenance(creative: CreativeAsset) -> bool:
-    """Whether any individual asset declares its own provenance object."""
-    for value in (creative.assets or {}).values():
-        for asset in value if isinstance(value, list) else [value]:
-            inner = getattr(asset, "root", asset)
-            if isinstance(inner, dict):
-                if inner.get("provenance") is not None:
-                    return True
-            elif getattr(inner, "provenance", None) is not None:
-                return True
-    return False
-
-
-def check_provenance_policy(
-    creative: CreativeAsset,
-    creative_policy: CreativePolicy | dict | None,
-    *,
-    creative_id: str,
-) -> None:
-    """Refuse a creative that does not meet the product's provenance policy.
-
-    core/creative-policy.json: ``provenance_required`` says provenance must be attached, and
-    ``provenance_requirements`` refines it -- "Sellers that publish a requirement here MUST
-    enforce it on creative submission: a sync_creatives request that omits a required field
-    is rejected with the corresponding PROVENANCE_* error code" -- while being ignored
-    unless ``provenance_required`` is true. enums/error-code.json: PROVENANCE_REQUIRED is
-    "no provenance object on the manifest, on the creative-asset, or on any individual
-    asset"; each *_MISSING code is "provenance is present, just missing this specific
-    field", inspected on the resolved provenance. All are correctable per-item failures,
-    naming in ``field`` the path inspected.
-
-    This used to append a warning and route the creative to review instead. BR-RULE-094's
-    "warning" reading lost to the pin, which defines the codes for exactly this refusal.
-    The resolved provenance inspected for the *_MISSING checks is the creative-level
-    object; a creative carrying provenance only on individual assets satisfies
-    ``provenance_required`` and is not inspected field by field here.
-
-    INSPECTS THE REQUEST ITEM, which is where the pin puts the field.
-    ``core/creative-asset.json`` -- the sync request's ``creatives[]`` -- declares
-    ``provenance``; the listing model (``creatives[]`` of list-creatives-response.json, 28
-    properties) does not. This used to take the listing model, so ``_validate_creative_input``
-    had to COPY the value from the request item onto a local ``Creative`` subclass that
-    declared a non-spec ``provenance`` field purely to carry it two lines -- and the field
-    then appeared in the advertised list_creatives shape, where a buyer could not validate
-    it. Reading the request item directly deletes the copy, the field and the hand-over.
-
-    ``creative_id`` is passed rather than read off *creative*: the pin makes it OPTIONAL on a
-    sync item (the seller assigns one when the buyer omits it), so the refusal would
-    otherwise name no creative in exactly the case where a buyer most needs to know which of
-    up to 100 items to fix.
-    """
-    if creative_policy is None:
-        return
-    # Read off whichever shape arrived. The repository hands back the persisted document
-    # for a stored policy and the model for a typed one, and neither is serialized here:
-    # a model dumped to inspect one field is a second representation of the same value
-    # (CLAUDE.md pattern 4, serialize-only-at-the-edges).
-    if not _get_field(creative_policy, "provenance_required"):
-        return
-
-    details = EntityRefDetails(creative_id=creative_id)
-    provenance = creative.provenance
-    if provenance is None:
-        if _assets_carry_provenance(creative):
-            return
-        raise AdCPProvenanceRequiredError(field="provenance", details=details)
-
-    requirements = _get_field(creative_policy, "provenance_requirements") or {}
-    if _get_field(requirements, "require_digital_source_type") and provenance.digital_source_type is None:
-        raise AdCPProvenanceDigitalSourceTypeMissingError(field="provenance.digital_source_type", details=details)
-    if _get_field(requirements, "require_disclosure_metadata"):
-        disclosure = provenance.disclosure
-        required = getattr(disclosure, "required", None)
-        if required is None or (required is True and not getattr(disclosure, "jurisdictions", None)):
-            raise AdCPProvenanceDisclosureMissingError(field="provenance.disclosure", details=details)
-    if _get_field(requirements, "require_embedded_provenance") and not provenance.embedded_provenance:
-        raise AdCPProvenanceEmbeddedMissingError(field="provenance.embedded_provenance", details=details)

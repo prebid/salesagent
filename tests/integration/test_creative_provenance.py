@@ -1,0 +1,230 @@
+"""AdCP 3.2.7 provenance storyboards with canonical image slots (adcp#9874)."""
+
+from unittest.mock import patch
+
+import pytest
+from sqlalchemy import select
+
+from src.core.database.database_session import get_db_session
+from src.core.database.models import Creative
+from src.core.exceptions import (
+    AdCPProvenanceRequiredError,
+    AdCPProvenanceVerifierNotAcceptedError,
+    AdCPServiceUnavailableError,
+)
+from tests.factories import ProductFactory
+from tests.factories.creative_asset import build_assets, manifest_image_spec
+from tests.harness import CreativeSyncEnv, Transport
+
+pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
+
+URL = "https://verify.example/mcp"
+POLICY = {"provenance_required": True, "accepted_verifiers": [{"agent_url": URL, "feature_id": "ai_generated"}]}
+
+
+def _claim(url: str = URL) -> dict:
+    return {"method": "provenance_markers", "provider": "Example", "verify_agent": {"agent_url": url}}
+
+
+def _image(**fields: object) -> dict:
+    return {
+        "creative_id": "probe",
+        "name": "Outdoor",
+        "format_kind": "image",
+        "assets": build_assets(manifest_image_spec()),
+        "provenance": {"digital_source_type": "digital_capture", "embedded_provenance": [_claim()], **fields},
+    }
+
+
+@pytest.fixture
+def seller(integration_db):
+    with CreativeSyncEnv() as env:
+        tenant, _ = env.setup_default_data(approval_mode="auto-approve")
+        ProductFactory(tenant=tenant, creative_policy=POLICY)
+        env._commit_factory_data()
+        yield env
+
+
+def _stored():
+    with get_db_session() as session:
+        row = session.scalars(select(Creative).filter_by(creative_id="probe")).one_or_none()
+        return row.data if row else None
+
+
+@pytest.mark.parametrize("transport", [Transport.A2A, Transport.REST, Transport.MCP])
+def test_off_list_after_trusted_pointer_never_dials(seller, transport):
+    with patch("src.core.utils.operator_mcp.call_mcp_tool") as dial:
+        creative = _image(embedded_provenance=[_claim(), _claim("https://unlisted.example/mcp")])
+        result = seller.call_via(transport, creatives=[creative]).payload.creatives[0]
+        dial.assert_not_called()
+    assert result.action == "failed"
+    assert result.errors[0].code == "PROVENANCE_VERIFIER_NOT_ACCEPTED"
+    assert result.errors[0].field == "provenance.embedded_provenance[1].verify_agent.agent_url"
+    assert _stored() is None
+
+
+@pytest.mark.parametrize("transport", [Transport.A2A, Transport.REST, Transport.MCP])
+def test_contradiction_is_per_creative_and_audit_safe(seller, transport):
+    with patch("src.core.utils.operator_mcp.call_mcp_tool") as dial:
+        dial.return_value.structured_content = {
+            "results": [{"feature_id": "ai_generated", "value": True, "confidence": 0.97}],
+            "detail_url": "https://private.example/report",
+        }
+        result = seller.call_via(
+            transport, creatives=[_image(embedded_provenance=[_claim("https://VERIFY.example:443/x/../mcp")])]
+        ).payload.creatives[0]
+        dial.assert_awaited_once()
+        assert dial.await_args.kwargs["agent_url"] == URL
+        assert dial.await_args.kwargs["tool"] == "get_creative_features"
+    assert result.action == "failed"
+    assert result.errors[0].code == "PROVENANCE_CLAIM_CONTRADICTED"
+    assert result.errors[0].details == {
+        "agent_url": URL,
+        "feature_id": "ai_generated",
+        "claimed_value": "digital_capture",
+        "observed_value": True,
+        "confidence": 0.97,
+    }
+    assert _stored() is None
+
+
+@pytest.mark.parametrize("oversight", ["directed", "edited"])
+def test_audit_observation_is_nonblocking_and_replaced_with_content(seller, oversight):
+    observation = {
+        "code": "OVERSIGHT_DISCLOSURE_CARVEOUT_CLAIMED",
+        "severity": "audit-worthy",
+        "recovery": "informational",
+        "field": "creative_manifest.provenance.disclosure.required",
+        "message": "Review disclosure",
+        "details": {
+            "agent_url": URL,
+            "feature_id": "ai_generated",
+            "claimed_value": {"human_oversight": oversight, "disclosure_required": False},
+        },
+    }
+    with patch("src.core.utils.operator_mcp.call_mcp_tool") as dial:
+        dial.return_value.structured_content = {
+            "results": [{"feature_id": "ai_generated", "value": True, "confidence": 0.97}],
+            "audit_observations": [observation],
+        }
+        creative = _image(
+            digital_source_type="composite_with_trained_algorithmic_media",
+            human_oversight=oversight,
+            disclosure={"required": False},
+        )
+        result = seller.call_impl(creatives=[creative]).creatives[0]
+        assert result.action == "created", str(result.errors)
+        sent = dial.await_args.kwargs["arguments"]["creative_manifest"]
+        assert sent["provenance"]["human_oversight"] == oversight
+        assert sent["provenance"]["disclosure"]["required"] is False
+        assert "image_main" in sent["assets"]
+        assert _stored()["audit_observations"] == [observation]
+        dial.return_value.structured_content = {"results": [{"feature_id": "ai_generated", "value": False}]}
+        updated = seller.call_impl(creatives=[_image()]).creatives[0]
+        assert updated.action == "updated"
+        assert "audit_observations" not in _stored()
+
+
+def test_preview_checks_without_buying_verification(seller):
+    with patch("src.core.utils.operator_mcp.call_mcp_tool") as dial:
+        preview = seller.call_impl(creatives=[_image()], dry_run=True)
+        assert preview.creatives[0].action == "created"
+        dial.assert_not_called()
+    assert _stored() is None
+
+
+def test_format_precedes_missing_provenance(seller):
+    creative = _image()
+    del creative["provenance"]
+    creative["assets"] = build_assets(manifest_image_spec("image"))
+    result = seller.call_impl(creatives=[creative]).creatives[0]
+    assert result.errors[0].code == "CREATIVE_VALIDATION_FAILED_GENERIC"
+
+
+@pytest.mark.parametrize("restricted_first", [False, True])
+def test_mixed_catalog_defers_to_destination(integration_db, restricted_first):
+    from tests.factories import MediaBuyFactory, MediaPackageFactory
+
+    with CreativeSyncEnv() as env:
+        tenant, principal = env.setup_default_data(approval_mode="auto-approve")
+        buy = MediaBuyFactory(tenant=tenant, principal=principal)
+        for restricted in [restricted_first, not restricted_first]:
+            key = "restricted" if restricted else "open"
+            product = ProductFactory(
+                tenant=tenant,
+                product_id=key,
+                creative_policy=POLICY if restricted else None,
+                format_options=[
+                    {"format_kind": "image", "format_option_id": "mrec", "params": {"width": 300, "height": 250}}
+                ],
+            )
+            MediaPackageFactory(media_buy=buy, package_id=key, package_config={"product_id": product.product_id})
+        env._commit_factory_data()
+        creative = _image()
+        with patch("src.core.utils.operator_mcp.call_mcp_tool") as dial:
+            with pytest.raises(AdCPProvenanceVerifierNotAcceptedError):
+                env.call_impl(
+                    creatives=[creative],
+                    assignments=[
+                        {"creative_id": "probe", "package_id": "restricted"},
+                        {"creative_id": "probe", "package_id": "open"},
+                    ],
+                )
+            dial.assert_not_called()
+        del creative["provenance"]
+        assert env.call_impl(creatives=[creative]).creatives[0].action == "created"
+        with pytest.raises(AdCPProvenanceRequiredError):
+            env.call_impl(creatives=[creative], assignments=[{"creative_id": "probe", "package_id": "restricted"}])
+        result = env.call_impl(creatives=[creative], assignments=[{"creative_id": "probe", "package_id": "open"}])
+        assert result.creatives[0].assigned_to == ["open"]
+
+
+def test_malformed_verification_is_not_evidence(seller):
+    with patch("src.core.utils.operator_mcp.call_mcp_tool") as dial:
+        dial.return_value.structured_content = {"results": []}
+        with pytest.raises(AdCPServiceUnavailableError):
+            seller.call_impl(creatives=[_image()])
+    assert _stored() is None
+
+
+def test_assigned_creative_cannot_drop_provenance_on_resync(integration_db):
+    from tests.factories import MediaBuyFactory, MediaPackageFactory
+
+    with CreativeSyncEnv() as env:
+        tenant, principal = env.setup_default_data(approval_mode="auto-approve")
+        buy = MediaBuyFactory(tenant=tenant, principal=principal)
+        ProductFactory(tenant=tenant, creative_policy=None)
+        product = ProductFactory(
+            tenant=tenant,
+            creative_policy=POLICY,
+            format_options=[
+                {"format_kind": "image", "format_option_id": "mrec", "params": {"width": 300, "height": 250}}
+            ],
+        )
+        MediaPackageFactory(media_buy=buy, package_id="restricted", package_config={"product_id": product.product_id})
+        env._commit_factory_data()
+        creative = _image()
+        with patch("src.core.utils.operator_mcp.call_mcp_tool") as dial:
+            dial.return_value.structured_content = {"results": [{"feature_id": "ai_generated", "value": False}]}
+            result = env.call_impl(
+                creatives=[creative], assignments=[{"creative_id": "probe", "package_id": "restricted"}]
+            )
+            assert result.creatives[0].assigned_to == ["restricted"]
+            dial.assert_awaited_once()
+            assert dial.await_args.kwargs["exact_endpoint"] is True
+        del creative["provenance"]
+        result = env.call_impl(creatives=[creative]).creatives[0]
+        assert result.errors[0].code == "PROVENANCE_REQUIRED"
+        assert _stored()["provenance"]["digital_source_type"] == "digital_capture"
+
+
+def test_asset_pointer_cannot_bypass_manifest_allowlist(seller):
+    creative = _image()
+    creative["assets"]["image_main"]["provenance"] = {
+        "embedded_provenance": [_claim("https://unknown.example/mcp")],
+    }
+    with patch("src.core.utils.operator_mcp.call_mcp_tool") as dial:
+        result = seller.call_impl(creatives=[creative]).creatives[0]
+        dial.assert_not_called()
+    assert result.errors[0].code == "PROVENANCE_VERIFIER_NOT_ACCEPTED"
+    assert result.errors[0].field == "assets.image_main.provenance.embedded_provenance[0].verify_agent.agent_url"

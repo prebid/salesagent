@@ -462,16 +462,25 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         return review
 
     def get_provenance_policies(self) -> list[dict]:
-        """Get creative_policy dicts from products that require AI provenance.
+        """Return every product's policy, including products with no restrictions."""
+        stmt = select(Product.creative_policy).filter_by(tenant_id=self._tenant_id)
+        return [policy or {} for policy in self._session.scalars(stmt)]
 
-        Returns list of creative_policy dicts where provenance_required is True.
-        """
-        tenant_products = self._session.scalars(select(Product).filter_by(tenant_id=self._tenant_id)).all()
-        return [
-            p.creative_policy
-            for p in tenant_products
-            if p.creative_policy and p.creative_policy.get("provenance_required")
-        ]
+    def assigned_policies(self, creative_id: str, principal_id: str) -> list[dict]:
+        """Resolve only this principal's existing package bindings on a library replacement."""
+        from src.core.database.repositories.media_buy import MediaBuyRepository
+        from src.core.database.repositories.product import ProductRepository
+
+        pairs = MediaBuyRepository(self._session, self._tenant_id).buy_packages_of_creative(creative_id, principal_id)
+        ids = {
+            package.package_config["product_id"]
+            for _, package in pairs
+            if (package.package_config or {}).get("product_id")
+        }
+        if not ids:
+            return []
+        products = ProductRepository(self._session, self._tenant_id).list_by_ids(list(ids))
+        return [product.creative_policy or {} for product in products]
 
     # ------------------------------------------------------------------
     # Cross-model lookups (shared by admin and _impl)

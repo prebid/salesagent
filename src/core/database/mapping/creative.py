@@ -36,6 +36,8 @@ from __future__ import annotations
 import logging
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from adcp.types.domains.creative.audit_observation import CreativeAuditObservation
+
 from src.core.database.mapping._base import RowMapper
 from src.core.database.models import Creative as CreativeRow
 from src.core.schemas._base import CreativeFormatIdentity
@@ -56,6 +58,11 @@ _BLOB = "data"
 #: it, verbatim in ``legacy_format_id`` and canonically in ``legacy_format_key``. Named here
 #: so the blob set below can be derived rather than listed.
 _HELD_BY_THE_IDENTITY = frozenset({"format_id"})
+
+
+def audit_records(observations: list[CreativeAuditObservation]) -> list[dict[str, Any]]:
+    """Persist only the pinned observation shape without peer extensions or explicit nulls."""
+    return [item.model_dump(mode="json", exclude_none=True, exclude={"ext"}) for item in observations]
 
 
 def _blob_fields() -> frozenset[str]:
