@@ -111,3 +111,39 @@ class ComplyTestControllerEnv(IntegrationEnv):
         with AccountUoW(self._tenant_id) as uow:
             assert uow.accounts is not None
             return uow.accounts.list_accessible_account_ids(self._principal_id)
+
+    def open_task(self, *, status: str = "pending", tool_name: str = "create_media_buy", **step: Any) -> str:
+        """A workflow step for *tool_name* in *status*, owned by this env's principal. Returns its task id.
+
+        ``principal_id`` names another principal of this tenant to own it instead.
+        """
+        from tests.factories.principal import PrincipalFactory
+        from tests.factories.workflow import ContextFactory, WorkflowStepFactory
+
+        tenant, principal = self.setup_default_data(account_sandbox=True)
+        owner_id = step.pop("principal_id", None)
+        if owner_id is not None:
+            principal = PrincipalFactory(tenant=tenant, principal_id=owner_id)
+        task = WorkflowStepFactory(
+            context=ContextFactory(principal=principal), status=status, tool_name=tool_name, **step
+        )
+        self._commit_factory_data()
+        return task.step_id
+
+    def task_row(self, task_id: str) -> tuple[str, Any]:
+        """``(status, response_data)`` of the stored workflow step *task_id*, whoever owns it."""
+        from src.core.database.repositories.uow import WorkflowUoW
+
+        with WorkflowUoW(self._tenant_id) as uow:
+            assert uow.workflows is not None
+            row = uow.workflows.get_by_step_id(task_id)
+            assert row is not None, f"no workflow step {task_id}"
+            return row.status, row.response_data
+
+    def polled_task(self, task_id: str) -> Any:
+        """The task as ``get_task_status`` with ``include_result`` serves it to this env's principal."""
+        from src.core.schemas import GetTaskStatusRequest
+        from src.core.tools.task_management import _get_task_status_impl
+
+        req = GetTaskStatusRequest(task_id=task_id, include_result=True)
+        return asyncio.run(_get_task_status_impl(req, self.identity))

@@ -17,9 +17,11 @@ the request targets, so every method acts on that account and nothing else.
 from __future__ import annotations
 
 from src.compliance_testing.scenarios.accounts_products import AccountsProductsScenarios
+from src.compliance_testing.scenarios.tasks import TaskScenarios
 
 
 class SalesAgentControllerStore(
     AccountsProductsScenarios,
+    TaskScenarios,
 ):
     """Every scenario this seller implements, for one gated request."""
