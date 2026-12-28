@@ -24,7 +24,9 @@
 #
 # Two sibling rules refuse the same question asked another way, in src/ and scripts/:
 # no-adapter-type-check.yml (an adapter's class tested, an adapter probed for a member) and
-# no-adapter-submodule-import.yml (an adapter module's internals imported).
+# no-adapter-submodule-import.yml (an adapter module's internals imported). A third,
+# no-adapter-posted-name-in-host.yml, refuses in src/ the names an adapter's settings are
+# posted under, which each module's Settings declare.
 #
 # Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
 id: no-ad-server-id-branch
