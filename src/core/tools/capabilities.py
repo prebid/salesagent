@@ -12,6 +12,7 @@ import logging
 from datetime import UTC, datetime
 
 from adcp.types.domains.protocol.get_adcp_capabilities_request import Protocol as RequestProtocol
+from adcp.types.domains.protocol.get_adcp_capabilities_response import ComplianceTesting
 
 from src.core.helpers import enum_value
 from src.core.helpers.activity_helpers import log_tool_activity
@@ -26,6 +27,21 @@ logger = logging.getLogger(__name__)
 # today, and a literal list would silently stop filtering a domain the spec later
 # adds — the response would then carry a section the buyer did not ask for.
 _PROTOCOL_DOMAIN_SECTIONS: frozenset[str] = frozenset(p.value for p in RequestProtocol)
+
+
+def _compliance_testing_block() -> ComplianceTesting | None:
+    """The ``compliance_testing`` block, present iff this deployment wired the sandbox controller.
+
+    comply-test-controller.mdx (Sandbox gating): on a deployment without the controller the
+    block "MUST be absent", and a seller that has it "SHOULD list every canonical controller
+    scenario they implement". Both come from the registry row the controller's install hook
+    adds, so the block and ``tools/list`` cannot disagree.
+    """
+    # Deferred: the registry imports this module for its own row.
+    from src.core.tools.registry import compliance_testing_scenarios
+
+    scenarios = compliance_testing_scenarios()
+    return ComplianceTesting(scenarios=list(scenarios)) if scenarios else None
 
 
 def _get_adcp_capabilities_impl(
@@ -59,6 +75,7 @@ def _get_adcp_capabilities_impl(
         request_signing=seller.request_signing,
         identity=seller.identity,
         errors=seller.advisories or None,
+        compliance_testing=_compliance_testing_block(),
         last_updated=datetime.now(UTC),
     )
 

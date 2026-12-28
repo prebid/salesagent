@@ -61,6 +61,19 @@ RUN --mount=type=cache,target=/cache/uv,sharing=locked \
     --mount=type=cache,target=/root/.cache/pip,sharing=locked \
     uv sync --frozen --no-dev
 
+# Application source, with the sandbox-only compliance test controller removed unless the
+# build asks for it. A stage of its own, so the runtime image COPYs the pruned tree: deleting
+# the package in a runtime-stage RUN would leave it in the COPY layer beneath, still in the
+# published image. Default false -- the release workflow passes no such arg, so released
+# images carry none of the controller's code (comply-test-controller.mdx, Sandbox gating:
+# "MUST NOT expose comply_test_controller on production deployments"). Only the CI
+# storyboard server is built with true (docker-compose.e2e.yml).
+FROM python:${PYTHON_VERSION}-slim@${PYTHON_BASE_DIGEST} AS source
+ARG INCLUDE_COMPLY_TEST_CONTROLLER=false
+WORKDIR /app
+COPY . .
+RUN if [ "$INCLUDE_COMPLY_TEST_CONTROLLER" != "true" ]; then rm -rf /app/src/compliance_testing; fi
+
 # Runtime stage
 FROM python:${PYTHON_VERSION}-slim@${PYTHON_BASE_DIGEST}
 
@@ -112,8 +125,8 @@ RUN echo "Cache bust: $CACHE_BUST"
 # every GAM call fail with PermissionError.
 RUN groupadd -r -g 1001 app && useradd -r -m -d /home/app -u 1001 -g app -s /usr/sbin/nologin app
 
-# Copy application code
-COPY --chown=app:app . .
+# Copy application code (pruned in the `source` stage above)
+COPY --chown=app:app --from=source /app /app
 
 # Copy pre-built virtual environment from builder stage (contains all compiled deps)
 COPY --chown=app:app --from=builder /opt/venv /opt/venv

@@ -19,6 +19,8 @@ not a description of one.
 
 from __future__ import annotations
 
+import importlib
+import logging
 from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -58,6 +60,8 @@ from src.core.tools.task_management import _complete_task_impl, _get_task_status
 
 if TYPE_CHECKING:
     from src.core.tenant_context import TenantContext
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -337,6 +341,65 @@ _TOOLS: dict[str, ToolSpec] = {
         rest=RestBinding("POST", "/tasks/{task_id}/complete", frozenset({"task_id"})),
     ),
 }
+
+#: The scenarios the sandbox controller implements, or ``()`` when it is not wired. Set
+#: only by :func:`_install_compliance_testing`, so production code that renders the
+#: capability block (``compliance_testing_scenarios``) never imports the package itself.
+_COMPLIANCE_TESTING_SCENARIOS: tuple[str, ...] = ()
+
+
+def _install_compliance_testing() -> None:
+    """Add the sandbox-only ``comply_test_controller`` row, when BOTH locks are open.
+
+    THE ONE IMPORT of :mod:`src.compliance_testing` in the application
+    (``tests/unit/test_architecture_compliance_testing_isolation.py``). Runs once, while this
+    module is being imported, which is before MCP registration, the A2A card and the REST
+    router read :data:`TOOLS` -- so every surface derives from the same answer and none can
+    disagree with another.
+
+    Lock 1, the deployment setting (``ADCP_COMPLY_TEST_CONTROLLER``), is read first, so a
+    deployment that does not ask never touches the package. Lock 2 is the build: an image
+    built without ``INCLUDE_COMPLY_TEST_CONTROLLER=true`` does not contain the package, and
+    the import fails. Either way the registry has no row, so the tool is absent from MCP
+    ``tools/list``, the A2A ``skills[]`` and ``get_adcp_capabilities``, and a call by name
+    gets the transport's ordinary unknown-tool error (comply-test-controller.mdx, Sandbox
+    gating).
+    """
+    global _COMPLIANCE_TESTING_SCENARIOS
+    from src.core.config import comply_test_controller_requested
+
+    if not comply_test_controller_requested():
+        return
+    try:
+        # import_module, not ``from src import compliance_testing``: with the package absent
+        # the from-form raises a bare ImportError naming ``src``, which the CI strip check
+        # caught; this form raises ModuleNotFoundError naming the package itself.
+        compliance_testing = importlib.import_module("src.compliance_testing")
+    except ModuleNotFoundError as exc:
+        if exc.name != "src.compliance_testing":
+            raise
+        logger.warning(
+            "ADCP_COMPLY_TEST_CONTROLLER is set but this image was built without the controller "
+            "(INCLUDE_COMPLY_TEST_CONTROLLER); comply_test_controller is not exposed"
+        )
+        return
+    _TOOLS[compliance_testing.TOOL_NAME] = ToolSpec(
+        dto=compliance_testing.ComplyTestControllerRequest,
+        impl=compliance_testing._comply_test_controller_impl,
+        # MCP and A2A only: the spec names those two surfaces (tools/list, skills[]), and a
+        # REST route would be a third place for the tool to exist.
+        rest=None,
+    )
+    _COMPLIANCE_TESTING_SCENARIOS = compliance_testing.SCENARIOS
+
+
+_install_compliance_testing()
+
+
+def compliance_testing_scenarios() -> tuple[str, ...]:
+    """The ``compliance_testing.scenarios`` this deployment advertises; empty means omit the block."""
+    return _COMPLIANCE_TESTING_SCENARIOS
+
 
 #: The registry, READ-ONLY. ``ToolSpec`` is already frozen, so this makes the whole
 #: declaration immutable: nothing may add, drop or repoint a row at runtime. Every transport

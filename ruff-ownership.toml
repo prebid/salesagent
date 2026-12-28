@@ -52,6 +52,9 @@ select = ["TID251"]
 "src/core/tools/accounts.py" = ["TID251"]
 "src/routes/health.py" = ["TID251"]
 "src/services/setup_checklist_service.py" = ["TID251"]
+# seed_account in the sandbox-only comply_test_controller creates an account row by id, which
+# is managing accounts as data (the controller is absent from release images).
+"src/compliance_testing/seeding.py" = ["TID251"]
 
 [lint.flake8-tidy-imports.banned-api]
 # The modules that can load a principal row or resolve a token or stored id to one. The ORM

@@ -87,6 +87,18 @@ class RuntimeSettings(BaseSettings):
         ),
     )
 
+    adcp_comply_test_controller: bool = Field(
+        default=False,
+        description=(
+            "Wire the sandbox-only comply_test_controller tool (AdCP "
+            "docs/building/by-layer/L3/comply-test-controller.mdx). Off by default and only "
+            "the CI storyboard deployment sets it. It is the SECOND lock: the tool's code ships "
+            "only in an image built with INCLUDE_COMPLY_TEST_CONTROLLER=true, and with either "
+            "lock open the tool is absent from every surface. Refused at startup on a "
+            "production deployment."
+        ),
+    )
+
     @property
     def is_production(self) -> bool:
         """One answer for the three spellings a deployment can set.
@@ -858,3 +870,21 @@ def get_pydantic_extra_mode() -> Literal["ignore", "forbid"]:
     schema must not be where a bad credential fails.
     """
     return RuntimeSettings().pydantic_extra_mode
+
+
+def comply_test_controller_requested() -> bool:
+    """Whether this deployment asks for the sandbox-only ``comply_test_controller``.
+
+    Read once, by the tool registry while it builds its rows, for the same reason as
+    :func:`get_pydantic_extra_mode`: MCP registration and the REST router derive from the
+    registry at import, before any composition root has built :class:`Settings`. RAISES on a
+    production deployment that sets it: the spec forbids the tool there on every surface, and
+    a refusal at startup is louder than a silently absent tool.
+    """
+    runtime = RuntimeSettings()
+    if runtime.adcp_comply_test_controller and runtime.is_production:
+        raise RuntimeError(
+            "ADCP_COMPLY_TEST_CONTROLLER is set on a production deployment. comply_test_controller "
+            "MUST NOT be exposed on production (comply-test-controller.mdx, Sandbox gating)."
+        )
+    return runtime.adcp_comply_test_controller

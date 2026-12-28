@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from src.core.database.models import InventoryProfile, Product, Publisher, Tenant
+from src.core.database.models import InventoryProfile, PricingOption, Product, Publisher, Tenant
 from src.core.database.repositories.base import Repository
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
 from src.core.operator_errors import ProductNotFound
@@ -228,6 +228,21 @@ class ProductRepository(Repository):
             raise
         self._session.flush()
         return product
+
+    def add_pricing_option(self, product_id: str, option: PricingOption) -> PricingOption | None:
+        """Attach *option* to *product_id* in this tenant; ``None`` when there is no such product.
+
+        Stamps the tenant and product ids, so an option built before its parent was known
+        (``PricingOption.create`` without them) lands on the right row. Does NOT commit.
+        """
+        product = self.get_by_id_with_pricing(product_id)
+        if product is None:
+            return None
+        option.tenant_id = self._tenant_id
+        option.product_id = product_id
+        product.pricing_options.append(option)
+        self._session.flush()
+        return option
 
     def update_fields(self, product_id: str, **kwargs: Any) -> Product | None:
         """Update arbitrary fields on a product within this tenant.

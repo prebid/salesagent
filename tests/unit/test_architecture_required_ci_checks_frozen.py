@@ -56,6 +56,7 @@ REQUIRED_RENDERED_CHECKS = {
     # listed here regardless of blocking status.
     "CI / Storyboard Conformance",
     "CI / Migration Roundtrip",
+    "CI / Controller stripped from default image",
     "CI / Coverage",
     "CI / Summary",
 }

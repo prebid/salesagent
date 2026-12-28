@@ -216,6 +216,20 @@ def kit_account_references() -> tuple[tuple[str, str, bool], ...]:
     return tuple(sorted(references))
 
 
+#: The live-mode principal ``universal/comply-controller-mode-gate.yaml`` authenticates as.
+LIVE_MODE_TEST_KIT = "test-kits/acme-outdoor-live.yaml"
+
+
+def kit_live_mode_principal() -> tuple[str, str]:
+    """(api_key, brand domain) of the live-mode principal the controller's mode gate is graded with.
+
+    The kit's api_key is a credential this seller must recognise as a principal holding only
+    LIVE accounts, so that ``comply_test_controller`` refuses it with FORBIDDEN.
+    """
+    kit = _kit(LIVE_MODE_TEST_KIT)
+    return str(kit["auth"]["api_key"]), str(kit["brand"]["house"]["domain"])
+
+
 def account_id_for(brand_domain: str, sandbox: bool) -> str:
     """A stable id for a derived account. The natural key is what resolves it; this is the
     handle the grant and the row need, so it only has to be deterministic."""
@@ -393,6 +407,34 @@ def seed_storyboard_tenant() -> str:
             ).first():
                 session.add(AgentAccountAccess(tenant_id=tenant_id, principal_id=principal_id, account_id=account_id))
         print(f"  ✓ {len(accounts)} account(s) + grants: {', '.join(account_id_for(b, s) for b, _, s in accounts)}")
+
+        # The LIVE-MODE principal (comply-controller-mode-gate.yaml), granted only the live
+        # accounts of its kit's brand: the controller must refuse it before any scenario runs.
+        live_token, live_domain = kit_live_mode_principal()
+        live_principal = find_principal_by_token_hash(session, hash_token(live_token))
+        if live_principal is None:
+            live_principal = PrincipalRepository(session, tenant_id).create_with_token(
+                live_token,
+                principal_id=str(uuid.uuid4()),
+                name="Storyboard Live-Mode Principal",
+                platform_mappings={"mock": {"advertiser_id": "storyboard-live-advertiser"}},
+            )
+            session.flush()
+        for brand_domain, _operator, sandbox in accounts:
+            if sandbox or brand_domain != live_domain:
+                continue
+            account_id = account_id_for(brand_domain, sandbox)
+            if not session.scalars(
+                select(AgentAccountAccess).filter_by(
+                    tenant_id=tenant_id, principal_id=live_principal.principal_id, account_id=account_id
+                )
+            ).first():
+                session.add(
+                    AgentAccountAccess(
+                        tenant_id=tenant_id, principal_id=live_principal.principal_id, account_id=account_id
+                    )
+                )
+        print(f"  ✓ Live-mode principal for the controller's mode gate ({LIVE_MODE_TEST_KIT})")
 
         now = datetime.now(UTC)
         # Budget validation refuses a currency with no limit row, and

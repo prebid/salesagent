@@ -620,6 +620,16 @@ jobs:
           # The dedicated Security Audit check owns the uv-secure scan, so it
           # is skipped here even though _setup-env now provides a host uv.
           RUN_ALL_SKIP_AUDIT: 1
+      # The runner's own output, for comparing runs (same step as #2839).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: storyboard-run
+          path: |
+            test-results/innet_*/meta.json
+            test-results/innet_*/storyboard/
+          retention-days: 14
+          if-no-files-found: warn
       # The runner's OWN score, which no pytest summary can show: a storyboard
       # check that PASSES produces no pytest item, so the suite's item list is
       # its failures. Reading the job as green therefore says the ledger covered
@@ -723,6 +733,48 @@ jobs:
       - name: Cleanup Docker services
         if: always()
         run: docker compose -f docker-compose.e2e.yml down -v 2>/dev/null || true
+
+  # The build-time lock on the sandbox-only comply_test_controller (src/compliance_testing):
+  # the DEFAULT image -- what the release workflow builds, since it passes no
+  # INCLUDE_COMPLY_TEST_CONTROLLER -- must not contain the package at all, and even with the
+  # runtime setting forced on it must register no such tool. The opt-in build must contain
+  # it. Report-only (not in the summary job's needs) while this is a prototype.
+  comply-controller-image-strip:
+    name: Controller stripped from default image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the default image
+        run: docker build -t salesagent:default .
+      - name: Default image has no controller code
+        run: |
+          set -u
+          if docker run --rm --entrypoint /opt/venv/bin/python salesagent:default -c "import src.compliance_testing"; then
+            echo "::error::src.compliance_testing is importable in the default image"; exit 1
+          fi
+          docker run --rm --entrypoint /bin/sh salesagent:default -c 'test ! -e /app/src/compliance_testing'
+          echo "default image: src/compliance_testing absent, import fails (expected)"
+      - name: Default image registers no controller even with the setting on
+        run: |
+          docker run --rm -e ADCP_COMPLY_TEST_CONTROLLER=true --entrypoint /opt/venv/bin/python salesagent:default -c "
+          from src.core.tools.registry import TOOLS, compliance_testing_scenarios
+          assert 'comply_test_controller' not in TOOLS, sorted(TOOLS)
+          assert compliance_testing_scenarios() == ()
+          print('default image + ADCP_COMPLY_TEST_CONTROLLER=true: no comply_test_controller row')
+          "
+      - name: Opt-in build carries the controller
+        run: |
+          docker build --target source --build-arg INCLUDE_COMPLY_TEST_CONTROLLER=true -t salesagent:source-with-controller .
+          docker run --rm --entrypoint /bin/sh salesagent:source-with-controller -c 'test -f /app/src/compliance_testing/controller.py'
+          echo "opt-in build: src/compliance_testing present"
 
   admin-ui-tests:
     name: Admin UI Tests
