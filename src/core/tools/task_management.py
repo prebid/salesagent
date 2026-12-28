@@ -225,6 +225,10 @@ def _list_tasks_response(tasks: list[TaskSummary], *, total: int | None, limit: 
     )
 
 
+def _sandbox_task_account(identity: ResolvedIdentity) -> str | None:
+    return identity.account.account_id if identity.in_sandbox and identity.account is not None else None
+
+
 async def _list_tasks_impl(
     req: ListTasksRequest,
     identity: ResolvedIdentity,
@@ -287,6 +291,7 @@ async def _list_tasks_impl(
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
+            sandbox_account_id=_sandbox_task_account(identity),
         )
 
         tasks = uow.workflows.list_by_tenant(
@@ -298,6 +303,7 @@ async def _list_tasks_impl(
             offset=offset,
             limit=limit,
             principal_id=principal_id,
+            sandbox_account_id=_sandbox_task_account(identity),
             order=order,
         )
 
@@ -343,13 +349,15 @@ async def _get_task_status_impl(
     with WorkflowUoW(tenant.tenant_id) as uow:
         assert uow.workflows is not None
 
-        # SCOPED TO THE CALLER'S PRINCIPAL, which is what req.account's obligation amounts
-        # to here: "Sellers MUST return REFERENCE_NOT_FOUND for a task_id that exists only
+        # Check both principal and any forced sandbox account. The pinned obligation
+        # is "Sellers MUST return REFERENCE_NOT_FOUND for a task_id that exists only
         # under a different account or principal" (get-task-status-status-request.json @ 3.1.1).
         # The lookup was tenant-scoped only, so any authenticated principal could read
         # another's task by id -- the opening request and response_data included. The raised
         # error is identical to the absent case, so it does not reveal that the task exists.
-        task = uow.workflows.get_by_step_id_or_raise(req.task_id, principal_id=principal_id)
+        task = uow.workflows.get_by_step_id_or_raise(
+            req.task_id, principal_id=principal_id, sandbox_account_id=_sandbox_task_account(identity)
+        )
 
         # No mapping read. The object mappings fed a non-spec ``associated_objects`` field
         # this response no longer declares (see the class docstring), so fetching them was
@@ -472,7 +480,9 @@ async def _complete_task_impl(
 
         # SCOPED, like the read. The same unscoped lookup made this a cross-principal
         # WRITE: principal A could complete principal B's task (#1808).
-        task = uow.workflows.get_by_step_id_or_raise(task_id, principal_id=principal_id)
+        task = uow.workflows.get_by_step_id_or_raise(
+            task_id, principal_id=principal_id, sandbox_account_id=_sandbox_task_account(identity)
+        )
 
         if task.status not in ["pending", "in_progress", "requires_approval"]:
             # `resource_id` is conflict.json's own name; `task_id` was a local synonym.

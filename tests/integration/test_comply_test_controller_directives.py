@@ -158,11 +158,11 @@ def test_the_submitted_arm_opens_a_task_the_task_tools_report(integration_db, _f
         env.setup_caller()
         forced = env.call_impl("force_get_products_arm", {"arm": "submitted", "task_id": _TASK_ID})
         answered = _get_products(_account(env))
-        status = asyncio.run(_get_task_status_impl(req=GetTaskStatusRequest(task_id=_TASK_ID), identity=env.identity))
+        status = asyncio.run(_get_task_status_impl(req=GetTaskStatusRequest(task_id=_TASK_ID), identity=_account(env)))
         listed = asyncio.run(
             _list_tasks_impl(
                 req=ListTasksRequest(filters={"task_ids": [_TASK_ID], "task_type": "get_products"}),
-                identity=env.identity,
+                identity=_account(env),
             )
         )
     assert (forced.success, forced.forced.task_id) == (True, _TASK_ID)
@@ -279,3 +279,23 @@ def test_a_task_id_another_tenant_holds_is_refused(integration_db, _fresh_state)
         nothing = _nothing_pending(_fresh_state, env)
     assert (result.success, result.error) == (False, "INVALID_PARAMS")
     assert nothing is True
+
+
+def test_a_live_sibling_cannot_count_list_or_poll_sandbox_tasks(integration_db, _fresh_state):
+    from src.core.exceptions import AdCPTaskNotFoundError
+    from src.core.schemas import GetTaskStatusRequest, ListTasksRequest
+    from src.core.tools.task_management import _get_task_status_impl, _list_tasks_impl
+
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller()
+        env.setup_caller(sandbox=False)
+        assert env.call_impl("force_get_products_arm", {"arm": "submitted", "task_id": _TASK_ID}).success
+        assert _get_products(_account(env)).task_id == _TASK_ID
+        for identity in (_account(env, sandbox=False), env.identity):
+            result = asyncio.run(
+                _list_tasks_impl(req=ListTasksRequest(filters={"task_ids": [_TASK_ID]}), identity=identity)
+            )
+            assert result.tasks == []
+            assert result.query_summary.total_matching == result.pagination.total_count == 0
+            with pytest.raises(AdCPTaskNotFoundError):
+                asyncio.run(_get_task_status_impl(req=GetTaskStatusRequest(task_id=_TASK_ID), identity=identity))
