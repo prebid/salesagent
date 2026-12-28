@@ -1225,7 +1225,10 @@ class MockAdServer(AdServerAdapter):
         from src.core.database.repositories.delivery_simulation import DeliverySimulationConfigRepository
 
         with get_db_session() as session:
-            return DeliverySimulationConfigRepository(session, self.tenant_id).load(media_buy_id)
+            row = DeliverySimulationConfigRepository(session, self.tenant_id).get(media_buy_id)
+            if row is None:
+                return None
+            return AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload)
 
     def get_media_buy_delivery(
         self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
