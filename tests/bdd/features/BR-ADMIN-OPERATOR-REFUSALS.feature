@@ -131,7 +131,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   # of their own, so the refusal does not undo that: the orders sync is recorded as failed.
   # An order approval is not this rule's to fail (src/services/sync_jobs.py SWEPT_SYNC_TYPES),
   # and neither is a further tenant's job, so both stay running.
-  @T-ADMIN-REFUSAL-068 @json @inventory-sync
+  @T-ADMIN-REFUSAL-070 @json @inventory-sync
   Scenario: A sync still reporting progress refuses a new one, and only the stopped orders sync is failed
     Given another tenant of this seller, onboarded to Google Ad Manager
     And that tenant's inventory sync started three hours ago and reported progress just now
