@@ -172,6 +172,7 @@ from src.core.webhook_validator import (
     webhook_url_for_log,
 )
 from src.core.webhooks.registration import accept_push_notification_config
+from src.services import order_approval_service
 from src.services.activity_feed import activity_feed
 from src.services.order_approval_service import approve_on_booking, approve_until_ready
 from src.services.targeting_capabilities import (
@@ -700,17 +701,6 @@ def _execute_adapter_media_buy_creation(
         error_traceback = traceback.format_exc()
         logger.error(f"[ADAPTER] create_media_buy failed:\n{error_traceback}")
         raise
-
-    # The booked order is approved here, for both paths: once now, and in the background while
-    # the ad server cannot approve it yet. The adapter only asks its ad server.
-    if adapter.capabilities.supports_order_approval:
-        push_config = request.push_notification_config
-        approve_on_booking(
-            adapter,
-            response.media_buy_id,
-            product_id=packages[0].product_id,
-            webhook_url=str(push_config.url) if push_config else None,
-        )
     return response
 
 
@@ -1485,14 +1475,12 @@ def execute_approved_media_buy(
         else:
             logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} on the ad server"))
             try:
-                # Asked again only while the ad server cannot approve it yet, 40 times 15 s apart: GAM
-                # can take up to 10 minutes to forecast the line items. A refusal fails at once.
+                # Asked again while the ad server cannot approve it yet; a refusal fails at once.
                 answer, _attempts = approve_until_ready(
                     adapter,
                     order_id,
-                    ask_again_on=frozenset({ApprovalAttempt.NOT_YET}),
-                    max_attempts=40,
-                    poll_interval_seconds=15,
+                    max_attempts=order_approval_service.SELLER_APPROVAL_ATTEMPTS,
+                    poll_interval_seconds=order_approval_service.SELLER_APPROVAL_INTERVAL_SECONDS,
                 )
                 approved = answer is ApprovalAttempt.APPROVED
             except Exception as approval_error:
@@ -3808,6 +3796,18 @@ async def _create_media_buy_impl(
             )
         except Exception:
             raise
+
+        # The booked order is approved here, on the direct create only: once now, and in the
+        # background while the ad server cannot approve it yet. The seller's approval of a held
+        # buy approves its order itself (execute_approved_media_buy).
+        if adapter.capabilities.supports_order_approval:
+            push_config = adapter_request.push_notification_config
+            approve_on_booking(
+                adapter,
+                response.media_buy_id,
+                product_id=packages[0].product_id,
+                webhook_url=str(push_config.url) if push_config else None,
+            )
 
         # An adapter reports failure by RAISING an AdCPSalesAgentError, never by returning
         # one: a raise never reaches the save, so AdCP's "an error is never cached" holds

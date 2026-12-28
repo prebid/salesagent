@@ -110,6 +110,28 @@ EXCEEDED_QUOTA = "QuotaError.EXCEEDED_QUOTA"
 WAIT_AND_RETRY_REASONS: tuple[str, ...] = (EXCEEDED_QUOTA, "CommonError.CONCURRENT_MODIFICATION")
 
 
+#: The ``ApiError`` reasons with which GAM refuses an order approval it may grant if asked later:
+#: it has not forecast the order's line items yet (``NO_FORECAST_YET``; the stand-in network
+#: spells it ``ForecastingError``), the reasons GAM asks to wait out
+#: (:data:`WAIT_AND_RETRY_REASONS`), and a server that is busy, failed transiently or is down for
+#: maintenance (``ServerError.SERVER_BUSY``, ``InternalApiError.TRANSIENT_ERROR``,
+#: ``InternalApiError.DOWNTIME``). Any other reason is a refusal that asking again won't change.
+APPROVE_LATER_REASONS: tuple[str, ...] = (
+    "NO_FORECAST_YET",
+    "ForecastingError",
+    *WAIT_AND_RETRY_REASONS,
+    "ServerError.SERVER_BUSY",
+    "InternalApiError.TRANSIENT_ERROR",
+    "InternalApiError.DOWNTIME",
+)
+
+
+def may_approve_later(fault: Exception) -> bool:
+    """Whether GAM refused an order approval with *fault* for a reason it may clear: one of
+    :data:`APPROVE_LATER_REASONS`, or a request that timed out."""
+    return isinstance(fault, TimeoutError) or any(reason in str(fault) for reason in APPROVE_LATER_REASONS)
+
+
 def wait_and_retry_reason(fault: Exception) -> str | None:
     """The reason in :data:`WAIT_AND_RETRY_REASONS` GAM refused the call with, or ``None``.
 

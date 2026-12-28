@@ -102,6 +102,7 @@ def test_start_approval_rejects_duplicate(mock_db_session):
             media_buy_id="mb_123",
             identity=PrincipalFactory.make_identity(tenant_id="tenant_1", principal_id="principal_1"),
             product_id="prod_1",
+            adapter_id="google_ad_manager",
         )
 
 
@@ -125,6 +126,7 @@ def test_approval_thread_tracks_in_registry(mock_db_session):
             media_buy_id="mb_123",
             identity=PrincipalFactory.make_identity(tenant_id="tenant_1", principal_id="principal_1"),
             product_id="prod_1",
+            adapter_id="google_ad_manager",
         )
         try:
             active_approvals = get_active_approvals()
@@ -420,6 +422,7 @@ def test_a_started_approval_thread_can_be_cancelled(mock_db_session):
             media_buy_id="mb_123",
             identity=PrincipalFactory.make_identity(tenant_id="tenant_1", principal_id="principal_1"),
             product_id="prod_1",
+            adapter_id="google_ad_manager",
         )
         approval_id = approval_id_holder["id"]
         assert started.wait(timeout=5.0), "worker never started"

@@ -144,12 +144,13 @@ class TargetingCapabilities:
 class ApprovalAttempt(StrEnum):
     """What one ``approve_order`` attempt got from the ad server.
 
-    The host decides which of these it asks again on (``order_approval_service.approve_until_ready``).
+    The adapter decides which of these its ad server's answer is; the host asks again on
+    NOT_YET alone (``order_approval_service.approve_until_ready``).
     """
 
     APPROVED = "approved"  # The ad server approved the order, or it was already approved
-    NOT_YET = "not_yet"  # The ad server cannot approve it yet: GAM is still forecasting its line items
-    REFUSED = "refused"  # The ad server refused it for any other reason
+    NOT_YET = "not_yet"  # The ad server may approve it if asked later (GAM: still forecasting, busy)
+    REFUSED = "refused"  # The ad server refused it, and asking again will not change that
 
 
 @dataclass
@@ -588,7 +589,7 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
     def approve_order(self, order_id: str) -> ApprovalAttempt:
         """Ask the ad server once to approve the booked order *order_id*; what it answered (``supports_order_approval``).
 
-        Asking again is the host's policy (``order_approval_service.approve_until_ready``).
+        The host asks again on NOT_YET (``order_approval_service.approve_until_ready``).
 
         Raises:
             AdServerOperationUnsupported: The adapter approves no orders.

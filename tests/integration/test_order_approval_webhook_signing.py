@@ -87,7 +87,7 @@ import json
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -186,18 +186,22 @@ def _deliver_order_approval_notification(
     approve_raises: Exception | None = None,
 ) -> CapturedWebhook:
     """Run the background approval to completion; return its outbound request."""
+    from src.services import order_approval_service
     from src.services.order_approval_service import start_order_approval_background
     from tests.factories import PrincipalFactory
 
-    with capture_outbound_webhooks() as captured, _gam_order_approval(approve_raises=approve_raises):
+    with (
+        capture_outbound_webhooks() as captured,
+        _gam_order_approval(approve_raises=approve_raises),
+        patch.object(order_approval_service, "BACKGROUND_APPROVAL_ATTEMPTS", 1),
+    ):
         start_order_approval_background(
             order_id=order_id,
             media_buy_id=_MEDIA_BUY_ID,
             identity=PrincipalFactory.make_identity(tenant_id=_TENANT_ID, principal_id=_PRINCIPAL_ID),
             product_id=_PRODUCT_ID,
+            adapter_id="google_ad_manager",
             webhook_url=_WEBHOOK_URL,
-            max_attempts=1,
-            poll_interval_seconds=0,
         )
 
         deadline = time.monotonic() + 10.0

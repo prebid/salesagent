@@ -255,7 +255,7 @@ def stub_gam_client(
       in-request approval takes its success branch (``approve_order``). An approval action
       (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
       created whose ``id`` the statement binds (``orderId``). Each reason in
-      ``client.order_approval_faults`` refuses one approval first, with ``gam_fault``.
+      ``client.order_approval_faults`` refuses one approval, in order, with ``gam_fault``.
     * The ``create*`` methods in ``GAM_CREATE_METHODS`` answer each sent object with a copy
       carrying a fresh NUMERIC id, and keep that answer in ``client.created_objects``, keyed
       by ``(service, method)``: what the network holds after the scenario. The ids are
@@ -291,7 +291,7 @@ def stub_gam_client(
       (``order_approval_service.approve_on_booking``), which polls for minutes and can
       construct a client after the test has released the patch. The ``numChanges: 1`` answer keeps the approval on its success
       branch. A test that states a refusal joins the thread before it ends
-      (``GamSellerMixin.refuse_first_gam_order_approval``).
+      (``GamSellerMixin.refuse_first_gam_order_approvals``).
     """
     ids = itertools.count(9000001)
     created: dict[tuple[str, str], list[SoapObject]] = {}

@@ -124,21 +124,40 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
 
   # GAM approves an order only once it has forecast its line items, and refuses with
   # ForecastingError.NO_FORECAST_YET until then (Ad Manager API v202608). The buyer already has its
-  # answer, so the seller asks again in the background, for the buyer that created the buy, until
-  # GAM approves the order. create_media_buy.mdx (v3.2.7) requires the synchronous success to be a
+  # answer, so the seller asks again in the background, for the buyer that created the buy, while
+  # GAM cannot approve the order yet: the booking's ask and two in the background, the first of
+  # which GAM refuses too. create_media_buy.mdx (v3.2.7) requires the synchronous success to be a
   # booked buy; it does not grade the ad server's own approval. On e2e the configured network
   # answers for itself, so its forecast cannot be stated.
   @T-UC-002-local-gam-order-approved-after-forecast @extension
-  Scenario: An order Google Ad Manager cannot approve yet is approved once its forecast is ready
+  Scenario: An order Google Ad Manager cannot approve yet is asked again until its forecast is ready, and approved
     Given a valid create_media_buy request
     And the account exists and is active
     And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
-    And Google Ad Manager refuses the first approval of an order with "ForecastingError.NO_FORECAST_YET"
+    And Google Ad Manager refuses the first two approvals of an order with "ForecastingError.NO_FORECAST_YET"
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
     When the seller's background approval of the order ends
     Then Google Ad Manager holds the order it created as approved
-    And Google Ad Manager was asked twice to approve the order it created
+    And Google Ad Manager was asked three times to approve the order it created
+
+  # A refusal GAM will not change by being asked again (any reason but one it may clear, such as
+  # NO_FORECAST_YET) ends the seller's approval of a held buy at the first ask: the approval fails,
+  # and no background approval asks again. The seller's approval rule is ungraded by the
+  # storyboard runner. On e2e the configured network answers for itself.
+  @T-UC-002-local-gam-order-approval-refused-on-approval @extension
+  Scenario: A held buy whose GAM order Google Ad Manager refuses to approve fails the seller's approval at the first ask
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the tenant requires manual approval
+    And Google Ad Manager refuses the first approval of an order with "PermissionError.PERMISSION_DENIED"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response status should be "submitted"
+    When the seller approves the media buy
+    Then the seller's approval fails with error code "SERVICE_UNAVAILABLE"
+    And Google Ad Manager was asked once to approve the order it created
+    And the seller started no background approval of the order
 
   # The buy is booked when it is created and held for the creative under review. The approved
   # creative is created in GAM and placed on the line item at create, once (#2378). Approving

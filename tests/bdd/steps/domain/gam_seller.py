@@ -1650,10 +1650,14 @@ def then_gam_associated_each_creative_with_created_line_item(ctx: dict) -> None:
     assert _associations(ctx) == expected, f"expected GAM to hold {expected}; it holds {_associations(ctx)}"
 
 
-@given(parsers.parse('Google Ad Manager refuses the first approval of an order with "{reason}"'))
-def given_gam_refuses_first_order_approval(ctx: dict, reason: str) -> None:
-    """GAM refuses one order approval with a SOAP fault, and takes the next."""
-    ctx["env"].refuse_first_gam_order_approval(reason)
+@given(
+    parsers.re(
+        r'Google Ad Manager refuses the first (?:approval|(?P<count>two) approvals) of an order with "(?P<reason>[^"]+)"$'
+    )
+)
+def given_gam_refuses_first_order_approvals(ctx: dict, count: str | None, reason: str) -> None:
+    """GAM refuses the first order approvals with a SOAP fault, and takes the next."""
+    ctx["env"].refuse_first_gam_order_approvals(reason, times={None: 1, "two": 2}[count])
 
 
 @when("the seller's background approval of the order ends")
@@ -1661,10 +1665,14 @@ def when_background_approval_ends(ctx: dict) -> None:
     ctx["env"].end_order_approvals()
 
 
-@then("Google Ad Manager was asked twice to approve the order it created")
 @then("Google Ad Manager was asked to approve the order it created, on booking and on the creative's approval")
-def then_gam_approved_created_order_twice(ctx: dict) -> None:
-    """Both approvals the seller sent GAM name the one order GAM created."""
+def then_gam_approved_created_order_on_booking_and_creative_approval(ctx: dict) -> None:
+    then_gam_approved_created_order(ctx, "twice")
+
+
+@then(parsers.re(r"Google Ad Manager was asked (?P<times>once|twice|three times) to approve the order it created$"))
+def then_gam_approved_created_order(ctx: dict, times: str) -> None:
+    """Every approval the seller sent GAM names the one order GAM created, as many times as stated."""
     (order,) = _orders_created(ctx)
     approvals = [
         str(bound["value"]["value"])
@@ -1673,7 +1681,13 @@ def then_gam_approved_created_order_twice(ctx: dict) -> None:
         for bound in statement["values"]
         if bound["key"] == "orderId"
     ]
-    assert approvals == [str(order["id"])] * 2, f"expected two approvals of order {order['id']}; GAM got {approvals}"
+    expected = [str(order["id"])] * {"once": 1, "twice": 2, "three times": 3}[times]
+    assert approvals == expected, f"expected {times} approvals of order {order['id']}; GAM got {approvals}"
+
+
+@then("the seller started no background approval of the order")
+def then_no_background_approval(ctx: dict) -> None:
+    assert not ctx["env"].background_order_approval_started(), "the seller started a background approval"
 
 
 @then("Google Ad Manager associated that creative with both line items it created")

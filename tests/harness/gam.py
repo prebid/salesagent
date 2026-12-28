@@ -981,16 +981,24 @@ class GamSellerMixin:
         return held
 
     @realize_e2e(
-        e2e_unsupported("a real network forecasts its own line items: a scenario cannot state when it is ready")
+        e2e_unsupported("a real network decides its own approvals: a scenario cannot state when it refuses one")
     )
-    def refuse_first_gam_order_approval(self, reason: str) -> None:
-        """The stand-in GAM network refuses its next order approval with *reason*, once.
+    def refuse_first_gam_order_approvals(self, reason: str, times: int) -> None:
+        """The stand-in GAM network refuses its next *times* order approvals with *reason*.
 
-        The seller then approves the order in a background thread, which this env joins before it
-        releases its patches, whatever the scenario does.
+        A background approval the seller starts is joined before the env releases its patches,
+        whatever the scenario does.
         """
-        self.mock["gam_client"].return_value.order_approval_faults.append(reason)
+        self.mock["gam_client"].return_value.order_approval_faults.extend([reason] * times)
         self._guard("gam order approvals", self.end_order_approvals)
+
+    def background_order_approval_started(self) -> bool:
+        """Whether the seller started a background approval of an order for this env's tenant: its job is the latest."""
+        from src.core.database.repositories.sync_job import SyncJobRepository
+
+        self._session.expire_all()
+        job = SyncJobRepository(self._session, self._tenant_id).latest()
+        return job is not None and job.sync_type == "order_approval"
 
     def end_order_approvals(self) -> None:
         """Every background approval of a GAM order the seller started has ended."""

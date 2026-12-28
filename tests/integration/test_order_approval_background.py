@@ -137,6 +137,7 @@ def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_con
         media_buy_id="mb_123",
         identity=PrincipalFactory.make_identity(tenant_id=approval_env.tenant_id, principal_id="principal_1"),
         product_id=approval_env.product_id,
+        adapter_id="google_ad_manager",
         # No webhook_url: this test drives the failure path, and _mark_approval_failed
         # POSTs to ANY truthy URL (order_approval_service.py:320 ->
         # _post_approval_webhook_with_retries:359-408, up to 3 httpx posts). Only the
@@ -217,6 +218,7 @@ def test_start_approval_persists_running_row_with_webhook_url_before_worker_runs
             media_buy_id="mb_123",
             identity=PrincipalFactory.make_identity(tenant_id=approval_env.tenant_id, principal_id="principal_1"),
             product_id=approval_env.product_id,
+            adapter_id="google_ad_manager",
             webhook_url=_GATED_WEBHOOK_URL,
         )
         try:

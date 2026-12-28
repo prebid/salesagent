@@ -20,7 +20,7 @@ from src.adapters.base import ApprovalAttempt
 from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
 from src.adapters.gam.implementation_config_schema import GamBookingSettings
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
-from src.adapters.gam.utils.error_handler import map_gam_exception
+from src.adapters.gam.utils.error_handler import map_gam_exception, may_approve_later
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.adapters.gam.utils.timeout_handler import timeout
 from src.core.errors.details import CapabilityRefusalDetails
@@ -585,15 +585,17 @@ class GAMOrdersManager:
         """Ask GAM once to approve a GAM order after its line items have been created.
 
         GAM approves an order only once it has run inventory forecasting on its line items, and
-        refuses with NO_FORECAST_YET until then, which can take up to 60 minutes. Asking again is
-        the caller's policy (``src/services/order_approval_service.approve_until_ready``).
+        refuses with NO_FORECAST_YET until then, which can take up to 60 minutes. GAM decides what
+        it may grant later (``may_approve_later``); the host asks again on NOT_YET
+        (``src/services/order_approval_service.approve_until_ready``).
 
         Args:
             order_id: The GAM order ID to approve
 
         Returns:
-            APPROVED if GAM approved the order (or it was already approved), NOT_YET on
-            NO_FORECAST_YET, REFUSED on any other error (logged, not raised)
+            APPROVED if GAM approved the order (or it was already approved), NOT_YET when GAM
+            refused for a reason it may clear (forecasting, a wait it asked for, a transient
+            server fault, a timeout), REFUSED on any other error (logged, not raised)
         """
         logger.info(f"[APPROVAL] Approving GAM Order {order_id}")
 
@@ -620,13 +622,10 @@ class GAMOrdersManager:
             return ApprovalAttempt.APPROVED  # Consider this successful if already approved
 
         except Exception as e:
-            error_str = str(e)
-
-            # NO_FORECAST_YET: GAM needs time to run forecasting before it approves the order
-            if "NO_FORECAST_YET" in error_str or "ForecastingError" in error_str:
-                logger.warning(f"[APPROVAL] GAM forecasting not ready for Order {order_id}")
+            if may_approve_later(e):
+                logger.warning(f"[APPROVAL] GAM cannot approve Order {order_id} yet: {e}")
                 return ApprovalAttempt.NOT_YET
-            logger.error(f"Failed to approve GAM Order {order_id}: {error_str}")
+            logger.error(f"Failed to approve GAM Order {order_id}: {e}")
             return ApprovalAttempt.REFUSED
 
     @timeout(seconds=120)  # 2 minutes timeout for fetching line items
