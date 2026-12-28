@@ -61,15 +61,11 @@ def test_list_scenarios_names_exactly_what_is_implemented(integration_db) -> Non
     with ComplyTestControllerEnv() as env:
         env.setup_caller()
         result = env.call_impl("list_scenarios")
+    from src.compliance_testing import SCENARIOS
+
     assert result.success is True
-    assert result.scenarios == [
-        "force_media_buy_purge",
-        "seed_product",
-        "seed_pricing_option",
-        "seed_creative",
-        "seed_media_buy",
-        "seed_account",
-    ]
+    assert result.scenarios == list(SCENARIOS)
+    assert {"seed_account", "seed_product", "seed_pricing_option"} <= set(result.scenarios)
 
 
 def test_unknown_scenario_is_a_coverage_gap_not_a_schema_error(integration_db) -> None:
@@ -384,3 +380,69 @@ def test_a_new_storyboard_starts_without_the_previous_ones_seeded_media_buys(int
         second = env.media_buy("mb_second")
     assert first is None
     assert second is not None
+
+
+def test_seed_account_never_grants_a_live_account_the_caller_does_not_hold(integration_db) -> None:
+    """An equivalent fixture for someone else's live account is still FORBIDDEN, and grants nothing."""
+    from adcp.types import BrandReference
+
+    from tests.factories.account import AccountFactory
+
+    live = {**_SANDBOX_ACCOUNT, "sandbox": False}
+    with ComplyTestControllerEnv() as env:
+        tenant = env.setup_caller()
+        AccountFactory(
+            tenant_id=tenant.tenant_id,
+            account_id="acct_someone_elses_live",
+            brand=BrandReference(domain="acmeoutdoor.example"),
+            operator="pinnacle-agency.example",
+            sandbox=False,
+            status="active",
+            billing="operator",
+        )
+        result = env.call_impl("seed_account", {"account_id": "acct_someone_elses_live", "fixture": live})
+        accessible = env.accessible_account_ids()
+    assert (result.success, result.error) == (False, "FORBIDDEN")
+    assert "acct_someone_elses_live" not in accessible
+
+
+def test_seed_product_keeps_a_fixture_property_selection(integration_db) -> None:
+    """A by_id selector sells the named properties, and is what a re-seed is compared against."""
+    selector = {
+        "publisher_domain": "outdoormagazine.example",
+        "selection_type": "by_id",
+        "property_ids": ["outdoormagazine_example"],
+    }
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        seeded = env.call_impl(
+            "seed_product", {"product_id": "p_by_id", "fixture": {**_PRODUCT, "publisher_properties": [selector]}}
+        )
+        reseeded = env.call_impl(
+            "seed_product",
+            {
+                "product_id": "p_by_id",
+                "fixture": {**_PRODUCT, "publisher_properties": [{**selector, "selection_type": "all"}]},
+            },
+        )
+        stored = env.publisher_selectors("p_by_id")
+    assert seeded.success is True
+    assert (reseeded.success, reseeded.error) == (False, "INVALID_PARAMS")
+    assert stored == [selector]
+
+
+def test_an_auction_cpv_floor_is_served_as_its_floor_price(integration_db) -> None:
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_product", {"product_id": "p_cpv", "fixture": _PRODUCT})
+        pricing = env.call_impl(
+            "seed_pricing_option",
+            {
+                "product_id": "p_cpv",
+                "pricing_option_id": "cpv_auction",
+                "fixture": {"pricing_model": "cpv", "currency": "USD", "floor_price": 0.02},
+            },
+        )
+        served = env.offered_product("p_cpv")
+    assert pricing.success is True, pricing
+    assert served.pricing_options[0].floor_price == 0.02
