@@ -503,9 +503,12 @@ def build_adapter(
             naming_templates=naming_templates,
             tenant_ai_config=tenant.ai_config,
         )
-    else:
-        # Default to mock for unsupported adapters
-        return _mock_adapter(adapter_config, principal, tenant)
+    # An ad server no adapter serves is refused: the mock never stands in for it (#2523).
+    raise AdCPConfigurationError(
+        internal_detail=ValueError(
+            f"tenant {tenant_id} names the ad server {selected_adapter!r}, which no adapter serves"
+        )
+    )
 
 
 def _mock_adapter(

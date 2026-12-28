@@ -39,7 +39,7 @@ def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str
             name="Integration Tenant",
             subdomain="gam-pricing-test",
             virtual_host=vhost_for(tenant_id),
-            ad_server="ad_server",
+            ad_server=ad_server or "mock",
         )
         principal = Principal.with_token(
             plaintext_token_for(principal_id),
