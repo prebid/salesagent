@@ -162,9 +162,13 @@ def _list_creative_formats_impl(
     ]
     # THE SANDBOX SEAM: formats comply_test_controller seeded for the sandbox account the
     # request names. Empty, after one attribute read, for every other caller, so for them
-    # the list stays the products' projection alone. A seeded format then passes every
-    # filter, the sort and the pagination below like any other.
-    formats.extend(SANDBOX_DIRECTIVES.seeded_creative_formats(identity))
+    # the list stays the products' projection alone. A seeded format whose identity the
+    # projection already lists is left out (the catalogue's definition wins), so one
+    # (agent_url, id) is never listed twice. The rest pass every filter, the sort and the
+    # pagination below like any other format.
+    if seeded := SANDBOX_DIRECTIVES.seeded_creative_formats(identity):
+        listed = {format_id_identity(f.format_id) for f in formats}
+        formats.extend(f for f in seeded if format_id_identity(f.format_id) not in listed)
     agent_errors = _route_agent_failures(fetch_result, req)
 
     # Apply filters from request

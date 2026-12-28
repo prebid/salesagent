@@ -111,3 +111,14 @@ def test_a_seeded_format_expires() -> None:
     clock.now += DIRECTIVE_TTL_SECONDS + 1
     assert store.seeded_creative_formats(_caller(sandbox=True)) == []
     assert store.seed_creative_format(_caller(sandbox=True), _seeded(name="Renamed")) is None
+
+
+def test_expired_formats_are_dropped_from_the_store() -> None:
+    """Expiry bounds what the store holds, not only what it lists."""
+    clock = _Clock()
+    store = SandboxDirectives(clock=clock)
+    for n in range(50):
+        store.seed_creative_format(_caller(sandbox=True), _seeded(format_id=f"f{n}"))
+    clock.now += DIRECTIVE_TTL_SECONDS + 1
+    assert store.seeded_creative_formats(_caller(sandbox=True)) == []
+    assert store._formats == {}

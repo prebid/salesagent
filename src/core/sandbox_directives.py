@@ -219,11 +219,12 @@ class SandboxDirectives:
         format_id = seeded.format.format_id.id
         now = self._clock()
         with self._lock:
-            held = self._formats.setdefault(key, {})
+            held = self._live_formats(key, now)
             entry = held.get(format_id)
-            previous = entry[0] if entry is not None and entry[1] >= now else None
+            previous = entry[0] if entry is not None else None
             if previous is None or previous.fixture == seeded.fixture:
                 held[format_id] = (seeded, now + DIRECTIVE_TTL_SECONDS)
+                self._formats[key] = held
         return previous
 
     def seeded_creative_formats(self, identity: PublicIdentity) -> list[Format]:
@@ -238,8 +239,20 @@ class SandboxDirectives:
         key = _account_key(identity)
         now = self._clock()
         with self._lock:
-            held = self._formats.get(key, {})
-            return [seeded.format for seeded, expires in held.values() if expires >= now]
+            return [seeded.format for seeded, _ in self._live_formats(key, now).values()]
+
+    def _live_formats(self, key: _AccountKey, now: float) -> dict[str, tuple[SeededFormat, float]]:
+        """*key*'s unexpired seeded formats, after dropping the expired ones (and an emptied account) from the store.
+
+        Called with the lock held. Pruning on every access is what bounds the store to what the
+        TTL lets live, however many distinct formats a long-running sandbox server is sent.
+        """
+        held = {format_id: entry for format_id, entry in self._formats.get(key, {}).items() if entry[1] >= now}
+        if held:
+            self._formats[key] = held
+        else:
+            self._formats.pop(key, None)
+        return held
 
     def take_get_products(self, req: GetProductsRequest, identity: PublicIdentity) -> GetProductsDirective | None:
         """THE SEAM ``get_products`` reads: the directive this call consumes, or ``None``.

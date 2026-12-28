@@ -170,3 +170,14 @@ def test_a_fixture_that_is_not_a_format_is_refused(integration_db, _fresh_state)
         sandbox = _listed(env, _SANDBOX, name_search="Pagination Integrity Format")
     assert (result.success, result.error) == (False, "INVALID_PARAMS")
     assert sandbox.formats == []
+
+
+def test_a_seed_naming_a_catalogue_format_does_not_list_it_twice(integration_db) -> None:
+    """The products already list display_300x250_image; a seed under the same identity is not a second entry."""
+    with _env() as env:
+        _setup(env)
+        _seed(env, "display_300x250_image", {"name": "A different definition"})
+        listed = _listed(env, _SANDBOX)
+    ids = [f.format_id.id for f in listed.formats]
+    assert ids.count("display_300x250_image") == 1
+    assert "A different definition" not in [f.name for f in listed.formats]
