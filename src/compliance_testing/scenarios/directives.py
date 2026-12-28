@@ -23,6 +23,7 @@ from src.core.sandbox_directives import (
     SANDBOX_DIRECTIVES,
     RejectedArm,
     SubmittedArm,
+    TaskIdReserved,
     UpstreamOutage,
 )
 
@@ -76,7 +77,12 @@ class DirectiveScenarios(ScenarioBase):
         if arm == "submitted":
             claimed = required(task_id, "task_id")
             _claim_task_id(identity, claimed)
-            SANDBOX_DIRECTIVES.force_get_products_arm(identity, SubmittedArm(task_id=claimed, message=message))
+            try:
+                SANDBOX_DIRECTIVES.force_get_products_arm(identity, SubmittedArm(task_id=claimed, message=message))
+            except TaskIdReserved as exc:
+                raise TestControllerError(
+                    "INVALID_PARAMS", f"task_id {claimed!r} is already reserved by another pending directive"
+                ) from exc
             forced: dict[str, Any] = {"arm": "submitted", "task_id": claimed}
         else:
             stated = required(reason, "reason")
