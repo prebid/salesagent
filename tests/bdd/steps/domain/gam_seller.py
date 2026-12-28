@@ -1737,12 +1737,12 @@ def then_order_approval_recorded_failed(ctx: dict) -> None:
     assert jobs == ["failed"], f"expected one failed approval job of order {order['id']}; the seller holds {jobs}"
 
 
-@given("the buyer registers an HMAC-signed webhook with the create, and its endpoint answers")
+@given("the buyer registers a webhook with the create, and its endpoint answers")
 def given_buyer_webhook_answers(ctx: dict) -> None:
+    """An unsigned registration: one carrying credentials must come on a signed request (security.mdx)."""
     from tests.bdd.steps.generic.given_config import attach_push_notification_config
-    from tests.factories.webhook import hmac_authentication
 
-    attach_push_notification_config(ctx, ctx["env"].answer_buyer_webhooks(), authentication=hmac_authentication())
+    attach_push_notification_config(ctx, ctx["env"].answer_buyer_webhooks())
 
 
 @then("the buyer was told by webhook that the approval of the order it created failed")
