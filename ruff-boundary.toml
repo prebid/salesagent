@@ -188,8 +188,8 @@ select = ["TID251"]
 # ResolvedIdentity, whose principal and tenant are not optional, so there is nothing left to
 # refuse; a public tool holds a PublicIdentity and branches on `identity.principal`. The
 # require_principal / require_tenant helpers that used to re-check this inside every tool are
-# deleted. The TENANT policy that makes get_products need a caller (brand_manifest_policy
-# "require_auth", BR-UC-001 INV-1) is asked by the resolver once it holds the tenant row
+# deleted. The TENANT policy that makes get_products need a caller (any brand_manifest_policy
+# but "public", BR-RULE-001) is asked by the resolver once it holds the tenant row
 # (`ToolSpec.requires_credential(tenant)`), so it mints that refusal too: one site.
 #
 # This replaces tests/unit/test_architecture_no_handrolled_identity_guard.py, which walked the

@@ -16,7 +16,7 @@ anything.
 ## This skill does not restate the rules
 
 `CLAUDE.md` and `tests/CLAUDE.md` are already loaded in every session. They own
-the architecture patterns, the test-integrity policy, the DRY invariant and the
+the architecture patterns, the test-integrity policy, the DRY rule and the
 spec-grounding gate. **Do not summarise them here or in your output.**
 
 A second copy of a rule drifts from the first, and drifted guidance in this repo

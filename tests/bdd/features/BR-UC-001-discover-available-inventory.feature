@@ -1051,8 +1051,16 @@ Feature: BR-UC-001 Discover Available Inventory
     Then the discovery result should be <outcome>
     # LOCAL CORRECTION (mirror upstream in adcp-req): declare each row's actual policy,
     # credentials and brand presence, then grade product IDs or a wire refusal. The policy
-    # names are seller configuration, not fields of the AdCP request. AUTH_MISSING is the
-    # missing-credential refusal; require_brand is this seller's PERMISSION_DENIED gate.
+    # names are seller configuration, not fields of the AdCP request. Every policy except
+    # public needs a credential. The resolver checks the credential before the product tool
+    # checks the brand, so an anonymous caller gets AUTH_MISSING with or without a brand
+    # (#2593). PERMISSION_DENIED is the require_brand refusal of an authenticated caller who
+    # sends no brand.
+    # LOCALLY-ADDED rows (#2593): require_brand_no_auth, require_brand_neither, and
+    # unknown_policy_no_auth. "flexible" stands for any stored value outside the three
+    # policies; it is not public, so it needs a credential. AdCP 3.2.7 leaves anonymous
+    # product discovery to the seller, and no storyboard grades it.
+    # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L2/authentication.mdx section="Public Operations (No Authentication Required)"
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_products.mdx section="Authentication Behavior"
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
 
@@ -1063,6 +1071,9 @@ Feature: BR-UC-001 Discover Available Inventory
       | require_brand_with_brand   | require_brand | is authenticated with a valid principal_id | includes brand {"domain": "acme.com"}   | products prod_a_banner  |
       | require_auth_anonymous     | require_auth  | has no authentication credentials          | does NOT include a brand field         | error AUTH_MISSING      |
       | require_brand_no_brand     | require_brand | is authenticated with a valid principal_id | does NOT include a brand field         | error PERMISSION_DENIED |
+      | require_brand_no_auth      | require_brand | has no authentication credentials          | includes brand {"domain": "acme.com"}   | error AUTH_MISSING      |
+      | require_brand_neither      | require_brand | has no authentication credentials          | does NOT include a brand field         | error AUTH_MISSING      |
+      | unknown_policy_no_auth     | flexible      | has no authentication credentials          | does NOT include a brand field         | error AUTH_MISSING      |
 
   @T-UC-001-partition-brief-policy @partition @brief_policy @analysis-2026-05-25 @schema-v3.1
   Scenario Outline: brief_policy partition validation - <partition>

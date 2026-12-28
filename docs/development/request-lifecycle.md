@@ -197,7 +197,7 @@ than declared on it:
   `identity` annotation. `ToolSpec.requires_credential()` returns `True` when
   that annotation is a `ResolvedIdentity` subclass, and additionally — when a
   tenant is supplied — for a DTO that declares `brand` on a tenant whose
-  `brand_manifest_policy` is `require_auth` (`registry.py:163-195`). There is no
+  `brand_manifest_policy` is not `public` (`registry.py:163-195`). There is no
   `auth=` literal on a row.
 - **Whether an account is resolved** comes from the DTO: `requires_account()`
   is true when the DTO declares `account` required (`registry.py:156-161`).
@@ -372,7 +372,7 @@ seller-side misconfiguration rather than guessed at.
 **3b. The seller's brand policy** (`:369-379`): a public row may still need a
 caller. Once it has loaded the tenant row, the resolver asks the row's
 `credential_required_for(tenant)` — `ToolSpec.requires_credential` — and a
-seller whose `brand_manifest_policy` is `require_auth` makes `get_products`
+seller whose `brand_manifest_policy` is not `public` makes `get_products`
 require one. The refusal is the same `AUTH_MISSING`, minted here.
 
 **4. Principal resolution** (`get_principal_from_token` in
