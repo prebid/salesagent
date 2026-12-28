@@ -12,6 +12,8 @@ Each test targets a specific beads issue to prevent regression.
 import os
 from unittest.mock import MagicMock, patch
 
+from fastapi.routing import iter_route_contexts
+
 # ---------------------------------------------------------------------------
 # [P0]: Async receive callable in messageId middleware
 # ---------------------------------------------------------------------------
@@ -164,7 +166,7 @@ class TestDebugEndpointGate:
         from src.routes.health import debug_router
 
         declared = {route.path for route in debug_router.routes}
-        mounted = {getattr(route, "path", None) for route in app.routes}
+        mounted = {route.path for route in iter_route_contexts(app.routes)}
 
         if settings.debug_routes_enabled:
             assert declared and declared <= mounted, (
@@ -251,14 +253,21 @@ class TestAdminCompatibilityMount:
             if isinstance(route, Mount) and route.app.__class__.__name__ == "WSGIMiddleware"
         ]
 
-        assert "/admin" in admin_mounts
-        assert "" in admin_mounts
-        assert "/tenant" not in admin_mounts
-        assert "/auth" not in admin_mounts
-        assert "/login" not in admin_mounts
-        assert "/logout" not in admin_mounts
-        assert "/signup" not in admin_mounts
-        assert "/test" not in admin_mounts
+        assert [route.path for route in app.routes[:2]] == ["/", "/landing"]
+        assert admin_mounts == ["/admin", ""]
+        assert [route.path for route in app.routes[-2:]] == admin_mounts
+
+    def test_openapi_includes_every_rest_binding(self):
+        """Schema generation must traverse included routers, even with Flask mounted."""
+        from src.app import _install_admin_mounts, app
+        from src.core.tools.registry import TOOLS
+
+        _install_admin_mounts()
+        paths = app.openapi()["paths"]
+        for spec in TOOLS.values():
+            if spec.rest is not None:
+                operation = paths[f"/api/v1{spec.rest.path}"][spec.rest.verb.lower()]
+                assert operation["requestBody"]["content"]["application/json"]["schema"]
 
     def test_root_login_path_is_exposed_by_root_fallback_mount(self):
         from starlette.testclient import TestClient
