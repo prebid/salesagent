@@ -56,6 +56,8 @@ _PRODUCT_COLUMNS = (
     "is_custom",
     "reporting_capabilities",
 )
+#: The ``core/publisher-property-selector.json`` fields a product's publisher selection stores.
+_SELECTOR_FIELDS = ("publisher_domain", "selection_type", "property_ids", "property_tags")
 #: Product-fixture fields consumed by the builder itself (not copied verbatim).
 _PRODUCT_BUILT = frozenset(
     {"name", "description", "delivery_type", "format_options", "pricing_options", "publisher_properties"}
@@ -146,10 +148,16 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
         raise TestControllerError(
             "INVALID_PARAMS", f"pricing option {pricing_option_id!r}: {exc.errors()[0]['msg']}"
         ) from exc
+    pricing_model = str(fixture["pricing_model"]).lower()
     fixed = fixture.get("fixed_price")
+    floor = fixture.get("floor_price")
     guidance = dict(fixture.get("price_guidance") or {})
-    if fixture.get("floor_price") is not None:
-        guidance["floor"] = fixture["floor_price"]
+    # An auction CPV option keeps its floor in ``rate``, where ``convert_pricing_option_to_adcp``
+    # reads it back as ``floor_price``; every other auction model keeps it in the guidance.
+    cpv_floor = pricing_model == "cpv" and fixed is None and floor is not None
+    if floor is not None and not cpv_floor:
+        guidance["floor"] = floor
+    rate = fixed if fixed is not None else (floor if cpv_floor else None)
     min_spend = fixture.get("min_spend_per_package")
     # The CPA event fields are top-level on the wire and stored in ``parameters``, where
     # ``convert_pricing_option_to_adcp`` reads them back.
@@ -159,10 +167,10 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
     }
     return PricingOption.create(
         pricing_option_id=pricing_option_id,
-        pricing_model=str(fixture["pricing_model"]).lower(),
+        pricing_model=pricing_model,
         currency=str(fixture["currency"]),
         is_fixed=fixed is not None,
-        rate=Decimal(str(fixed)) if fixed is not None else None,
+        rate=Decimal(str(rate)) if rate is not None else None,
         price_guidance=guidance or None,
         parameters=parameters or None,
         min_spend_per_package=Decimal(str(min_spend)) if min_spend is not None else None,
@@ -210,20 +218,26 @@ def seed_pricing_option(
 # --------------------------------------------------------------------------- products
 
 
-def _publisher_selectors(uow: ProductUoW, fixture: Mapping[str, Any]) -> list[dict[str, str]]:
-    """The publishers the product sells: the fixture's, where this tenant holds them, else all of them.
+def _publisher_selectors(uow: ProductUoW, fixture: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The publishers the product sells: the fixture's selectors, where this tenant holds the publisher, else all.
 
-    A selector names a ``publishers`` row by foreign key, so a domain the tenant does not
-    hold cannot be stored; such a fixture sells the tenant's whole inventory instead.
+    A fixture selector is kept as written (``selection_type`` with its ``property_ids`` or
+    ``property_tags``), so a product seeded for a subset of a publisher's properties sells
+    that subset. A selector names a ``publishers`` row by foreign key, so a domain the tenant
+    does not hold cannot be stored; a fixture naming none it holds sells the tenant's whole
+    inventory instead.
     """
     assert uow.publishers is not None
     held = [publisher.domain for publisher in uow.publishers.list_all()]
     named = [
-        str(entry["publisher_domain"])
+        {
+            "selection_type": "all",
+            **{key: entry[key] for key in _SELECTOR_FIELDS if entry.get(key) is not None},
+        }
         for entry in fixture.get("publisher_properties") or []
         if isinstance(entry, Mapping) and entry.get("publisher_domain") in held
     ]
-    return whole_publisher_selectors(named or held)
+    return named or whole_publisher_selectors(held)
 
 
 #: The declaration a fixture without ``format_options`` gets ("Sellers MAY fill in defaults for
@@ -252,7 +266,7 @@ def _declarations(fixture: Mapping[str, Any]) -> list[Any]:
 
 
 def _build_product(
-    tenant_id: str, product_id: str, fixture: Mapping[str, Any], selectors: list[dict[str, str]]
+    tenant_id: str, product_id: str, fixture: Mapping[str, Any], selectors: list[dict[str, Any]]
 ) -> Product:
     try:
         format_options = _FORMAT_OPTIONS.validate_python(_declarations(fixture))

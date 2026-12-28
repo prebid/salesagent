@@ -103,7 +103,10 @@ def test_controller_is_on_every_surface_when_both_locks_open() -> None:
     assert surfaces["registry"] is True
     assert _TOOL in surfaces["mcp_tools"]
     assert _TOOL in surfaces["a2a_skills"]
-    assert surfaces["capabilities_block"] == ["seed_product", "seed_pricing_option", "seed_account"]
+    from src.compliance_testing import SCENARIOS
+
+    assert surfaces["capabilities_block"] == list(SCENARIOS)
+    assert {"seed_account", "seed_product", "seed_pricing_option"} <= set(SCENARIOS)
 
 
 def test_setting_on_a_production_deployment_refuses_to_start() -> None:

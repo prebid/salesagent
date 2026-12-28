@@ -63,8 +63,10 @@ def _wanted_account_shape(fixture: Mapping[str, Any]) -> dict[str, Any]:
 def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
     """Create *account_id* from *fixture* and grant the caller access, or confirm an equivalent one.
 
-    A persisted account that is NOT sandbox is never written to: a diverging fixture for it
-    is ``FORBIDDEN`` ("Production account referenced from a sandbox connection").
+    A persisted account that is NOT sandbox is never written to and never granted: a caller
+    that does not already hold it gets ``FORBIDDEN`` whether or not the fixture matches, and
+    so does a diverging fixture ("Production account referenced from a sandbox connection").
+    A live account the fixture creates is new, so the caller that seeds it is its only holder.
     """
     wanted = _wanted_account_shape(fixture)
     if not wanted["brand_domain"] or not wanted["operator"]:
@@ -85,13 +87,14 @@ def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[st
             stored = _account_shape(existing)
             # A pre-provisioned row with no billing recorded holds no opinion to diverge from.
             fields = [f for f in diverging(stored, wanted) if not (f == "billing" and stored["billing"] is None)]
-            if fields and not existing.sandbox:
+            held = repo.has_access(principal_id, existing.account_id)
+            if not existing.sandbox and (fields or not held):
                 raise TestControllerError(
                     "FORBIDDEN",
                     f"account {existing.account_id!r} is not a sandbox account; the controller will not change it",
                 )
             refuse_divergence("account", account_id, fields)
-            if not repo.has_access(principal_id, existing.account_id):
+            if not held:
                 repo.grant_access(principal_id, existing.account_id)
             alias = "" if existing.account_id == account_id else f" (held by {existing.account_id!r}, same natural key)"
             return SeedOutcome(created=False, message=f"account {account_id!r} already seeded{alias}")
