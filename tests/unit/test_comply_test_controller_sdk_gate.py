@@ -19,6 +19,7 @@ import asyncio
 from typing import Any
 
 import pytest
+from adcp.server import TestControllerStore
 
 from src.compliance_testing.controller import SCENARIOS
 from src.compliance_testing.schemas import ComplyTestControllerRequest
@@ -42,7 +43,7 @@ def _run(scenario: str, *, sandbox: bool) -> dict[str, Any]:
     req = ComplyTestControllerRequest.model_validate(
         {
             "scenario": scenario,
-            "params": _PARAMS[scenario],
+            "params": _PARAMS.get(scenario, {}),
             # Every weaker admission signal the SDK knows, present at once.
             "account": {"sandbox": True},
             "context": {"sandbox": True, "correlation_id": "storyboard--step"},
@@ -56,7 +57,7 @@ def _sdk_env_fallback_set(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ADCP_SANDBOX", "1")
 
 
-@pytest.mark.parametrize("scenario", sorted(_PARAMS))
+@pytest.mark.parametrize("scenario", [*SCENARIOS, "force_creative_status", "nonexistent_scenario"])
 def test_a_live_account_is_forbidden_whatever_the_wire_and_environment_say(scenario: str) -> None:
     result = _run(scenario, sandbox=False)
     assert (result["success"], result["error"]) == (False, "FORBIDDEN")
@@ -78,6 +79,11 @@ def test_the_advertised_scenarios_are_the_store_overrides() -> None:
     """The capability block and ``list_scenarios`` both come from the store's overrides."""
     req = ComplyTestControllerRequest.model_validate({"scenario": "list_scenarios", "account": {"sandbox": True}})
     listed = asyncio.run(dispatch(SalesAgentControllerStore(None, None), req, sandbox=True))
-    overridden = {name for name in vars(SalesAgentControllerStore) if not name.startswith("_")}
+    overridden = {
+        name
+        for cls in SalesAgentControllerStore.__mro__[: SalesAgentControllerStore.__mro__.index(TestControllerStore)]
+        for name in vars(cls)
+        if not name.startswith("_")
+    }
     assert listed == {"success": True, "scenarios": list(SCENARIOS)}
     assert set(SCENARIOS) == overridden

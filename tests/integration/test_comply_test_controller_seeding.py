@@ -21,11 +21,12 @@ pytestmark = pytest.mark.requires_db
 @pytest.fixture(autouse=True)
 def _fresh_seed_scopes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test starts with no storyboard scope: the scope record lives in the process, the rows do not."""
-    from src.compliance_testing import seeding, store
+    from src.compliance_testing import seeding
+    from src.compliance_testing.scenarios import _base
 
     scopes = seeding.SeedScopes()
     monkeypatch.setattr(seeding, "SEED_SCOPES", scopes)
-    monkeypatch.setattr(store, "SEED_SCOPES", scopes)
+    monkeypatch.setattr(_base, "SEED_SCOPES", scopes)
 
 
 _SANDBOX_ACCOUNT = {
@@ -69,7 +70,14 @@ def test_unknown_scenario_is_a_coverage_gap_not_a_schema_error(integration_db) -
     assert (result.success, result.error) == (False, "UNKNOWN_SCENARIO")
 
 
-_EVERY_SCENARIO = ("list_scenarios", "seed_account", "seed_product", "seed_pricing_option", "force_creative_status")
+def _every_scenario() -> tuple[str, ...]:
+    """Every scenario the store implements, plus discovery and one it does not: read off the store's overrides."""
+    from src.compliance_testing import SCENARIOS
+
+    return ("list_scenarios", *SCENARIOS, "force_creative_status")
+
+
+_EVERY_SCENARIO = _every_scenario()
 _ANY_PARAMS = {
     "account_id": "acct_written",
     "product_id": "p_written",
