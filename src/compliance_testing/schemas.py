@@ -2,7 +2,8 @@
 
 The request is ``compliance/comply-test-controller-request.json``; the response is the
 root ``oneOf`` of ``compliance/comply-test-controller-response.json``, of which this slice
-returns three branches: ListScenariosSuccess, SeedSuccess and ControllerError. Controller
+returns four branches: ListScenariosSuccess, StateTransitionSuccess, SeedSuccess and
+ControllerError. Controller
 failures are a RESPONSE branch (``success: false`` plus the controller's own ``error``
 enum), not a task-level ``adcp_error`` -- the spec's "Controller-specific enum" note says
 storyboards assert on ``path: "error"``, so they are returned, never raised.
@@ -18,6 +19,9 @@ from adcp.types import ComplyTestControllerRequest as LibraryComplyTestControlle
 from adcp.types.domains.compliance.comply_test_controller_request import Account as LibrarySandboxAccount
 from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse1 as LibraryListScenariosSuccess,
+)
+from adcp.types.domains.compliance.comply_test_controller_response import (
+    ComplyTestControllerResponse2 as LibraryStateTransitionSuccess,
 )
 from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse5 as LibrarySeedSuccess,
@@ -83,6 +87,10 @@ class ComplyListScenariosSuccess(LibraryListScenariosSuccess, ComplyTestControll
 
 class ComplySeedSuccess(LibrarySeedSuccess, ComplyTestControllerResult):
     """A ``seed_*`` scenario created the fixture, or found an equivalent one already there."""
+
+
+class ComplyStateTransitionSuccess(LibraryStateTransitionSuccess, ComplyTestControllerResult):
+    """A ``force_*`` scenario moved an entity from ``previous_state`` to ``current_state``."""
 
 
 class ComplyControllerError(LibraryControllerError, ComplyTestControllerResult):
