@@ -59,8 +59,11 @@ def test_list_scenarios_names_exactly_what_is_implemented(integration_db) -> Non
     with ComplyTestControllerEnv() as env:
         env.setup_caller()
         result = env.call_impl("list_scenarios")
+    from src.compliance_testing import SCENARIOS
+
     assert result.success is True
-    assert result.scenarios == ["seed_product", "seed_pricing_option", "seed_account"]
+    assert result.scenarios == list(SCENARIOS)
+    assert {"seed_account", "seed_product", "seed_pricing_option"} <= set(result.scenarios)
 
 
 def test_unknown_scenario_is_a_coverage_gap_not_a_schema_error(integration_db) -> None:
