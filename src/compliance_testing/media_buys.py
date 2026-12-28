@@ -57,6 +57,20 @@ def _instant(value: Any, where: str) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
+def _assignments(package_id: str, package: Mapping[str, Any]) -> list[tuple[str, str, int, tuple[str, ...]]]:
+    """``(package_id, creative_id, weight, placement_ids)`` for each creative a fixture package assigns.
+
+    ``core/package.json`` ``creative_assignments[]`` carries ``weight`` and ``placement_ids``;
+    a bare ``creative_ids`` entry takes the repository defaults (weight 100, every placement).
+    """
+    named = [
+        (package_id, str(a["creative_id"]), int(a.get("weight", 100)), tuple(a.get("placement_ids") or ()))
+        for a in package.get("creative_assignments") or []
+        if a.get("creative_id")
+    ]
+    return named + [(package_id, str(c), 100, ()) for c in package.get("creative_ids") or []]
+
+
 def _creative_ids(package: Mapping[str, Any]) -> list[str]:
     """The creatives a fixture package names, under either spelling ``core/package.json`` allows."""
     named = [str(a["creative_id"]) for a in package.get("creative_assignments") or [] if a.get("creative_id")]
@@ -64,10 +78,11 @@ def _creative_ids(package: Mapping[str, Any]) -> list[str]:
 
 
 def _status(fixture: Mapping[str, Any], media_buy_id: str) -> PersistedMediaBuyStatus:
-    try:
-        return PersistedMediaBuyStatus.parse(str(fixture.get("status") or "active"), media_buy_id=media_buy_id)
-    except ValueError as exc:
-        raise TestControllerError("INVALID_PARAMS", f"media buy {media_buy_id!r}: {exc}") from exc
+    raw = str(fixture.get("status") or "active")
+    status = PersistedMediaBuyStatus.parse_or_none(raw)
+    if status is None:
+        raise TestControllerError("INVALID_PARAMS", f"media buy {media_buy_id!r}: unknown status {raw!r}")
+    return status
 
 
 def _package_row(media_buy_id: str, index: int, package: Mapping[str, Any], currency: str) -> MediaPackage:
@@ -114,8 +129,18 @@ def _refuse_unseeded_parents(uow: MediaBuyUoW, identity: AccountIdentity, packag
             )
 
 
-def _buy_shape(buy: MediaBuy, packages: list[MediaPackage]) -> dict[str, Any]:
-    return {
+#: Optional fixture fields compared on a re-seed only when the fixture states them: a field it
+#: omits took the seller's default, which cannot diverge from it.
+_STATED = ("name", "start_time", "end_time", "confirmed_at", "revision")
+
+
+def _buy_shape(
+    buy: MediaBuy,
+    packages: list[MediaPackage],
+    assignments: list[tuple[str, str, int, tuple[str, ...]]],
+    fixture: Mapping[str, Any],
+) -> dict[str, Any]:
+    shape: dict[str, Any] = {
         "status": str(buy.status),
         "currency": buy.currency,
         "budget": Decimal(str(buy.budget)) if buy.budget is not None else None,
@@ -124,11 +149,31 @@ def _buy_shape(buy: MediaBuy, packages: list[MediaPackage]) -> dict[str, Any]:
             (
                 p.package_id,
                 (p.package_config or {}).get("product_id"),
+                (p.package_config or {}).get("pricing_option_id"),
                 Decimal(str(p.budget)) if p.budget is not None else None,
             )
             for p in packages
         ),
+        "creative_assignments": sorted(assignments),
     }
+    shape.update({name: getattr(buy, name) for name in _STATED if name in fixture})
+    return shape
+
+
+def _with_stated_state(buy: MediaBuy, fixture: Mapping[str, Any]) -> MediaBuy:
+    """*buy* with the ``revision`` and ``confirmed_at`` the fixture states, set after construction.
+
+    ``MediaBuy`` refuses both in its constructor: they are the repository's to derive for a
+    buy a buyer creates. A fixture describes a buy at a state it already reached, so the
+    values it states are applied to the row as the repository applies its own, by
+    attribute, after ``create`` has stamped the defaults.
+    """
+    if fixture.get("revision") is not None:
+        buy.revision = int(fixture["revision"])
+    confirmed_at = _instant(fixture.get("confirmed_at"), "confirmed_at")
+    if confirmed_at is not None:
+        buy.confirmed_at = confirmed_at
+    return buy
 
 
 def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
@@ -157,31 +202,41 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
         start_time=start,
         end_time=end,
         status=_status(fixture, media_buy_id),
-        revision=int(fixture.get("revision") or 1),
-        confirmed_at=_instant(fixture.get("confirmed_at"), "confirmed_at"),
         raw_request=dict(fixture),
         packages=package_rows,
     )
     with MediaBuyUoW(identity.tenant_id) as uow:
         assert uow.media_buys is not None
+        assert uow.assignments is not None
+        wanted_assignments = [
+            entry
+            for row, package in zip(package_rows, packages, strict=True)
+            for entry in _assignments(row.package_id, package)
+        ]
         existing = uow.media_buys.get_by_id(media_buy_id)
         if existing is not None:
             if existing.principal_id != identity.principal.principal_id:
                 raise TestControllerError("NOT_FOUND", f"media buy {media_buy_id!r} is not this caller's")
-            stored = _buy_shape(existing, uow.media_buys.get_packages(media_buy_id))
-            refuse_divergence("media buy", media_buy_id, diverging(stored, _buy_shape(buy, package_rows)))
+            stored_assignments = [
+                (a.package_id, a.creative_id, a.weight, tuple(a.placement_ids or ()))
+                for a in uow.assignments.get_by_media_buy(media_buy_id)
+            ]
+            stored = _buy_shape(existing, uow.media_buys.get_packages(media_buy_id), stored_assignments, fixture)
+            wanted = _buy_shape(_with_stated_state(buy, fixture), package_rows, wanted_assignments, fixture)
+            refuse_divergence("media buy", media_buy_id, diverging(stored, wanted))
             return SeedOutcome(created=False, message=f"media buy {media_buy_id!r} already seeded")
         _refuse_unseeded_parents(uow, identity, packages)
         uow.media_buys.create(buy)
-        assert uow.assignments is not None
-        for row, package in zip(package_rows, packages, strict=True):
-            for creative_id in _creative_ids(package):
-                uow.assignments.create(
-                    media_buy_id=media_buy_id,
-                    package_id=row.package_id,
-                    creative_id=creative_id,
-                    principal_id=identity.principal.principal_id,
-                )
+        _with_stated_state(buy, fixture)
+        for package_id, creative_id, weight, placement_ids in wanted_assignments:
+            uow.assignments.create(
+                media_buy_id=media_buy_id,
+                package_id=package_id,
+                creative_id=creative_id,
+                principal_id=identity.principal.principal_id,
+                weight=weight,
+                placement_ids=list(placement_ids) or None,
+            )
     seeding.SEED_SCOPES.created_media_buy(identity.tenant_id, media_buy_id)
     return SeedOutcome(created=True, message=f"media buy {media_buy_id!r} seeded")
 

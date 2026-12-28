@@ -358,6 +358,83 @@ def test_seed_creative_uploads_through_the_sync_service_and_sets_its_status(inte
     assert status == "approved"
 
 
+def test_seed_media_buy_keeps_the_fixture_state_and_assignment_terms(integration_db) -> None:
+    """The legacy-fallback fixture shape: a stated revision and confirmed_at, and weighted, placed assignments."""
+    from datetime import UTC, datetime
+
+    fixture = {
+        **_MEDIA_BUY,
+        "revision": 1,
+        "confirmed_at": "2026-04-01T00:00:00Z",
+        "packages": [
+            {
+                "package_id": "pkg_1",
+                "budget": 5000,
+                "creative_assignments": [{"creative_id": "c_assigned", "weight": 0, "placement_ids": ["slot_a"]}],
+            }
+        ],
+    }
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_creative", {"creative_id": "c_assigned", "fixture": _CREATIVE})
+        seeded = env.call_impl("seed_media_buy", {"media_buy_id": "mb_legacy", "fixture": fixture})
+        again = env.call_impl("seed_media_buy", {"media_buy_id": "mb_legacy", "fixture": fixture})
+        reweighted = env.call_impl(
+            "seed_media_buy",
+            {
+                "media_buy_id": "mb_legacy",
+                "fixture": {
+                    **fixture,
+                    "packages": [{**fixture["packages"][0], "creative_assignments": [{"creative_id": "c_assigned"}]}],
+                },
+            },
+        )
+        state = env.media_buy_state("mb_legacy")
+        assignments = env.assignments("mb_legacy")
+    assert (seeded.success, again.success) == (True, True), seeded
+    assert (reweighted.success, reweighted.error) == (False, "INVALID_PARAMS")
+    assert "creative_assignments" in reweighted.error_detail
+    assert state == (1, datetime(2026, 4, 1, tzinfo=UTC))
+    assert assignments == [("pkg_1", "c_assigned", 0, ["slot_a"])]
+
+
+def test_seed_media_buy_with_an_unknown_status_is_invalid_params(integration_db) -> None:
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        result = env.call_impl(
+            "seed_media_buy", {"media_buy_id": "mb_bad", "fixture": {**_MEDIA_BUY, "status": "not-a-status"}}
+        )
+        stored = env.media_buy("mb_bad")
+    assert (result.success, result.error) == (False, "INVALID_PARAMS")
+    assert stored is None
+
+
+def test_reseeding_a_creative_with_different_content_is_refused(integration_db) -> None:
+    """A dry-run resync of the fixture is what decides: different assets are a diverging fixture."""
+    banner = {
+        "format_id": {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"},
+        "assets": {
+            "banner_image": {
+                "asset_type": "image",
+                "url": "https://test-assets.adcontextprotocol.org/acme-outdoor/hero-master.jpg",
+                "width": 300,
+                "height": 250,
+            },
+            "click_url": {"asset_type": "url", "url": "https://acmeoutdoor.example/"},
+        },
+    }
+    other_click = {**banner["assets"], "click_url": {"asset_type": "url", "url": "https://acmeoutdoor.example/sale"}}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        first = env.call_impl("seed_creative", {"creative_id": "c_content", "fixture": banner})
+        again = env.call_impl("seed_creative", {"creative_id": "c_content", "fixture": banner})
+        changed = env.call_impl(
+            "seed_creative", {"creative_id": "c_content", "fixture": {**banner, "assets": other_click}}
+        )
+    assert (first.success, again.success) == (True, True), (first, again)
+    assert (changed.success, changed.error) == (False, "INVALID_PARAMS")
+
+
 def test_force_media_buy_purge_removes_the_buy_and_repeats_cleanly(integration_db) -> None:
     """§ force_media_buy_purge: StateTransitionSuccess, current_state purged, naturally idempotent."""
     with ComplyTestControllerEnv() as env:

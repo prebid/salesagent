@@ -142,3 +142,24 @@ class ComplyTestControllerEnv(IntegrationEnv):
             product = uow.products.get_by_id_with_pricing(product_id)
             assert product is not None
             return [selection.as_selector() for selection in product.publisher_selections]
+
+    def assignments(self, media_buy_id: str) -> list[tuple[str, str, int, list[str] | None]]:
+        """The stored creative assignments of *media_buy_id*: (package_id, creative_id, weight, placement_ids)."""
+        from src.core.database.repositories.uow import MediaBuyUoW
+
+        with MediaBuyUoW(self._tenant_id) as uow:
+            assert uow.assignments is not None
+            return sorted(
+                (a.package_id, a.creative_id, a.weight, a.placement_ids)
+                for a in uow.assignments.get_by_media_buy(media_buy_id)
+            )
+
+    def media_buy_state(self, media_buy_id: str) -> tuple[int, Any]:
+        """The stored (revision, confirmed_at) of *media_buy_id*."""
+        from src.core.database.repositories.uow import MediaBuyUoW
+
+        with MediaBuyUoW(self._tenant_id) as uow:
+            assert uow.media_buys is not None
+            buy = uow.media_buys.get_by_id(media_buy_id)
+            assert buy is not None
+            return buy.revision, buy.confirmed_at
