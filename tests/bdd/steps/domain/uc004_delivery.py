@@ -4000,9 +4000,9 @@ def _assert_wire_rejection(ctx: dict, field: str) -> None:
         #   MEDIA_BUY_REJECTED    terminal, a SELLER decision, not a field being invalid
         #   INVENTORY_UNAVAILABLE correctable, but about availability rather than the field
         # The recovery check below already catches the transient server faults
-        # (ACTIVATION_WORKFLOW_FAILED, AD_SERVER_CREATE_FAILED, AD_SERVER_UPDATE_FAILED,
-        # WORKFLOW_CREATION_FAILED), and ACTIVATION_ERROR / ACTIVATION_FAILED / ADAPTER_ERROR /
-        # CREATIVE_SYNC_FAILED are absent from CODE_TABLE entirely, so no raise site can emit
+        # (AD_SERVER_CREATE_FAILED, AD_SERVER_UPDATE_FAILED), and ACTIVATION_ERROR /
+        # ACTIVATION_FAILED / ADAPTER_ERROR / CREATIVE_SYNC_FAILED are absent from
+        # CODE_TABLE entirely, so no raise site can emit
         # them. Without these three the assertion would silently WEAKEN as a result of this step.
         assert code and code not in {
             "INTERNAL_ERROR",

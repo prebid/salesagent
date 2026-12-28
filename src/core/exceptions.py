@@ -1674,18 +1674,6 @@ class AdCPProductUnavailableError(AdCPSalesAgentError[EntityRefDetails]):
 # buyer more than a collapse onto SERVICE_UNAVAILABLE did.
 
 
-class AdCPWorkflowError(AdCPAdapterError):
-    """Workflow-step orchestration failed inside an adapter (WORKFLOW_CREATION_FAILED, 502).
-
-    Carries the WORKFLOW_CREATION_FAILED taxonomy as the class identity, and
-    that code is what reaches the buyer -- so 502 is its status, read from the
-    code like every other. Recovery=transient: the workflow subsystem may
-    succeed on retry.
-    """
-
-    _code: ClassVar[ErrorCodeT] = AppErrorCode.WORKFLOW_CREATION_FAILED
-
-
 class AdCPLineItemError(AdCPAdapterError):
     """Adapter line-item creation failed (SERVICE_UNAVAILABLE, 503).
 
@@ -1715,17 +1703,6 @@ class AdCPBulkUpdateError(AdCPAdapterError):
     """
 
     _code: ClassVar[ErrorCodeT] = AppErrorCode.PARTIAL_FAILURE
-
-
-class AdCPActivationWorkflowError(AdCPAdapterError):
-    """Adapter order/line-item activation workflow failed (ACTIVATION_WORKFLOW_FAILED, 502).
-
-    Distinct from ``AdCPWorkflowError`` (creation): this is the activation step
-    of an existing order. Carries the ACTIVATION_WORKFLOW_FAILED taxonomy as the
-    class identity; same wire mapping as the other adapter-workflow failures.
-    """
-
-    _code: ClassVar[ErrorCodeT] = AppErrorCode.ACTIVATION_WORKFLOW_FAILED
 
 
 class AdCPGamUpdateError(AdCPAdapterError):
