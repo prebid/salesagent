@@ -378,8 +378,8 @@ def _resolve_identity(
 
     ``credential_required_for`` is the row's tenant-dependent policy
     (``ToolSpec.requires_credential``), asked once the tenant row is loaded: a seller whose
-    ``brand_manifest_policy`` is ``require_auth`` makes ``get_products``, a public tool,
-    need a caller (BR-UC-001 INV-1). The refusal is minted HERE, the one minting site; the
+    ``brand_manifest_policy`` is not ``public`` makes ``get_products``, a public tool,
+    need a caller (BR-RULE-001). The refusal is minted HERE, the one minting site; the
     tool then receives a :class:`ResolvedIdentity`, which is a :class:`PublicIdentity`, with
     no branch of its own.
 
@@ -491,8 +491,8 @@ def _resolve_identity(
     tenant = _addressed_tenant(headers, signed=presented_signature)
 
     # Step 3: the SELLER's policy. A public tool's row does not require a credential, but
-    # the tenant it addresses may (brand_manifest_policy "require_auth" on get_products,
-    # BR-UC-001 INV-1). The policy is seller data, so it can only be asked once the tenant
+    # the tenant it addresses may (any brand_manifest_policy but "public" on get_products,
+    # BR-RULE-001). The policy is seller data, so it can only be asked once the tenant
     # is loaded; the answer is the same AUTH_MISSING the row-level check mints above.
     if not require_valid_token and credential_required_for is not None:
         require_valid_token = credential_required_for(tenant)
