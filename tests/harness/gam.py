@@ -1082,10 +1082,23 @@ class GamSellerMixin:
         return f"{origin.base_url}/webhooks/order-approval"
 
     def buyer_webhooks(self) -> list[dict[str, Any]]:
-        """The body of every POST the buyer's endpoint received (:meth:`answer_buyer_webhooks`), in order."""
-        return [
-            request.json() for request in self.__dict__["_buyer_webhook_origin"].requests if request.method == "POST"
-        ]
+        """The JSON body of every POST the buyer's endpoint received (:meth:`answer_buyer_webhooks`), in order.
+
+        A POST whose body is not a JSON object is kept as ``{"unparsed": <bytes>}``, so a Then that
+        looks for one kind of webhook still sees that something else arrived.
+        """
+        import json
+
+        bodies: list[dict[str, Any]] = []
+        for request in self.__dict__["_buyer_webhook_origin"].requests:
+            if request.method != "POST":
+                continue
+            try:
+                body = json.loads(request.body)
+            except ValueError:
+                body = None
+            bodies.append(body if isinstance(body, dict) else {"unparsed": request.body})
+        return bodies
 
     def end_order_approvals(self) -> None:
         """Every background approval of a GAM order the seller started has ended."""
