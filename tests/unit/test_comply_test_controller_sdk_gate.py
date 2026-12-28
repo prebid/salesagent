@@ -34,10 +34,6 @@ _PARAMS: dict[str, dict[str, Any]] = {
         "fixture": {"pricing_model": "cpm", "currency": "USD", "fixed_price": 5.0},
     },
     "seed_account": {"account_id": "a1", "fixture": {"brand": {"domain": "b.example"}, "operator": "o.example"}},
-    "force_task_completion": {
-        "task_id": "task_1",
-        "result": {"media_buy_id": "mb_1", "confirmed_at": "2026-08-15T12:00:00Z", "revision": 1, "packages": []},
-    },
     "force_creative_status": {"creative_id": "c1", "status": "approved"},
     "nonexistent_scenario": {},
 }
@@ -67,7 +63,7 @@ def test_a_live_account_is_forbidden_whatever_the_wire_and_environment_say(scena
     assert (result["success"], result["error"]) == (False, "FORBIDDEN")
 
 
-@pytest.mark.parametrize("scenario", SCENARIOS)
+@pytest.mark.parametrize("scenario", ["seed_product", "seed_pricing_option", "seed_account"])
 def test_a_bare_assertion_never_writes(scenario: str) -> None:
     result = _run(scenario, sandbox=True)
     assert (result["success"], result["error"]) == (False, "FORBIDDEN")

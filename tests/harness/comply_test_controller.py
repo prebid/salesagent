@@ -147,3 +147,13 @@ class ComplyTestControllerEnv(IntegrationEnv):
 
         req = GetTaskStatusRequest(task_id=task_id, include_result=True)
         return asyncio.run(_get_task_status_impl(req, self.identity))
+
+    def publisher_selectors(self, product_id: str) -> list[dict[str, Any]]:
+        """The ``core/publisher-property-selector.json`` documents the stored product sells."""
+        from src.core.database.repositories.uow import ProductUoW
+
+        with ProductUoW(self._tenant_id) as uow:
+            assert uow.products is not None
+            product = uow.products.get_by_id_with_pricing(product_id)
+            assert product is not None
+            return [selection.as_selector() for selection in product.publisher_selections]
