@@ -162,7 +162,10 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
 
   # A refusal GAM will not change by being asked again (any reason but one it may clear, such as
   # NO_FORECAST_YET) ends the seller's approval of a held buy at the first ask: the approval fails,
-  # and no background approval asks again. The seller's ad server declined the buy, so the code is
+  # and no background approval asks again. Here GAM declines the order itself:
+  # OrderActionError.CANNOT_APPROVE_COMPANY_CREDIT_STATUS_NOT_ACTIVE, "Cannot approve because
+  # company credit status is not active" (Ad Manager API v202608, OrderService.OrderActionError).
+  # The seller's ad server declined the buy, so the code is
   # MEDIA_BUY_REJECTED, terminal: the platform code the mock adapter answers when its ad server
   # declines a buy. The pinned error-code.json (3.2.7) has no code for an ad server refusing an
   # order. The seller's approval is no buyer request, so its outcome is the typed error the admin
@@ -174,13 +177,37 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     And the account exists and is active
     And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
     And the tenant requires manual approval
-    And Google Ad Manager refuses the first approval of an order with "PermissionError.PERMISSION_DENIED"
+    And Google Ad Manager refuses the first approval of an order with "OrderActionError.CANNOT_APPROVE_COMPANY_CREDIT_STATUS_NOT_ACTIVE"
     When the Buyer Agent sends the create_media_buy request
     Then the response status should be "submitted"
     When the seller approves the media buy
     Then the seller's approval fails with error code "MEDIA_BUY_REJECTED", recovery "terminal"
     And Google Ad Manager was asked once to approve the order it created
     And the seller started no background approval of the order
+
+  # An approval GAM never answered is no refusal: the googleads client lets the transport's own
+  # failure through (requests' ReadTimeout or ConnectionError, not a SOAP fault), and the seller
+  # asks again, which is safe because GAM answers an order it already approved as approved. The
+  # seller's approval rule is ungraded by the storyboard runner. On e2e the configured network
+  # answers for itself.
+  @T-UC-002-local-gam-order-approval-unanswered-on-approval @extension
+  Scenario Outline: A held buy whose first GAM approval gets no answer is asked again and approved - <failure>
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the tenant requires manual approval
+    And the first approval of an order sent to Google Ad Manager <failure>
+    When the Buyer Agent sends the create_media_buy request
+    Then the response status should be "submitted"
+    When the seller approves the media buy
+    Then Google Ad Manager holds the order it created as approved
+    And Google Ad Manager was asked twice to approve the order it created
+    And the seller started no background approval of the order
+
+    Examples:
+      | failure              |
+      | times out            |
+      | drops the connection |
 
   # An order GAM still cannot approve when the seller's approval has asked as often as it asks
   # (NO_FORECAST_YET each time) fails the approval as an ad-server outage, SERVICE_UNAVAILABLE,

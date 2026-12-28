@@ -135,10 +135,10 @@ APPROVE_LATER_REASONS: tuple[str, ...] = (
 )
 
 
-def may_approve_later(fault: Exception) -> bool:
+def may_approve_later(fault: GoogleAdsServerFault) -> bool:
     """Whether GAM refused an order approval with *fault* for a reason it may clear: one of
-    :data:`APPROVE_LATER_REASONS`, or a request that timed out."""
-    return isinstance(fault, TimeoutError) or any(reason in str(fault) for reason in APPROVE_LATER_REASONS)
+    :data:`APPROVE_LATER_REASONS`. A call GAM did not answer raises no fault; the caller classifies it."""
+    return any(reason in str(fault) for reason in APPROVE_LATER_REASONS)
 
 
 def wait_and_retry_reason(fault: Exception) -> str | None:

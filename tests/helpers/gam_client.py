@@ -255,7 +255,8 @@ def stub_gam_client(
       in-request approval takes its success branch (``approve_order``). An approval action
       (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
       created whose ``id`` the statement binds (``orderId``). Each reason in
-      ``client.order_approval_faults`` refuses one approval, in order, with ``gam_fault``.
+      ``client.order_approval_faults`` refuses one approval, in order: a reason with ``gam_fault``,
+      an exception (a transport failure) by raising it.
     * The ``create*`` methods in ``GAM_CREATE_METHODS`` answer each sent object with a copy
       carrying a fresh NUMERIC id, and keep that answer in ``client.created_objects``, keyed
       by ``(service, method)``: what the network holds after the scenario. The ids are
@@ -324,7 +325,8 @@ def stub_gam_client(
     def _order_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
         if action["xsi_type"] in ("ApproveOrders", "ApproveAndOverbookOrders"):
             if client.order_approval_faults:
-                raise gam_fault(client.order_approval_faults.pop(0))
+                fault = client.order_approval_faults.pop(0)
+                raise fault if isinstance(fault, BaseException) else gam_fault(fault)
             bound = _bound(statement)
             for order in created.get(("OrderService", "createOrders"), []):
                 if str(order["id"]) == bound.get("orderId"):

@@ -994,11 +994,31 @@ class GamSellerMixin:
         patched ``time.sleep``. A background approval the seller starts is joined before the env
         releases its patches, whatever the scenario does.
         """
+        self._fail_gam_order_approvals([reason] * times)
+
+    @realize_e2e(e2e_unsupported("a real network decides its own approvals: a scenario cannot cut its connection"))
+    def cut_off_first_gam_order_approval(self, failure: str) -> None:
+        """The next order approval sent to the stand-in GAM network gets no answer: *failure* is how it fails.
+
+        ``"times out"`` raises the transport's ``requests.exceptions.ReadTimeout``, and
+        ``"drops the connection"`` its ``requests.exceptions.ConnectionError``: what the googleads
+        client lets through unchanged when GAM's reply never arrives.
+        """
+        import requests
+
+        fault = {
+            "times out": requests.exceptions.ReadTimeout("read timed out"),
+            "drops the connection": requests.exceptions.ConnectionError("connection reset by peer"),
+        }[failure]
+        self._fail_gam_order_approvals([fault])
+
+    def _fail_gam_order_approvals(self, faults: list[Any]) -> None:
+        """The stand-in network fails its next order approvals with *faults*, in order; the seller does not wait between asks."""
         from unittest.mock import patch
 
         from src.services import order_approval_service
 
-        self.mock["gam_client"].return_value.order_approval_faults.extend([reason] * times)
+        self.mock["gam_client"].return_value.order_approval_faults.extend(faults)
         for interval in ("BACKGROUND_APPROVAL_INTERVAL_SECONDS", "SELLER_APPROVAL_INTERVAL_SECONDS"):
             no_wait = patch.object(order_approval_service, interval, 0)
             no_wait.start()

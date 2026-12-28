@@ -1672,6 +1672,14 @@ def given_gam_refuses_first_order_approvals(ctx: dict, count: str | None, reason
 
 
 @given(
+    parsers.re(r"the first approval of an order sent to Google Ad Manager (?P<failure>times out|drops the connection)$")
+)
+def given_first_order_approval_gets_no_answer(ctx: dict, failure: str) -> None:
+    """GAM's answer to the first order approval never arrives; the next is answered."""
+    ctx["env"].cut_off_first_gam_order_approval(failure)
+
+
+@given(
     parsers.parse(
         'Google Ad Manager refuses every approval of an order the seller\'s approval asks for with "{reason}"'
     )

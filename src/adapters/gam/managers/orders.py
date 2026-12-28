@@ -13,6 +13,7 @@ from typing import Any, NotRequired, TypedDict
 
 from adcp.types.domains.core.format_id import FormatReferenceStructuredObject as LibraryFormatId
 from googleads import ad_manager
+from googleads.errors import GoogleAdsServerFault
 from pydantic import ValidationError
 from rich.markup import escape
 
@@ -20,7 +21,7 @@ from src.adapters.base import ApprovalAttempt
 from src.adapters.gam.creative_plan import placed_sizes, placeholder_sizes
 from src.adapters.gam.implementation_config_schema import GamBookingSettings
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
-from src.adapters.gam.utils.error_handler import map_gam_exception, may_approve_later
+from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception, may_approve_later
 from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.adapters.gam.utils.timeout_handler import timeout
 from src.core.errors.details import CapabilityRefusalDetails
@@ -592,10 +593,16 @@ class GAMOrdersManager:
         Args:
             order_id: The GAM order ID to approve
 
+        The answer is classified by whether GAM answered. A fault GAM sent
+        (``GoogleAdsServerFault``) is its answer: NOT_YET for a reason it may clear, REFUSED for any
+        other. A call that got no answer from GAM (``GAM_CALL_ERRORS``: the transport failed or
+        timed out, the credentials could not be refreshed, the reply was not SOAP) is NOT_YET, and
+        asking again is safe, since GAM answers APPROVED for an order it already approved.
+
         Returns:
             APPROVED if GAM approved the order (or it was already approved), NOT_YET when GAM
-            refused for a reason it may clear (forecasting, a wait it asked for, a transient
-            server fault, a timeout), REFUSED on any other error (logged, not raised)
+            refused for a reason it may clear or did not answer, REFUSED when GAM refused for any
+            other reason (logged, not raised)
         """
         logger.info(f"[APPROVAL] Approving GAM Order {order_id}")
 
@@ -621,12 +628,17 @@ class GAMOrdersManager:
                 logger.warning(f"No changes made when approving Order {order_id} (may already be approved)")
             return ApprovalAttempt.APPROVED  # Consider this successful if already approved
 
-        except Exception as e:
-            if may_approve_later(e):
-                logger.warning(f"[APPROVAL] GAM cannot approve Order {order_id} yet: {e}")
+        except GoogleAdsServerFault as fault:
+            # GAM answered: the fault's reason says whether asking later can change it.
+            if may_approve_later(fault):
+                logger.warning(f"[APPROVAL] GAM cannot approve Order {order_id} yet: {fault}")
                 return ApprovalAttempt.NOT_YET
-            logger.error(f"Failed to approve GAM Order {order_id}: {e}")
+            logger.error(f"GAM refused to approve Order {order_id}: {fault}")
             return ApprovalAttempt.REFUSED
+        except GAM_CALL_ERRORS as failure:
+            # GAM did not answer, so it refused nothing.
+            logger.warning(f"[APPROVAL] GAM did not answer the approval of Order {order_id}: {failure!r}")
+            return ApprovalAttempt.NOT_YET
 
     @timeout(seconds=120)  # 2 minutes timeout for fetching line items
     def get_order_line_items(self, order_id: str) -> list[dict]:
