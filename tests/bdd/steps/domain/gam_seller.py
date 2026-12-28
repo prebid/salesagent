@@ -1692,7 +1692,10 @@ def then_gam_approved_created_order(ctx: dict, times: str) -> None:
 
 @then("the seller started no background approval of the order")
 def then_no_background_approval(ctx: dict) -> None:
-    assert not ctx["env"].background_order_approval_started(), "the seller started a background approval"
+    """No background approval job exists for the one order GAM created, in any status."""
+    (order,) = _orders_created(ctx)
+    jobs = ctx["env"].background_order_approvals_of(str(order["id"]))
+    assert jobs == [], f"the seller started background approvals {jobs} of order {order['id']}"
 
 
 @then("Google Ad Manager associated that creative with both line items it created")

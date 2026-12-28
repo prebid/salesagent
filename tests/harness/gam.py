@@ -988,10 +988,19 @@ class GamSellerMixin:
     def refuse_first_gam_order_approvals(self, reason: str, times: int) -> None:
         """The stand-in GAM network refuses its next *times* order approvals with *reason*.
 
-        A background approval the seller starts is joined before the env releases its patches,
-        whatever the scenario does.
+        The background approval asks again without waiting: its interval
+        (``order_approval_service.BACKGROUND_APPROVAL_INTERVAL_SECONDS``) is 0 for this env, a
+        determinism control like a patched ``time.sleep``. A background approval the seller
+        starts is joined before the env releases its patches, whatever the scenario does.
         """
+        from unittest.mock import patch
+
+        from src.services import order_approval_service
+
         self.mock["gam_client"].return_value.order_approval_faults.extend([reason] * times)
+        no_wait = patch.object(order_approval_service, "BACKGROUND_APPROVAL_INTERVAL_SECONDS", 0)
+        no_wait.start()
+        self._guard("no wait between background order approvals", no_wait.stop)
         self._guard("gam order approvals", self.end_order_approvals)
 
     def require_gam_manual_approval(self) -> None:
@@ -1004,13 +1013,21 @@ class GamSellerMixin:
         settings.manual_approval_required = True
         self.run_ad_server(gam.ID, settings)
 
-    def background_order_approval_started(self) -> bool:
-        """Whether the seller started a background approval of an order for this env's tenant: its job is the latest."""
-        from src.core.database.repositories.sync_job import SyncJobRepository
+    def background_order_approvals_of(self, order_id: str) -> list[str]:
+        """The ids of every background approval job the seller started for GAM order *order_id*, in any status.
+
+        ``start_order_approval_background`` records each as an ``order_approval`` job triggered by
+        the order (the adapter answers the order id as the media buy id).
+        """
+        from sqlalchemy import select
+
+        from src.core.database.models import SyncJob
 
         self._session.expire_all()
-        job = SyncJobRepository(self._session, self._tenant_id).latest()
-        return job is not None and job.sync_type == "order_approval"
+        stmt = select(SyncJob.sync_id).filter_by(
+            tenant_id=self._tenant_id, sync_type="order_approval", triggered_by_id=order_id
+        )
+        return list(self._session.scalars(stmt))
 
     def end_order_approvals(self) -> None:
         """Every background approval of a GAM order the seller started has ended."""
