@@ -189,7 +189,7 @@ class ProductFilters(LibraryFilters):
     - We automatically get spec updates when library updates
     - No manual field duplication = no drift from spec
 
-    It declares no local extension. ``device_types`` used to be one, and the boundary made
+    It declares no local field. ``device_types`` used to be one, and the boundary made
     it unreachable: ``core/product-filters.json`` does not declare it, so the
     accepted-shape strip refuses it in development and drops it in production before the
     filter could ever run.
@@ -197,6 +197,18 @@ class ProductFilters(LibraryFilters):
 
     # Built as the local class, which carries core/format-id.json's ``dependencies``.
     format_ids: list[FormatIdSlot] | None = narrowed_from(LibraryFilters, "format_ids")
+
+    @model_validator(mode="after")
+    def _vendor_metric_entries_pin_something(self) -> "ProductFilters":
+        """core/product-filters.json ``required_vendor_metrics.items.anyOf``.
+
+        The library model leaves both pins optional, and an entry with neither would match
+        any product that declares any vendor metric.
+        """
+        for position, entry in enumerate(self.required_vendor_metrics or ()):
+            if entry.vendor is None and entry.metric_id is None:
+                raise ValueError(f"required_vendor_metrics[{position}] must pin vendor, metric_id, or both")
+        return self
 
 
 class ProductMediaBuySupportRequirements(SchemaDependencies, LibraryProductMediaBuySupportRequirements):
