@@ -145,6 +145,16 @@ def test_a_wholesale_request_does_not_consume_a_forced_arm() -> None:
     assert store.take_get_products(_brief(), _caller(sandbox=True)) == submitted
 
 
+def test_a_refine_request_consumes_nothing() -> None:
+    """get_products refuses ``refine``; that refusal must not eat a directive meant for the next brief."""
+    store = SandboxDirectives()
+    store.force_get_products_arm(_caller(sandbox=True), _REJECTED)
+    store.force_upstream_unavailable(_caller(sandbox=True), GET_PRODUCTS, UpstreamOutage(None, 60))
+    refine = GetProductsRequest.model_construct(buying_mode=BuyingMode.refine)
+    assert store.take_get_products(refine, _caller(sandbox=True)) is None
+    assert store.take_get_products(_brief(), _caller(sandbox=True)) == _REJECTED
+
+
 def test_a_forced_arm_is_taken_before_an_outage() -> None:
     store = SandboxDirectives()
     outage = UpstreamOutage(upstream_name="inventory-service", cache_age_seconds=60)

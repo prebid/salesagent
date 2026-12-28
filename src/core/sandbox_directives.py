@@ -64,6 +64,16 @@ DEFAULT_CACHE_AGE_SECONDS = 300
 #: The tool ``force_upstream_unavailable`` can mark; the stale-cache answer is get_products'.
 GET_PRODUCTS = "get_products"
 
+#: The modes a forced arm shapes: brief, and a request naming no mode.
+_BRIEF_MODES: frozenset[BuyingMode | None] = frozenset({BuyingMode.brief, None})
+
+#: The modes get_products answers rather than refuses, so an outage can apply to them.
+_SERVED_MODES: frozenset[BuyingMode | None] = frozenset({BuyingMode.brief, BuyingMode.wholesale, None})
+
+#: The ``request_data`` key a forced task records its sandbox account under, so the controller
+#: can tell a previous run's task for this account from another account's.
+FORCED_TASK_ACCOUNT_KEY = "sandbox_account_id"
+
 Discover = Callable[[GetProductsRequest, PublicIdentity], Awaitable[GetProductsResponse]]
 
 
@@ -170,7 +180,9 @@ class SandboxDirectives:
         ``None`` for every caller whose account is not sandbox, decided before anything else
         is read. A forced arm applies to a brief-mode call only (get_products_async.yaml: "A
         buying_mode='wholesale' request is feed access and MUST NOT consume this directive"),
-        and wins over an outage, which applies to any mode.
+        and wins over an outage, which applies to any mode get_products serves. A mode it
+        refuses (``refine``) consumes nothing, so its refusal is unchanged and the directive
+        stays pending.
         """
         if not identity.in_sandbox:
             return None
@@ -178,9 +190,11 @@ class SandboxDirectives:
         key = _account_key(identity)
         now = self._clock()
         with self._lock:
-            if req.buying_mode != BuyingMode.wholesale and (arm := _take(self._arms, key, now)) is not None:
+            if req.buying_mode in _BRIEF_MODES and (arm := _take(self._arms, key, now)) is not None:
                 return arm
-            return _take(self._outages, (key, GET_PRODUCTS), now)
+            if req.buying_mode in _SERVED_MODES:
+                return _take(self._outages, (key, GET_PRODUCTS), now)
+            return None
 
 
 def _sandbox_key(account: ResolvedIdentity) -> _AccountKey:
@@ -202,11 +216,15 @@ def _open_submitted_task(req: GetProductsRequest, identity: ResolvedIdentity, ta
     """Persist the get_products task *task_id*, owned by the caller, for the task tools to report.
 
     A workflow step under a context of the caller's principal, which is how ``get_task_status``
-    and ``list_tasks`` scope a task. ``pending`` reads as the spec's ``submitted``. A
+    and ``list_tasks`` scope a task. ``pending`` reads as the spec's ``submitted``. Its
+    ``request_data`` is the request as sent, ``account`` reference included (what
+    ``force_task_completion`` resolves the task's account from), plus the resolved sandbox
+    account id under :data:`FORCED_TASK_ACCOUNT_KEY`. A
     ``push_notification_config`` passes the registration gate every protocol surface uses and
     is stashed where the completion webhook reads it, as ``create_media_buy`` stores its own.
     """
-    metadata = {}
+    assert identity.account is not None  # a directive is only ever taken for a sandbox account
+    metadata: dict[str, object] = {FORCED_TASK_ACCOUNT_KEY: identity.account.account_id}
     if req.push_notification_config:
         # get_products' DTO carries the SDK's block; the gate takes the local subtype every
         # registration site names, adopted from the instance.

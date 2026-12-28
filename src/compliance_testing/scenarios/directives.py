@@ -18,6 +18,7 @@ from src.core.database.repositories.uow import WorkflowUoW
 from src.core.resolved_identity import AccountIdentity
 from src.core.sandbox_directives import (
     DEFAULT_CACHE_AGE_SECONDS,
+    FORCED_TASK_ACCOUNT_KEY,
     GET_PRODUCTS,
     SANDBOX_DIRECTIVES,
     RejectedArm,
@@ -32,18 +33,23 @@ if TYPE_CHECKING:
 def _claim_task_id(identity: AccountIdentity, task_id: str) -> None:
     """Free *task_id* for the next get_products task, or ``INVALID_PARAMS`` when another task holds it.
 
-    A task id is a primary key, and the runner forces the same deterministic id on every run
-    (once per protocol against one server), so a get_products task this caller was given
-    under that id before is the previous run's and is removed. Any other holder in the
-    tenant is left alone, and the directive is refused.
+    A task id is a primary key across tenants, and the runner forces the same deterministic id
+    on every run (once per protocol against one server). So a get_products task this caller
+    was given under that id for this same sandbox account is the previous run's, and is
+    removed. Any other holder, in this tenant or another, is left alone and the directive is
+    refused before it is registered.
     """
     with WorkflowUoW(identity.tenant_id) as uow:
         assert uow.workflows is not None
-        held = uow.workflows.get_by_step_id(task_id)
-        if held is None:
+        if not uow.workflows.step_id_in_use(task_id):
             return
         own = uow.workflows.get_by_step_id(task_id, principal_id=identity.principal_id)
-        if own is None or own.tool_name != GET_PRODUCTS:
+        previous_run = (
+            own is not None
+            and own.tool_name == GET_PRODUCTS
+            and (own.request_data or {}).get(FORCED_TASK_ACCOUNT_KEY) == identity.account.account_id
+        )
+        if not previous_run:
             raise TestControllerError("INVALID_PARAMS", f"task_id {task_id!r} already names another task")
         uow.workflows.delete_step(task_id, principal_id=identity.principal_id)
 

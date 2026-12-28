@@ -187,3 +187,62 @@ def test_an_outage_for_another_tool_is_refused(integration_db, _fresh_state) -> 
         nothing = _nothing_pending(_fresh_state, env)
     assert (result.success, result.error) == (False, "INVALID_PARAMS")
     assert nothing is True
+
+
+def test_a_forced_task_records_the_request_account_for_completion(integration_db, _fresh_state) -> None:
+    """force_task_completion resolves the task's account from ``request_data["account"]``, as a real dump carries it."""
+    from src.core.database.repositories.uow import WorkflowUoW
+    from src.core.schemas import GetProductsRequest
+    from src.core.tools.products import _get_products_impl
+
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller()
+        env.call_impl("force_get_products_arm", {"arm": "submitted", "task_id": _TASK_ID})
+        identity = _account(env)
+        req = GetProductsRequest(
+            buying_mode="brief", brief="Curate display inventory.", account={"account_id": env.caller_account_id(True)}
+        )
+        asyncio.run(_get_products_impl(req=req, identity=identity))
+        with WorkflowUoW(env.identity.tenant_id) as uow:
+            assert uow.workflows is not None
+            step = uow.workflows.get_by_step_id(_TASK_ID, principal_id=env.identity.principal_id)
+            assert step is not None
+            stored = dict(step.request_data)
+    assert stored["account"] == {"account_id": env.caller_account_id(True)}
+    assert stored["sandbox_account_id"] == env.caller_account_id(True)
+
+
+def test_another_sandbox_accounts_task_is_not_reused(integration_db, _fresh_state) -> None:
+    """The same principal's get_products task under another sandbox account keeps its id."""
+    from tests.factories.account import seed_default_account
+
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller()
+        env.call_impl("force_get_products_arm", {"arm": "submitted", "task_id": _TASK_ID})
+        _get_products(_account(env))
+        seed_default_account(
+            env.identity.tenant_id,
+            env.identity.principal_id,
+            account_id="acct_second_sandbox",
+            natural_key=("second.example", env.CALLER_OPERATOR, True),
+        )
+        result = env.call_impl(
+            "force_get_products_arm",
+            {"arm": "submitted", "task_id": _TASK_ID},
+            account={"account_id": "acct_second_sandbox", "sandbox": True},
+        )
+    assert (result.success, result.error) == (False, "INVALID_PARAMS")
+
+
+def test_a_task_id_another_tenant_holds_is_refused(integration_db, _fresh_state) -> None:
+    """Step ids are unique across tenants, so the force is refused rather than failing get_products later."""
+    from tests.factories import ContextFactory, WorkflowStepFactory
+
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller()
+        _, elsewhere = env.setup_party("other_tenant", "other_runner")
+        WorkflowStepFactory(step_id=_TASK_ID, context=ContextFactory(principal=elsewhere), tool_name="get_products")
+        result = env.call_impl("force_get_products_arm", {"arm": "submitted", "task_id": _TASK_ID})
+        nothing = _nothing_pending(_fresh_state, env)
+    assert (result.success, result.error) == (False, "INVALID_PARAMS")
+    assert nothing is True

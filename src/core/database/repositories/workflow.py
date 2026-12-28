@@ -563,6 +563,17 @@ class WorkflowRepository(Repository):
             )
         return build_workflow_step(self._session, context_id=persistent_context.context_id, **fields)
 
+    def step_id_in_use(self, step_id: str) -> bool:
+        """Whether any tenant holds a step *step_id*. A yes/no answer, and nothing about the step.
+
+        Deliberately NOT tenant-scoped: ``step_id`` is a primary key across tenants, so a
+        caller about to create a step under an id it did not mint (a sandbox account's forced
+        ``get_products`` task) must know whether the insert can succeed. It returns no row
+        and no column of one, so it discloses only that the id is taken.
+        """
+        stmt = select(WorkflowStep.step_id).where(WorkflowStep.step_id == step_id).limit(1)
+        return self._session.scalars(stmt).first() is not None
+
     def delete_step(self, step_id: str, *, principal_id: str) -> bool:
         """Delete *principal_id*'s step *step_id* in this tenant; False when it holds none.
 
