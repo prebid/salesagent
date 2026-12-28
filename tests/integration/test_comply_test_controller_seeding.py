@@ -17,6 +17,17 @@ from tests.harness.comply_test_controller import ComplyTestControllerEnv
 
 pytestmark = pytest.mark.requires_db
 
+
+@pytest.fixture(autouse=True)
+def _fresh_seed_scopes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each test starts with no storyboard scope: the scope record lives in the process, the rows do not."""
+    from src.compliance_testing import controller, seeding
+
+    scopes = seeding.SeedScopes()
+    monkeypatch.setattr(seeding, "SEED_SCOPES", scopes)
+    monkeypatch.setattr(controller, "SEED_SCOPES", scopes)
+
+
 _SANDBOX_ACCOUNT = {
     "brand": {"domain": "acmeoutdoor.example"},
     "operator": "pinnacle-agency.example",
@@ -35,10 +46,10 @@ _PRODUCT = {
 _PRICING = {"pricing_model": "cpm", "currency": "USD", "floor_price": 22.0}
 
 
-def _authorized_tenant(env: ComplyTestControllerEnv):
+def _authorized_tenant(env: ComplyTestControllerEnv, *, sandbox: bool = True):
     from tests.factories.publisher import authorize_properties
 
-    tenant = env.setup_caller()
+    tenant = env.setup_caller(sandbox=sandbox)
     authorize_properties(tenant, "outdoormagazine.example", [("outdoormagazine_example", ())])
     return tenant
 
@@ -58,13 +69,88 @@ def test_unknown_scenario_is_a_coverage_gap_not_a_schema_error(integration_db) -
     assert (result.success, result.error) == (False, "UNKNOWN_SCENARIO")
 
 
-@pytest.mark.parametrize("scenario", ["list_scenarios", "seed_product", "force_creative_status"])
-def test_a_caller_holding_only_live_accounts_is_refused_before_any_scenario(integration_db, scenario: str) -> None:
-    """comply-controller-mode-gate.yaml: FORBIDDEN before dispatch, for known and unknown scenarios alike."""
+_EVERY_SCENARIO = ("list_scenarios", "seed_account", "seed_product", "seed_pricing_option", "force_creative_status")
+_ANY_PARAMS = {
+    "account_id": "acct_written",
+    "product_id": "p_written",
+    "pricing_option_id": "po_written",
+    "creative_id": "c1",
+    "status": "approved",
+}
+
+
+def _params_for(scenario: str) -> dict:
+    fixtures = {"seed_account": _SANDBOX_ACCOUNT, "seed_product": _PRODUCT, "seed_pricing_option": _PRICING}
+    return {**_ANY_PARAMS, "fixture": fixtures.get(scenario, {})}
+
+
+@pytest.mark.parametrize("scenario", _EVERY_SCENARIO)
+def test_a_live_account_is_refused_before_any_write(integration_db, scenario: str) -> None:
+    """FORBIDDEN before dispatch, for known and unknown scenarios alike, on the account the request names.
+
+    The caller holds a sandbox account AND a live one, and the request names the live one:
+    the gate keys on the targeted account, so holding a sandbox account elsewhere does not
+    open it. Nothing may be written: no account, no grant, no product, and the previous
+    storyboard's seeds are not retired either.
+    """
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env, sandbox=True)
+        env.call_impl("seed_product", {"product_id": "p_before", "fixture": _PRODUCT}, storyboard="earlier")
+        env.setup_caller(sandbox=False)
+        before = env.accessible_account_ids()
+        result = env.call_impl(
+            scenario,
+            _params_for(scenario),
+            account={"account_id": env.caller_account_id(False), "sandbox": True},
+            storyboard="later",
+        )
+        after = env.accessible_account_ids()
+        still_offered = env.offered_product("p_before")
+        written = env.offered_product("p_written")
+    assert (result.success, result.error) == (False, "FORBIDDEN")
+    assert "live" in result.error_detail
+    assert after == before
+    assert still_offered is not None
+    assert written is None
+
+
+@pytest.mark.parametrize("scenario", _EVERY_SCENARIO)
+def test_an_account_the_caller_does_not_hold_is_refused(integration_db, scenario: str) -> None:
+    """comply-controller-mode-gate.yaml's shape: a principal holding only a live account sends the sandbox key."""
     with ComplyTestControllerEnv() as env:
         env.setup_caller(sandbox=False)
-        result = env.call_impl(scenario, {"product_id": "p1", "creative_id": "c1", "status": "approved"})
+        result = env.call_impl(scenario, _params_for(scenario))
     assert (result.success, result.error) == (False, "FORBIDDEN")
+    assert "ACCOUNT_NOT_FOUND" in result.error_detail
+
+
+def test_an_assertion_naming_no_account_is_refused(integration_db) -> None:
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller()
+        result = env.call_impl("list_scenarios", account={"sandbox": True})
+    assert (result.success, result.error) == (False, "FORBIDDEN")
+
+
+def test_a_new_storyboard_starts_without_the_previous_ones_seeded_products(integration_db) -> None:
+    """Seed scoping: the products a storyboard seeded are gone once the next one seeds."""
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_product", {"product_id": "p_first", "fixture": _PRODUCT}, storyboard="first")
+        env.call_impl(
+            "seed_pricing_option",
+            {"product_id": "p_first", "pricing_option_id": "cpm", "fixture": _PRICING},
+            storyboard="first",
+        )
+        within = env.call_impl("seed_product", {"product_id": "p_second", "fixture": _PRODUCT}, storyboard="first")
+        first_kept = env.offered_product("p_first")
+        env.call_impl("seed_product", {"product_id": "p_third", "fixture": _PRODUCT}, storyboard="second")
+        first_gone = env.offered_product("p_first")
+        second_gone = env.offered_product("p_second")
+        third = env.offered_product("p_third")
+    assert within.success is True
+    assert first_kept is not None
+    assert first_gone is None and second_gone is None
+    assert third is not None
 
 
 def test_seed_account_creates_a_sandbox_account_the_caller_can_name(integration_db) -> None:

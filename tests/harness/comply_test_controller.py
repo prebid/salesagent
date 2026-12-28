@@ -29,30 +29,52 @@ class ComplyTestControllerEnv(IntegrationEnv):
         kwargs.setdefault("account_sandbox", True)
         super().__init__(**kwargs)
 
+    #: The natural key of the account :meth:`setup_caller` grants, which :meth:`call_impl` targets.
+    CALLER_BRAND = "caller.example"
+    CALLER_OPERATOR = "caller-agency.example"
+
     def setup_caller(self, *, sandbox: bool = True) -> Any:
         """This env's tenant and principal, granted one account of the given mode. Returns the tenant.
 
-        The controller refuses a caller holding no sandbox account (its live-mode gate), so
-        every scenario needs a caller seeded one way or the other.
+        The controller acts only on a sandbox account the caller holds, so every scenario
+        needs the caller to hold one. ``sandbox=False`` grants the LIVE account of the same
+        brand and operator instead: the request's sandbox reference then names an account the
+        caller does not hold, the shape ``comply-controller-mode-gate.yaml`` sends.
         """
         from tests.factories.account import seed_default_account
 
         tenant, _ = self.setup_default_data(account_sandbox=True)
-        mode = "sandbox" if sandbox else "live"
         seed_default_account(
             self._tenant_id,
             self._principal_id,
-            account_id=f"acct_caller_{mode}",
-            natural_key=("caller.example", "caller-agency.example", sandbox),
+            account_id=self.caller_account_id(sandbox),
+            natural_key=(self.CALLER_BRAND, self.CALLER_OPERATOR, sandbox),
         )
         self._commit_factory_data()
         return tenant
 
-    def call_impl(self, scenario: str, params: dict[str, Any] | None = None) -> Any:
+    @staticmethod
+    def caller_account_id(sandbox: bool) -> str:
+        return f"acct_caller_{'sandbox' if sandbox else 'live'}"
+
+    def call_impl(
+        self,
+        scenario: str,
+        params: dict[str, Any] | None = None,
+        *,
+        account: dict[str, Any] | None = None,
+        storyboard: str = "storyboard_a",
+    ) -> Any:
+        """Run *scenario* as the runner does: the caller's sandbox account, and a storyboard correlation id."""
         from src.compliance_testing import ComplyTestControllerRequest, _comply_test_controller_impl
 
         self._commit_factory_data()
-        payload: dict[str, Any] = {"scenario": scenario, "account": {"sandbox": True}}
+        payload: dict[str, Any] = {
+            "scenario": scenario,
+            "account": account
+            or {"brand": {"domain": self.CALLER_BRAND}, "operator": self.CALLER_OPERATOR, "sandbox": True},
+            "context": {"correlation_id": f"{storyboard}--{scenario}"},
+        }
         if params is not None:
             payload["params"] = params
         return _comply_test_controller_impl(

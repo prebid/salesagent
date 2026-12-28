@@ -594,6 +594,23 @@ def _resolve_identity(
     )
 
 
+def with_account(identity: ResolvedIdentity, account_ref: AccountReference) -> AccountIdentity:
+    """*identity* with the account *account_ref* names, resolved for its principal.
+
+    For a tool that must answer an account refusal in its own response shape rather than as
+    a task error, so the boundary cannot resolve the account for it: ``comply_test_controller``
+    returns ``FORBIDDEN`` on its ControllerError branch when the named account is missing,
+    not granted, or live (comply-test-controller.mdx, Sandbox gating). The lookup is the one
+    the boundary runs (:func:`_load_account`), so access and status are checked the same way.
+    Raises the same typed refusals.
+    """
+    return AccountIdentity(
+        principal=identity.principal,
+        tenant=identity.tenant,
+        account=_load_account(account_ref, identity.tenant_id, identity.principal),
+    )
+
+
 @overload
 def identity_of(tenant_id: str, principal_id: str, account_id: None = None) -> ResolvedIdentity: ...
 

@@ -12,7 +12,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.database.models import InventoryProfile, PricingOption, Product, Publisher, Tenant
@@ -243,6 +243,19 @@ class ProductRepository(Repository):
         product.pricing_options.append(option)
         self._session.flush()
         return option
+
+    def delete_by_ids(self, product_ids: Collection[str]) -> None:
+        """Delete *product_ids* in this tenant. Does NOT commit.
+
+        One DELETE statement: the rows that hang off a product (pricing options, publisher
+        selections, inventory mappings) carry ``ON DELETE CASCADE`` foreign keys, so the
+        database removes them with it, and none is loaded only to be deleted.
+        """
+        if not product_ids:
+            return
+        self._session.execute(
+            delete(Product).where(Product.tenant_id == self._tenant_id, Product.product_id.in_(list(product_ids)))
+        )
 
     def update_fields(self, product_id: str, **kwargs: Any) -> Product | None:
         """Update arbitrary fields on a product within this tenant.

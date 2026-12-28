@@ -230,6 +230,14 @@ def kit_live_mode_principal() -> tuple[str, str]:
     return str(kit["auth"]["api_key"]), str(kit["brand"]["house"]["domain"])
 
 
+#: The account the runner targets on every ``comply_test_controller`` call that names none of
+#: its own: ``@adcp/sdk``'s default ``{brand: {domain: "test.example"}, operator: "test.example"}``
+#: with ``sandbox: true`` forced on (its request builder and ``test-controller`` helper). The
+#: controller refuses any account the caller does not hold as a sandbox account, so the runner's
+#: principal needs this one granted, and the live-mode principal must not have it.
+RUNNER_CONTROLLER_ACCOUNT = ("test.example", "test.example", True)
+
+
 def account_id_for(brand_domain: str, sandbox: bool) -> str:
     """A stable id for a derived account. The natural key is what resolves it; this is the
     handle the grant and the row need, so it only has to be deterministic."""
@@ -289,7 +297,7 @@ def seed_storyboard_tenant() -> str:
     if (failure := materialize_bundle()) is not None:
         raise FileNotFoundError(failure)
     domains = kit_property_domains()
-    accounts = kit_account_references()
+    accounts = (*kit_account_references(), RUNNER_CONTROLLER_ACCOUNT)
     account_sandbox = kit_declares_sandbox()
     passthrough_only = kit_runner_is_passthrough_only()
 

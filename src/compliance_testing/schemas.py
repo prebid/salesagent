@@ -12,7 +12,10 @@ from __future__ import annotations
 
 from typing import ClassVar
 
+from adcp.types import AccountReference, AccountReferenceById, AccountReferenceByNaturalKey
+from adcp.types import BrandReference as LibraryBrandReference
 from adcp.types import ComplyTestControllerRequest as LibraryComplyTestControllerRequest
+from adcp.types.domains.compliance.comply_test_controller_request import Account as LibrarySandboxAccount
 from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse1 as LibraryListScenariosSuccess,
 )
@@ -26,17 +29,45 @@ from adcp.types.domains.compliance.comply_test_controller_response import (
 from src.core.schemas._base import BuyerRequest, SalesAgentAdcpResponse
 
 
-class ComplyTestControllerRequest(BuyerRequest, LibraryComplyTestControllerRequest):
-    """The pinned controller request, unchanged.
+class ControllerAccount(LibrarySandboxAccount):
+    """The pin's "Sandbox account assertion", with the account reference it carries declared.
 
-    ``account`` here is the schema's "Sandbox account assertion" (``{sandbox: true}``), not
-    an ``AccountReference``: it names no account the resolver could look up, so the boundary
-    must not try. The controller verifies sandbox status itself, against persisted rows, on
-    the accounts ``params`` names (Sandbox gating: "enforced per-request on the account
-    reference").
+    The pinned ``account`` object requires only ``sandbox: true`` and allows other properties,
+    and says the seller "MUST refuse the request ... if the targeted account is not a sandbox
+    account in the seller's persisted records". The runner targets an account by sending an
+    ``AccountReference`` beside the assertion (``account_id``, or ``brand`` + ``operator``),
+    so those fields are declared here: an undeclared field is stripped or refused at the
+    boundary (CLAUDE.md pattern 7), and the controller could not see which account to check.
+    """
+
+    account_id: str | None = None
+    brand: LibraryBrandReference | None = None
+    operator: str | None = None
+
+    def reference(self) -> AccountReference | None:
+        """The account this assertion targets, or None when it names none."""
+        if self.account_id:
+            return AccountReferenceById(account_id=self.account_id)
+        if self.brand is not None and self.operator:
+            return AccountReferenceByNaturalKey(brand=self.brand, operator=self.operator, sandbox=True)
+        return None
+
+
+class ComplyTestControllerRequest(BuyerRequest, LibraryComplyTestControllerRequest):
+    """The pinned controller request, with ``account`` narrowed to :class:`ControllerAccount`.
+
+    The boundary does NOT resolve the account (:meth:`get_account` answers None). The
+    controller resolves it itself, through the resolver's lookup
+    (:func:`src.core.resolved_identity.with_account`), because a refusal must reach the
+    caller as the ControllerError branch with ``FORBIDDEN``: ``comply-controller-mode-gate.yaml``
+    sends a live-mode principal with an account it holds no sandbox grant for, and grades
+    ``error: FORBIDDEN`` on the response, which a boundary refusal (a task-level
+    ``ACCOUNT_NOT_FOUND``) does not satisfy.
     """
 
     TAGS: ClassVar[tuple[str, ...]] = ("compliance", "testing", "sandbox")
+
+    account: ControllerAccount | None = None
 
     def get_account(self) -> None:
         return None

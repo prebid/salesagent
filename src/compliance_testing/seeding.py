@@ -7,13 +7,13 @@ Semantics follow ``comply-test-controller.mdx`` § "Seeding semantics and orderi
   silent merge;
 - ``seed_pricing_option`` for a product that was not seeded first is ``INVALID_PARAMS``.
 
-PROTOTYPE CEILINGS, each a known gap rather than an oversight:
+KNOWN CEILINGS, each a deliberate limit rather than an oversight:
 
-- Seeds are tenant-wide. The spec scopes a seed to "the authenticated sandbox account"
-  and the SDK's reference controller to the runner's correlation id; this seller's
-  catalogue has no per-account visibility, so a product one storyboard seeds is visible to
-  every later storyboard in the run, and two storyboards that seed one id with different
-  fixtures collide (``outdoor_video_q2`` does, in slice 2/3 storyboards).
+- Seeded products are scoped to the storyboard that seeded them (:class:`SeedScopes`), held
+  in this process. A server restart forgets the scope, so products seeded before it stay
+  until a later reseed; and a storyboard that seeds nothing still sees the products the
+  previous seeding storyboard left, until the next one seeds. Seeded accounts are not
+  scoped: an account is found again by its natural key, so a later storyboard reuses it.
 - A product fixture maps onto the columns this seller stores. Fields with no column
   (``collections``, ``signal_targeting_options``, ``demographic_targeting``, ...) are
   accepted and reported back in ``message`` as not applied, rather than refused, so the
@@ -24,8 +24,9 @@ PROTOTYPE CEILINGS, each a known gap rather than an oversight:
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
@@ -41,7 +42,7 @@ from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
 from src.core.helpers.brand_key import brand_key_parts
 from src.core.json_validators import format_options_document
 from src.core.product_conversion import convert_product_model_to_schema
-from src.core.resolved_identity import ResolvedIdentity
+from src.core.resolved_identity import AccountIdentity
 from src.services.tenant_provisioning import whole_publisher_selectors
 
 _FORMAT_OPTIONS = TypeAdapter(list[LibraryFormatDeclaration])
@@ -94,22 +95,55 @@ def _refuse_divergence(kind: str, entity_id: str, fields: list[str]) -> None:
         )
 
 
-# --------------------------------------------------------------------------- caller gate
+# --------------------------------------------------------------------------- seed scope
 
 
-def caller_has_sandbox_account(identity: ResolvedIdentity) -> bool:
-    """Whether the authenticated caller may act on at least one sandbox account in this tenant.
+@dataclass
+class _Scope:
+    name: str | None = None
+    product_ids: set[str] = field(default_factory=set)
 
-    The controller's per-caller mode gate (``universal/comply-controller-mode-gate.yaml``): a
-    live-mode principal is refused ``FORBIDDEN`` before any scenario runs. The request's own
-    ``account`` is only ``{sandbox: true}``, a declaration the seller must not trust, so the
-    answer comes from the accounts the principal is granted. PROTOTYPE CEILING: a principal
-    holding both live and sandbox accounts passes; keying on the resolved account
-    (``identity.account.sandbox``) closes that, and is the RFC's target design.
+
+class SeedScopes:
+    """Which storyboard's seeded products each tenant's catalogue holds, so the next one starts clean.
+
+    comply-test-controller.mdx scopes a seed to the session that made it; this seller's
+    catalogue has no per-session visibility, so a product one storyboard seeds would otherwise
+    be served to every later storyboard's ``get_products``. The scope is the storyboard, named
+    by the prefix of the runner's ``context.correlation_id`` (``<storyboard>--<step>``, the
+    split the runner's own seeding uses). When a seed arrives under a new scope, the products
+    the controller CREATED under the previous one are deleted first. Rows the controller did
+    not create, such as the tenant's own catalogue, are never touched. A seed with no
+    correlation id keeps the current scope.
+
+    In this process only: see the module's KNOWN CEILINGS.
     """
-    with AccountUoW(identity.tenant_id) as uow:
-        assert uow.accounts is not None
-        return any(account.sandbox for account in uow.accounts.list_for_agent(identity.principal.principal_id))
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._by_tenant: dict[str, _Scope] = {}
+
+    def enter(self, tenant_id: str, name: str | None) -> None:
+        """Delete the previous storyboard's products when *name* starts a new scope.
+
+        Its own unit of work, committed before the seed that follows runs, so a seed that
+        fails afterwards cannot roll the deletion back while the scope has already moved on.
+        """
+        with self._lock:
+            scope = self._by_tenant.setdefault(tenant_id, _Scope())
+            if name is None or name == scope.name:
+                return
+            with ProductUoW(tenant_id) as uow:
+                assert uow.products is not None
+                uow.products.delete_by_ids(scope.product_ids)
+            self._by_tenant[tenant_id] = _Scope(name=name)
+
+    def created(self, tenant_id: str, product_id: str) -> None:
+        with self._lock:
+            self._by_tenant.setdefault(tenant_id, _Scope()).product_ids.add(product_id)
+
+
+SEED_SCOPES = SeedScopes()
 
 
 # --------------------------------------------------------------------------- accounts
@@ -138,7 +172,7 @@ def _wanted_account_shape(fixture: Mapping[str, Any]) -> dict[str, Any]:
     return wanted
 
 
-def seed_account(identity: ResolvedIdentity, account_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
+def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
     """Create *account_id* from *fixture* and grant the caller access, or confirm an equivalent one.
 
     A persisted account that is NOT sandbox is never written to: a diverging fixture for it
@@ -238,7 +272,7 @@ def _pricing_shape(option: PricingOption) -> dict[str, Any]:
 
 
 def seed_pricing_option(
-    identity: ResolvedIdentity, product_id: str, pricing_option_id: str, fixture: Mapping[str, Any]
+    identity: AccountIdentity, product_id: str, pricing_option_id: str, fixture: Mapping[str, Any]
 ) -> SeedOutcome:
     """Add *pricing_option_id* to an already-seeded *product_id*, or confirm an equivalent one."""
     row = _pricing_row(pricing_option_id, fixture)
@@ -359,7 +393,7 @@ def _refuse_unoffered(uow: ProductUoW, product_id: str) -> list[Any]:
     return offered
 
 
-def _refuse_unservable(uow: ProductUoW, identity: ResolvedIdentity, product_id: str) -> None:
+def _refuse_unservable(uow: ProductUoW, identity: AccountIdentity, product_id: str) -> None:
     """Refuse a seed ``get_products`` could not serve, before it commits.
 
     "The controller MUST make the seeded product discoverable via ``get_products``", and a
@@ -375,7 +409,7 @@ def _refuse_unservable(uow: ProductUoW, identity: ResolvedIdentity, product_id: 
         raise ControllerFailure("INVALID_PARAMS", f"product {product_id!r} cannot be served: {exc}") from exc
 
 
-def seed_product(identity: ResolvedIdentity, product_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
+def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
     """Create *product_id* from *fixture*, or confirm an equivalent one."""
     unapplied = sorted(set(fixture) - _PRODUCT_BUILT - set(_PRODUCT_COLUMNS))
     note = f"; fields not applied (no column): {', '.join(unapplied)}" if unapplied else ""
@@ -394,9 +428,10 @@ def seed_product(identity: ResolvedIdentity, product_id: str, fixture: Mapping[s
             uow.products.create(wanted)
         except FormatOptionsOutsideCommonIntersection as exc:
             raise ControllerFailure("INVALID_PARAMS", f"product {product_id!r}: {exc}") from exc
+        SEED_SCOPES.created(identity.tenant_id, product_id)
         # A product with no pricing yet is unservable by definition (core/product.json requires
         # pricing_options); the runner seeds its options next, and seed_pricing_option runs
-        # the served-shape check then. PROTOTYPE CEILING: if that seed never comes, the row
+        # the served-shape check then. CEILING: if that seed never comes, the row
         # stays in the catalogue unpriced.
         if wanted.pricing_options:
             _refuse_unservable(uow, identity, product_id)

@@ -21,14 +21,15 @@ from src.compliance_testing.schemas import (
     ComplyTestControllerResult,
 )
 from src.compliance_testing.seeding import (
+    SEED_SCOPES,
     ControllerFailure,
     SeedOutcome,
-    caller_has_sandbox_account,
     seed_account,
     seed_pricing_option,
     seed_product,
 )
-from src.core.resolved_identity import ResolvedIdentity
+from src.core.exceptions import AdCPSalesAgentError
+from src.core.resolved_identity import AccountIdentity, ResolvedIdentity, with_account
 
 logger = logging.getLogger(__name__)
 
@@ -50,22 +51,22 @@ def _fixture(params: Any) -> dict[str, Any]:
     return dict(params.fixture or {}) if params is not None else {}
 
 
-def _seed_account(req: ComplyTestControllerRequest, identity: ResolvedIdentity) -> SeedOutcome:
+def _seed_account(req: ComplyTestControllerRequest, identity: AccountIdentity) -> SeedOutcome:
     (account_id,) = _require(req.params, "account_id")
     return seed_account(identity, account_id, _fixture(req.params))
 
 
-def _seed_product(req: ComplyTestControllerRequest, identity: ResolvedIdentity) -> SeedOutcome:
+def _seed_product(req: ComplyTestControllerRequest, identity: AccountIdentity) -> SeedOutcome:
     (product_id,) = _require(req.params, "product_id")
     return seed_product(identity, product_id, _fixture(req.params))
 
 
-def _seed_pricing_option(req: ComplyTestControllerRequest, identity: ResolvedIdentity) -> SeedOutcome:
+def _seed_pricing_option(req: ComplyTestControllerRequest, identity: AccountIdentity) -> SeedOutcome:
     product_id, pricing_option_id = _require(req.params, "product_id", "pricing_option_id")
     return seed_pricing_option(identity, product_id, pricing_option_id, _fixture(req.params))
 
 
-_SEEDS: dict[str, Callable[[ComplyTestControllerRequest, ResolvedIdentity], SeedOutcome]] = {
+_SEEDS: dict[str, Callable[[ComplyTestControllerRequest, AccountIdentity], SeedOutcome]] = {
     "seed_account": _seed_account,
     "seed_product": _seed_product,
     "seed_pricing_option": _seed_pricing_option,
@@ -77,7 +78,16 @@ _SEEDS: dict[str, Callable[[ComplyTestControllerRequest, ResolvedIdentity], Seed
 SCENARIOS: tuple[str, ...] = tuple(_SEEDS)
 
 
-def _refuse_unseedable_tenant(identity: ResolvedIdentity) -> None:
+def _sandbox_gate(req: ComplyTestControllerRequest, identity: ResolvedIdentity) -> AccountIdentity:
+    """The caller with the sandbox account the request targets, or ``FORBIDDEN``.
+
+    THE GATE every scenario runs behind, before it reads or writes anything of its own.
+    comply-test-controller.mdx, Sandbox gating: "Sandbox gating is enforced per-request on the
+    account reference", and the request's ``account`` schema: the seller "MUST refuse the
+    request ... if the targeted account is not a sandbox account in the seller's persisted
+    records". The account is resolved through the resolver's own lookup, scoped to this
+    principal's grants, so an account it does not hold is refused like a live one.
+    """
     tenant = identity.tenant
     if tenant.ad_server != _SEEDABLE_ADAPTER:
         raise ControllerFailure(
@@ -85,10 +95,27 @@ def _refuse_unseedable_tenant(identity: ResolvedIdentity) -> None:
         )
     if not tenant.account_sandbox:
         raise ControllerFailure("FORBIDDEN", "this tenant does not declare sandbox accounts (account.sandbox)")
-    if not caller_has_sandbox_account(identity):
+    reference = req.account.reference() if req.account is not None else None
+    if reference is None:
         raise ControllerFailure(
-            "FORBIDDEN", "comply_test_controller requires a sandbox account; the caller holds only live accounts"
+            "FORBIDDEN", "account must name the sandbox account to act on (account_id, or brand and operator)"
         )
+    try:
+        scoped = with_account(identity, reference)
+    except AdCPSalesAgentError as exc:
+        raise ControllerFailure(
+            "FORBIDDEN", f"the targeted account is not a sandbox account this caller holds ({exc.error_code})"
+        ) from exc
+    if not scoped.in_sandbox:
+        raise ControllerFailure("FORBIDDEN", "comply_test_controller requires a sandbox account; this account is live")
+    return scoped
+
+
+def _seed_scope(req: ComplyTestControllerRequest) -> str | None:
+    """The storyboard this request belongs to: its ``context.correlation_id`` up to the last ``--``."""
+    context = req.get_context()
+    correlation = (context.model_extra or {}).get("correlation_id") if context is not None else None
+    return correlation.rsplit("--", 1)[0] if isinstance(correlation, str) and correlation else None
 
 
 def _comply_test_controller_impl(
@@ -96,19 +123,20 @@ def _comply_test_controller_impl(
 ) -> ComplyTestControllerResult:
     """Run one controller scenario for the authenticated caller.
 
-    The gates run BEFORE scenario dispatch, so a live caller gets ``FORBIDDEN`` for every
+    The gate runs BEFORE scenario dispatch, so a live caller gets ``FORBIDDEN`` for every
     scenario name, known or not (comply-controller-mode-gate.yaml: "return FORBIDDEN before
     dispatching any scenario"; UNKNOWN_SCENARIO and NOT_FOUND are non-conformant there).
     """
     try:
-        _refuse_unseedable_tenant(identity)
+        scoped = _sandbox_gate(req, identity)
         if req.scenario == "list_scenarios":
             return ComplyListScenariosSuccess(success=True, scenarios=list(SCENARIOS))
         seed = _SEEDS.get(req.scenario)
         if seed is None:
             # Open-for-extension enum: an unknown scenario is a coverage gap, never a schema error.
             raise ControllerFailure("UNKNOWN_SCENARIO", f"scenario {req.scenario!r} is not implemented")
-        outcome = seed(req, identity)
+        SEED_SCOPES.enter(scoped.tenant_id, _seed_scope(req))
+        outcome = seed(req, scoped)
     except ControllerFailure as failure:
         return ComplyControllerError(success=False, error=failure.code, error_detail=failure.detail)
     except Exception as exc:  # noqa: BLE001 - the spec's INTERNAL_ERROR, with the cause, on a sandbox-only tool
