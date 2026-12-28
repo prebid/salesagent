@@ -34,6 +34,7 @@ from src.compliance_testing.accounts import fixture_account
 from src.compliance_testing.seeding import SeedOutcome, diverging, refuse_divergence
 from src.core.database.models import MediaBuy, MediaPackage, PersistedMediaBuyStatus
 from src.core.database.repositories.uow import MediaBuyUoW
+from src.core.format_resolver import BOOKED_FORMAT_CONTRACT, booked_contract_record
 from src.core.helpers.pricing_helpers import pricing_info_for
 from src.core.resolved_identity import AccountIdentity
 
@@ -111,7 +112,9 @@ def _package_row(media_buy_id: str, index: int, package: Mapping[str, Any], curr
     )
 
 
-def _refuse_unseeded_parents(uow: MediaBuyUoW, identity: AccountIdentity, packages: list[Mapping[str, Any]]) -> None:
+def _validate_and_snapshot_packages(
+    uow: MediaBuyUoW, identity: AccountIdentity, packages: list[Mapping[str, Any]], rows: list[MediaPackage]
+) -> None:
     """``INVALID_PARAMS`` for a package naming a product or creative that was not seeded first.
 
     comply-test-controller.mdx, Seeding semantics and ordering: "a ``seed_media_buy``
@@ -121,10 +124,19 @@ def _refuse_unseeded_parents(uow: MediaBuyUoW, identity: AccountIdentity, packag
     assert uow.products is not None and uow.creatives is not None
     for index, package in enumerate(packages):
         product_id = package.get("product_id")
-        if product_id and uow.products.get_by_id(str(product_id)) is None:
-            raise TestControllerError(
-                "INVALID_PARAMS", f"packages[{index}].product_id {product_id!r} was not seeded before the media buy"
-            )
+        if product_id:
+            product = uow.products.get_by_id(str(product_id))
+            if product is None:
+                raise TestControllerError(
+                    "INVALID_PARAMS", f"packages[{index}].product_id {product_id!r} was not seeded before the media buy"
+                )
+            # As on create without a selector, the package takes the entire product
+            # declaration as it stood at booking. Replay never refreshes this snapshot.
+            row = rows[index]
+            row.package_config = {
+                **row.package_config,
+                BOOKED_FORMAT_CONTRACT: booked_contract_record(product.format_contract),
+            }
         named = _creative_ids(package)
         held = {c.creative_id for c in uow.creatives.get_by_ids(named, identity.principal.principal_id)}
         missing = [creative_id for creative_id in named if creative_id not in held]
@@ -183,6 +195,10 @@ def _buy_shape(
                 (p.package_config or {}).get("product_id"),
                 (p.package_config or {}).get("pricing_option_id"),
                 Decimal(str(p.budget)) if p.budget is not None else None,
+                p.bid_price,
+                (p.package_config or {}).get("paused", False),
+                (p.package_config or {}).get("start_time"),
+                (p.package_config or {}).get("end_time"),
             )
             for p in packages
         ),
@@ -251,7 +267,7 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
             wanted = _buy_shape(buy, package_rows, wanted_assignments, fixture, _fixture_state(fixture))
             refuse_divergence("media buy", media_buy_id, diverging(stored, wanted))
             return SeedOutcome(created=False, message=f"media buy {media_buy_id!r} already seeded")
-        _refuse_unseeded_parents(uow, identity, packages)
+        _validate_and_snapshot_packages(uow, identity, packages, package_rows)
         for row, package in zip(package_rows, packages, strict=True):
             row.package_config = {**row.package_config, "pricing_info": _pricing_terms(uow, package, currency)}
         uow.media_buys.create(buy)
