@@ -1590,6 +1590,17 @@ def then_approval_fails_with_code(ctx: dict, code: str) -> None:
     failed_approval_error(ctx, code)
 
 
+@then(parsers.parse('the seller\'s approval fails with error code "{code}", recovery "{recovery}"'))
+def then_approval_fails_with_code_and_recovery(ctx: dict, code: str, recovery: str) -> None:
+    """The approval failed with the code, and the recovery a buyer reading that code is told.
+
+    The seller's approval is no buyer request, so it has no wire envelope of its own: its
+    outcome is the typed error the admin route reports (``ApprovalResult.error``).
+    """
+    error = failed_approval_error(ctx, code)
+    assert str(error.recovery) == recovery, f"expected recovery {recovery!r}; the error carries {error.recovery!r}"
+
+
 @then(parsers.parse('the seller\'s approval fails with error code "{code}" naming field "{field}"'))
 def then_approval_fails_with_code_naming_field(ctx: dict, code: str, field: str) -> None:
     """The approval failed with the code, its ``error.field`` pointing where the stored buy names the subject.
@@ -1658,6 +1669,18 @@ def then_gam_associated_each_creative_with_created_line_item(ctx: dict) -> None:
 def given_gam_refuses_first_order_approvals(ctx: dict, count: str | None, reason: str) -> None:
     """GAM refuses the first order approvals with a SOAP fault, and takes the next."""
     ctx["env"].refuse_first_gam_order_approvals(reason, times={None: 1, "two": 2}[count])
+
+
+@given(
+    parsers.parse(
+        'Google Ad Manager refuses every approval of an order the seller\'s approval asks for with "{reason}"'
+    )
+)
+def given_gam_refuses_every_seller_approval(ctx: dict, reason: str) -> None:
+    """GAM refuses each of the asks the seller's approval of a held buy makes (``SELLER_APPROVAL_ATTEMPTS``)."""
+    from src.services import order_approval_service
+
+    ctx["env"].refuse_first_gam_order_approvals(reason, times=order_approval_service.SELLER_APPROVAL_ATTEMPTS)
 
 
 @given("the seller's Google Ad Manager settings require its approval of every buy")

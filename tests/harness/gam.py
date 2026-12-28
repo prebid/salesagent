@@ -988,19 +988,21 @@ class GamSellerMixin:
     def refuse_first_gam_order_approvals(self, reason: str, times: int) -> None:
         """The stand-in GAM network refuses its next *times* order approvals with *reason*.
 
-        The background approval asks again without waiting: its interval
-        (``order_approval_service.BACKGROUND_APPROVAL_INTERVAL_SECONDS``) is 0 for this env, a
-        determinism control like a patched ``time.sleep``. A background approval the seller
-        starts is joined before the env releases its patches, whatever the scenario does.
+        The seller asks again without waiting: the intervals of the background approval and of the
+        seller's approval (``order_approval_service.BACKGROUND_APPROVAL_INTERVAL_SECONDS``,
+        ``SELLER_APPROVAL_INTERVAL_SECONDS``) are 0 for this env, a determinism control like a
+        patched ``time.sleep``. A background approval the seller starts is joined before the env
+        releases its patches, whatever the scenario does.
         """
         from unittest.mock import patch
 
         from src.services import order_approval_service
 
         self.mock["gam_client"].return_value.order_approval_faults.extend([reason] * times)
-        no_wait = patch.object(order_approval_service, "BACKGROUND_APPROVAL_INTERVAL_SECONDS", 0)
-        no_wait.start()
-        self._guard("no wait between background order approvals", no_wait.stop)
+        for interval in ("BACKGROUND_APPROVAL_INTERVAL_SECONDS", "SELLER_APPROVAL_INTERVAL_SECONDS"):
+            no_wait = patch.object(order_approval_service, interval, 0)
+            no_wait.start()
+            self._guard(f"no wait between order approvals ({interval})", no_wait.stop)
         self._guard("gam order approvals", self.end_order_approvals)
 
     def require_gam_manual_approval(self) -> None:
