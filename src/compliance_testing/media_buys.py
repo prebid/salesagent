@@ -16,6 +16,8 @@ KNOWN CEILINGS:
   stored only in ``raw_request``; ``get_media_buys`` serves what it reads off the rows.
 - A buy whose fixture omits ``start_time`` / ``end_time`` runs from the seed instant for
   :data:`_DEFAULT_FLIGHT`.
+- A package that names no product is priced at :data:`_DEFAULT_TERMS`; one on an auction
+  option has no agreed rate, which ``get_media_buy_delivery`` does not yet derive (#2229).
 """
 
 from __future__ import annotations
@@ -32,10 +34,13 @@ from src.compliance_testing.accounts import fixture_account
 from src.compliance_testing.seeding import SeedOutcome, diverging, refuse_divergence
 from src.core.database.models import MediaBuy, MediaPackage, PersistedMediaBuyStatus
 from src.core.database.repositories.uow import MediaBuyUoW
+from src.core.helpers.pricing_helpers import pricing_info_for
 from src.core.resolved_identity import AccountIdentity
 
 #: The flight a fixture without dates gets ("Sellers MAY fill in defaults for omitted fields").
 _DEFAULT_FLIGHT = timedelta(days=30)
+#: The terms a fixture package that names no product is recorded at: a fixed CPM at rate 0.
+_DEFAULT_TERMS: dict[str, Any] = {"pricing_model": "cpm", "rate": 0.0, "is_fixed": True}
 
 
 def _money(value: Any, where: str) -> Decimal | None:
@@ -134,6 +139,30 @@ def _refuse_unseeded_parents(uow: MediaBuyUoW, identity: AccountIdentity, packag
 _STATED = ("name", "start_time", "end_time", "confirmed_at", "revision")
 
 
+def _pricing_terms(uow: MediaBuyUoW, package: Mapping[str, Any], currency: str) -> dict[str, Any]:
+    """The ``pricing_info`` a package's row stores, which ``get_media_buy_delivery`` reports it at.
+
+    From the named product's pricing option (``pricing_option_id``, or its first option), as
+    ``create_media_buy`` records it, with the package's ``bid_price``. A fixture package with
+    no product has no terms to read; it is recorded at the CPM default
+    (:data:`_DEFAULT_TERMS`).
+    """
+    assert uow.products is not None
+    bid = package.get("bid_price")
+    bid_price = float(bid) if bid is not None else None
+    product = uow.products.get_by_id_with_pricing(str(package["product_id"])) if package.get("product_id") else None
+    options = list(product.pricing_options) if product is not None else []
+    named = package.get("pricing_option_id")
+    option = next((o for o in options if o.pricing_option_id == named), None) if named else (options or [None])[0]
+    if option is None:
+        if named and product is not None:
+            raise TestControllerError(
+                "INVALID_PARAMS", f"pricing option {named!r} was not seeded on product {product.product_id!r}"
+            )
+        return {**_DEFAULT_TERMS, "currency": currency, "bid_price": bid_price}
+    return pricing_info_for(option, bid_price=bid_price) | {"currency": option.currency or currency}
+
+
 def _buy_shape(
     buy: MediaBuy,
     packages: list[MediaPackage],
@@ -223,6 +252,8 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
             refuse_divergence("media buy", media_buy_id, diverging(stored, wanted))
             return SeedOutcome(created=False, message=f"media buy {media_buy_id!r} already seeded")
         _refuse_unseeded_parents(uow, identity, packages)
+        for row, package in zip(package_rows, packages, strict=True):
+            row.package_config = {**row.package_config, "pricing_info": _pricing_terms(uow, package, currency)}
         uow.media_buys.create(buy)
         revision, confirmed_at = _fixture_state(fixture)
         # A fixture describes a buy at a state it already reached; MediaBuy refuses both
