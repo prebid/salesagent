@@ -25,9 +25,7 @@ if TYPE_CHECKING:
 
 
 from src.adapters.google_ad_manager import GoogleAdManager
-from src.adapters.kevel import Kevel
 from src.adapters.mock_ad_server import MockAdServer as MockAdServerAdapter
-from src.adapters.triton_digital import TritonDigital
 from src.core.exceptions import AdCPConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -352,7 +350,7 @@ def _simulating_adapter_config(config_row: DBAdapterConfig) -> dict[str, object]
     }
 
 
-def get_adapter(identity: ResolvedIdentity) -> MockAdServerAdapter | GoogleAdManager | Kevel | TritonDigital:
+def get_adapter(identity: ResolvedIdentity) -> MockAdServerAdapter | GoogleAdManager:
     """The ad-server adapter that acts for *identity*.
 
     The tenant decides which ad server answers and with what configuration; the
@@ -401,7 +399,7 @@ def get_adapter(identity: ResolvedIdentity) -> MockAdServerAdapter | GoogleAdMan
 
 def build_adapter(
     identity: ResolvedIdentity, config_row: DBAdapterConfig | None
-) -> MockAdServerAdapter | GoogleAdManager | Kevel | TritonDigital:
+) -> MockAdServerAdapter | GoogleAdManager:
     """The ad-server adapter that acts for *identity*, built from the *config_row* the caller read.
 
     :func:`get_adapter` states the selection rules. This opens no database session:
@@ -468,18 +466,6 @@ def build_adapter(
             else:
                 adapter_config["company_id"] = None
                 logger.info("[ADAPTER_CONFIG] principal.platform_mappings is None/empty, set company_id=None")
-        elif adapter_type == "kevel":
-            adapter_config["network_id"] = config_row.kevel_network_id or ""
-            adapter_config["api_key"] = config_row.kevel_api_key or ""
-            # Default to True (require approval) for safety
-            adapter_config["manual_approval_required"] = (
-                config_row.kevel_manual_approval_required
-                if config_row.kevel_manual_approval_required is not None
-                else True
-            )
-        elif adapter_type == "triton":
-            adapter_config["station_id"] = config_row.triton_station_id or ""
-            adapter_config["api_key"] = config_row.triton_api_key or ""
 
     if not selected_adapter:
         # Default to mock if no adapter specified
@@ -517,10 +503,6 @@ def build_adapter(
             naming_templates=naming_templates,
             tenant_ai_config=tenant.ai_config,
         )
-    elif selected_adapter == "kevel":
-        return Kevel(adapter_config, principal, tenant_id=tenant_id)
-    elif selected_adapter in ["triton", "triton_digital"]:
-        return TritonDigital(adapter_config, principal, tenant_id=tenant_id)
     else:
         # Default to mock for unsupported adapters
         return _mock_adapter(adapter_config, principal, tenant)

@@ -658,7 +658,6 @@ Feature: BR-UC-002 Create Media Buy
     Examples:
       | agent_url                              | format_id             |
       | https://creative.adcontextprotocol.org | display_300x250_image |
-      | broadstreet://format-source-tenant     | broadstreet_static    |
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/package-request.json pointer=/properties/format_ids/description
     # --- ext-i: Authentication Error ---
 

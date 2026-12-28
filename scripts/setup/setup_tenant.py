@@ -89,15 +89,13 @@ def build_parser() -> argparse.ArgumentParser:
         "card publishes this string verbatim, and it is how a request names the tenant.",
     )
     parser.add_argument(
-        "--adapter", choices=["mock", "google_ad_manager", "kevel"], default="mock", help="Primary ad server adapter"
+        "--adapter", choices=["mock", "google_ad_manager"], default="mock", help="Primary ad server adapter"
     )
     parser.add_argument(
         "--gam-network-code",
         help="Google Ad Manager network code (optional - will be auto-detected from refresh token)",
     )
     parser.add_argument("--gam-refresh-token", help="Google Ad Manager OAuth refresh token")
-    parser.add_argument("--kevel-network-id", help="Kevel network ID")
-    parser.add_argument("--kevel-api-key", help="Kevel API key")
     parser.add_argument("--authorized-domain", action="append", help="Authorized domain (can be used multiple times)")
     parser.add_argument("--admin-email", help="Initial admin email address")
     parser.add_argument("--manual-approval", action="store_true", help="Require manual approval for operations")
@@ -108,8 +106,6 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.adapter == "kevel" and not args.kevel_network_id:
-        parser.error("--kevel-network-id required for Kevel")
     if args.adapter == "google_ad_manager" and not args.gam_refresh_token:
         print("Warning: no refresh token given for Google Ad Manager; configure it in the Admin UI.")
 
@@ -121,12 +117,9 @@ def main(argv: list[str] | None = None) -> int:
         adapter=args.adapter,
         gam_network_code=args.gam_network_code,
         gam_refresh_token=args.gam_refresh_token,
-        kevel_network_id=args.kevel_network_id,
-        kevel_api_key=args.kevel_api_key,
         authorized_domains=tuple(args.authorized_domain) if args.authorized_domain else None,
         admin_email=args.admin_email,
         gam_manual_approval_required=args.manual_approval,
-        kevel_manual_approval_required=args.manual_approval,
         human_review_required=not args.auto_approve_all,
     )
     try:

@@ -144,7 +144,6 @@ _ENTITY_PATTERNS: dict[str, list[str]] = {
     "adapter": [
         "adapter",
         "gam_",
-        "broadstreet",
         "mock_adapter",
     ],
     "inventory": [

@@ -9,22 +9,15 @@ from .base import AdServerAdapter as AdServerAdapter
 from .base import BaseConnectionConfig as BaseConnectionConfig
 from .base import BaseProductConfig as BaseProductConfig
 from .base import TargetingCapabilities as TargetingCapabilities
-from .broadstreet import BroadstreetAdapter
 from .creative_engine import CreativeEngineAdapter
 from .google_ad_manager import GoogleAdManager as GAMAdapter
-from .kevel import Kevel as KevelAdapter
 from .mock_ad_server import MockAdServer as MockAdapter
-from .triton_digital import TritonDigital as TritonAdapter
 
 # Map of adapter type strings to adapter classes
 ADAPTER_REGISTRY = {
     "gam": GAMAdapter,
     "google_ad_manager": GAMAdapter,
-    "broadstreet": BroadstreetAdapter,
-    "kevel": KevelAdapter,
     "mock": MockAdapter,
-    "triton": TritonAdapter,
-    "triton_digital": TritonAdapter,
     "creative_engine": CreativeEngineAdapter,
     # 'xandr': XandrAdapter,
     # 'microsoft_monetize': XandrAdapter
