@@ -14,16 +14,17 @@ from dataclasses import dataclass
 from typing import Any
 
 from adcp.server import TestControllerError
+from adcp.types import AccountReference
 from adcp.types.domains.compliance.get_creative_features_completion import GetCreativeFeaturesComplianceCompletion
 from adcp.types.domains.media_buy.create_media_buy_response import CreateMediaBuyResponse1
 from adcp.types.domains.media_buy.get_products_response import GetProductsResponse
 from adcp.types.domains.signals.get_signals_response import GetSignalsResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from src.core.context_manager import get_context_manager
 from src.core.database.repositories.uow import WorkflowUoW
-from src.core.exceptions import AdCPValidationError
-from src.core.resolved_identity import AccountIdentity
+from src.core.exceptions import AdCPSalesAgentError, AdCPValidationError
+from src.core.resolved_identity import AccountIdentity, with_account
 from src.core.tools.task_management import _spec_task_status, _spec_task_type
 
 #: compliance/task-completion-data.json: the completion branch for each task type the
@@ -34,6 +35,8 @@ _COMPLETION_BRANCH: dict[str, type[BaseModel]] = {
     "create_media_buy": CreateMediaBuyResponse1,
     "get_creative_features": GetCreativeFeaturesComplianceCompletion,
 }
+
+_ACCOUNT_REFERENCE: TypeAdapter[AccountReference] = TypeAdapter(AccountReference)
 
 #: "Source state MUST be submitted, working, or input-required".
 _OPEN_STATES = frozenset({"submitted", "working", "input-required"})
@@ -73,14 +76,32 @@ def _validated_result(task_type: str, result: dict[str, Any]) -> None:
         ) from exc
 
 
+def _requested_for(identity: AccountIdentity, request: dict[str, Any] | None) -> bool:
+    """Whether the request that opened a task named *identity*'s account.
+
+    The workflow step records the principal, not the account, so the account comes from the
+    stored request's ``account`` reference, resolved through the same lookup the controller's
+    gate uses. A request that names no account, or one this principal cannot resolve, owns
+    no account the controller can act for.
+    """
+    reference = (request or {}).get("account")
+    if not isinstance(reference, dict):
+        return False
+    try:
+        owner = with_account(identity, _ACCOUNT_REFERENCE.validate_python(reference))
+    except (ValidationError, AdCPSalesAgentError):
+        return False
+    return owner.account.account_id == identity.account.account_id
+
+
 def complete_task(identity: AccountIdentity, task_id: str, result: dict[str, Any]) -> TaskTransition:
     """Complete the caller's task *task_id* with *result*, or raise the controller error the spec names.
 
-    ``NOT_FOUND`` when the caller's principal owns no such task, the answer ``get_task_status``
-    gives for another principal's task. An identical replay of a completion is a no-op that
-    reports ``completed`` to ``completed``; a terminal task otherwise refuses with
-    ``INVALID_TRANSITION``. The result is stored as the caller sent it: validation only
-    decides whether it is accepted.
+    ``NOT_FOUND`` when the caller's principal owns no such task (the answer ``get_task_status``
+    gives for another principal's task) or the task was opened for another account. An
+    identical replay of a completion is a no-op that reports ``completed`` to ``completed``;
+    a terminal task otherwise refuses with ``INVALID_TRANSITION``. The result is stored as
+    the caller sent it: validation only decides whether it is accepted.
     """
     tenant_id = identity.tenant_id
     with WorkflowUoW(tenant_id) as uow:
@@ -88,15 +109,20 @@ def complete_task(identity: AccountIdentity, task_id: str, result: dict[str, Any
         step = uow.workflows.get_by_step_id(task_id, principal_id=identity.principal.principal_id)
         if step is None:
             raise TestControllerError("NOT_FOUND", f"no task {task_id} for this account")
-        try:
-            task_type = _spec_task_type(step)
-        except AdCPValidationError as exc:
-            raise TestControllerError(
-                "INVALID_PARAMS", f"task {task_id} is not an AdCP task force_task_completion can complete"
-            ) from exc
+        request = step.request_data
         state = _spec_task_status(step)
         stored = step.response_data
+        try:
+            task_type: str | None = _spec_task_type(step)
+        except AdCPValidationError:
+            task_type = None
 
+    if not _requested_for(identity, request):
+        raise TestControllerError("NOT_FOUND", f"no task {task_id} for this account")
+    if task_type is None:
+        raise TestControllerError(
+            "INVALID_PARAMS", f"task {task_id} is not an AdCP task force_task_completion can complete"
+        )
     if state == "completed" and stored == result:
         return TaskTransition(task_id, previous_state="completed")
     if state not in _OPEN_STATES:

@@ -99,6 +99,27 @@ def test_another_principals_task_is_not_found_and_untouched(integration_db) -> N
     assert stored == ("pending", None)
 
 
+def test_a_task_opened_for_another_account_is_not_found_and_untouched(integration_db) -> None:
+    """The step records only the principal: the account comes from the request that opened it.
+
+    The caller holds a sandbox and a live account; a task its live account opened, and one
+    whose request names no account, are not the targeted sandbox account's to complete.
+    """
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller(sandbox=True)
+        env.setup_caller(sandbox=False)
+        live_id = env.open_task(request_data={"account": {"account_id": env.caller_account_id(False)}})
+        unowned_id = env.open_task(request_data={})
+        live = _complete(env, live_id)
+        unowned = _complete(env, unowned_id)
+        live_stored = env.task_row(live_id)
+        unowned_stored = env.task_row(unowned_id)
+    assert (live.success, live.error) == (False, "NOT_FOUND")
+    assert (unowned.success, unowned.error) == (False, "NOT_FOUND")
+    assert live_stored == ("pending", None)
+    assert unowned_stored == ("pending", None)
+
+
 def test_a_result_off_the_tasks_completion_branch_is_invalid_params(integration_db) -> None:
     """A get_products completion for a create_media_buy task; a sync_creatives task, which has no branch."""
     with ComplyTestControllerEnv() as env:

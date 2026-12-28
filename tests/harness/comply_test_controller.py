@@ -115,7 +115,9 @@ class ComplyTestControllerEnv(IntegrationEnv):
     def open_task(self, *, status: str = "pending", tool_name: str = "create_media_buy", **step: Any) -> str:
         """A workflow step for *tool_name* in *status*, owned by this env's principal. Returns its task id.
 
-        ``principal_id`` names another principal of this tenant to own it instead.
+        Its stored request names the caller's sandbox account, as a buyer's request does;
+        ``request_data`` replaces that request. ``principal_id`` names another principal of
+        this tenant to own it instead.
         """
         from tests.factories.principal import PrincipalFactory
         from tests.factories.workflow import ContextFactory, WorkflowStepFactory
@@ -124,6 +126,7 @@ class ComplyTestControllerEnv(IntegrationEnv):
         owner_id = step.pop("principal_id", None)
         if owner_id is not None:
             principal = PrincipalFactory(tenant=tenant, principal_id=owner_id)
+        step.setdefault("request_data", {"account": {"account_id": self.caller_account_id(True)}})
         task = WorkflowStepFactory(
             context=ContextFactory(principal=principal), status=status, tool_name=tool_name, **step
         )
