@@ -32,6 +32,7 @@ from typing import Any
 
 from adcp.server import TestControllerError
 from adcp.types import PricingOption as LibraryPricingOption
+from adcp.types import ReportingCapabilities as LibraryReportingCapabilities
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 from pydantic import TypeAdapter, ValidationError
 
@@ -40,7 +41,7 @@ from src.core.database.models import PricingOption, Product, ProductPublisherSel
 from src.core.database.repositories.uow import ProductUoW
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
 from src.core.json_validators import format_options_document
-from src.core.product_conversion import convert_product_model_to_schema
+from src.core.product_conversion import convert_product_model_to_schema, default_reporting_capabilities
 from src.core.resolved_identity import AccountIdentity
 from src.services.tenant_provisioning import whole_publisher_selectors
 
@@ -54,13 +55,20 @@ _PRODUCT_COLUMNS = (
     "property_targeting_allowed",
     "signal_targeting_allowed",
     "is_custom",
-    "reporting_capabilities",
 )
 #: The ``core/publisher-property-selector.json`` fields a product's publisher selection stores.
 _SELECTOR_FIELDS = ("publisher_domain", "selection_type", "property_ids", "property_tags")
 #: Product-fixture fields consumed by the builder itself (not copied verbatim).
 _PRODUCT_BUILT = frozenset(
-    {"name", "description", "delivery_type", "format_options", "pricing_options", "publisher_properties"}
+    {
+        "name",
+        "description",
+        "delivery_type",
+        "format_options",
+        "pricing_options",
+        "publisher_properties",
+        "reporting_capabilities",
+    }
 )
 
 
@@ -126,6 +134,12 @@ class SeedScopes:
                 uow.products.delete_by_ids(scope.product_ids)
             self._by_tenant[tenant_id] = _Scope(name=name)
 
+    def owns_product(self, tenant_id: str, product_id: str) -> bool:
+        """Only a product this controller committed in this scope can receive new options."""
+        with self._lock:
+            scope = self._by_tenant.get(tenant_id)
+            return scope is not None and product_id in scope.product_ids
+
     def created(self, tenant_id: str, product_id: str) -> None:
         with self._lock:
             self._by_tenant.setdefault(tenant_id, _Scope()).product_ids.add(product_id)
@@ -140,6 +154,28 @@ SEED_SCOPES = SeedScopes()
 _CPA_EVENT_FIELDS = ("event_type", "custom_event_name", "event_source_id")
 
 
+#: The scale of ``PricingOption.rate`` and ``min_spend_per_package`` (``DECIMAL(10, 2)``).
+_STORED_SCALE = Decimal("0.01")
+
+
+def _stored_amount(pricing_option_id: str, name: str, value: Any) -> Decimal | None:
+    """*value* as the column stores it, or ``INVALID_PARAMS`` when the column would round it.
+
+    A seed that stored a rounded amount would serve a price the fixture did not state, and
+    refuse an identical re-seed as diverging.
+    """
+    if value is None:
+        return None
+    amount = Decimal(str(value))
+    if amount != amount.quantize(_STORED_SCALE):
+        raise TestControllerError(
+            "INVALID_PARAMS",
+            f"pricing option {pricing_option_id!r}: {name} {value} has more precision than this seller stores "
+            "(two decimal places)",
+        )
+    return amount
+
+
 def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingOption:
     """The stored row for a wire ``PricingOption`` fixture (the inverse of ``convert_pricing_option_to_adcp``)."""
     try:
@@ -152,11 +188,12 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
     fixed = fixture.get("fixed_price")
     floor = fixture.get("floor_price")
     guidance = dict(fixture.get("price_guidance") or {})
-    # An auction CPV option keeps its floor in ``rate``, where ``convert_pricing_option_to_adcp``
-    # reads it back as ``floor_price``; every other auction model keeps it in the guidance.
-    cpv_floor = pricing_model == "cpv" and fixed is None and floor is not None
-    if floor is not None and not cpv_floor:
+    # Every auction option keeps its floor in the guidance (the ``check_auction_has_price_guidance``
+    # constraint requires ``price_guidance.floor`` on an auction row); an auction CPV option also
+    # keeps it in ``rate``, where ``convert_pricing_option_to_adcp`` reads it back as ``floor_price``.
+    if floor is not None:
         guidance["floor"] = floor
+    cpv_floor = pricing_model == "cpv" and fixed is None and floor is not None
     rate = fixed if fixed is not None else (floor if cpv_floor else None)
     min_spend = fixture.get("min_spend_per_package")
     # The CPA event fields are top-level on the wire and stored in ``parameters``, where
@@ -170,10 +207,10 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
         pricing_model=pricing_model,
         currency=str(fixture["currency"]),
         is_fixed=fixed is not None,
-        rate=Decimal(str(rate)) if rate is not None else None,
+        rate=_stored_amount(pricing_option_id, "rate", rate),
         price_guidance=guidance or None,
         parameters=parameters or None,
-        min_spend_per_package=Decimal(str(min_spend)) if min_spend is not None else None,
+        min_spend_per_package=_stored_amount(pricing_option_id, "min_spend_per_package", min_spend),
     )
 
 
@@ -210,6 +247,8 @@ def seed_pricing_option(
                     "pricing option", pricing_option_id, diverging(_pricing_shape(existing), _pricing_shape(row))
                 )
                 return SeedOutcome(created=False, message=f"pricing option {pricing_option_id!r} already seeded")
+        if not SEED_SCOPES.owns_product(identity.tenant_id, product_id):
+            raise TestControllerError("INVALID_PARAMS", f"product {product_id!r} is not owned by this seed scope")
         uow.products.add_pricing_option(product_id, row)
         _refuse_unservable(uow, identity, product_id)
     return SeedOutcome(created=True, message=f"pricing option {pricing_option_id!r} seeded on {product_id!r}")
@@ -265,9 +304,55 @@ def _declarations(fixture: Mapping[str, Any]) -> list[Any]:
     return [_DEFAULT_DECLARATIONS[bool(_VIDEO_CHANNELS & set(fixture.get("channels") or ()))]]
 
 
+def _reporting_capabilities(product_id: str, value: Any) -> LibraryReportingCapabilities | None:
+    """The fixture's ``reporting_capabilities`` over the seller's defaults, or None when it states none.
+
+    ``core/product.json`` requires several of its fields, and fixtures commonly state only the
+    ones a storyboard grades (``vendor_metrics``, say); the rest take the values a product
+    with no stored capabilities is served with ("Sellers MAY fill in defaults for omitted
+    fields"). A row read back from the column is a document; both forms compare as the model.
+    """
+    if value is None:
+        return None
+    if isinstance(value, LibraryReportingCapabilities):
+        return value
+    default = default_reporting_capabilities()
+    try:
+        return LibraryReportingCapabilities.model_validate(
+            {**{name: getattr(default, name) for name in default.model_fields_set}, **dict(value)}
+        )
+    except ValidationError as exc:
+        raise TestControllerError(
+            "INVALID_PARAMS", f"product {product_id!r} reporting_capabilities: {exc.errors()[0]['msg']}"
+        ) from exc
+
+
+# AdCP 3.2.7 provenance_truth_of_claim and provenance_audit_observation use the
+# conformance service. The structural scenario names a non-routable marker provider.
+# Sandbox fixtures must never extend the seller's outbound trust to other endpoints.
+_CONFORMANCE_VERIFIER = "https://test-agent.adcontextprotocol.org/governance/creative-features/mcp"
+_MARKER_PROVIDER = "https://governance.encypher.seller.example"
+
+
+def _check_verifier_destinations(policy: Any) -> None:
+    if policy is None:
+        return
+    if not isinstance(policy, Mapping) or not isinstance(policy.get("accepted_verifiers", []), list):
+        raise TestControllerError("INVALID_PARAMS", "Invalid creative policy or verifier list")
+    for entry in policy.get("accepted_verifiers", []):
+        if isinstance(entry, Mapping):
+            url = entry.get("agent_url")
+            if url == _CONFORMANCE_VERIFIER:
+                continue
+            if url == _MARKER_PROVIDER and entry.get("feature_id") == "encypher.markers_present_v2":
+                continue
+        raise TestControllerError("INVALID_PARAMS", "Verifier is not approved for conformance testing")
+
+
 def _build_product(
     tenant_id: str, product_id: str, fixture: Mapping[str, Any], selectors: list[dict[str, Any]]
 ) -> Product:
+    _check_verifier_destinations(fixture.get("creative_policy"))
     try:
         format_options = _FORMAT_OPTIONS.validate_python(_declarations(fixture))
     except ValidationError as exc:
@@ -292,6 +377,7 @@ def _build_product(
         implementation_config=None,
         publisher_selections=ProductPublisherSelection.from_selectors(tenant_id, selectors),
         pricing_options=pricing,
+        reporting_capabilities=_reporting_capabilities(product_id, fixture.get("reporting_capabilities")),
         **{column: fixture[column] for column in _PRODUCT_COLUMNS if column in fixture},
     )
 
@@ -306,6 +392,8 @@ def _product_shape(product: Product, fixture: Mapping[str, Any]) -> dict[str, An
         "format_options": product.format_options,
     }
     shape.update({column: getattr(product, column) for column in _PRODUCT_COLUMNS if column in fixture})
+    if "reporting_capabilities" in fixture:
+        shape["reporting_capabilities"] = _reporting_capabilities(product.product_id, product.reporting_capabilities)
     if "publisher_properties" in fixture:
         shape["publishers"] = sorted(
             (s.publisher_domain, s.selection_type, tuple(s.property_ids or ()), tuple(s.property_tags or ()))
@@ -359,7 +447,6 @@ def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[st
             uow.products.create(wanted)
         except FormatOptionsOutsideCommonIntersection as exc:
             raise TestControllerError("INVALID_PARAMS", f"product {product_id!r}: {exc}") from exc
-        SEED_SCOPES.created(identity.tenant_id, product_id)
         # A product with no pricing yet is unservable by definition (core/product.json requires
         # pricing_options); the runner seeds its options next, and seed_pricing_option runs
         # the served-shape check then. CEILING: if that seed never comes, the row
@@ -368,4 +455,6 @@ def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[st
             _refuse_unservable(uow, identity, product_id)
         else:
             _refuse_unoffered(uow, product_id)
+    # Only a successful commit gives scope cleanup permission to delete this id.
+    SEED_SCOPES.created(identity.tenant_id, product_id)
     return SeedOutcome(created=True, message=f"product {product_id!r} seeded{note}")

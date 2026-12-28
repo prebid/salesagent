@@ -149,3 +149,16 @@ def test_a_refused_request_leaves_the_task_open(integration_db) -> None:
     assert (bare.success, bare.error) == (False, "FORBIDDEN")
     assert (live.success, live.error) == (False, "FORBIDDEN")
     assert stored == ("pending", None)
+
+
+def test_resolved_discovery_account_owns_a_forced_task_without_a_body_account(integration_db):
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller()
+        owner = env.caller_account_id(True)
+        task_id = env.open_task(tool_name="get_products", request_data={"sandbox_account_id": owner})
+        other = env.open_task(
+            tool_name="get_products", request_data={"sandbox_account_id": "other", "account": {"account_id": owner}}
+        )
+        assert _complete(env, task_id, {"products": []}).success
+        assert _complete(env, other, {"products": []}).error == "NOT_FOUND"
+        assert env.task_row(other)[0] == "pending"

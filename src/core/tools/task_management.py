@@ -75,6 +75,7 @@ _TASK_TYPE_BY_TOOL: dict[str, str] = {
     "create_media_buy": "create_media_buy",
     "update_media_buy": "update_media_buy",
     "sync_creatives": "sync_creatives",
+    "get_products": "get_products",
 }
 
 #: ``task_type -> AdCP protocol/domain``. DERIVED FROM THE PIN, not chosen: every member of
@@ -91,6 +92,7 @@ _DOMAIN_BY_TASK_TYPE: dict[str, str] = {
     "create_media_buy": "media-buy",
     "update_media_buy": "media-buy",
     "sync_creatives": "media-buy",
+    "get_products": "media-buy",
 }
 
 #: ``task_type``'s domain keyed by the stored ``tool_name``, so a protocol filter and a

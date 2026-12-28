@@ -11,7 +11,7 @@ storyboards assert on ``path: "error"``, so they are returned, never raised.
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Any, ClassVar, Self
 
 from adcp.types import AccountReference, AccountReferenceById, AccountReferenceByNaturalKey
 from adcp.types import BrandReference as LibraryBrandReference
@@ -29,6 +29,7 @@ from adcp.types.domains.compliance.comply_test_controller_response import (
 from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse8 as LibraryControllerError,
 )
+from pydantic import ModelWrapValidatorHandler, PrivateAttr, model_validator
 
 from src.core.schemas._base import BuyerRequest, SalesAgentAdcpResponse
 
@@ -72,6 +73,21 @@ class ComplyTestControllerRequest(BuyerRequest, LibraryComplyTestControllerReque
     TAGS: ClassVar[tuple[str, ...]] = ("compliance", "testing", "sandbox")
 
     account: ControllerAccount | None = None
+
+    # The SDK fills defaults even with exclude_unset (create_media_buy normalizes
+    # status in a before-validator). Keep the submitted result for storage after
+    # both SDK dispatch and validation against the originating task's branch.
+    _submitted_result: dict[str, Any] | None = PrivateAttr(default=None)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def keep_submitted_result(cls, value: Any, handler: ModelWrapValidatorHandler[Self]) -> Self:
+        params = value.get("params") if isinstance(value, dict) else None
+        result = params.get("result") if isinstance(params, dict) else None
+        request = handler(value)
+        if request.scenario == "force_task_completion" and isinstance(result, dict):
+            request._submitted_result = result.copy()
+        return request
 
     def get_account(self) -> None:
         return None

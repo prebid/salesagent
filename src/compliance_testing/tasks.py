@@ -120,7 +120,14 @@ def complete_task(identity: AccountIdentity, task_id: str, result: dict[str, Any
         except AdCPValidationError:
             task_type = None
 
-    if not _requested_for(identity, request):
+    # Forced discovery can run against an already resolved account without the
+    # brief repeating it. Only the get_products directive writes this ownership
+    # metadata. Never fall back to a conflicting buyer-supplied account.
+    forced_owner = (request or {}).get("sandbox_account_id") if task_type == "get_products" else None
+    owns_task = (
+        forced_owner == identity.account.account_id if forced_owner is not None else _requested_for(identity, request)
+    )
+    if not owns_task:
         raise TestControllerError("NOT_FOUND", f"no task {task_id} for this account")
     if task_type is None:
         raise TestControllerError(
