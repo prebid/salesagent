@@ -1069,12 +1069,12 @@ class TestSilentHandlerRulePartition:
     def test_nested_handlers_are_out_of_scope_by_design(self):
         """Handlers nested inside another handler are seen by neither rule.
 
-        Best-effort cleanup inside a failure path (the audit-log write inside the
-        SERVICE_UNAVAILABLE handler of `_get_media_buy_delivery_impl`) is exempt in
+        Best-effort cleanup inside a failure path (deleting a just-created service
+        account when storing its key failed, in `GCPServiceAccountService`) is exempt in
         both rules. That is the reason the partition is "at most one" and not
         "exactly one", so the live instance is pinned rather than left implicit.
         """
-        relpath = "src/core/tools/media_buy_delivery.py"
+        relpath = "src/services/gcp_service_account_service.py"
         tree = parse_module(REPO_ROOT / relpath)
         nested = [
             inner
@@ -1083,8 +1083,8 @@ class TestSilentHandlerRulePartition:
             for inner in ast.walk(outer)
             if isinstance(inner, ast.ExceptHandler) and inner is not outer
         ]
-        assert any(h.name == "audit_err" for h in nested), (
-            f"the nested audit-log handler in {relpath} is gone — re-point this pin at a live "
+        assert any(h.name == "cleanup_error" for h in nested), (
+            f"the nested cleanup handler in {relpath} is gone — re-point this pin at a live "
             "nested handler rather than deleting it"
         )
         seen = {line for _, _, line in find_silent_loop_handlers(tree, relpath)} | {

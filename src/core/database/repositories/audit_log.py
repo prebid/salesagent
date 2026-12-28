@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
+from pydantic import BaseModel
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
@@ -24,7 +25,7 @@ class AuditLogRepository:
         operation: str,
         principal_id: str,
         success: bool,
-        details: dict[str, Any],
+        details: dict[str, Any] | BaseModel,
         principal_name: str | None = None,
         adapter_id: str | None = None,
         error_message: str | None = None,

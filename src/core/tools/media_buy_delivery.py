@@ -83,7 +83,7 @@ from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
-from src.core.database.repositories.uow import DeliveryUoW
+from src.core.database.repositories.uow import AuditUoW, DeliveryUoW
 from src.core.resolved_identity import ResolvedIdentity, identity_of
 from src.core.schemas import (
     AggregatedTotals,
@@ -257,6 +257,8 @@ def get_media_buy_delivery(
     # UoW scope encompasses all code that accesses MediaBuy ORM objects to prevent
     # DetachedInstanceError — the session must stay open while we read attributes
     # like buy.start_date and the package rows' package_config.
+    # The buys whose adapter read failed, with the failure: audited once this unit has closed.
+    delivery_failures: list[tuple[str, Exception]] = []
     with MediaBuyUoW(tenant.tenant_id) as uow:
         assert uow.media_buys is not None
         repo = uow.media_buys
@@ -425,23 +427,7 @@ def get_media_buy_delivery(
 
                     except Exception as e:
                         logger.error("Error getting delivery for %s: %s", media_buy_id, e)
-                        # Write adapter failure to audit trail (NFR-003)
-                        try:
-                            from src.core.database.models import AuditLog
-
-                            audit_log = AuditLog(
-                                tenant_id=tenant.tenant_id,
-                                operation="adapter_delivery_failure",
-                                principal_id=principal_id,
-                                success=False,
-                                error_message=str(e),
-                                details=EntityRefDetails(media_buy_id=media_buy_id),
-                            )
-                            # FIXME(#2129): audit logging should use a repository
-                            if uow.session is not None:
-                                uow.session.add(audit_log)
-                        except Exception as audit_err:
-                            logger.error("Failed to write adapter failure audit log: %s", audit_err)
+                        delivery_failures.append((media_buy_id, e))
                         adapter_errors.append(
                             Error.of(  # structural-guard: advisory per-buy result in GetMediaBuyDeliveryResponse.errors[]
                                 ErrorCode.SERVICE_UNAVAILABLE,
@@ -685,7 +671,31 @@ def get_media_buy_delivery(
             else "No delivery data found for the specified period.",
         )
 
+    _audit_delivery_failures(tenant.tenant_id, principal_id, delivery_failures)
     return response
+
+
+def _audit_delivery_failures(tenant_id: str, principal_id: str, failures: list[tuple[str, Exception]]) -> None:
+    """Write one audit record per failed adapter read (NFR-003), on the audit unit's own session.
+
+    Runs after the delivery read's unit has closed, so the records commit on their own. A
+    failure to write them is logged: the buyer still gets the delivery answer.
+    """
+    if not failures:
+        return
+    try:
+        with AuditUoW(tenant_id) as audit:
+            assert audit.audit_logs is not None
+            for media_buy_id, error in failures:
+                audit.audit_logs.record(
+                    operation="adapter_delivery_failure",
+                    principal_id=principal_id,
+                    success=False,
+                    error_message=str(error),
+                    details=EntityRefDetails(media_buy_id=media_buy_id),
+                )
+    except Exception as audit_err:
+        logger.error("Failed to write adapter failure audit log: %s", audit_err)
 
 
 def _resolve_delivery_status_filter(
