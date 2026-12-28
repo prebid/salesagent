@@ -65,6 +65,9 @@ select = ["TID251"]
 "src/core/json_validators.py" = ["TID251"]
 "src/admin/**" = ["TID251"]
 "src/core/schemas/_base.py" = ["TID251"]
+# The sandbox-only controller's hand-off to the adcp SDK's JSON dispatcher. Mirrored in
+# .ast-grep/rules/serialize-only-at-the-edges.yml.
+"src/compliance_testing/sdk.py" = ["TID251"]
 
 [lint.flake8-tidy-imports.banned-api]
 "pydantic_core.to_jsonable_python".msg = "A model is serialized only at an edge (the wire, an outbound body, the idempotency hash, the persistence edge, the admin UI's JSON). Hand the model through; a receiving model adopts a sibling generated class with a mode='before' validator or from_attributes=True, never by a dump in the caller (salesagent-3cs7o.12)."

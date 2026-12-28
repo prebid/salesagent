@@ -13,7 +13,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from src.compliance_testing.seeding import ControllerFailure, SeedOutcome, diverging, refuse_divergence
+from adcp.server import TestControllerError
+
+from src.compliance_testing.seeding import SeedOutcome, diverging, refuse_divergence
 from src.core.database.models import Account
 from src.core.database.repositories.account import AccountRepository, NaturalKey
 from src.core.database.repositories.uow import AccountUoW
@@ -66,7 +68,7 @@ def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[st
     """
     wanted = _wanted_account_shape(fixture)
     if not wanted["brand_domain"] or not wanted["operator"]:
-        raise ControllerFailure("INVALID_PARAMS", "seed_account fixture requires brand.domain and operator")
+        raise TestControllerError("INVALID_PARAMS", "seed_account fixture requires brand.domain and operator")
     principal_id = identity.principal.principal_id
     with AccountUoW(identity.tenant_id) as uow:
         assert uow.accounts is not None
@@ -84,7 +86,7 @@ def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[st
             # A pre-provisioned row with no billing recorded holds no opinion to diverge from.
             fields = [f for f in diverging(stored, wanted) if not (f == "billing" and stored["billing"] is None)]
             if fields and not existing.sandbox:
-                raise ControllerFailure(
+                raise TestControllerError(
                     "FORBIDDEN",
                     f"account {existing.account_id!r} is not a sandbox account; the controller will not change it",
                 )

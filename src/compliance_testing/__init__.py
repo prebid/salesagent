@@ -17,9 +17,11 @@ production:
 No module outside this package imports it except that hook
 (``.ast-grep/rules/compliance-testing-imported-only-by-its-install-hook.yml``).
 
-Implemented scenarios (slice 1): ``list_scenarios``, ``seed_account``, ``seed_product``,
-``seed_pricing_option``. Everything else answers ``UNKNOWN_SCENARIO``, which the spec makes
-a coverage gap rather than a failure.
+The controller protocol is the ``adcp`` SDK's: its dispatcher validates and routes each
+request (:mod:`src.compliance_testing.sdk`) to this seller's ``TestControllerStore``
+(:mod:`src.compliance_testing.store`), after this seller's per-request sandbox gate
+(:mod:`src.compliance_testing.controller`). A scenario the store does not override answers
+``UNKNOWN_SCENARIO``, which the spec makes a coverage gap rather than a failure.
 """
 
 from src.compliance_testing.controller import SCENARIOS, _comply_test_controller_impl

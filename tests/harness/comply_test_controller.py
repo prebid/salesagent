@@ -12,6 +12,7 @@ Nothing external is patched: the controller writes only this seller's own tables
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from tests.harness._base import IntegrationEnv
@@ -77,8 +78,10 @@ class ComplyTestControllerEnv(IntegrationEnv):
         }
         if params is not None:
             payload["params"] = params
-        return _comply_test_controller_impl(
-            req=ComplyTestControllerRequest.model_validate(payload), identity=self.identity
+        return asyncio.run(
+            _comply_test_controller_impl(
+                req=ComplyTestControllerRequest.model_validate(payload), identity=self.identity
+            )
         )
 
     def is_offered(self, product_id: str) -> bool:

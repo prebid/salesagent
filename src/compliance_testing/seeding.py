@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
+from adcp.server import TestControllerError
 from adcp.types import PricingOption as LibraryPricingOption
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
 from pydantic import TypeAdapter, ValidationError
@@ -60,20 +61,6 @@ _PRODUCT_BUILT = frozenset(
 )
 
 
-class ControllerFailure(Exception):
-    """A scenario that cannot be honoured: one of the controller's own error codes, and why.
-
-    Never leaves the package: the controller turns it into the ControllerError branch. A plain
-    class, not a frozen dataclass: raising sets ``__traceback__``, which a frozen dataclass
-    refuses.
-    """
-
-    def __init__(self, code: str, detail: str) -> None:
-        super().__init__(f"{code}: {detail}")
-        self.code = code
-        self.detail = detail
-
-
 @dataclass(frozen=True)
 class SeedOutcome:
     created: bool
@@ -86,7 +73,7 @@ def diverging(stored: Mapping[str, Any], wanted: Mapping[str, Any]) -> list[str]
 
 def refuse_divergence(kind: str, entity_id: str, fields: list[str]) -> None:
     if fields:
-        raise ControllerFailure(
+        raise TestControllerError(
             "INVALID_PARAMS",
             f"{kind} {entity_id!r} already exists with a different fixture (diverging: {', '.join(fields)}); "
             "re-seeding does not merge, use a force_* scenario to change state",
@@ -155,7 +142,7 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
     try:
         _PRICING_OPTION.validate_python({**fixture, "pricing_option_id": pricing_option_id})
     except ValidationError as exc:
-        raise ControllerFailure(
+        raise TestControllerError(
             "INVALID_PARAMS", f"pricing option {pricing_option_id!r}: {exc.errors()[0]['msg']}"
         ) from exc
     fixed = fixture.get("fixed_price")
@@ -204,7 +191,7 @@ def seed_pricing_option(
         assert uow.products is not None
         product = uow.products.get_by_id_with_pricing(product_id)
         if product is None:
-            raise ControllerFailure(
+            raise TestControllerError(
                 "INVALID_PARAMS",
                 f"product {product_id!r} does not exist; seed_product must run before seed_pricing_option",
             )
@@ -269,7 +256,7 @@ def _build_product(
     try:
         format_options = _FORMAT_OPTIONS.validate_python(_declarations(fixture))
     except ValidationError as exc:
-        raise ControllerFailure(
+        raise TestControllerError(
             "INVALID_PARAMS", f"product {product_id!r} format_options: {exc.errors()[0]['msg']}"
         ) from exc
     pricing = [
@@ -316,7 +303,7 @@ def _product_shape(product: Product, fixture: Mapping[str, Any]) -> dict[str, An
 def _refuse_unoffered(uow: ProductUoW, product_id: str) -> list[Any]:
     offered = uow.list_offered([product_id])
     if not offered:
-        raise ControllerFailure(
+        raise TestControllerError(
             "INVALID_PARAMS", f"product {product_id!r} would not be offered: no publisher of this tenant authorizes it"
         )
     return offered
@@ -335,7 +322,7 @@ def _refuse_unservable(uow: ProductUoW, identity: AccountIdentity, product_id: s
             offered[0].product, identity.tenant.ad_server, publisher_properties=offered[0].publisher_properties
         )
     except (ValueError, ValidationError) as exc:
-        raise ControllerFailure("INVALID_PARAMS", f"product {product_id!r} cannot be served: {exc}") from exc
+        raise TestControllerError("INVALID_PARAMS", f"product {product_id!r} cannot be served: {exc}") from exc
 
 
 def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
@@ -356,7 +343,7 @@ def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[st
         try:
             uow.products.create(wanted)
         except FormatOptionsOutsideCommonIntersection as exc:
-            raise ControllerFailure("INVALID_PARAMS", f"product {product_id!r}: {exc}") from exc
+            raise TestControllerError("INVALID_PARAMS", f"product {product_id!r}: {exc}") from exc
         SEED_SCOPES.created(identity.tenant_id, product_id)
         # A product with no pricing yet is unservable by definition (core/product.json requires
         # pricing_options); the runner seeds its options next, and seed_pricing_option runs
