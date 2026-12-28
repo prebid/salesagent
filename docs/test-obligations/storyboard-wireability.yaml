@@ -682,7 +682,7 @@ steps:
   "universal/pagination-integrity-list-accounts.yaml::seed_account_1":
     verdict: not_wireable
     axes: {given: yes, when: no, then: yes}
-    blocker: "WHEN is a comply_test_controller backdoor call, not an AdCP client request the production agent answers. There is no comply_test_controller implementation anywhere in src/ (only tests/unit/test_architecture_storyboard_controller_divergence.py, which classifies such storyboards as 'ungradable (comply_test_controller)'). The equivalent precondition is reachable via sync_accounts, so the dependent pagination steps stay wireable while this seeding step itself is not."
+    blocker: "WHEN is a comply_test_controller backdoor call, not an AdCP client request the production agent answers. The controller exists only on the storyboard deployment (src/compliance_testing, absent from release images), and the in-network BDD stack does not wire it. The equivalent precondition is reachable via sync_accounts, so the dependent pagination steps stay wireable while this seeding step itself is not."
     evidence: "task: comply_test_controller / comply_scenario: seed_account / stateful: true, sample_request: {scenario: \"seed_account\", params: {account_id: \"acct_pagination_integrity_accounts_1\", fixture: {...sandbox: true...}}}; storyboard header 'requires:\\n  - controller' and 'prerequisites: controller_seeding: true'. Validation is only '- check: field_value, path: \"success\", value: true'."
   "universal/pagination-integrity-list-accounts.yaml::seed_account_2":
     verdict: not_wireable
