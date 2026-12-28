@@ -1311,13 +1311,12 @@ def _setup_ad_server_currencies(ctx: dict, currency: str, *, secondary: list[str
     ``currency`` goes into the tenant's CurrencyLimit table so the tenant gate passes and
     the ad-server gate (the adapter's ``supported_currencies``: here the mock's
     ``currencies``, USD then ``secondary``) is the one graded. ``secondary`` lists the ad
-    server's enabled secondary currencies. Written through the AdapterConfig upsert the e2e
-    server reads as well.
+    server's enabled secondary currencies. Written through the env's record owner, which the e2e
+    server reads as well and which puts the record back when the env exits.
     """
     from src.adapters import mock
     from src.core.adapter_factory import stored_settings
     from src.core.database.models import AdapterConfig
-    from tests.factories.core import set_adapter_type
 
     env = ctx["env"]
     tenant_id = ctx["tenant"].tenant_id
@@ -1325,7 +1324,7 @@ def _setup_ad_server_currencies(ctx: dict, currency: str, *, secondary: list[str
     row = env.get_session().get(AdapterConfig, tenant_id)
     settings = stored_settings(row) if row is not None and row.adapter_type == mock.ID else mock.Settings()
     settings.currencies = ["USD", *secondary]
-    set_adapter_type(env, tenant_id, mock.ID, settings)
+    env.run_ad_server(mock.ID, settings)
     _select_currency_option(ctx, currency)
 
 

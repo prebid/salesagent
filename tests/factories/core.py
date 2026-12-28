@@ -652,24 +652,6 @@ def stand_in_gam_settings(**fields: Any) -> Any:
     return gam.Settings(**{"network_code": "123456", "auth": OAuth.for_token("test_refresh_token"), **fields})
 
 
-def set_adapter_type(env: Any, tenant_id: str, adapter_type: str, settings: Any = None) -> AdapterConfig:
-    """Point a tenant's ``AdapterConfig`` at *adapter_type*, with that adapter's *settings* (BDD/E2E support).
-
-    The adapter factory (``src.core.adapter_factory``) reads this record as the one source
-    for a tenant's ad server, so writing a name outside ``ADAPTERS`` reproduces an
-    ordinary operator misconfiguration: the factory refuses it with
-    ``AdCPConfigurationError``. That is a real production state, which is why the
-    capability-degradation scenarios use it instead of a fault-injection flag.
-
-    Written through ``AdapterConfigFactory``, which updates the tenant's record in place.
-    """
-    row = AdapterConfigFactory(
-        tenant=env.get_session().get(Tenant, tenant_id), adapter_type=adapter_type, settings=settings
-    )
-    env._commit_factory_data()
-    return row
-
-
 def delete_adapter_config(session: Any, tenant_id: str) -> None:
     """Delete a tenant's ``AdapterConfig`` record on *session*; the caller commits (BDD/E2E support).
 

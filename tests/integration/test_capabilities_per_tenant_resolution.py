@@ -44,8 +44,7 @@ import pytest
 from adcp.types.domains.enums.channels import MediaChannel
 
 from src.adapters import mock
-from tests.factories import ProductFactory
-from tests.factories.core import set_adapter_type
+from tests.factories import AdapterConfigFactory, ProductFactory
 from tests.factories.publisher import authorize_publishers
 from tests.harness._base import IntegrationEnv
 
@@ -86,7 +85,8 @@ class TestAResolvableAdapterIsUnaffected:
         """
         with IntegrationEnv(tenant_id="t_ok_adapter", principal_id="p_ok_adapter") as env:
             tenant, _principal = _tenant_with_a_portfolio(env)
-            set_adapter_type(env, tenant.tenant_id, "mock")
+            AdapterConfigFactory(tenant=tenant, adapter_type=mock.ID)
+            env._commit_factory_data()
 
             from src.core.tools.capabilities import _get_adcp_capabilities_impl
 

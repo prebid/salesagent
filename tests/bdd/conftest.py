@@ -528,7 +528,8 @@ _XFAIL_TAGS: dict[str, str] = {
     # entry in e2e_rest_known_failures.txt: this strict marker covers e2e_rest too.
     "T-UC-006-local-gam-change-under-review-held-product-deleted": (
         "the creative's only buy lost its product, so the hold reaches no adapter and GAM keeps "
-        "serving the prior revision; products are archived, never deleted — prebid/salesagent#2483"
+        "serving the prior revision; delete_product lets an operator delete the product of a live "
+        "buy, which it should refuse — prebid/salesagent#2964"
     ),
     "T-UC-006-local-gam-change-under-review-held-assignment-removed": (
         "the creative was removed from its last package, so the hold reaches no buy and GAM keeps "

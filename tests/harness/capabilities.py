@@ -412,10 +412,10 @@ class CapabilitiesEnv(AdServerRecordMixin, PublisherAdagentsMixin, AdminOperator
         self._adapter_mock.get_targeting_capabilities.return_value = TargetingCapabilities(**dims)
 
     def _realize_gam_adapter_class(self) -> None:
-        """Point the tenant's ``AdapterConfig`` at Google Ad Manager (the existing upsert)."""
-        from tests.factories.core import set_adapter_type
+        """Point the tenant's ``AdapterConfig`` at Google Ad Manager, through the record's one owner."""
+        from src.adapters import gam
 
-        set_adapter_type(self, self._tenant_id, "google_ad_manager")
+        self.run_ad_server(gam.ID)
 
     @realize_e2e(_realize_gam_adapter_class)
     def use_gam_adapter_class(self) -> None:
@@ -432,8 +432,8 @@ class CapabilitiesEnv(AdServerRecordMixin, PublisherAdagentsMixin, AdminOperator
         * it is not ``onboard_gam`` (tests/utils/tenant_setup.py): that one writer of a GAM
           seller's onboarding creates the ``AdapterConfig`` row the create path needs, and
           fails on the primary key when the tenant already has one, as a tenant on the live
-          server does. This changes only ``adapter_type``, through ``set_adapter_type``'s
-          upsert, whether or not the row exists.
+          server does. This changes only ``adapter_type``, through :meth:`run_ad_server`,
+          whether or not the row exists, and puts the record back when the env exits.
         """
         self._realize_gam_adapter_class()
 
@@ -452,9 +452,7 @@ class CapabilitiesEnv(AdServerRecordMixin, PublisherAdagentsMixin, AdminOperator
         deployment reaches. Scoped to the scenario's own tenant, so the
         misconfiguration cannot follow any other tenant onto the media-buy path.
         """
-        from tests.factories.core import set_adapter_type
-
-        set_adapter_type(self, self._tenant_id, "__no_such_ad_server__")
+        self.run_ad_server("__no_such_ad_server__")
 
     @realize_e2e(_realize_adapter_unavailable)
     def make_adapter_unavailable(self) -> None:

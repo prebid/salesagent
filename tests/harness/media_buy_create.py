@@ -64,6 +64,7 @@ def _no_ad_server_record_on_the_live_stack(self: MediaBuyCreateEnv) -> None:
 def _live_ad_server_on_the_live_stack(
     self: MediaBuyCreateEnv,
     adapter_type: str,
+    settings: Any = None,
     *,
     gam_network_code: str | None = "123456789",
     gam_credential: bool = False,
@@ -81,7 +82,7 @@ def _live_ad_server_on_the_live_stack(
     and claiming to have set something in a process that is not the server's is the
     silent lie :func:`realize_e2e` exists to prevent.
     """
-    self._write_adapter_config(adapter_type, gam_network_code=gam_network_code, gam_credential=gam_credential)
+    self._write_adapter_config(adapter_type, settings, gam_network_code=gam_network_code, gam_credential=gam_credential)
 
 
 #: Audit operation the Mock adapter writes, one row per creative push, as
@@ -775,9 +776,14 @@ class MediaBuyCreateEnv(
 
     @realize_e2e(_live_ad_server_on_the_live_stack)
     def run_ad_server(
-        self, adapter_type: str, *, gam_network_code: str | None = "123456789", gam_credential: bool = False
+        self,
+        adapter_type: str,
+        settings: Any = None,
+        *,
+        gam_network_code: str | None = "123456789",
+        gam_credential: bool = False,
     ) -> None:
-        """Give the tenant a REAL ad-server configuration of *adapter_type*.
+        """Give the tenant a REAL ad-server configuration of *adapter_type*, holding *settings* when given.
 
         Two halves, and the second is the reason this is not just a factory call.
 
@@ -804,7 +810,9 @@ class MediaBuyCreateEnv(
         The e2e branch does only half 1: the live server patches nothing, so the
         decision is already production's there.
         """
-        self._write_adapter_config(adapter_type, gam_network_code=gam_network_code, gam_credential=gam_credential)
+        self._write_adapter_config(
+            adapter_type, settings, gam_network_code=gam_network_code, gam_credential=gam_credential
+        )
         self._run_the_tenant_adapter_here()
 
     @realize_e2e(_no_ad_server_record_on_the_live_stack)
@@ -831,24 +839,22 @@ class MediaBuyCreateEnv(
         return self.get_session().scalars(stmt).one()
 
     def _write_adapter_config(
-        self, adapter_type: str, *, gam_network_code: str | None, gam_credential: bool = False
+        self, adapter_type: str, settings: Any = None, *, gam_network_code: str | None, gam_credential: bool = False
     ) -> None:
-        """The tenant's ``adapter_config`` record names *adapter_type*, committed.
+        """The tenant's ``adapter_config`` record names *adapter_type* and holds *settings*, committed.
 
-        A GAM record holds GAM's settings with *gam_network_code*, and an OAuth refresh token as
-        its credential when *gam_credential*; any other record holds its adapter's defaults.
+        With no *settings*, a GAM record holds GAM's settings with *gam_network_code*, and an OAuth
+        refresh token as its credential when *gam_credential*; any other record holds its adapter's
+        defaults.
         """
         from src.adapters import gam
         from src.adapters.gam.settings import OAuth
 
         self.setup_default_data()
-        settings = (
-            gam.Settings(
+        if settings is None and adapter_type == gam.ID:
+            settings = gam.Settings(
                 network_code=gam_network_code, auth=OAuth.for_token("bdd-refresh-token") if gam_credential else None
             )
-            if adapter_type == gam.ID
-            else None
-        )
         self._store_ad_server_record(adapter_type, settings)
 
     def _default_account_id(self) -> str:
