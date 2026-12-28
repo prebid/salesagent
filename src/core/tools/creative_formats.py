@@ -68,6 +68,7 @@ from adcp import ErrorCode
 from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import AppErrorCode
 from src.core.resolved_identity import PublicIdentity
+from src.core.sandbox_directives import SANDBOX_DIRECTIVES
 from src.core.schemas import Error as AdCPResponseError
 
 if TYPE_CHECKING:
@@ -85,7 +86,9 @@ def _list_creative_formats_impl(
 ) -> ListCreativeFormatsResponse:
     """The deprecated 3.x compatibility list: the named formats this seller's products declare.
 
-    A PROJECTION OF THE PRODUCTS, never a catalogue of its own. media-buy/specification.mdx
+    A PROJECTION OF THE PRODUCTS, never a catalogue of its own, with one sandbox-only
+    exception: a sandbox account's formats seeded by ``comply_test_controller``
+    (:meth:`src.core.sandbox_directives.SandboxDirectives.seeded_creative_formats`). media-buy/specification.mdx
     § Canonical creative-format discovery: "Compatibility `list_creative_formats` responses
     MAY be projected from canonical declarations for older 3.x peers, but MUST NOT be
     independently authored", and creative/sales-agent-creative-capabilities.mdx §
@@ -157,6 +160,11 @@ def _list_creative_formats_impl(
         for f in [*fetch_result.formats, *adapter_served_creative_formats(tenant.tenant_id)]
         if any(registry.lists_format(f, agent_url, f.format_id.id) for agent_url in declared.get(f.format_id.id, ()))
     ]
+    # THE SANDBOX SEAM: formats comply_test_controller seeded for the sandbox account the
+    # request names. Empty, after one attribute read, for every other caller, so for them
+    # the list stays the products' projection alone. A seeded format then passes every
+    # filter, the sort and the pagination below like any other.
+    formats.extend(SANDBOX_DIRECTIVES.seeded_creative_formats(identity))
     agent_errors = _route_agent_failures(fetch_result, req)
 
     # Apply filters from request

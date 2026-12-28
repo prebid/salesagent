@@ -6,23 +6,28 @@ sandbox account": the next brief-mode ``get_products`` returns the submitted tas
 the structured rejection (``get_products_async.yaml``, ``get_products_rejected.yaml``).
 ``force_upstream_unavailable`` marks an upstream unreachable, so ``get_products`` answers from
 "cache" with a ``STALE_RESPONSE`` advisory in ``errors[]`` (``stale-response-advisory.yaml``).
+``seed_creative_format`` holds a format the account's ``list_creative_formats`` lists ("the
+seller MUST expose the seeded format_id in list_creative_formats responses",
+``pagination-integrity-creative-formats.yaml``).
 
-The controller writes here, and ``get_products`` reads here, through one seam
-(:meth:`SandboxDirectives.take_get_products`). Production cannot be affected:
+The controller writes here, and each tool reads here through one seam: ``get_products``
+through :meth:`SandboxDirectives.take_get_products`, ``list_creative_formats`` through
+:meth:`SandboxDirectives.seeded_creative_formats`. Production cannot be affected:
 
-* **Written only by the controller.** :data:`SANDBOX_DIRECTIVES`' ``force_*`` methods are
-  called from ``src/compliance_testing`` alone
+* **Written only by the controller.** :data:`SANDBOX_DIRECTIVES`' writers (the ``force_*`` methods
+  and ``seed_creative_format``) are called from ``src/compliance_testing`` alone
   (``.ast-grep/rules/sandbox-directives-written-only-by-the-controller.yml``), a package
   release images do not contain.
 * **Scoped to one sandbox account.** A directive is keyed on ``(tenant, principal, account)``,
   and the writer refuses an identity whose account is not sandbox.
-* **Never acted on for a live account.** The reader checks ``identity.in_sandbox`` (the one
-  sandbox predicate, ``ResolvedIdentity.in_sandbox``) FIRST and returns ``None`` for anything
+* **Never acted on for a live account.** Each reader checks ``identity.in_sandbox`` (the one
+  sandbox predicate, ``ResolvedIdentity.in_sandbox``) FIRST and returns nothing for anything
   else, so a directive stored under a live account's key is never read.
-* **Free when absent.** For a live or anonymous caller the read is that one attribute check,
+* **Free when absent.** For a live or anonymous caller each read is that one attribute check,
   with no lock, no database read and no I/O.
 * **One-shot, and expiring.** Taking a directive removes it, and one not taken within
-  :data:`DIRECTIVE_TTL_SECONDS` is discarded.
+  :data:`DIRECTIVE_TTL_SECONDS` is discarded. A seeded format is listed (not consumed) until
+  the same TTL passes.
 
 Process memory, not a table: every storyboard that uses these scenarios registers the
 directive and makes the call it shapes within one run, against one server process
@@ -34,8 +39,9 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from adcp.types import BuyingMode
 
@@ -45,6 +51,7 @@ from src.core.errors.details import StaleResponseDetails, StaleUpstream
 from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
 from src.core.schemas import (
     Error,
+    Format,
     GetProductsRejected,
     GetProductsRequest,
     GetProductsResponse,
@@ -138,6 +145,14 @@ class UpstreamOutage:
         return response
 
 
+@dataclass(frozen=True)
+class SeededFormat:
+    """``seed_creative_format``: the format ``list_creative_formats`` lists, and the fixture it came from."""
+
+    format: Format
+    fixture: Mapping[str, Any]
+
+
 GetProductsArm = SubmittedArm | RejectedArm
 GetProductsDirective = SubmittedArm | RejectedArm | UpstreamOutage
 
@@ -161,6 +176,7 @@ class SandboxDirectives:
         self._lock = threading.Lock()
         self._arms: dict[_AccountKey, tuple[GetProductsArm, float]] = {}
         self._outages: dict[tuple[_AccountKey, str], tuple[UpstreamOutage, float]] = {}
+        self._formats: dict[_AccountKey, dict[str, tuple[SeededFormat, float]]] = {}
 
     def force_get_products_arm(self, account: ResolvedIdentity, arm: GetProductsArm) -> None:
         """Register *arm* for *account*'s next brief-mode get_products, replacing any pending one."""
@@ -173,6 +189,41 @@ class SandboxDirectives:
         key = _sandbox_key(account)
         with self._lock:
             self._outages[(key, tool)] = (outage, self._clock() + DIRECTIVE_TTL_SECONDS)
+
+    def seed_creative_format(self, account: ResolvedIdentity, seeded: SeededFormat) -> SeededFormat | None:
+        """Hold *seeded* for *account*'s ``list_creative_formats``, unless a different fixture holds its id.
+
+        Returns the unexpired format already held under the same ``format_id``, or None. When
+        that one came from a different fixture it is kept and *seeded* is not stored, so the
+        caller can refuse the re-seed (comply-test-controller.mdx, "Seeding semantics and
+        ordering": an equivalent re-seed succeeds, a diverging one is ``INVALID_PARAMS``). A
+        seeded format is listed until it expires; a read does not consume it.
+        """
+        key = _sandbox_key(account)
+        format_id = seeded.format.format_id.id
+        now = self._clock()
+        with self._lock:
+            held = self._formats.setdefault(key, {})
+            entry = held.get(format_id)
+            previous = entry[0] if entry is not None and entry[1] >= now else None
+            if previous is None or previous.fixture == seeded.fixture:
+                held[format_id] = (seeded, now + DIRECTIVE_TTL_SECONDS)
+        return previous
+
+    def seeded_creative_formats(self, identity: PublicIdentity) -> list[Format]:
+        """THE SEAM ``list_creative_formats`` reads: the formats seeded for this caller's sandbox account.
+
+        Empty for every caller whose account is not sandbox, decided before anything else is
+        read, as :meth:`take_get_products` decides.
+        """
+        if not identity.in_sandbox:
+            return []
+        assert isinstance(identity, ResolvedIdentity)  # in_sandbox is True only on a resolved account
+        key = _account_key(identity)
+        now = self._clock()
+        with self._lock:
+            held = self._formats.get(key, {})
+            return [seeded.format for seeded, expires in held.values() if expires >= now]
 
     def take_get_products(self, req: GetProductsRequest, identity: PublicIdentity) -> GetProductsDirective | None:
         """THE SEAM ``get_products`` reads: the directive this call consumes, or ``None``.

@@ -4,7 +4,7 @@
 nothing but ``src/compliance_testing`` (absent from release images) writes to it is enforced by
 ``.ast-grep/rules/sandbox-directives-written-only-by-the-controller.yml``, run by
 ``make quality``. The cases below prove the rule fires on both writers from production code,
-leaves the reader alone, and that its exemption still has a subject.
+leaves the readers alone, and that its exemption still has a subject.
 """
 
 from __future__ import annotations
@@ -25,12 +25,14 @@ from src.core.sandbox_directives import SANDBOX_DIRECTIVES
 
 SANDBOX_DIRECTIVES.force_get_products_arm(identity, arm)
 SANDBOX_DIRECTIVES.force_upstream_unavailable(identity, "get_products", outage)
+SANDBOX_DIRECTIVES.seed_creative_format(identity, seeded)
 """
 
 _READER = """\
 from src.core.sandbox_directives import SANDBOX_DIRECTIVES
 
 directive = SANDBOX_DIRECTIVES.take_get_products(req, identity)
+formats = SANDBOX_DIRECTIVES.seeded_creative_formats(identity)
 """
 
 
@@ -56,7 +58,7 @@ def test_a_writer_outside_the_controller_is_refused(staged: Path, rel_dir: str) 
     probe = write_ast_grep_probe(staged, rel_dir, _WRITERS)
     found = _scan(probe, cwd=staged)
     assert {m["ruleId"] for m in found} == {RULE_ID}
-    assert len({m["range"]["start"]["line"] for m in found}) == 2, found
+    assert len({m["range"]["start"]["line"] for m in found}) == 3, found
 
 
 def test_the_reader_is_not_refused(staged: Path) -> None:
