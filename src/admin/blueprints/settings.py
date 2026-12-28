@@ -23,7 +23,7 @@ from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import caller_reads_json
 from src.admin.utils.secret_fields import KEEP, submitted_secret
 from src.admin.utils.url_policy import require_allowed_url
-from src.core.adapter_factory import adapter_id_of, edited_settings, registered_posted_names
+from src.core.adapter_factory import adapter_id_of, edited_settings, registered_posted_names, settings_for_edit
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -1018,6 +1018,24 @@ def update_business_rules(tenant_id):
         # Parse form data into PolicyService format
         updates = parse_form_data_to_policy_updates(data)
 
+        if "human_review_required" in data:
+            manual_approval_value = data.get("human_review_required") in [True, "true", "on", 1, "1"]
+        elif not request.is_json:
+            # Checkbox not present in form data means unchecked
+            manual_approval_value = False
+        else:
+            manual_approval_value = None
+
+        # The approval setting is also the tenant's ad server's. Its settings are read before
+        # anything is written, so settings the factory refuses (a record naming an ad server this
+        # deployment doesn't run, settings that do not validate) refuse the whole form, and the
+        # policies below are not stored either.
+        if manual_approval_value is not None:
+            with get_db_session() as db_session:
+                adapter_configs = AdapterConfigRepository(db_session, tenant_id)
+                if adapter_configs.find_by_tenant() is not None:
+                    settings_for_edit(adapter_configs)
+
         # Update policies using service (validates and saves atomically)
         PolicyService.update_policies(tenant_id, updates)
 
@@ -1026,13 +1044,6 @@ def update_business_rules(tenant_id):
         with get_db_session() as db_session:
             tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
             if tenant:
-                if "human_review_required" in data:
-                    manual_approval_value = data.get("human_review_required") in [True, "true", "on", 1, "1"]
-                elif not request.is_json:
-                    # Checkbox not present in form data means unchecked
-                    manual_approval_value = False
-                else:
-                    manual_approval_value = None
                 if manual_approval_value is not None:
                     tenant.human_review_required = manual_approval_value
                     # The tenant's ad server takes the same setting, whichever adapter it is.

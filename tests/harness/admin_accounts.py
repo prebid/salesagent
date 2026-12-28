@@ -576,6 +576,15 @@ class AdminAccountEnv(AdServerRecordMixin):
         record = read_adapter_config(tenant_id)
         return None if record is None else (record.adapter_type, record.config_json)
 
+    def order_name_template_of(self, tenant_id: str | None = None) -> str | None:
+        """The order name template *tenant_id* (this env's tenant by default) has stored."""
+        from sqlalchemy import select
+
+        with get_db_session() as session:
+            return session.scalars(
+                select(Tenant.order_name_template).filter_by(tenant_id=tenant_id or self._tenant_id)
+            ).one()
+
     def tenant_id_named(self, name: str) -> str | None:
         """The id of the stored tenant named *name*, or None."""
         from sqlalchemy import select

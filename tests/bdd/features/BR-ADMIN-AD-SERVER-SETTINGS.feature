@@ -319,6 +319,25 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | an OAuth token    | the tenant is onboarded to Google Ad Manager                                                                 | ""    | auth              | None                                   |
       | an OAuth token    | the tenant is onboarded to Google Ad Manager                                                                 | " "   | auth              | None                                   |
 
+  # The business-rules form also sets the ad server's approval setting. A tenant whose ad-server
+  # settings the factory refuses has the whole form refused, before any of it is stored: the
+  # settings are read before the policies are written, so the operator never gets an error for a
+  # form that was half saved.
+  @T-ADMIN-ADSETTINGS-042 @json
+  Scenario Outline: The business-rules form is refused, and nothing of it stored, for a seller whose ad-server settings are refused - <state>
+    Given <seller>
+    When the settings page posts the business rules form by fetch with:
+      | field                 | value                         |
+      | order_name_template   | BDD unsaved {campaign_name}   |
+      | human_review_required | true                          |
+    Then the JSON error is the "<refusal>" refusal
+    And the seller's stored order name template is not "BDD unsaved {campaign_name}"
+
+    Examples:
+      | state                | seller                                                 | refusal               |
+      | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable  |
+      | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerNotConfigured |
+
   # The GAM page stores its settings under the same rule: a service-account save with no key keeps
   # a service account's key, which can't be read back from the seller to be entered again, and
   # removes an OAuth token, which is not a service account's credential.

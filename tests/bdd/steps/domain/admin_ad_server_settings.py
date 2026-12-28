@@ -65,6 +65,13 @@ def given_seller_settings_do_not_validate(ctx: dict) -> None:
     _env(ctx).store_unreadable_settings()
 
 
+@then(parsers.parse('the seller\'s stored order name template is not "{template}"'))
+def then_order_name_template_not_stored(ctx: dict, template: str) -> None:
+    """The template the refused form posted was not stored: the refusal came before any write."""
+    stored = _env(ctx).order_name_template_of()
+    assert stored != template, f"the refused form's order name template {template!r} was stored"
+
+
 @given(parsers.parse('the seller runs the "{adapter_type}" ad server with:'))
 def given_seller_runs_ad_server_with(ctx: dict, adapter_type: str, datatable: list) -> None:
     settings = ADAPTERS[adapter_type].Settings.model_validate(_settings_document(datatable))
