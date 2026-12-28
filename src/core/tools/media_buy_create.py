@@ -1002,13 +1002,10 @@ def execute_approved_media_buy(
             # branch that existed only to satisfy the DTO.
             #
             # It does not hand-build the carrier either. This site once did, and it
-            # omitted push_notification_config: already_approved=True makes GAM skip its
-            # manual-approval branch and create the order itself, and when approve_order
-            # comes back NO_FORECAST_YET, GAM reads that config for the webhook target it
-            # tells the buyer the approval on. With it dropped, a buy approved off the
-            # queue was never told its order had been approved. from_persisted_request
-            # derives the field list from the carrier's declared fields, so this site
-            # cannot omit the next one either.
+            # omitted push_notification_config, so a buy approved off the queue was never
+            # told its order had been approved. from_persisted_request derives the field
+            # list from the carrier's declared fields, so this site cannot omit the next
+            # one either.
             #
             # ``total_budget`` comes off the row's own column (written from the request's
             # package sum when the buy was created), not from raw_request.

@@ -651,26 +651,6 @@ class GAMOrdersManager:
             logger.error(f"Error getting line items for order {order_id}: {e}")
             return []
 
-    def check_order_has_guaranteed_items(self, order_id: str) -> tuple[bool, list[str]]:
-        """Check if order has guaranteed line items.
-
-        Args:
-            order_id: GAM order ID
-
-        Returns:
-            Tuple of (has_guaranteed_items, list_of_guaranteed_types)
-        """
-        line_items = self.get_order_line_items(order_id)
-        guaranteed_types = []
-
-        for line_item in line_items:
-            # Zeep CompoundValue objects support bracket access but not .get()
-            line_item_type = line_item["lineItemType"] if "lineItemType" in line_item else None
-            if line_item_type in GUARANTEED_LINE_ITEM_TYPES:
-                guaranteed_types.append(line_item_type)
-
-        return len(guaranteed_types) > 0, guaranteed_types
-
     def create_order_statement(self, order_id: int):
         """Helper method to create a GAM statement for order filtering.
 

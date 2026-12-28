@@ -365,9 +365,7 @@ class AdapterCreateRequest(BaseModel):
     * ``po_number`` — the buy's id prefix and the order/campaign name.
     * ``total_budget`` — one number, already summed. ``CreateMediaBuyRequest`` computes
       it from its packages (``get_total_budget``); the replay reads the row's column.
-    * ``already_approved`` — the approval executor's replay flag, a declared field
-      instead of the ``setattr(request, "_already_approved", True)`` it replaces.
-    * ``push_notification_config`` — GAM's webhook target for background order approval.
+    * ``push_notification_config`` — where the buyer is told how a background order approval ended.
 
     A field an adapter does not read does not belong here; ``extra="forbid"`` says so.
 
@@ -387,14 +385,12 @@ class AdapterCreateRequest(BaseModel):
     brand: BrandReference | dict[str, Any] | str | None = None
     po_number: str | None = None
     total_budget: Decimal = Decimal(0)
-    already_approved: bool = False
     push_notification_config: PushNotificationConfig | None = None
 
-    #: The two fields the SELLER supplies rather than the buyer: ``total_budget`` is
-    #: summed by the caller (from the request's packages, or off the row's column), and
-    #: ``already_approved`` is the replay flag. Everything else comes from the buyer
-    #: under its own name, which is also the key the persisted dump stores it under.
-    _SELLER_SUPPLIED: ClassVar[frozenset[str]] = frozenset({"total_budget", "already_approved"})
+    #: The field the SELLER supplies rather than the buyer: ``total_budget``, summed by the
+    #: caller (from the request's packages, or off the row's column). Everything else comes
+    #: from the buyer under its own name, which is also the key the persisted dump stores it under.
+    _SELLER_SUPPLIED: ClassVar[frozenset[str]] = frozenset({"total_budget"})
 
     @classmethod
     def _buyer_supplied_fields(cls) -> tuple[str, ...]:
@@ -403,11 +399,7 @@ class AdapterCreateRequest(BaseModel):
 
     @classmethod
     def from_buyer_request(cls, req: CreateMediaBuyRequest) -> AdapterCreateRequest:
-        """Project a buyer's validated request onto what the adapters read.
-
-        ``already_approved`` is false by definition here: a request arriving from a
-        buyer has not been through the approval queue.
-        """
+        """Project a buyer's validated request onto what the adapters read."""
         buyer_supplied = {name: getattr(req, name) for name in cls._buyer_supplied_fields()}
         return cls(total_budget=req.get_total_budget(), **buyer_supplied)
 
@@ -431,10 +423,9 @@ class AdapterCreateRequest(BaseModel):
 
         ``total_budget`` is passed rather than read from the dump: the row's own budget
         column is the summed figure, and it is what the seller accepted.
-        ``already_approved`` is true by definition — this buy came through the queue.
         """
         buyer_supplied = {name: raw_request.get(name) for name in cls._buyer_supplied_fields()}
-        return cls(total_budget=total_budget, already_approved=True, **buyer_supplied)
+        return cls(total_budget=total_budget, **buyer_supplied)
 
 
 class AdapterCreateResult(BaseModel):

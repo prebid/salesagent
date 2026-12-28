@@ -380,6 +380,8 @@ class GamSellerMixin:
 
         def setup_default_data(self, **tenant_kwargs: Any) -> tuple[Any, Any]: ...
 
+        def run_ad_server(self, adapter_type: str, settings: Any = None) -> None: ...
+
         def _commit_factory_data(self) -> None: ...
 
         def _guard(self, label: str, cleanup: Any) -> None: ...
@@ -991,6 +993,16 @@ class GamSellerMixin:
         """
         self.mock["gam_client"].return_value.order_approval_faults.extend([reason] * times)
         self._guard("gam order approvals", self.end_order_approvals)
+
+    def require_gam_manual_approval(self) -> None:
+        """The tenant's GAM settings require the seller's approval of every buy (``manual_approval_required``)."""
+        from src.adapters import gam
+        from src.core.adapter_factory import stored_settings
+        from src.core.database.models import AdapterConfig
+
+        settings = stored_settings(self._session.get(AdapterConfig, self._tenant_id))
+        settings.manual_approval_required = True
+        self.run_ad_server(gam.ID, settings)
 
     def background_order_approval_started(self) -> bool:
         """Whether the seller started a background approval of an order for this env's tenant: its job is the latest."""

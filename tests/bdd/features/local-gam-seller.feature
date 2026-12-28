@@ -141,6 +141,25 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Then Google Ad Manager holds the order it created as approved
     And Google Ad Manager was asked three times to approve the order it created
 
+  # GAM's settings can require the seller's approval of every buy (manual_approval_required).
+  # The seller decides that once, before the ad server is asked: the buy waits for the seller's
+  # approval, and once the seller approves it GAM books the order and is asked once to approve
+  # it, with no background approval. GAM itself decides nothing about the seller's approval. The
+  # seller's approval rule is ungraded by the storyboard runner.
+  @T-UC-002-local-gam-manual-approval-decided-by-seller @extension
+  Scenario: A buy for a seller whose GAM settings require approval waits for the seller, and is booked in GAM once approved
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the seller's Google Ad Manager settings require its approval of every buy
+    When the Buyer Agent sends the create_media_buy request
+    Then the response status should be "submitted"
+    And Google Ad Manager received no order and no line item
+    When the seller approves the media buy
+    Then Google Ad Manager holds the order it created as approved
+    And Google Ad Manager was asked once to approve the order it created
+    And the seller started no background approval of the order
+
   # A refusal GAM will not change by being asked again (any reason but one it may clear, such as
   # NO_FORECAST_YET) ends the seller's approval of a held buy at the first ask: the approval fails,
   # and no background approval asks again. The seller's approval rule is ungraded by the

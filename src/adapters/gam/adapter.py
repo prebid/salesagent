@@ -49,7 +49,6 @@ from src.adapters.gam.managers import (
     GAMOrdersManager,
     GAMSyncManager,
     GAMTargetingManager,
-    GAMWorkflowManager,
 )
 
 # Re-export constants for backward compatibility
@@ -73,7 +72,6 @@ from src.core.errors.details import (
     ValidationDetails,
 )
 from src.core.exceptions import (
-    AdCPActivationWorkflowError,
     AdCPAuthorizationError,
     AdCPBulkUpdateError,
     AdCPCapabilityNotSupportedError,
@@ -84,7 +82,6 @@ from src.core.exceptions import (
     AdCPProductUnavailableError,
     AdCPSalesAgentError,
     AdCPValidationError,
-    AdCPWorkflowError,
 )
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
@@ -152,7 +149,6 @@ class Adapter(AdServerAdapter[Settings]):
 
         # Inventory manager doesn't need advertiser_id
         self.inventory_manager = GAMInventoryManager(self.client_manager, self.tenant_id)
-        self.workflow_manager = GAMWorkflowManager(self.tenant_id, self.principal, None, self.log)
 
     @cached_property
     def advertiser_id(self) -> str | None:
@@ -233,18 +229,6 @@ class Adapter(AdServerAdapter[Settings]):
         """Build GAM targeting criteria from AdCP targeting (delegated to targeting manager)."""
         return self.targeting_manager.build_targeting(targeting_overlay, product_custom_targeting)
 
-    # HITL (Human-in-the-Loop) support methods
-    def _requires_manual_approval(self, operation: str) -> bool:
-        """Check if an operation requires manual approval based on configuration.
-
-        Args:
-            operation: The operation name (e.g., 'create_media_buy', 'add_creative_assets')
-
-        Returns:
-            bool: True if manual approval is required for this operation
-        """
-        return self.manual_approval_required and operation in self.manual_approval_operations
-
     # Legacy admin/business logic methods for backward compatibility
     def _is_admin_principal(self) -> bool:
         """Check if the current principal has admin privileges."""
@@ -267,10 +251,6 @@ class Adapter(AdServerAdapter[Settings]):
         if not manager:
             raise AdCPConfigurationError(field="orders_manager")
         return manager
-
-    def _check_order_has_guaranteed_items(self, order_id):
-        """Check if order has guaranteed line items (delegated to orders manager)."""
-        return self._require_orders_manager().check_order_has_guaranteed_items(order_id)
 
     @staticmethod
     def get_supported_pricing_models() -> set[str]:
@@ -594,37 +574,6 @@ class Adapter(AdServerAdapter[Settings]):
             self.log(f"[red]Error: {error_msg}[/red]")
             raise AdCPCapabilityNotSupportedError()
 
-        # Check if manual approval is required for media buy creation
-        # Skip approval workflow if this media buy was already manually approved
-        # (when called from execute_approved_media_buy, we're in "post-approval execution" mode)
-        already_approved = request.already_approved
-        if self._requires_manual_approval("create_media_buy") and not already_approved:
-            self.log("[yellow]Manual approval mode - creating workflow step for human intervention[/yellow]")
-
-            # Generate a media buy ID for tracking
-            media_buy_id = f"gam_order_{uuid.uuid4().hex[:8]}"
-
-            # Create manual order workflow step
-            step_id = self.workflow_manager.create_manual_order_workflow_step(
-                request,
-                packages,
-                start_time,
-                end_time,
-                media_buy_id,
-                order_name_template=self._order_name_template,
-                tenant_ai_config=self._tenant_ai_config,
-            )
-
-            if step_id:
-                return self._build_create_success(
-                    media_buy_id,
-                    packages,
-                    creative_deadline_days=None,
-                )
-            else:
-                raise AdCPWorkflowError()
-
-        # Automatic mode - create order directly
         from src.adapters.gam.utils.constants import GAM_NAME_LIMITS
         from src.adapters.gam.utils.naming import truncate_name_with_suffix
         from src.core.utils.naming import render_order_name
@@ -740,26 +689,11 @@ class Adapter(AdServerAdapter[Settings]):
             # Per AdCP spec: errors present → media_buy_id must be None
             raise AdCPLineItemError()
 
-        # Check if activation approval is needed (guaranteed line items require human approval)
         # package_id -> line item id, from the parallel packages / line_item_ids arrays
         platform_line_item_ids = {
             package.package_id: line_item_id for package, line_item_id in zip(packages, line_item_ids, strict=False)
         }
         self.log(f"[DEBUG] Created platform_line_item_ids mapping: {platform_line_item_ids}")
-
-        has_guaranteed, item_types = self._check_order_has_guaranteed_items(order_id)
-        if has_guaranteed:
-            self.log("[yellow]Order contains guaranteed line items - creating activation workflow step[/yellow]")
-
-            step_id = self.workflow_manager.create_activation_workflow_step(order_id, packages)
-
-            # media_buy_create.py persists platform_line_item_ids onto the MediaPackage rows
-            return self._build_create_success(
-                order_id,
-                packages,
-                creative_deadline_days=None,
-                platform_line_item_ids=platform_line_item_ids,
-            )
 
         # media_buy_create.py persists platform_line_item_ids onto the MediaPackage rows
         return self._build_create_success(
@@ -867,41 +801,6 @@ class Adapter(AdServerAdapter[Settings]):
                 for i, asset in enumerate(assets)
             ]
 
-        # Check if manual approval is required for creative assets
-        if self._requires_manual_approval("add_creative_assets"):
-            self.log("[yellow]Manual approval mode - creating workflow step for creative asset approval[/yellow]")
-
-            # Create approval workflow step
-            step_id = self.workflow_manager.create_approval_workflow_step(media_buy_id, "creative_assets_approval")
-
-            if step_id:
-                # Return asset statuses indicating they are awaiting approval
-                asset_statuses: list[AssetStatus] = []
-                for asset in assets:
-                    asset_statuses.append(
-                        AssetStatus(
-                            asset_id=asset.get("asset_id", f"pending_{len(asset_statuses)}"),
-                            status="submitted",
-                            message=f"Creative asset submitted for approval. Workflow step: {step_id}",
-                            creative_id=None,
-                        )
-                    )
-                return asset_statuses
-            else:
-                # Return failed statuses if workflow creation failed
-                asset_statuses = []
-                for asset in assets:
-                    asset_statuses.append(
-                        AssetStatus(
-                            asset_id=asset.get("asset_id", f"failed_{len(asset_statuses)}"),
-                            status="failed",
-                            message="Failed to create approval workflow step",
-                            creative_id=None,
-                        )
-                    )
-                return asset_statuses
-
-        # Automatic mode - process creatives directly
         # Pass placement_targeting_map for creative-level targeting (adcp#208)
         placement_targeting_map = getattr(self, "_placement_targeting_map", None)
         return self.creatives_manager.add_creative_assets(
@@ -1262,41 +1161,6 @@ class Adapter(AdServerAdapter[Settings]):
         if action in admin_only_actions and not self._is_admin_principal():
             raise AdCPAuthorizationError()
 
-        # Check if manual approval is required for media buy updates
-        if self._requires_manual_approval("update_media_buy"):
-            self.log("[yellow]Manual approval mode - creating workflow step for media buy update approval[/yellow]")
-
-            # Create approval workflow step for the update action
-            step_id = self.workflow_manager.create_approval_workflow_step(media_buy_id, f"update_media_buy_{action}")
-
-            if step_id:
-                # Manual approval success - no errors
-                return AdapterUpdateResult(
-                    media_buy_id=media_buy_id,
-                    affected_packages=[],  # List of package_ids affected by update
-                )
-            else:
-                raise AdCPWorkflowError()
-
-        # Check for activate_order action with guaranteed items
-        if action == "activate_order":
-            # Check if order has guaranteed line items
-            has_guaranteed, item_types = self._check_order_has_guaranteed_items(media_buy_id)
-            if has_guaranteed:
-                self.log("[yellow]Order contains guaranteed line items - creating activation workflow step[/yellow]")
-
-                # Create activation workflow step
-                step_id = self.workflow_manager.create_activation_workflow_step(media_buy_id, [])
-
-                if step_id:
-                    # Activation workflow created - success (no errors)
-                    return AdapterUpdateResult(
-                        media_buy_id=media_buy_id,
-                        affected_packages=[],
-                    )
-                else:
-                    raise AdCPActivationWorkflowError()
-
         # Handle package budget updates
         if action == "update_package_budget" and package_id and budget is not None:
             # Validate budget is positive (security: prevent negative/zero budgets)
@@ -1467,7 +1331,7 @@ class Adapter(AdServerAdapter[Settings]):
             details=CapabilityRefusalDetails(
                 capability="update_action",
                 rejected_value=action,
-                accepted_values=["approve_order", "activate_order", "update_package_budget"],
+                accepted_values=["approve_order", "update_package_budget"],
             ),
         )
 

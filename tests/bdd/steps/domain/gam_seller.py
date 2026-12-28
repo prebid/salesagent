@@ -1660,6 +1660,11 @@ def given_gam_refuses_first_order_approvals(ctx: dict, count: str | None, reason
     ctx["env"].refuse_first_gam_order_approvals(reason, times={None: 1, "two": 2}[count])
 
 
+@given("the seller's Google Ad Manager settings require its approval of every buy")
+def given_gam_settings_require_manual_approval(ctx: dict) -> None:
+    ctx["env"].require_gam_manual_approval()
+
+
 @when("the seller's background approval of the order ends")
 def when_background_approval_ends(ctx: dict) -> None:
     ctx["env"].end_order_approvals()
