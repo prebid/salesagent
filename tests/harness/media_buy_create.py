@@ -345,17 +345,15 @@ class MediaBuyCreateEnv(
         )
         return product, options[0] if options else None
 
-    def set_product_format_ids(self, product_id: str, format_ids: list[dict[str, str]]) -> None:
-        """Declare *format_ids* as the product's legacy formats, in-process and on the live server alike."""
-        self.set_product_columns(product_id, format_ids=format_ids)
-
     def _build_mock_context_manager(self, tool_name: str) -> MagicMock:
         """Mock context manager that delegates create_context / create_workflow_step /
-        link_workflow_to_object to the REAL one.
+        link_workflow_to_object, and the step's status writes, to the REAL one.
 
         Persisting real Context / WorkflowStep / ObjectWorkflowMapping rows lets both
         the manual-approval path and the auto-approve path satisfy the FK constraints
-        that _send_push_notifications relies on to deliver webhooks.
+        that _send_push_notifications relies on to deliver webhooks. The step's status is
+        written for real too (``update_workflow_step``, ``audit_workflow_step_result``):
+        get_task_status and list_tasks read it, as they do on the live server.
         """
         from src.core.context_manager import get_context_manager
 
@@ -394,7 +392,8 @@ class MediaBuyCreateEnv(
         mgr.get_or_create_context.side_effect = _get_or_create_context
         mgr.create_workflow_step.side_effect = _create_workflow_step
         mgr.link_workflow_to_object.side_effect = _link_workflow_to_object
-        mgr.update_workflow_step.return_value = None
+        mgr.update_workflow_step.side_effect = real.update_workflow_step
+        mgr.audit_workflow_step_result.side_effect = real.audit_workflow_step_result
         mgr.add_message.return_value = None
         return mgr
 

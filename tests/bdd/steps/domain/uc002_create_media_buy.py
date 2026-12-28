@@ -660,7 +660,7 @@ def given_package_known_format(ctx: dict, format_id: str, agent_url: str) -> Non
 
     pkg = _first_package(ctx)
     pkg["format_ids"] = [FormatIdFactory(agent_url=agent_url, id=format_id).model_dump(mode="json")]
-    ctx["env"].set_product_format_ids(ctx["default_product"].product_id, pkg["format_ids"])
+    ctx["env"].set_product_columns(ctx["default_product"].product_id, format_ids=pkg["format_ids"])
 
 
 @given(parsers.parse('the request sets its "{member}" member'))

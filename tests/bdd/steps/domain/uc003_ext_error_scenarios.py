@@ -256,6 +256,18 @@ def given_media_buy_flight_days(ctx: dict, days: int) -> None:
     env._commit_factory_data()
 
 
+@given(parsers.parse("the request shortens the flight to {days:d} days"))
+def given_request_shortens_flight(ctx: dict, days: int) -> None:
+    """The update's end_time is *days* days after the stored buy's start_time."""
+    from datetime import timedelta
+
+    from tests.bdd.steps.domain.uc003_update_media_buy import _ensure_update_defaults
+
+    mb = ctx.get("existing_media_buy")
+    assert mb is not None, "No existing_media_buy in ctx"
+    _ensure_update_defaults(ctx)["end_time"] = (mb.start_time + timedelta(days=days)).isoformat()
+
+
 # ═══════════════════════════════════════════════════════════════════════
 # GIVEN steps — package errors
 # ═══════════════════════════════════════════════════════════════════════
@@ -353,8 +365,6 @@ def given_creative_in_state(ctx: dict, creative_id: str, state: str) -> None:
         data={"assets": {"primary": {"url": "https://example.com/banner.png", "width": 300, "height": 250}}},
     )
     env._commit_factory_data()
-    # Also add to referenced_creative_ids for consistency with creative_assignments step
-    ctx.setdefault("referenced_creative_ids", []).append(creative_id)
 
 
 @given(parsers.parse('creative "{creative_id}" has a format incompatible with package product'))
@@ -396,7 +406,6 @@ def given_creative_format_incompatible(ctx: dict, creative_id: str) -> None:
         data={"assets": {"primary": {"url": "https://example.com/video.mp4"}}},
     )
     env._commit_factory_data()
-    ctx.setdefault("referenced_creative_ids", []).append(creative_id)
 
 
 @given("the request includes 1 package update with inline creatives")
@@ -429,6 +438,18 @@ def given_package_update_inline_creatives_bare(ctx: dict) -> None:
             assets=build_assets(image_spec("primary")),
         )
     ]
+
+
+@given(
+    parsers.parse(
+        'the package update\'s inline creative names format "{format_id}", which the creative agent does not publish'
+    )
+)
+def given_inline_creative_format_unpublished(ctx: dict, format_id: str) -> None:
+    """One inline creative fails on its own: its format id is one the reachable agent does not publish."""
+    kwargs = _ensure_update_defaults(ctx)
+    creative = kwargs["packages"][0]["creatives"][0]
+    creative["format_id"] = {**creative["format_id"], "id": format_id}
 
 
 @given("the creative upload/sync process fails")

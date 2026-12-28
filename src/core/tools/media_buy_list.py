@@ -88,6 +88,8 @@ class _MediaBuyData:
     revision: int
     # Optional on media_buys[]; NULL when the adapter reported no deadline on create.
     creative_deadline: datetime | None
+    # The buy's packages (``MediaBuy.packages``), read with the buy.
+    packages: list[_PackageData]
 
 
 @dataclass
@@ -106,6 +108,7 @@ from adcp.types import MediaBuyStatus
 from src.core.database.models import CreativeAssignment, MediaBuy
 from src.core.database.repositories import MediaBuyUoW
 from src.core.database.repositories.creative import CreativeRepository
+from src.core.database.repositories.media_buy import stored_line_item_id
 from src.core.exceptions import (
     AdCPPersistedStateError,
     AdCPValidationError,
@@ -192,13 +195,11 @@ def _get_media_buys_impl(
             all_media_buy_ids, tenant_id, principal_id, uow.session
         )
 
-        # Resolve package configs for all media buys in one batch query
-        packages_by_media_buy = _fetch_packages(all_media_buy_ids, uow)
-
     # Get snapshots from adapter if requested
     snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot
     unavailable_reason: SnapshotUnavailableReason | None = None
 
+    packages_by_media_buy = {buy.media_buy_id: buy.packages for buy in target_media_buys}
     if req.include_snapshot:
         adapter = get_adapter(identity)
         if adapter.capabilities.supports_realtime_reporting:
@@ -206,8 +207,7 @@ def _get_media_buys_impl(
             package_refs = []
             for buy in target_media_buys:
                 for pkg in packages_by_media_buy.get(buy.media_buy_id, []):
-                    line_item_id = (pkg.package_config or {}).get("platform_line_item_id")
-                    package_refs.append((buy.media_buy_id, pkg.package_id, line_item_id))
+                    package_refs.append((buy.media_buy_id, pkg.package_id, stored_line_item_id(pkg)))
 
             snapshot_data = adapter.get_packages_snapshot(package_refs)
         else:
@@ -223,7 +223,7 @@ def _get_media_buys_impl(
         buy_path = f"media_buys[{buy_index}]"
 
         # Build packages
-        packages = packages_by_media_buy.get(buy.media_buy_id, [])
+        packages = buy.packages
         response_packages: list[GetMediaBuysPackage] = []
         buy_snapshots = snapshot_data.get(buy.media_buy_id, {})
 
@@ -490,7 +490,7 @@ def _fetch_target_media_buys(
         account_id=account_id,
     )
 
-    renderable: list[_MediaBuyData] = []
+    kept: list[tuple[MediaBuy, MediaBuyStatus, int]] = []
     for buy in buys:
         try:
             # UNCONDITIONAL, and the ``and`` short-circuit that used to guard it is the
@@ -512,6 +512,12 @@ def _fetch_target_media_buys(
                 raise
             row_advisories.append(_persisted_value_advisory(field_path="media_buys", media_buy_id=buy.media_buy_id))
             continue
+        kept.append((buy, wire_status, revision))
+
+    # The kept buys' packages, in one read.
+    uow.media_buys.load_packages([buy for buy, _, _ in kept])
+    renderable: list[_MediaBuyData] = []
+    for buy, wire_status, revision in kept:
         renderable.append(
             _MediaBuyData(
                 media_buy_id=buy.media_buy_id,
@@ -525,6 +531,16 @@ def _fetch_target_media_buys(
                 confirmed_at=buy.confirmed_at,
                 revision=revision,
                 creative_deadline=buy.creative_deadline,
+                packages=[
+                    _PackageData(
+                        media_buy_id=pkg.media_buy_id,
+                        package_id=pkg.package_id,
+                        package_config=pkg.package_config,
+                        budget=pkg.budget,
+                        bid_price=pkg.bid_price,
+                    )
+                    for pkg in buy.packages
+                ],
             )
         )
     return renderable
@@ -620,29 +636,6 @@ def _compute_status(buy: MediaBuy, today: date) -> MediaBuyStatus:
     if canonical == "failed":
         return MediaBuyStatus.rejected
     return MediaBuyStatus(canonical)
-
-
-def _fetch_packages(media_buy_ids: list[str], uow: MediaBuyUoW) -> dict[str, list[_PackageData]]:
-    """Fetch all packages for the given media buy IDs, grouped by media_buy_id."""
-    assert uow.media_buys is not None
-    if not media_buy_ids:
-        return {}
-
-    packages_by_buy = uow.media_buys.get_packages_for_ids(media_buy_ids)
-
-    result: dict[str, list[_PackageData]] = {}
-    for media_buy_id, packages in packages_by_buy.items():
-        result[media_buy_id] = [
-            _PackageData(
-                media_buy_id=pkg.media_buy_id,
-                package_id=pkg.package_id,
-                package_config=pkg.package_config,
-                budget=pkg.budget,
-                bid_price=pkg.bid_price,
-            )
-            for pkg in packages
-        ]
-    return result
 
 
 def _fetch_creative_approvals(

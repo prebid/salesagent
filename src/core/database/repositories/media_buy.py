@@ -12,13 +12,13 @@ session and do not enforce tenant isolation — these are system-level operation
 from __future__ import annotations
 
 import datetime
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 
 from sqlalchemy import and_, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.database.models import (
     CreativeAssignment,
@@ -67,7 +67,14 @@ class RequestedPackage:
     booked_format_contract: dict[str, list[Any]] | None = None
 
 
-def stored_line_item_id(package: MediaPackage) -> str | None:
+class StoresPackageConfig(Protocol):
+    """A package as a reader holds it: the ORM row, or plain data copied off it, each with ``package_config``."""
+
+    @property
+    def package_config(self) -> Mapping[str, Any] | None: ...
+
+
+def stored_line_item_id(package: StoresPackageConfig) -> str | None:
     """The ad server line item a package row stores, None for a package not booked as one."""
     return (package.package_config or {}).get("platform_line_item_id")
 
@@ -137,6 +144,25 @@ class MediaBuyRepository(SessionEffectsMixin):
                 MediaBuy.media_buy_id == media_buy_id,
             )
         ).first()
+
+    def get_by_ids(self, media_buy_ids: Collection[str]) -> list[MediaBuy]:
+        """The tenant's buys among *media_buy_ids*, with their packages; an id with no row is left out."""
+        if not media_buy_ids:
+            return []
+        return list(
+            self._session.scalars(
+                select(MediaBuy)
+                .where(
+                    MediaBuy.tenant_id == self._tenant_id,
+                    MediaBuy.media_buy_id.in_(list(media_buy_ids)),
+                )
+                .options(selectinload(MediaBuy.packages))
+            ).all()
+        )
+
+    def load_packages(self, buys: Sequence[MediaBuy]) -> None:
+        """Load the packages (``MediaBuy.packages``) of *buys*, rows this session holds, in one read."""
+        self.get_by_ids([buy.media_buy_id for buy in buys])
 
     def get_by_id_or_raise(self, media_buy_id: str) -> MediaBuy:
         """Get a media buy by ID or raise ``AdCPMediaBuyNotFoundError``.
@@ -252,38 +278,34 @@ class MediaBuyRepository(SessionEffectsMixin):
     # ------------------------------------------------------------------
 
     def get_packages(self, media_buy_id: str) -> list[MediaPackage]:
-        """Get all packages for a media buy, verified to belong to this tenant.
+        """Every package of the tenant's buy *media_buy_id*, read through ``MediaBuy.packages``; none for another's.
 
-        Joins through MediaBuy to enforce tenant isolation — MediaPackage has
-        no tenant_id column, so we verify via the parent MediaBuy.
+        The buy's one package collection: a unit reads and writes a buy's packages through it,
+        so a package written on the unit is in every later read, and an in-place change to a
+        package is a change to the collection's row. Tenant isolation is the buy's
+        (:meth:`get_by_id`): ``MediaPackage`` has no ``tenant_id`` column.
         """
-        return list(
-            self._session.scalars(
-                select(MediaPackage)
-                .join(MediaBuy, MediaPackage.media_buy_id == MediaBuy.media_buy_id)
-                .where(
-                    MediaBuy.tenant_id == self._tenant_id,
-                    MediaPackage.media_buy_id == media_buy_id,
-                )
-            ).all()
-        )
+        buy = self.get_by_id(media_buy_id)
+        return [] if buy is None else list(buy.packages)
 
     def get_stored_packages(self, media_buy_id: str) -> list[StoredPackage]:
         """Every package of the buy as an adapter reads it (``stored_package_of``)."""
         return [stored_package_of(package) for package in self.get_packages(media_buy_id)]
 
     def buy_packages_of_creative(self, creative_id: str, principal_id: str) -> list[tuple[MediaBuy, MediaPackage]]:
-        """Each package of the principal's own buys that the principal's creative is assigned to, with its buy."""
+        """Each package of the principal's own buys that the principal's creative is assigned to, with its buy.
+
+        Reads the buys the creative is assigned on, with their packages, and takes each assigned
+        package off ``buy.packages``, the buy's one package collection.
+        """
         rows = self._session.execute(
-            select(MediaBuy, MediaPackage)
-            .join(MediaPackage, MediaPackage.media_buy_id == MediaBuy.media_buy_id)
+            select(MediaBuy, CreativeAssignment.package_id)
             .join(
                 CreativeAssignment,
                 and_(
                     CreativeAssignment.tenant_id == MediaBuy.tenant_id,
                     CreativeAssignment.principal_id == MediaBuy.principal_id,
                     CreativeAssignment.media_buy_id == MediaBuy.media_buy_id,
-                    CreativeAssignment.package_id == MediaPackage.package_id,
                 ),
             )
             .where(
@@ -291,20 +313,21 @@ class MediaBuyRepository(SessionEffectsMixin):
                 MediaBuy.principal_id == principal_id,
                 CreativeAssignment.creative_id == creative_id,
             )
+            .options(selectinload(MediaBuy.packages))
         ).all()
-        return [(buy, package) for buy, package in rows]
+        assigned: dict[MediaBuy, set[str]] = {}
+        for buy, package_id in rows:
+            assigned.setdefault(buy, set()).add(package_id)
+        return [
+            (buy, package)
+            for buy, package_ids in assigned.items()
+            for package in buy.packages
+            if package.package_id in package_ids
+        ]
 
     def get_package(self, media_buy_id: str, package_id: str) -> MediaPackage | None:
-        """Get a specific package, verified to belong to this tenant."""
-        return self._session.scalars(
-            select(MediaPackage)
-            .join(MediaBuy, MediaPackage.media_buy_id == MediaBuy.media_buy_id)
-            .where(
-                MediaBuy.tenant_id == self._tenant_id,
-                MediaPackage.media_buy_id == media_buy_id,
-                MediaPackage.package_id == package_id,
-            )
-        ).first()
+        """The package *package_id* of the tenant's buy *media_buy_id*, from :meth:`get_packages`, or None."""
+        return next((package for package in self.get_packages(media_buy_id) if package.package_id == package_id), None)
 
     def get_package_or_raise(self, media_buy_id: str, package_id: str, *, field: str | None = None) -> MediaPackage:
         """Get a package or raise ``AdCPPackageNotFoundError``, naming *field* when given.
@@ -322,29 +345,6 @@ class MediaBuyRepository(SessionEffectsMixin):
             )
         return package
 
-    def get_packages_for_ids(self, media_buy_ids: list[str]) -> dict[str, list[MediaPackage]]:
-        """Get packages for multiple media buys, grouped by media_buy_id.
-
-        Only returns packages for media buys belonging to this tenant.
-        Media buy IDs not belonging to this tenant are silently excluded.
-        """
-        if not media_buy_ids:
-            return {}
-
-        packages = self._session.scalars(
-            select(MediaPackage)
-            .join(MediaBuy, MediaPackage.media_buy_id == MediaBuy.media_buy_id)
-            .where(
-                MediaBuy.tenant_id == self._tenant_id,
-                MediaPackage.media_buy_id.in_(media_buy_ids),
-            )
-        ).all()
-
-        result: dict[str, list[MediaPackage]] = {}
-        for pkg in packages:
-            result.setdefault(pkg.media_buy_id, []).append(pkg)
-        return result
-
     def find_package_with_media_buy(self, package_id: str, principal_id: str) -> tuple[MediaPackage, MediaBuy] | None:
         """Find a package and its parent media buy by package_id, on the caller's buys.
 
@@ -361,20 +361,21 @@ class MediaBuyRepository(SessionEffectsMixin):
         column is NOT NULL, so a None here would compile to ``IS NULL`` and silently
         match nothing instead of failing loudly.
 
-        Returns (MediaPackage, MediaBuy) tuple or None if not found.
+        Returns (MediaPackage, MediaBuy) tuple or None if not found. Reads the buy holding the
+        package, with its packages, and takes the package off ``buy.packages``.
         """
-        result = self._session.execute(
-            select(MediaPackage, MediaBuy)
-            .join(MediaBuy, MediaPackage.media_buy_id == MediaBuy.media_buy_id)
+        buy = self._session.scalars(
+            select(MediaBuy)
             .where(
-                MediaPackage.package_id == package_id,
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
+                MediaBuy.packages.any(package_id=package_id),
             )
+            .options(selectinload(MediaBuy.packages))
         ).first()
-        if result is None:
+        if buy is None:
             return None
-        return result[0], result[1]
+        return next(package for package in buy.packages if package.package_id == package_id), buy
 
     # ------------------------------------------------------------------
     # Tenant-wide list queries (for admin/dashboard)
@@ -543,9 +544,9 @@ class MediaBuyRepository(SessionEffectsMixin):
 
         media_buy = MediaBuy(**kwargs)
         self._stamp_confirmation_if_needed(media_buy, seller_committed=seller_committed)
+        # Through the relationship, so the buy's loaded ``packages`` holds its rows.
+        media_buy.packages = [self._requested_package_row(media_buy_id, requested, currency) for requested in packages]
         self._session.add(media_buy)
-        for requested in packages:
-            self._session.add(self._requested_package_row(media_buy_id, requested, currency))
         self._session.flush()
         return media_buy
 
@@ -795,47 +796,14 @@ class MediaBuyRepository(SessionEffectsMixin):
         otherwise leave the parent's token stale.
 
         For the two package writers that hold only the package (set_package_config_keys,
-        update_package_fields). The two that already hold the parent row
-        (create_package, create_packages_bulk) call ``_bump_revision`` directly rather
-        than paying for a second lookup.
+        update_package_fields).
 
-        Raises rather than skipping when the parent is missing: get_package joins
-        through MediaBuy under the tenant filter, so a package that was found
-        guarantees a parent that exists. Swallowing a miss here would leave the
+        Raises rather than skipping when the parent is missing: get_package reads
+        the package off the tenant's buy, so a package that was found guarantees a
+        parent that exists. Swallowing a miss here would leave the
         buyer's concurrency token stale with no signal.
         """
         self._bump_revision(self.get_by_id_or_raise(media_buy_id))
-
-    def create_package(
-        self,
-        media_buy_id: str,
-        package_id: str,
-        package_config: dict,
-        *,
-        budget: Decimal | None = None,
-        bid_price: Decimal | None = None,
-        pacing: str | None = None,
-    ) -> MediaPackage:
-        """Create a new package for a media buy within this tenant.
-
-        Verifies the parent media buy belongs to this tenant before creating.
-        Raises ValueError if the media buy is not found in this tenant.
-        """
-        media_buy = self.get_by_id(media_buy_id)
-        if media_buy is None:
-            raise ValueError(f"MediaBuy {media_buy_id!r} not found in tenant {self._tenant_id!r}")
-        package = MediaPackage(
-            media_buy_id=media_buy_id,
-            package_id=package_id,
-            package_config=package_config,
-            budget=budget,
-            bid_price=bid_price,
-            pacing=pacing,
-        )
-        self._session.add(package)
-        self._bump_revision(media_buy)
-        self._session.flush()
-        return package
 
     def set_package_config_keys(self, media_buy_id: str, package_id: str, /, **keys: Any) -> MediaPackage:
         """Set *keys* in the package's ``package_config``, keep the rest, and move the buy's revision.
@@ -879,35 +847,6 @@ class MediaBuyRepository(SessionEffectsMixin):
         self._bump_parent_revision(media_buy_id)
         self._session.flush()
         return package
-
-    # ------------------------------------------------------------------
-    # Bulk operations
-    # ------------------------------------------------------------------
-
-    def create_packages_bulk(
-        self,
-        media_buy_id: str,
-        packages: list[MediaPackage],
-    ) -> list[MediaPackage]:
-        """Create multiple packages for a media buy within this tenant.
-
-        Verifies the parent media buy belongs to this tenant before creating.
-        Each package's media_buy_id must match the provided media_buy_id.
-        Raises ValueError if the media buy is not found or if any package
-        has a mismatched media_buy_id.
-        """
-        media_buy = self.get_by_id(media_buy_id)
-        if media_buy is None:
-            raise ValueError(f"MediaBuy {media_buy_id!r} not found in tenant {self._tenant_id!r}")
-        for pkg in packages:
-            if pkg.media_buy_id != media_buy_id:
-                raise ValueError(
-                    f"Package {pkg.package_id!r} has media_buy_id={pkg.media_buy_id!r} but expected {media_buy_id!r}"
-                )
-            self._session.add(pkg)
-        self._bump_revision(media_buy)
-        self._session.flush()
-        return packages
 
     # ------------------------------------------------------------------
     # Cross-tenant queries (for system-level schedulers)

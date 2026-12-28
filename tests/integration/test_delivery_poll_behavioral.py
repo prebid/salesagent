@@ -499,8 +499,7 @@ class TestAdapterFailureAuditTrail:
 
         Per UC-004-EXT-F the impl degrades: it logs the failure via logger.error
         and returns an advisory error in the response (NFR-003), rather than
-        aborting. We assert on the logger here, mirroring
-        tests/unit/test_delivery.py::test_adapter_failure_audit_logged.
+        aborting. We assert on the logger here: a log line has no wire surface.
         """
         from unittest.mock import patch
 

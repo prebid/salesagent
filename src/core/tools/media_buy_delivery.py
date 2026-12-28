@@ -250,11 +250,9 @@ def get_media_buy_delivery(
                         )
                     )
 
-        # Per-request invariants, hoisted out of the per-buy loop:
-        # - the circuit breaker is tenant-scoped, so one check covers every buy;
-        # - packages are fetched in one batch query instead of one per buy.
+        # Per-request invariant, hoisted out of the per-buy loop: the circuit breaker is
+        # tenant-scoped, so one check covers every buy. The packages loaded with the buys.
         reporting_circuit_open = _is_circuit_breaker_open(tenant.tenant_id)
-        packages_by_buy = repo.get_packages_for_ids([buy_id for buy_id, _ in target_media_buys])
 
         # Collect delivery data for each media buy
         deliveries = []
@@ -383,8 +381,7 @@ def get_media_buy_delivery(
                 # One entry per persisted package: the rows are the buy's packages, under the
                 # ids create_media_buy returned, each priced from the terms stored with it.
                 package_deliveries = []
-                media_packages = packages_by_buy.get(media_buy_id, [])
-                for media_pkg in media_packages:
+                for media_pkg in buy.packages:
                     package_id = media_pkg.package_id
                     pricing = _package_pricing(package_id, media_pkg.package_config.get("pricing_info"))
 
@@ -403,8 +400,8 @@ def get_media_buy_delivery(
                         raw_device_type = _raw_dt if isinstance(_raw_dt, list) else None
                     else:
                         # Fallback: divide equally if adapter didn't return this package
-                        package_spend = spend / len(media_packages)
-                        package_impressions = impressions / len(media_packages)
+                        package_spend = spend / len(buy.packages)
+                        package_impressions = impressions / len(buy.packages)
 
                     package_clicks = (
                         # A float quotient can land just under a whole click (0.3 / 0.1), so round before flooring.
@@ -710,10 +707,9 @@ def _get_target_media_buys(
 
     # Filter on the persisted status (authoritative), date-refined against the same
     # reference date the reported status uses.
-    def _matches(buy: MediaBuy) -> bool:
-        return resolve_canonical_status(buy, reference_date) in filter_statuses
-
-    return [(buy.media_buy_id, buy) for buy in fetched_buys if _matches(buy)]
+    kept = [buy for buy in fetched_buys if resolve_canonical_status(buy, reference_date) in filter_statuses]
+    repo.load_packages(kept)
+    return [(buy.media_buy_id, buy) for buy in kept]
 
 
 def _resolve_attribution_window(

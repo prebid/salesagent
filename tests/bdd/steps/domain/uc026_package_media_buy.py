@@ -332,6 +332,8 @@ def _create_media_buy_for_update(ctx: dict, **pkg_overrides: Any) -> None:
     pkg = _build_default_package(ctx)
     pkg.update(pkg_overrides)
     kwargs["packages"] = [pkg]
+    # The catalogs the buyer created the package with: what an update that omits them must leave.
+    ctx["created_catalogs"] = pkg_overrides.get("catalogs")
 
     from src.core.schemas import CreateMediaBuyRequest
     from tests.bdd.steps.generic._dispatch import dispatch_request
@@ -2189,12 +2191,12 @@ def _assert_unnamed_catalogs_preserved(ctx: dict, pkg: Any, want: dict[str, Any]
     3.2.7 media-buy/package-update.json on ``catalogs``: "Omit to leave catalogs unchanged",
     and media-buy/update-media-buy-response.json makes ``affected_packages`` "full Package
     objects showing complete post-update state". Applies only to an update of a package the
-    scenario created with catalogs (``ctx["existing_package"]`` is the create echo), so the
-    preserved list is the one the Given sent rather than an empty one a dropped list matches.
+    scenario created with catalogs. The preserved list is the one the Given sent
+    (``ctx["created_catalogs"]``), not the create response's echo: an echo without catalogs
+    would turn the check off, so a seller that dropped them at create would pass.
     """
-    existing = ctx.get("existing_package")
-    created = _pkg_field(existing, "catalogs") if existing is not None and ctx.get("update_kwargs") else None
-    if not created or "catalogs" in want:
+    created = ctx.get("created_catalogs")
+    if not created or not ctx.get("update_kwargs") or "catalogs" in want:
         return
     actual = _pkg_field(pkg, "catalogs")
     assert actual, (
