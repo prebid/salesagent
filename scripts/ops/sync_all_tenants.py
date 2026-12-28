@@ -13,6 +13,7 @@ import requests
 # Add parent directory to path to import modules
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from src.adapters import gam
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig, Tenant
@@ -38,7 +39,7 @@ def sync_all_gam_tenants():
             session.query(Tenant, AdapterConfig)
             .join(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
             .filter(
-                Tenant.ad_server == "google_ad_manager",
+                Tenant.ad_server == gam.ID,
                 Tenant.is_active,
                 AdapterConfig.gam_network_code.isnot(None),
                 AdapterConfig._gam_refresh_token.isnot(None),

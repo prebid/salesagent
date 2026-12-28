@@ -20,6 +20,7 @@ from src.adapters.base import (
     TargetingCapabilities,
 )
 from src.adapters.constants import REQUIRED_UPDATE_ACTIONS
+from src.adapters.mock import ID
 from src.adapters.utils.pricing import resolve_package_rate
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
@@ -122,13 +123,13 @@ class MockProductConfig(BaseProductConfig):
     scenario: str = Field(default="normal")
 
 
-class MockAdServer(AdServerAdapter):
+class Adapter(AdServerAdapter):
     """
     A mock ad server that simulates the lifecycle of a media buy.
     It conforms to the AdServerAdapter interface.
     """
 
-    adapter_name = "mock"
+    adapter_name = ID
 
     # Mock adapter supports all common channels for testing
     # V3 channel names: display, olv, streaming_audio, social
@@ -297,7 +298,7 @@ class MockAdServer(AdServerAdapter):
     def _initialize_hitl_config(self):
         """Initialize Human-in-the-Loop configuration from principal platform_mappings."""
         # Extract HITL config from principal's mock platform mapping
-        mock_mapping = self.principal.platform_mappings.get("mock", {})
+        mock_mapping = self.principal.platform_mappings.get(ID, {})
         self.hitl_config = mock_mapping.get("hitl_config", {})
 
         # Parse HITL settings with defaults
@@ -1128,7 +1129,7 @@ class MockAdServer(AdServerAdapter):
         )
 
         self.log(
-            f"[bold]MockAdServer.add_creative_assets[/bold] for campaign '{media_buy_id}'",
+            f"[bold]mock.Adapter.add_creative_assets[/bold] for campaign '{media_buy_id}'",
         )
         self.log(f"Adding {len(assets)} creative assets")
 
@@ -1235,7 +1236,7 @@ class MockAdServer(AdServerAdapter):
     ) -> AdapterGetMediaBuyDeliveryResponse:
         """Simulates getting delivery data for a media buy with testing hooks support."""
         self.log(
-            f"[bold]MockAdServer.get_media_buy_delivery[/bold] for principal '{self.principal.name}' and media buy '{media_buy_id}'",
+            f"[bold]mock.Adapter.get_media_buy_delivery[/bold] for principal '{self.principal.name}' and media buy '{media_buy_id}'",
         )
         self.log(f"Reporting date: {today}")
 

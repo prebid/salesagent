@@ -421,7 +421,7 @@ class SetupChecklistService:
                     config_details = "GAM configured - Test connection to verify"
                 else:
                     config_details = "GAM selected but not authenticated - Complete OAuth flow and test connection"
-            elif tenant.ad_server == "mock":
+            elif tenant.ad_server == mock.ID:
                 ad_server_fully_configured, config_details = _mock_adapter_config_state()
             elif tenant.ad_server in ["kevel", "triton"]:
                 # Other adapters (Kevel, Triton) - assume configured once selected
@@ -828,7 +828,7 @@ class SetupChecklistService:
             if tenant.is_gam_tenant:
                 ad_server_fully_configured = True
                 config_details = "GAM configured - Test connection to verify"
-            elif tenant.ad_server == "mock":
+            elif tenant.ad_server == mock.ID:
                 ad_server_fully_configured, config_details = _mock_adapter_config_state()
             elif tenant.ad_server in ["kevel", "triton"]:
                 ad_server_fully_configured = True
@@ -1228,6 +1228,7 @@ class SetupChecklistService:
         return next_steps[:3]
 
 
+from src.adapters import mock
 from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError
 

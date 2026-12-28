@@ -4,6 +4,7 @@ import logging
 
 from googleads import ad_manager
 
+from src.adapters import gam
 from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
@@ -129,9 +130,7 @@ def get_gam_config_for_tenant(tenant_id: str) -> dict | None:
         A dict with GAM configuration, or None if not configured
     """
     with get_db_session() as db_session:
-        adapter_config = (
-            db_session.query(AdapterConfig).filter_by(tenant_id=tenant_id, adapter_type="google_ad_manager").first()
-        )
+        adapter_config = db_session.query(AdapterConfig).filter_by(tenant_id=tenant_id, adapter_type=gam.ID).first()
 
         if not adapter_config:
             return None

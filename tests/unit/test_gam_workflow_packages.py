@@ -352,7 +352,7 @@ class TestGAMAdapterErrorTaxonomy:
 
 
 class TestGAMAdapterSeamPreservesClassification:
-    """The classification survives ``GoogleAdManager.create_media_buy``.
+    """The classification survives ``gam.Adapter.create_media_buy``.
 
     ``orders_manager.create_order`` classifies an ad-server refusal into the AdCP
     error the buyer should read. The tool layer then re-raises a typed

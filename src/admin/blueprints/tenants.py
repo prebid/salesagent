@@ -15,6 +15,7 @@ from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, session, url_for
 from sqlalchemy import func, select
 
+from src.adapters import gam
 from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
 from src.admin.utils import get_tenant_config_from_db, require_tenant_access
@@ -170,7 +171,7 @@ def tenant_settings(tenant_id, section=None):
 
         # Get OAuth status for GAM
         oauth_configured = False
-        if adapter_config_obj and adapter_config_obj.adapter_type == "google_ad_manager":
+        if adapter_config_obj and adapter_config_obj.adapter_type == gam.ID:
             oauth_configured = bool(adapter_config_obj._gam_refresh_token)
 
         # Check if GAM OAuth credentials are configured
@@ -187,13 +188,13 @@ def tenant_settings(tenant_id, section=None):
         # a stopped process left running does not count, so the page offers a sync, and that
         # start fails the job.
         running_sync = None
-        if active_adapter == "google_ad_manager":
+        if active_adapter == gam.ID:
             running_sync = inventory_sync_in_progress(SyncJobRepository(db_session, tenant_id))
 
         # Get last sync time from most recently updated inventory item
         last_sync_time = None
         print(f"DEBUG: Checking last sync time - active_adapter: {active_adapter}")
-        if active_adapter == "google_ad_manager":
+        if active_adapter == gam.ID:
             stmt = (
                 select(GAMInventory.updated_at)
                 .filter_by(tenant_id=tenant_id)

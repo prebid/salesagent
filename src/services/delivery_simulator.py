@@ -22,6 +22,7 @@ import logging
 import threading
 from datetime import datetime, timedelta
 
+from src.adapters import mock
 from src.core.thread_registry import ThreadRegistry
 from src.services.webhook_delivery_service import webhook_delivery_service
 
@@ -129,7 +130,7 @@ class DeliverySimulator:
                         continue
 
                     # Only restart for mock adapter tenants (simulations only run with mock adapter)
-                    if tenant.ad_server != "mock":
+                    if tenant.ad_server != mock.ID:
                         continue
 
                     # Get simulation config from product

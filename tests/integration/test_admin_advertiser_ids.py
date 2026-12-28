@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.admin.blueprints import principals as principals_blueprint
 from src.admin.utils.audit_decorator import _RAISED_MESSAGE
 from src.core.operator_errors import DB_ERROR_OPERATOR_MESSAGE, logged_failure_pattern
@@ -70,7 +70,7 @@ def test_longest_id_fits_the_real_mock_adapter_audit(creation_env):
     principal_id = "a" * principals_blueprint.ADVERTISER_ID_MAX_LENGTH
     assert env.post_create(principal_id=principal_id).status_code == 302
     (row,) = env.principals(name="Created Advertiser")
-    adapter = MockAdServer(
+    adapter = mock.Adapter(
         config={},
         principal=Principal(principal_id=row.principal_id, name=row.name, platform_mappings=row.platform_mappings),
         tenant_id=env.tenant_id,

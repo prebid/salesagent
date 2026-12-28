@@ -114,7 +114,7 @@ All operations are logged with:
 
 Example:
 ```
-[bold]GoogleAdManager.create_media_buy[/bold] for principal 'ACME Corp' (GAM advertiser ID: 123456789)
+[bold]gam.Adapter.create_media_buy[/bold] for principal 'ACME Corp' (GAM advertiser ID: 123456789)
 ```
 
 ## Best Practices

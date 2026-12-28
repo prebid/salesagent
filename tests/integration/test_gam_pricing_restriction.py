@@ -100,7 +100,7 @@ def _stub_gam_client():
     call, so the client is a stand-in (``tests/helpers/gam_client``) and no request
     leaves the process.
     """
-    with patch("src.adapters.google_ad_manager.GAMClientManager") as client_manager:
+    with patch("src.adapters.gam.adapter.GAMClientManager") as client_manager:
         client_manager.return_value = stub_gam_client_manager()
         yield
 

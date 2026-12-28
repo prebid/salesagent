@@ -7,6 +7,7 @@ from decimal import Decimal
 from flask import Blueprint, flash, redirect, render_template, request, session, url_for
 from sqlalchemy import select
 
+from src.adapters import gam, mock
 from src.admin.blueprints.core import get_tenant_from_hostname
 from src.admin.utils import tenant_access_refusal
 from src.admin.utils.helpers import clear_session_identity, session_is_tenant_scoped
@@ -174,7 +175,7 @@ def provision_tenant():
 
     # Get form data
     publisher_name = request.form.get("publisher_name", "").strip()
-    adapter_type = request.form.get("adapter", "mock").strip()
+    adapter_type = request.form.get("adapter", mock.ID).strip()
 
     # Validation
     wildcard_domain = _self_serve_wildcard_domain()
@@ -209,7 +210,7 @@ def provision_tenant():
         gam_network_code = None
         kevel_network_id = None
         kevel_api_key = None
-        if adapter_type == "google_ad_manager" and session.get("gam_oauth_completed"):
+        if adapter_type == gam.ID and session.get("gam_oauth_completed"):
             gam_refresh_token = session.pop("gam_refresh_token")
             gam_network_code = session.pop("gam_network_code", None)
             session.pop("gam_oauth_completed", None)
@@ -293,7 +294,7 @@ def provision_tenant():
             principal_id=f"{tenant_id}_default",
             name=f"{publisher_name} Demo Principal",
             platform_mappings={
-                "mock": {
+                mock.ID: {
                     "advertiser_id": f"default_{tenant_id[:8]}",
                     "advertiser_name": f"{publisher_name} Demo",
                 }

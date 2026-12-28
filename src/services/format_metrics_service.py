@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy import and_, select
 from sqlalchemy.orm import Session
 
-from src.adapters.gam_reporting_service import GAMReportingService
+from src.adapters.gam.reporting_service import GAMReportingService
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import FormatPerformanceMetrics

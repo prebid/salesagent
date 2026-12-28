@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.core.database.repositories import DeliverySimulationConfigRepository
 from src.core.schemas import Principal
 from src.core.schemas.delivery import (
@@ -105,7 +105,7 @@ class TestFactory:
 
 class TestAdapterReadsSeededRow:
     def test_adapter_returns_seeded_response(self, bound_factory_session):
-        """MockAdServer.get_media_buy_delivery returns the seeded row verbatim."""
+        """mock.Adapter.get_media_buy_delivery returns the seeded row verbatim."""
         from tests.factories import DeliverySimulationConfigFactory, TenantFactory
 
         tenant = TenantFactory()
@@ -118,7 +118,7 @@ class TestAdapterReadsSeededRow:
         bound_factory_session.commit()
 
         principal = Principal(principal_id="p_int", name="Int Principal", platform_mappings={})
-        adapter = MockAdServer(
+        adapter = mock.Adapter(
             config={}, principal=principal, tenant_id=tenant.tenant_id, order_name_template=None, tenant_ai_config=None
         )
         # No in-memory entry: if the DB read failed, this would hit the random fallback.
@@ -144,7 +144,7 @@ class TestAdapterReadsSeededRow:
         bound_factory_session.commit()
 
         principal = Principal(principal_id="p_int2", name="Int Principal 2", platform_mappings={})
-        adapter = MockAdServer(
+        adapter = mock.Adapter(
             config={}, principal=principal, tenant_id=tenant.tenant_id, order_name_template=None, tenant_ai_config=None
         )
         adapter._media_buys = {}

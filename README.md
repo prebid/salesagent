@@ -193,7 +193,7 @@ defined in `src/adapters/base.py`.
 | Adapter | Key(s) | Notes |
 |---------|--------|-------|
 | **Google Ad Manager** | `gam`, `google_ad_manager` | The most developed adapter (`src/adapters/gam/`). Supports CPM, VCPM, CPC, and FLAT_RATE pricing with automatic line-item-type selection. See [docs/adapters/](docs/adapters/). |
-| **Mock** | `mock` | Simulated ad server for testing and local development (`src/adapters/mock_ad_server.py`). Supports all AdCP pricing models; zero real spend. |
+| **Mock** | `mock` | Simulated ad server for testing and local development (`src/adapters/mock/adapter.py`). Supports all AdCP pricing models; zero real spend. |
 
 ## Capabilities
 
@@ -231,7 +231,7 @@ JSON-RPC 2.0 server for agent-to-agent communication:
 
 ## Testing Backend
 
-The mock ad server (`src/adapters/mock_ad_server.py`) serves a tenant configured with
+The mock ad server (`src/adapters/mock/adapter.py`) serves a tenant configured with
 the `mock` adapter and spends nothing. It answers every AdCP tool with simulated
 inventory and delivery, and it honours two testing affordances that live in the data
 rather than in request headers:

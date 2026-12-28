@@ -36,6 +36,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 if TYPE_CHECKING:
     from src.adapters.gam import GAMClientManager
 
+from src.adapters import gam
 from src.core.config import GamSuiteNetwork, GamSuiteNetworkUnconfigured, ToolingSettings, load_settings  # noqa: E402
 
 #: What the preflight prints when no GAM setting is set at all, and exits 0. run_all_tests.sh
@@ -52,7 +53,7 @@ def adapter_config_columns(network: GamSuiteNetwork) -> dict[str, str]:
     tests' tenant (``tests/utils/tenant_setup.onboard_gam``).
     """
     return {
-        "adapter_type": "google_ad_manager",
+        "adapter_type": gam.ID,
         "gam_network_code": network.network_code,
         "gam_auth_method": "service_account",
         "gam_service_account_json": network.service_account_json,
@@ -66,7 +67,7 @@ def network_client_manager(network: GamSuiteNetwork) -> "GAMClientManager":
     persisted), so the key is encrypted as the stored column is and ``ENCRYPTION_KEY`` must
     be set; ``AdapterConfigRepository.get_gam_config`` turns the row into the adapter config
     (``build_gam_config_from_adapter``), and ``GAMClientManager`` builds the client from it,
-    as ``GoogleAdManager`` does. Shared by the preflight and the tests that call the network.
+    as ``gam.Adapter`` does. Shared by the preflight and the tests that call the network.
     """
     from src.adapters.gam import GAMClientManager
     from src.core.database.models import AdapterConfig

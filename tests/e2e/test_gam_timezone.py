@@ -45,7 +45,7 @@ class TestGAMNetworkTimezone:
 
     def test_reporting_service_autodetects_timezone(self, gam_client_manager):
         """GAMReportingService auto-detects network timezone on init."""
-        from src.adapters.gam_reporting_service import GAMReportingService
+        from src.adapters.gam.reporting_service import GAMReportingService
 
         client = gam_client_manager.get_client()
         service = GAMReportingService(client)

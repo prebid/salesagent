@@ -15,7 +15,7 @@ from typing import Any
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
 from src.admin.form_validation import json_object_body
 from src.core.database.models import AdapterConfig, SyncJob, Tenant
@@ -69,7 +69,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        if tenant.ad_server != "google_ad_manager":
+        if tenant.ad_server != gam.ID:
             return jsonify({"error": "Only Google Ad Manager sync is currently supported"}), 400
 
         adapter_config = AdapterConfigRepository(db_session(), tenant_id).require_gam_config()
@@ -128,7 +128,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
 
         # Create GAM adapter with new modular architecture
         # NOTE: advertiser_id=None is fine for inventory sync operations
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=gam_config,
             principal=principal,
             network_code=adapter_config.gam_network_code or "",
@@ -274,7 +274,7 @@ def list_tenants() -> tuple[Response, int]:
         db_session.remove()  # Start fresh
 
         # Get all GAM tenants with their adapter configs
-        tenant_stmt = select(Tenant).filter_by(ad_server="google_ad_manager")
+        tenant_stmt = select(Tenant).filter_by(ad_server=gam.ID)
         tenants = db_session.scalars(tenant_stmt).all()
 
         results: list[dict[str, Any]] = []
@@ -359,7 +359,7 @@ def get_sync_stats() -> tuple[Response, int]:
             )
 
         # Get tenants that haven't synced recently
-        tenants_stmt = select(Tenant).filter_by(ad_server="google_ad_manager")
+        tenants_stmt = select(Tenant).filter_by(ad_server=gam.ID)
         all_gam_tenants = db_session.scalars(tenants_stmt).all()
 
         stale_tenants: list[dict[str, Any]] = []

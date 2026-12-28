@@ -1,27 +1,16 @@
-# from .xandr import XandrAdapter  # Temporarily disabled - needs schema updates
 from dataclasses import dataclass
-from typing import cast
 
 from src.core.exceptions import AdCPConfigurationError
 
+from . import gam, mock
 from .base import AdapterCapabilities as AdapterCapabilities
 from .base import AdServerAdapter as AdServerAdapter
 from .base import BaseConnectionConfig as BaseConnectionConfig
 from .base import BaseProductConfig as BaseProductConfig
 from .base import TargetingCapabilities as TargetingCapabilities
-from .creative_engine import CreativeEngineAdapter
-from .google_ad_manager import GoogleAdManager as GAMAdapter
-from .mock_ad_server import MockAdServer as MockAdapter
 
-# Map of adapter type strings to adapter classes
-ADAPTER_REGISTRY = {
-    "gam": GAMAdapter,
-    "google_ad_manager": GAMAdapter,
-    "mock": MockAdapter,
-    "creative_engine": CreativeEngineAdapter,
-    # 'xandr': XandrAdapter,
-    # 'microsoft_monetize': XandrAdapter
-}
+# The registry, built from the modules and keyed by each module's ``ID``.
+ADAPTER_REGISTRY: dict[str, type[AdServerAdapter]] = {module.ID: module.Adapter for module in (gam, mock)}
 
 
 @dataclass
@@ -67,7 +56,7 @@ def get_adapter_class(adapter_type: str) -> type[AdServerAdapter]:
     adapter_class = ADAPTER_REGISTRY.get(adapter_type.lower())
     if not adapter_class:
         raise AdCPConfigurationError()
-    return cast("type[AdServerAdapter]", adapter_class)
+    return adapter_class
 
 
 def get_adapter_default_channels(adapter_type: str | None) -> list[str]:

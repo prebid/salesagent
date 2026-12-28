@@ -15,7 +15,7 @@ from pathlib import Path
 # Add project root to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, Principal, Targeting
 
 # Default agent URL for creating FormatId objects
@@ -85,7 +85,7 @@ class SupportedTargetingTester:
 
     def test_geo_targeting(self):
         """Test geographic targeting - SHOULD WORK."""
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -125,7 +125,7 @@ class SupportedTargetingTester:
 
     def test_key_value_targeting(self):
         """Test key-value targeting for AEE/AXE signals - SHOULD WORK."""
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -185,7 +185,7 @@ class SupportedTargetingTester:
 
     def test_combined_supported(self):
         """Test combining geo and key-value targeting - SHOULD WORK."""
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -243,7 +243,7 @@ class SupportedTargetingTester:
 
     def test_device_failure(self):
         """Test device targeting - MUST FAIL."""
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -282,7 +282,7 @@ class SupportedTargetingTester:
 
     def test_os_failure(self):
         """Test OS targeting - MUST FAIL."""
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -321,7 +321,7 @@ class SupportedTargetingTester:
 
     def test_keyword_failure(self):
         """Test keyword targeting - MUST FAIL."""
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,

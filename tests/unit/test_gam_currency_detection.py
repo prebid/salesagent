@@ -203,7 +203,7 @@ class TestAdapterConfigCurrency:
 
 
 class TestGoogleAdManagerCurrency:
-    """Test GoogleAdManager uses request currency, not GAM network currency."""
+    """Test gam.Adapter uses request currency, not GAM network currency."""
 
     def test_order_uses_package_pricing_currency(self):
         """Test that create_media_buy uses currency from package_pricing_info, not GAM config."""
@@ -213,7 +213,7 @@ class TestGoogleAdManagerCurrency:
         # The flow is:
         # 1. media_buy_create.py validates currency is supported by GAM network
         # 2. Package pricing info includes the validated currency
-        # 3. GoogleAdManager.create_media_buy extracts currency from package_pricing_info
+        # 3. gam.Adapter.create_media_buy extracts currency from package_pricing_info
         # 4. Orders are created with the request's currency
 
         # Simulate package_pricing_info structure
@@ -227,7 +227,7 @@ class TestGoogleAdManagerCurrency:
             }
         }
 
-        # Extract currency the same way GoogleAdManager does
+        # Extract currency the same way gam.Adapter does
         order_currency = "USD"  # Default
         if package_pricing_info:
             for pricing in package_pricing_info.values():

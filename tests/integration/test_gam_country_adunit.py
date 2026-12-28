@@ -10,7 +10,7 @@ import unittest.mock
 
 import pytest
 
-from src.adapters.gam_reporting_service import GAMReportingService
+from src.adapters.gam.reporting_service import GAMReportingService
 from tests.helpers.gam_client import gam_report_csv_dump, serve_gam_report, stub_gam_client
 
 
@@ -69,7 +69,7 @@ def test_country_breakdown():
     mock_client = create_mock_gam_client()
 
     # Patch the seam entry point the report download now uses
-    with unittest.mock.patch("src.adapters.gam_reporting_service.send", side_effect=mock_requests_get):
+    with unittest.mock.patch("src.adapters.gam.reporting_service.send", side_effect=mock_requests_get):
         service = GAMReportingService(mock_client, "America/New_York")
 
         # Test get_country_breakdown
@@ -102,7 +102,7 @@ def test_ad_unit_breakdown():
     mock_client = create_mock_gam_client()
 
     # Patch the seam entry point the report download now uses
-    with unittest.mock.patch("src.adapters.gam_reporting_service.send", side_effect=mock_requests_get):
+    with unittest.mock.patch("src.adapters.gam.reporting_service.send", side_effect=mock_requests_get):
         service = GAMReportingService(mock_client, "America/New_York")
 
         # Test get_ad_unit_breakdown
@@ -143,7 +143,7 @@ def test_combined_reporting():
     mock_client = create_mock_gam_client()
 
     # Patch the seam entry point the report download now uses
-    with unittest.mock.patch("src.adapters.gam_reporting_service.send", side_effect=mock_requests_get):
+    with unittest.mock.patch("src.adapters.gam.reporting_service.send", side_effect=mock_requests_get):
         service = GAMReportingService(mock_client, "America/New_York")
 
         # Get reporting data with both dimensions
@@ -184,7 +184,7 @@ def test_gam_reporting_integration():
     mock_client = create_mock_gam_client()
 
     # Patch the seam entry point the report download now uses
-    with unittest.mock.patch("src.adapters.gam_reporting_service.send", side_effect=mock_requests_get):
+    with unittest.mock.patch("src.adapters.gam.reporting_service.send", side_effect=mock_requests_get):
         service = GAMReportingService(mock_client, "America/New_York")
 
         # Test country breakdown
@@ -235,7 +235,7 @@ class TestGAMCountryAdUnitReporting:
         mock_client = create_mock_gam_client()
 
         # Patch the seam entry point the report download now uses
-        with unittest.mock.patch("src.adapters.gam_reporting_service.send", side_effect=mock_requests_get):
+        with unittest.mock.patch("src.adapters.gam.reporting_service.send", side_effect=mock_requests_get):
             service = GAMReportingService(mock_client, "America/New_York")
 
             # Get country breakdown
@@ -255,7 +255,7 @@ class TestGAMCountryAdUnitReporting:
         mock_client = create_mock_gam_client()
 
         # Patch the seam entry point the report download now uses
-        with unittest.mock.patch("src.adapters.gam_reporting_service.send", side_effect=mock_requests_get):
+        with unittest.mock.patch("src.adapters.gam.reporting_service.send", side_effect=mock_requests_get):
             service = GAMReportingService(mock_client, "America/New_York")
 
             # Get ad unit breakdown

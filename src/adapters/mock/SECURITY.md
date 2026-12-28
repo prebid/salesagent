@@ -28,7 +28,7 @@ Mock adapter uses the same principal mapping structure:
 The mock adapter maintains in-memory storage with principal isolation:
 
 ```python
-class MockAdServer(AdServerAdapter):
+class mock.Adapter(AdServerAdapter):
     _media_buys: Dict[str, Dict[str, Any]] = {}  # Shared class variable
 
     # Each instance filters by principal
@@ -44,7 +44,7 @@ class MockAdServer(AdServerAdapter):
 Mock adapter simulates real API security:
 
 ```python
-self.log(f"Would call: MockAdServer.createCampaign()")
+self.log(f"Would call: mock.Adapter.createCampaign()")
 self.log(f"  API Request: {{")
 self.log(f"    'advertiser_id': '{self.adapter_principal_id}',")
 # Shows security context in logs
@@ -69,8 +69,8 @@ The mock adapter supports testing:
 ```python
 # Test unauthorized access
 def test_cross_principal_access():
-    adapter1 = MockAdServer(config, principal1)
-    adapter2 = MockAdServer(config, principal2)
+    adapter1 = mock.Adapter(config, principal1)
+    adapter2 = mock.Adapter(config, principal2)
 
     # Create with principal1
     buy_id = adapter1.create_media_buy(...)
@@ -153,8 +153,8 @@ def test_principal_isolation():
     )
 
     # Create adapters
-    adapter_a = MockAdServer({}, principal_a)
-    adapter_b = MockAdServer({}, principal_b)
+    adapter_a = mock.Adapter({}, principal_a)
+    adapter_b = mock.Adapter({}, principal_b)
 
     # Create media buy with Company A
     response_a = adapter_a.create_media_buy(request, packages, start, end)
@@ -172,7 +172,7 @@ def test_principal_isolation():
 
 Mock adapter provides complete audit trail:
 ```
-[bold]MockAdServer.create_media_buy[/bold] for principal 'Test Advertiser Inc' (adapter ID: mock_adv_123)
+[bold]mock.Adapter.create_media_buy[/bold] for principal 'Test Advertiser Inc' (adapter ID: mock_adv_123)
 Creating media buy with ID: buy_PO-2024-TEST
 Budget: $10,000.00
 ```

@@ -12,7 +12,7 @@ from src.adapters import (
     TargetingCapabilities,
     get_adapter_schemas,
 )
-from src.adapters.mock_ad_server import MockConnectionConfig, MockProductConfig
+from src.adapters.mock.adapter import MockConnectionConfig, MockProductConfig
 
 pytestmark = pytest.mark.unit
 

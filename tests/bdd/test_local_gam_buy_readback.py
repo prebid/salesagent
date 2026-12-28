@@ -2,7 +2,7 @@
 
 Grades get_media_buy_delivery for a buy a Google Ad Manager seller just created: each
 package under the id create_media_buy returned, with its own line item's delivery, at its
-own product's rate. The real GoogleAdManager adapter runs, with only Google's SOAP client
+own product's rate. The real gam.Adapter adapter runs, with only Google's SOAP client
 and report download stood in. Graded on a2a, mcp and rest.
 """
 
