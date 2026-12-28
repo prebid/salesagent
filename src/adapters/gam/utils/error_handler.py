@@ -110,15 +110,24 @@ EXCEEDED_QUOTA = "QuotaError.EXCEEDED_QUOTA"
 WAIT_AND_RETRY_REASONS: tuple[str, ...] = (EXCEEDED_QUOTA, "CommonError.CONCURRENT_MODIFICATION")
 
 
-#: The ``ApiError`` reasons with which GAM refuses an order approval it may grant if asked later:
-#: it has not forecast the order's line items yet (``NO_FORECAST_YET``; the stand-in network
-#: spells it ``ForecastingError``), the reasons GAM asks to wait out
-#: (:data:`WAIT_AND_RETRY_REASONS`), and a server that is busy, failed transiently or is down for
-#: maintenance (``ServerError.SERVER_BUSY``, ``InternalApiError.TRANSIENT_ERROR``,
-#: ``InternalApiError.DOWNTIME``). Any other reason is a refusal that asking again won't change.
+#: The ``ApiError`` reasons with which GAM refuses an order approval it may grant if asked later.
+#: Each is in the Ad Manager API reference for v202608, the version the pinned googleads 51.0.0
+#: calls (OrderService types):
+#:
+#: * ``NO_FORECAST_YET``, a ``ForecastError`` reason: "not enough forecasting data available yet"
+#:   (https://developers.google.com/ad-manager/api/reference/v202608/OrderService.ForecastError).
+#: * :data:`WAIT_AND_RETRY_REASONS`, which GAM asks to wait out.
+#: * ``ServerError.SERVER_BUSY``: "the server is currently experiencing a high load. Please wait
+#:   and try your request again."
+#:   (https://developers.google.com/ad-manager/api/reference/v202608/OrderService.ServerError).
+#: * ``InternalApiError.TRANSIENT_ERROR``: "A temporary error occurred during the request. Please
+#:   retry." and ``InternalApiError.DOWNTIME``: "The API is currently unavailable for a planned
+#:   downtime."
+#:   (https://developers.google.com/ad-manager/api/reference/v202608/OrderService.InternalApiError).
+#:
+#: Any other reason is a refusal that asking again won't change.
 APPROVE_LATER_REASONS: tuple[str, ...] = (
     "NO_FORECAST_YET",
-    "ForecastingError",
     *WAIT_AND_RETRY_REASONS,
     "ServerError.SERVER_BUSY",
     "InternalApiError.TRANSIENT_ERROR",
