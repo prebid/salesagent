@@ -389,11 +389,14 @@ surface drift non-conformant with CI green.
 tox -e storyboard    # needs the full Docker stack + tests/storyboard/runner/ npm deps
 ```
 
-- **Ledger, not skips.** Only a genuine check FAILURE is ledgered, in
-  `tests/storyboard/known_failures.txt` (+ `tests/storyboard/conftest.py`) — the same
-  discipline as `tests/bdd/e2e_rest_known_failures.txt`. Runner-reported skips
-  (`missing_test_controller`, `missing_tool`, `prerequisite_failed`) become native
-  `pytest.skip()` calls and never become ledger entries.
+- **Gaps are reported; regressions fail.** A check the runner grades as failing is a
+  conformance gap. It is reported as an xfail carrying the runner's reason, and listed in
+  the job summary with its tracking issue (`scripts/audit/storyboard_runner_score.py`),
+  and it does not fail the job. The job fails on a regression: a protocol that graded fewer
+  passes than `.storyboard-pass-floor`, a run that graded nothing, or a stale entry in
+  `tests/storyboard/known_failures.txt`. Never add a newly graded failure to that ledger;
+  close the gap instead. Runner-reported skips (`missing_test_controller`, `missing_tool`,
+  `prerequisite_failed`) become native `pytest.skip()` calls.
 - **Curated inputs, not generated reports.** `docs/test-obligations/` holds the three
   judgements a program cannot derive: `storyboard-issue-map.yaml` (which GitHub issue
   tracks a gap), `storyboard-wireability.yaml` (per-`(storyboard, step)` triage of
