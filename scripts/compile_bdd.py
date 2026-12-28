@@ -1274,9 +1274,9 @@ def load_bound_scenarios(baseline_bdd_json_path: Path) -> set[str]:
         print(f"[load_bound_scenarios] cannot read {baseline_bdd_json_path}: {exc!r}", file=sys.stderr)
         return set()
     for t in data.get("tests", []):
-        if "__scenario__" not in t.get("keywords", []):
-            continue
-        sid = next((k for k in t["keywords"] if t_id.match(k)), None)
+        # The scenario tag survives in JSON reports across pytest-bdd versions.
+        # pytest-bdd 9 no longer attaches __scenario__ to wrapper functions.
+        sid = next((k for k in t.get("keywords", []) if t_id.match(k)), None)
         if not sid:
             continue
         by_sid.setdefault(sid, set()).add(t.get("outcome", ""))
