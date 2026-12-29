@@ -173,7 +173,6 @@ def given_dynamic_template_fixed_option(ctx: dict, pricing_model: str, rate: str
         is_fixed=True,
         rate=_decimal_or_none(rate),
     )
-    ctx["template"] = product
 
 
 @given(parsers.parse('a signals agent offers a live segment "{segment_id}" with activation key "{key}" = "{value}"'))
