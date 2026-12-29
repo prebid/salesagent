@@ -138,8 +138,6 @@ class TestAdapterCreateRequestCarriesOnlyWhatAdaptersRead:
         assert carrier.total_budget == Decimal("4500.0")
         assert carrier.po_number == "PO-999"
         assert carrier.brand.domain == "sports.example.com"
-        # A request from a buyer has not been through the approval queue.
-        assert carrier.already_approved is False
 
     def test_both_sources_project_to_the_same_carrier(self):
         """A buyer's request and the ROW that persisted it produce the same carrier.
@@ -187,9 +185,8 @@ class TestAdapterCreateRequestCarriesOnlyWhatAdaptersRead:
             assert getattr(from_row, name) == getattr(from_request, name), name
 
         assert from_row.total_budget == from_request.total_budget == Decimal("2500.0")
-        # The one field the two sources are MEANT to disagree on.
-        assert from_request.already_approved is False
-        assert from_row.already_approved is True
+        # Nothing tells the two sources apart: the adapter books the replayed buy as it books a request.
+        assert from_row == from_request
 
     def test_a_field_no_adapter_reads_is_refused_at_construction(self):
         """``extra="forbid"``: the replay cannot smuggle a request-only field through.

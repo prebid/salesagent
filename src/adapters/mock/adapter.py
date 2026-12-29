@@ -17,6 +17,7 @@ from src.adapters.base import (
     AdapterUpdateResult,
     AdServerAdapter,
     Advertiser,
+    ApprovalAttempt,
     BaseProductConfig,
     TargetingCapabilities,
 )
@@ -175,6 +176,7 @@ class Adapter(AdServerAdapter[Settings]):
         supported_pricing_models=["cpm", "vcpm", "cpcv", "cpp", "cpc", "cpv", "flat_rate"],
         supports_webhooks=False,
         supports_realtime_reporting=True,
+        supports_order_approval=True,  # The simulated ad server approves every order
         supports_delivery_simulation=True,
     )
 
@@ -223,10 +225,10 @@ class Adapter(AdServerAdapter[Settings]):
             return []
         return [advertiser]
 
-    def approve_order(self, order_id: str) -> bool:
-        """The simulated ad server approves every order."""
+    def approve_order(self, order_id: str) -> ApprovalAttempt:
+        """The simulated ad server approves every order, at once."""
         self.log(f"Simulated: order {order_id} approved")
-        return True
+        return ApprovalAttempt.APPROVED
 
     @staticmethod
     def get_supported_pricing_models() -> set[str]:

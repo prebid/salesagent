@@ -127,7 +127,7 @@ class TestBudgetMigrationInAdapters:
     def test_mock_adapter_budget_validation_with_float(self):
         """Test Mock adapter budget validation with float budget (v1.8.0)."""
 
-        # Simulate the logic from mock_ad_server.py lines 321-328
+        # Simulate the logic from mock/adapter.py lines 321-328
         class MockRequest:
             budget = 5000.0
             currency = "USD"
@@ -163,7 +163,7 @@ class TestBudgetMigrationInAdapters:
     def test_gam_adapter_order_creation_with_float(self):
         """Test GAM adapter order creation with float budget (v1.8.0)."""
 
-        # Simulate the logic from google_ad_manager.py lines 419-422
+        # Simulate the logic from gam/adapter.py lines 419-422
         class MockRequest:
             budget = 15000.0
             currency = "USD"
@@ -188,10 +188,9 @@ class TestBudgetMigrationInAdapters:
 
         assert total_budget_amount == 20000.0
 
-    def test_gam_workflow_manual_creation_with_float(self):
-        """Test GAM workflow manager manual creation with float budget (v1.8.0)."""
+    def test_float_budget_formats_as_a_dollar_amount(self):
+        """A float budget extracts to an amount that formats with thousands separators and cents."""
 
-        # Simulate the logic from gam/managers/workflow.py lines 170-187
         class MockRequest:
             budget = 50000.0
             currency = "USD"
@@ -200,7 +199,6 @@ class TestBudgetMigrationInAdapters:
 
         total_budget_amount, _ = extract_budget_amount(request.budget, request.currency or "USD")
 
-        # This would be used in action_details
         instruction = f"Set total budget to: ${total_budget_amount:,.2f}"
 
         assert instruction == "Set total budget to: $50,000.00"

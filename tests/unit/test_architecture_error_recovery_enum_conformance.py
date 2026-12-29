@@ -90,7 +90,6 @@ _RECOVERY_BY_CODE = pinned_schema.recovery_by_code()
 #: silent widening of the ungraded set.
 _KNOWN_PLATFORM_CODES = frozenset(
     {
-        "ACTIVATION_WORKFLOW_FAILED",
         "AD_SERVER_CREATE_FAILED",
         "AD_SERVER_UPDATE_FAILED",
         "AGENT_FORMATS_DISCARDED",
@@ -100,7 +99,6 @@ _KNOWN_PLATFORM_CODES = frozenset(
         "X_PREBID_PERSISTED_VALUE_UNRENDERABLE",
         "TENANT_UNDEFINED",
         "PARTIAL_FAILURE",
-        "WORKFLOW_CREATION_FAILED",
     }
     # The RFC 9421 transport error taxonomy. The 27 SDK-table rows are NOT listed here by
     # hand: the roster reads the same ``adcp.signing.errors`` table
