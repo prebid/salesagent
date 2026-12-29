@@ -299,6 +299,16 @@ class MediaBuyRepository(SessionEffectsMixin):
         """Every package of the buy as an adapter reads it (``stored_package_of``)."""
         return [stored_package_of(package) for package in self.get_packages(media_buy_id)]
 
+    def product_ids_of(self, media_buy_id: str) -> list[str]:
+        """The product each package of the buy books, in package id order, read off the package rows.
+
+        The one answer to "which products does this buy book": the stored request
+        (``MediaBuy.raw_request``) is what the buyer sent at creation, which an update that
+        changes packages leaves behind.
+        """
+        packages = sorted(self.get_stored_packages(media_buy_id), key=lambda package: package.package_id)
+        return [package.product_id for package in packages if package.product_id]
+
     def buy_packages_of_creative(
         self, creative_id: str, principal_id: str, *, account_id: str | None = None
     ) -> list[tuple[MediaBuy, MediaPackage]]:

@@ -352,15 +352,10 @@ def review_creatives(tenant_id, **kwargs):
             # Get promoted offering from first media buy (if any)
             promoted_offering = None
             if media_buys and media_buys[0]:
-                first_buy = uow.media_buys.get_by_id(media_buys[0]["media_buy_id"])
-                if first_buy and first_buy.raw_request:
-                    packages = first_buy.raw_request.get("packages", [])
-                    if packages:
-                        product_id = packages[0].get("product_id")
-                        if product_id:
-                            product = uow.products.get_by_id(product_id)
-                            if product:
-                                promoted_offering = product.name
+                product_ids = uow.media_buys.product_ids_of(media_buys[0]["media_buy_id"])
+                product = uow.products.get_by_id(product_ids[0]) if product_ids else None
+                if product:
+                    promoted_offering = product.name
 
             creative_list.append(
                 {
@@ -1145,15 +1140,10 @@ def _ai_review_creative_impl_inner(
         if promoted_offering is None:
             promoted_offering = "Unknown"
             if creative.data.get("media_buy_id"):
-                media_buy = mb_repo.get_by_id(creative.data["media_buy_id"])
-                if media_buy and media_buy.raw_request:
-                    packages = media_buy.raw_request.get("packages", [])
-                    if packages:
-                        product_id = packages[0].get("product_id")
-                        if product_id:
-                            product = product_repo.get_by_id(product_id)
-                            if product:
-                                promoted_offering = product.name
+                product_ids = mb_repo.product_ids_of(creative.data["media_buy_id"])
+                product = product_repo.get_by_id(product_ids[0]) if product_ids else None
+                if product:
+                    promoted_offering = product.name
 
         # Create Pydantic AI agent and run review
         agent = create_review_agent(model)

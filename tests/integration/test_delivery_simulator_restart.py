@@ -12,6 +12,7 @@ from scripts.setup.seed_products import whole_publisher_selections
 from src.core.database.database_session import get_db_session
 from src.core.database.models import MediaBuy, Principal, PushNotificationConfig, Tenant
 from src.services.delivery_simulator import delivery_simulator
+from tests.factories.media_buy import MediaPackageFactory
 from tests.factories.principal import plaintext_token_for
 from tests.utils.database_helpers import seed_buyer_account
 from tests.utils.tenant_setup import seed_ad_server_record
@@ -142,11 +143,21 @@ class TestDeliverySimulatorRestart:
                     start_time=now,  # Required for delivery simulator
                     end_time=now + timedelta(days=7),  # Required for delivery simulator
                     budget=1000.0,
-                    raw_request={"packages": [{"product_id": test_product}]},
+                    raw_request={"packages": [{"package_id": "pkg_1", "product_id": test_product}]},
                     created_at=now,
                     updated_at=now,
                 )
                 session.add(media_buy)
+                # The simulator reads the product off the buy's package row, which create_media_buy
+                # writes beside the request.
+                media_buy.packages.append(
+                    MediaPackageFactory.build(
+                        media_buy_id=media_buy.media_buy_id,
+                        package_id="pkg_1",
+                        source_package={"package_id": "pkg_1"},
+                        package_config={"package_id": "pkg_1", "product_id": test_product},
+                    )
+                )
                 media_buy_ids.append(media_buy.media_buy_id)
 
             session.commit()

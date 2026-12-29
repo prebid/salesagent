@@ -137,6 +137,8 @@ class TestMediaBuyReadinessService:
                 raw_request={"packages": [{"package_id": "pkg_1", "product_id": "prod_1"}]},
             )
             session.add(media_buy)
+            # Readiness counts the buy's package rows, which create_media_buy writes beside the request.
+            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1"))
             session.commit()
 
         # Check readiness
@@ -149,6 +151,7 @@ class TestMediaBuyReadinessService:
 
         # Cleanup
         with get_db_session() as session:
+            session.execute(delete(MediaPackage).where(MediaPackage.media_buy_id == media_buy_id))
             session.execute(delete(MediaBuy).where(MediaBuy.media_buy_id == media_buy_id))
             session.commit()
 

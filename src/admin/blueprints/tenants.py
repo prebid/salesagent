@@ -522,14 +522,11 @@ def media_buys_list(tenant_id):
 
             # Get product names from packages
             product_names = []
-            if media_buy.raw_request and "packages" in media_buy.raw_request:
-                for package in media_buy.raw_request["packages"]:
-                    product_id = package.get("product_id")
-                    if product_id:
-                        stmt = select(Product).filter_by(tenant_id=tenant_id, product_id=product_id)
-                        product = db_session.scalars(stmt).first()
-                        if product:
-                            product_names.append(product.name)
+            for product_id in repo.product_ids_of(media_buy.media_buy_id):
+                stmt = select(Product).filter_by(tenant_id=tenant_id, product_id=product_id)
+                product = db_session.scalars(stmt).first()
+                if product:
+                    product_names.append(product.name)
 
             media_buys_with_state.append(
                 {
