@@ -95,9 +95,9 @@ async def _comply_test_controller_impl(
     The gate runs BEFORE the SDK dispatcher, for every scenario name including
     ``list_scenarios``, so a live caller gets ``FORBIDDEN`` whatever it asks
     (comply-controller-mode-gate.yaml: "return FORBIDDEN before dispatching any scenario";
-    UNKNOWN_SCENARIO and NOT_FOUND are non-conformant there). The SDK's own gate exempts
+    UNKNOWN_SCENARIO and NOT_FOUND are non-conformant there). The pinned SDK (9.3.0) exempts
     ``list_scenarios`` and refuses an unresolvable account with ``PERMISSION_DENIED``
-    (adcontextprotocol/adcp-client-python#2196), so this gate is the one that answers
+    (fixed upstream in adcontextprotocol/adcp-client-python#2198), so this gate answers
     ``FORBIDDEN``; the SDK gate then checks the resolved account's mode a second time
     (:func:`src.compliance_testing.sdk.dispatch`).
     """
