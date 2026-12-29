@@ -247,8 +247,8 @@ class TestProductDeletion:
 
         response = client.delete(f"/tenant/{tenant_id}/products/{product_id}/delete")
 
-        # Should redirect to login (302) or return 401/403
-        assert response.status_code in [302, 401, 403]
+        # A caller that sends no Accept reads JSON, so it is refused rather than sent to sign in.
+        assert response.status_code == 401
 
     def test_delete_product_wrong_tenant(
         self, client, test_tenant_and_products, authenticated_session, setup_super_admin_config
