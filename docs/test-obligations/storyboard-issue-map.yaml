@@ -43,7 +43,7 @@ storyboards:
       mismatch and same-major downshift, which no issue tracks.
 
   universal/schema-validation.yaml:
-    issues: [1442, 2875]
+    issues: [1442]
     coverage: partial
     note: >-
       #1442 is scoped to api_v1 REST *Body models. The storyboard grades
@@ -104,7 +104,7 @@ storyboards:
       The remaining gap here is the unwritten scenario, not a measured failure.
 
   universal/idempotency.yaml:
-    issues: [1683, 1685, 1470, 1075, 2875]
+    issues: [1683, 1685, 1470, 1075]
     coverage: partial
     note: >-
       Issues cover create replay, update same-key CONFLICT, and the
@@ -115,7 +115,7 @@ storyboards:
     note: Read-tool idempotency is graded by 3.1.1 and tracked nowhere.
 
   universal/error-compliance.yaml:
-    issues: [1604, 1680, 1753, 2875]
+    issues: [1604, 1680, 1753]
     coverage: partial
     note: >-
       #1604/#1680 align the code enum; #1753 covers scenarios asserting codes
@@ -139,7 +139,7 @@ storyboards:
       grades the v3 envelope's own required fields, which is untracked.
 
   universal/webhook-emission.yaml:
-    issues: [1869, 1291, 1639, 1735, 1712, 2875]
+    issues: [1869, 1291, 1639, 1735, 1712]
     coverage: partial
     note: >-
       MEASURED, not inferred: hosting a webhook receiver turned this storyboard
@@ -247,7 +247,7 @@ storyboards:
     note: Envelope shape only; get_products has no async path today.
 
   protocols/media-buy/scenarios/canonical_formats.yaml:
-    issues: [1789, 1172, 2878]
+    issues: [1789, 1172]
     coverage: partial
     note: >-
       #1789 is the closest match -- 3.1+ format selectors accepted then
@@ -293,7 +293,7 @@ storyboards:
     note: ROAS buy-flow delivery grading is untracked.
 
   protocols/media-buy/scenarios/billing_finality_delivery.yaml:
-    issues: [1772, 2875]
+    issues: [1772]
     coverage: partial
     note: >-
       #1772 is the billing gate. Billing finality on the delivery record --
@@ -335,11 +335,8 @@ storyboards:
 
   # ------------------------------------------------------------- specialisms
   specialisms/sales-non-guaranteed/index.yaml:
-    issues: [2875]
     coverage: partial
-    note: Graded on the controller deployment (#2873); its create_media_buy is refused request_signature_key_unknown (#2875).
-      Declared specialism with no scenario and no issue. Its index pulls in the
-      non-guaranteed buy flows.
+    note: The non-guaranteed buy flows use the sandbox controller to seed accounts, products and pricing.
 
   # -------------------------------------------- storyboards WITH a scenario
   # The roadmap derives the scenario list itself; these rows exist so the
@@ -348,13 +345,11 @@ storyboards:
   # not the same as grading all of its checks -- see the check counts in the
   # roadmap table.
   protocols/media-buy/index.yaml:
-    issues: [2875]
     coverage: partial
     note: >-
       Three scenarios (UC-005/006/019) against 102 graded checks. The index is
       the protocol's whole surface; scenario coverage of it is incidental.
   protocols/media-buy/scenarios/invalid_transitions.yaml:
-    issues: [2875]
     coverage: partial
     note: >-
       T-UC-003-storyboard-media-buy-not-found was wired through AdCPTestClient
@@ -366,18 +361,12 @@ storyboards:
       Sole covering scenario (T-UC-006-storyboard-format-id-roundtrip-on-sync)
       is in the binding allowlist and gated by the UC-006 harness tag.
   protocols/media-buy/scenarios/delivery_reporting.yaml:
-    issues: [2875]
     coverage: partial
-    note: Graded on the controller deployment (#2873); its create_media_buy is refused request_signature_key_unknown (#2875), so simulate_delivery's checks are not reached yet.
-      Covered by one controller-driven scenario. comply_test_controller is a
-      required_tool we will not implement, so the graded injection path is
-      permanently unreachable -- see the roadmap's DETERMINISTIC INJECTION rows.
+    note: Delivery injection requires simulate_delivery in addition to the sandbox seed scenarios.
   protocols/media-buy/scenarios/measurement_accountability.yaml:
-    issues: [2875]
     coverage: partial
     note: Covering scenario is in the binding allowlist.
   protocols/media-buy/scenarios/measurement_terms_rejected.yaml:
-    issues: [2875]
     coverage: partial
     note: Covering scenario is in the binding allowlist.
   protocols/media-buy/scenarios/provenance_enforcement.yaml:
@@ -424,9 +413,9 @@ storyboards:
     coverage: partial
     note: Needs force_get_products_arm, slice 3b of #2873.
   protocols/media-buy/scenarios/metric_container_subsumption.yaml:
-    issues: [2876, 2878]
+    issues: [2876]
     coverage: partial
-    note: Graded on the controller deployment (#2873); wholesale buying_mode (#2876) and the vendor-metric filter (#2878).
+    note: Graded on the controller deployment (#2873); wholesale buying_mode is not declared (#2876).
   protocols/media-buy/scenarios/owner_sold_channel_carriage.yaml:
     issues: [1446]
     coverage: partial
@@ -446,9 +435,8 @@ storyboards:
     coverage: partial
     note: Graded on the controller deployment (#2873); wholesale buying_mode is not declared (#2876).
   protocols/media-buy/scenarios/product_filter_behavior.yaml:
-    issues: [1247]
     coverage: partial
-    note: Graded on the controller deployment (#2873); product fields this seller does not store (#1247).
+    note: Graded on the controller deployment (#2873); product filters that need fields this seller does not store are untracked.
   protocols/media-buy/scenarios/read_filter_behavior.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
@@ -466,9 +454,8 @@ storyboards:
     coverage: partial
     note: Graded on the controller deployment (#2873); wholesale buying_mode (#2876) and targeting-aware discovery (#2879).
   protocols/media-buy/scenarios/total_budget_redistribution.yaml:
-    issues: [2875]
     coverage: partial
-    note: Graded on the controller deployment (#2873); its create_media_buy is refused request_signature_key_unknown (#2875).
+    note: The controller seeds the products used to test redistribution across packages.
   universal/governance.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
