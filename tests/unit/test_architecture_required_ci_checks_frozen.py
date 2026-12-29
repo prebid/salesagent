@@ -56,6 +56,11 @@ REQUIRED_RENDERED_CHECKS = {
     # listed here regardless of blocking status.
     "CI / Storyboard Conformance",
     "CI / Migration Roundtrip",
+    # Fail-fast helpers, not required: each cancels a pull request's run when
+    # its suite fails, and is skipped otherwise.
+    "CI / Cancel run (BDD shard failed)",
+    "CI / Cancel run (Integration failed)",
+    "CI / Cancel run (Admin UI Tests failed)",
     "CI / Coverage",
     "CI / Summary",
 }
