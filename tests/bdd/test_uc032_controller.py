@@ -85,7 +85,24 @@ def invoke(ctx, scenario, **params):
 def dispatch(ctx, name, suffix):
     if "omits the account" in suffix:
         ctx["account"] = None
-    if name == "seed_product":
+    if name == "seed_creative":
+        invoke(
+            ctx,
+            name,
+            creative_id="campaign_hero_video",
+            fixture={
+                "status": "approved",
+                "format_id": {"id": "video_vast_30s", "agent_url": "https://creative.adcontextprotocol.org"},
+                "assets": {
+                    "vast_tag": {
+                        "asset_type": "vast",
+                        "delivery_type": "url",
+                        "url": "https://buyer.example/creative.xml",
+                    }
+                },
+            },
+        )
+    elif name == "seed_product":
         invoke(
             ctx,
             name,
@@ -147,3 +164,13 @@ def priced(ctx, product_id):
 
     with ProductUoW(ctx["env"]._tenant_id) as uow:
         assert not uow.list_offered([product_id], sandbox_principal_id="other_buyer")
+
+
+@scenario(FEATURE, "seed_creative pre-populates an approved creative fixture")
+def test_creative():
+    pass
+
+
+@then(parsers.parse('the creative "{creative_id}" is available for reference by ID'))
+def approved_creative(ctx, creative_id):
+    assert ctx["env"].creative_status(creative_id) == "approved"
