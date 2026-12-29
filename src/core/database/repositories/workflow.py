@@ -24,7 +24,7 @@ from typing import cast as type_cast
 
 from sqlalchemy import ColumnElement, Select, SQLColumnExpression, case, func, literal, select, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager
 
 from src.core.database.jsonb_append import jsonb_list_append
 from src.core.database.models import Context as DBContext
@@ -39,6 +39,8 @@ def build_context(
     *,
     tenant_id: str,
     principal_id: str,
+    account_id: str | None = None,
+    task_id: str | None = None,
     initial_conversation: list[dict[str, Any]] | None = None,
 ) -> DBContext:
     """Construct a :class:`Context` row and add it to ``session``.
@@ -53,6 +55,8 @@ def build_context(
         context_id=f"ctx_{uuid.uuid4().hex[:12]}",
         tenant_id=tenant_id,
         principal_id=principal_id,
+        account_id=account_id,
+        task_id=task_id,
         conversation_history=initial_conversation or [],
         last_activity_at=datetime.now(UTC),
     )
@@ -275,7 +279,26 @@ class WorkflowRepository(Repository):
             conditions.append(DBContext.principal_id == principal_id)
         return self._session.scalars(select(WorkflowStep).join(DBContext).where(*conditions)).first()
 
-    def get_by_step_id_or_raise(self, step_id: str, principal_id: str | None = None) -> WorkflowStep:
+    def _scoped_steps(self, principal_id: str | None, account_id: str | None) -> Select[tuple[WorkflowStep]]:
+        """Scope all buyer reads before counting, pagination or id lookup.
+
+        Accountless tasks remain accessible only without an account.
+        """
+        stmt = select(WorkflowStep).join(DBContext).where(DBContext.tenant_id == self._tenant_id)
+        if principal_id is None:
+            return stmt
+        owned = DBContext.account_id == account_id
+        return stmt.options(contains_eager(WorkflowStep.context)).where(DBContext.principal_id == principal_id, owned)
+
+    def buyer_task(self, task_id: str, *, principal_id: str, account_id: str | None) -> WorkflowStep | None:
+        stmt = self._scoped_steps(principal_id, account_id)
+        return self._session.scalars(
+            stmt.where(func.coalesce(DBContext.task_id, WorkflowStep.step_id) == task_id)
+        ).one_or_none()
+
+    def get_by_step_id_or_raise(
+        self, step_id: str, principal_id: str | None = None, *, account_id: str | None = None
+    ) -> WorkflowStep:
         """Get a workflow step by ID or raise ``AdCPTaskNotFoundError``.
 
         Collapses the task fetch-and-raise guard shared by get_task_status/complete_task.
@@ -289,7 +312,11 @@ class WorkflowRepository(Repository):
         someone else, which is what "MUST NOT reveal whether the task exists under another
         account or principal" requires.
         """
-        step = self.get_by_step_id(step_id, principal_id=principal_id)
+        step = (
+            self.buyer_task(step_id, principal_id=principal_id, account_id=account_id)
+            if principal_id is not None
+            else self.get_by_step_id(step_id)
+        )
         if step is None:
             from src.core.exceptions import AdCPTaskNotFoundError
 
@@ -301,6 +328,8 @@ class WorkflowRepository(Repository):
         *,
         statuses: Collection[str] | None = None,
         tool_names: Collection[str] | None = None,
+        account_id: str | None = None,
+        has_webhook: bool | None = None,
         step_ids: Collection[str] | None = None,
         object_type: str | None = None,
         object_id: str | None = None,
@@ -330,6 +359,8 @@ class WorkflowRepository(Repository):
             statuses=statuses,
             tool_names=tool_names,
             step_ids=step_ids,
+            account_id=account_id,
+            has_webhook=has_webhook,
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
@@ -342,6 +373,8 @@ class WorkflowRepository(Repository):
         *,
         statuses: Collection[str] | None = None,
         tool_names: Collection[str] | None = None,
+        account_id: str | None = None,
+        has_webhook: bool | None = None,
         step_ids: Collection[str] | None = None,
         object_type: str | None = None,
         object_id: str | None = None,
@@ -358,6 +391,8 @@ class WorkflowRepository(Repository):
             statuses=statuses,
             tool_names=tool_names,
             step_ids=step_ids,
+            account_id=account_id,
+            has_webhook=has_webhook,
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
@@ -370,22 +405,25 @@ class WorkflowRepository(Repository):
         *,
         statuses: Collection[str] | None,
         tool_names: Collection[str] | None,
+        account_id: str | None = None,
+        has_webhook: bool | None = None,
         step_ids: Collection[str] | None,
         object_type: str | None,
         object_id: str | None,
         principal_id: str | None,
     ) -> Select[tuple[WorkflowStep]]:
         """The tenant-scoped step selection both :meth:`list_by_tenant` and :meth:`count_by_tenant` read."""
-        stmt = select(WorkflowStep).join(DBContext).where(DBContext.tenant_id == self._tenant_id)
-
-        if principal_id is not None:
-            stmt = stmt.where(DBContext.principal_id == principal_id)
+        stmt = self._scoped_steps(principal_id, account_id)
+        if has_webhook is not None:
+            stmt = stmt.where(
+                WorkflowStep.request_data["push_notification_config"].as_string().is_not(None) == has_webhook
+            )
         if statuses is not None:
             stmt = stmt.where(WorkflowStep.status.in_(list(statuses)))
         if tool_names is not None:
             stmt = stmt.where(WorkflowStep.tool_name.in_(list(tool_names)))
         if step_ids is not None:
-            stmt = stmt.where(WorkflowStep.step_id.in_(list(step_ids)))
+            stmt = stmt.where(func.coalesce(DBContext.task_id, WorkflowStep.step_id).in_(list(step_ids)))
 
         if object_type and object_id:
             stmt = stmt.join(ObjectWorkflowMapping).where(
@@ -505,6 +543,8 @@ class WorkflowRepository(Repository):
         self,
         *,
         principal_id: str,
+        account_id: str | None = None,
+        task_id: str | None = None,
         initial_conversation: list[dict[str, Any]] | None = None,
     ) -> DBContext:
         """Create a Context row inside the caller's transaction.
@@ -518,6 +558,8 @@ class WorkflowRepository(Repository):
             self._session,
             tenant_id=self._tenant_id,
             principal_id=principal_id,
+            account_id=account_id,
+            task_id=task_id,
             initial_conversation=initial_conversation,
         )
 

@@ -89,10 +89,10 @@ def _account_shape(account: Account) -> dict[str, Any]:
 
 
 def _wanted_account_shape(fixture: Mapping[str, Any]) -> dict[str, Any]:
-    brand: Mapping[str, Any] = fixture.get("brand") or {}
+    domain, brand_id = brand_key_parts(fixture.get("brand"))
     wanted: dict[str, Any] = {
-        "brand_domain": brand.get("domain"),
-        "brand_id": brand.get("brand_id"),
+        "brand_domain": domain,
+        "brand_id": brand_id,
         "operator": fixture.get("operator"),
         "sandbox": bool(fixture.get("sandbox", False)),
         "status": fixture.get("status", "active"),
@@ -120,7 +120,7 @@ def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[st
         existing = repo.get_by_id(account_id) or repo.get_by_natural_key(
             NaturalKey.from_parts(
                 wanted["brand_domain"],
-                (fixture.get("brand") or {}).get("brand_id"),
+                wanted["brand_id"],
                 wanted["operator"],
                 wanted["sandbox"],
             )
@@ -141,7 +141,6 @@ def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[st
             alias = "" if existing.account_id == account_id else f" (held by {existing.account_id!r}, same natural key)"
             return SeedOutcome(created=False, message=f"account {account_id!r} already seeded{alias}")
 
-        brand = fixture.get("brand") or {}
         created_fields: dict[str, object] = {"sandbox": wanted["sandbox"]}
         if "billing" in wanted:
             created_fields["billing"] = wanted["billing"]
@@ -152,7 +151,7 @@ def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[st
                 name=f"{wanted['brand_domain']} via {wanted['operator']} (seeded)",
                 status=wanted["status"],
                 brand_domain=wanted["brand_domain"],
-                brand_id=brand.get("brand_id"),
+                brand_id=wanted["brand_id"],
                 operator=wanted["operator"],
                 principal_id=principal_id,
                 created_fields=created_fields,

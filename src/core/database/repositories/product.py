@@ -12,7 +12,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.database.models import InventoryProfile, PricingOption, Product, Publisher, Tenant
@@ -70,6 +70,8 @@ def offer_refusal(product: Product, publisher_properties: list[dict], catalog: P
             "its property selection names no property a publisher's adagents.json authorizes this seller for. "
             "Add the publisher under Publishers and refresh it."
         )
+    if not product.pricing_options:
+        return "no pricing option"
     authored = product.inventory_profile.format_options if product.inventory_profile_id else None
     return format_option_refusal(authored or product.format_options, publisher_properties, catalog)
 
@@ -90,7 +92,9 @@ class ProductRepository(Repository):
 
     NOT_FOUND = ProductNotFound
 
-    _IMMUTABLE_FIELDS: frozenset[str] = frozenset({"tenant_id", "product_id"})
+    _IMMUTABLE_FIELDS: frozenset[str] = frozenset(
+        {"tenant_id", "product_id", "seed_account_id", "seed_principal_id", "seed_fixture"}
+    )
 
     def __init__(self, session: Session, tenant_id: str) -> None:
         self._session = session
@@ -160,7 +164,9 @@ class ProductRepository(Repository):
         )
         return list(self._session.scalars(stmt).all())
 
-    def list_for_offer(self, product_ids: Collection[str] | None = None) -> list[Product]:
+    def list_for_offer(
+        self, product_ids: Collection[str] | None = None, *, sandbox_principal_id: str | None = None
+    ) -> list[Product]:
         """The tenant's products, or only *product_ids*, loaded for :func:`offered_products` and conversion.
 
         Pricing options, publisher selections (the product's and its inventory profile's),
@@ -178,6 +184,10 @@ class ProductRepository(Repository):
             .where(Product.tenant_id == self._tenant_id)
             .order_by(Product.product_id)
         )
+        visible = Product.seed_principal_id.is_(None)
+        if sandbox_principal_id is not None:
+            visible = visible | (Product.seed_principal_id == sandbox_principal_id)
+        stmt = stmt.where(visible)
         if product_ids is not None:
             stmt = stmt.where(Product.product_id.in_(list(product_ids)))
         return list(self._session.scalars(stmt).all())
@@ -243,19 +253,6 @@ class ProductRepository(Repository):
         product.pricing_options.append(option)
         self._session.flush()
         return option
-
-    def delete_by_ids(self, product_ids: Collection[str]) -> None:
-        """Delete *product_ids* in this tenant. Does NOT commit.
-
-        One DELETE statement: the rows that hang off a product (pricing options, publisher
-        selections, inventory mappings) carry ``ON DELETE CASCADE`` foreign keys, so the
-        database removes them with it, and none is loaded only to be deleted.
-        """
-        if not product_ids:
-            return
-        self._session.execute(
-            delete(Product).where(Product.tenant_id == self._tenant_id, Product.product_id.in_(list(product_ids)))
-        )
 
     def update_fields(self, product_id: str, **kwargs: Any) -> Product | None:
         """Update arbitrary fields on a product within this tenant.

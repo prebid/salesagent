@@ -975,6 +975,7 @@ def _update_media_buy_impl(
             tenant_id=tenant.tenant_id,
             principal_id=principal_id,
             context_id=None,
+            account_id=identity.account.account_id,
             is_async=True,
         )
         # In the async path this is only None when a buyer-supplied context_id does not

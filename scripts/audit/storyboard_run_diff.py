@@ -207,6 +207,14 @@ def _compare(base: dict[str, bool], head: dict[str, bool], head_disposition: dic
     }
 
 
+def lost_passes(record: Path, required: list[str]) -> dict[str, str]:
+    """Compare a compact baseline to the same graded identities used by the CLI."""
+    if not required:
+        raise ValueError("A named storyboard baseline cannot be empty")
+    current, dispositions = _walk(record)
+    return _compare(dict.fromkeys(required, True), current, dispositions)["lost_cause"]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("base", type=Path, help="run dir or record the HEAD is compared against")

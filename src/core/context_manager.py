@@ -104,7 +104,12 @@ class ContextManager(DatabaseManager):
         super().__init__()
 
     def create_context(
-        self, tenant_id: str, principal_id: str, initial_conversation: list[dict[str, Any]] | None = None
+        self,
+        tenant_id: str,
+        principal_id: str,
+        initial_conversation: list[dict[str, Any]] | None = None,
+        *,
+        account_id: str | None = None,
     ) -> Context:
         """Create a new context for asynchronous operations.
 
@@ -127,6 +132,7 @@ class ContextManager(DatabaseManager):
             self.session,
             tenant_id=tenant_id,
             principal_id=principal_id,
+            account_id=account_id,
             initial_conversation=initial_conversation,
         )
         context_id = context.context_id
@@ -169,7 +175,13 @@ class ContextManager(DatabaseManager):
             session.close()
 
     def get_or_create_context(
-        self, tenant_id: str, principal_id: str, context_id: str | None = None, is_async: bool = False
+        self,
+        tenant_id: str,
+        principal_id: str,
+        context_id: str | None = None,
+        is_async: bool = False,
+        *,
+        account_id: str | None = None,
     ) -> Context | None:
         """Get existing context or create new one if needed.
 
@@ -191,7 +203,7 @@ class ContextManager(DatabaseManager):
         if context_id:
             return self.get_context(context_id)
         else:
-            return self.create_context(tenant_id, principal_id)
+            return self.create_context(tenant_id, principal_id, account_id=account_id)
 
     def update_activity(self, context_id: str) -> None:
         """Update the last activity timestamp for a context.
@@ -926,7 +938,7 @@ class ContextManager(DatabaseManager):
                 # that key on it; the SDK payload gets validate_webhook_task_type's
                 # coerced COPY, inside notify() (salesagent-yi3s).
                 webhook_task = WebhookTaskContext(
-                    task_id=step.step_id,
+                    task_id=context.task_id or step.step_id,
                     task_type=task_type_str,
                     tenant_id=derived_tenant_id,
                     principal_id=derived_principal_id,

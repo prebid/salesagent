@@ -121,7 +121,7 @@ def _status_cell(row: dict[str, Any]) -> str:
     """Objective measured state for one storyboard, from the in-network CI ledger.
 
     Three answers, and the distinction between the last two is the point of the
-    column. `FAILING` is measured. `no ledger entries` means the job ran the
+    column. `FAILING` is measured. `no recorded failures` means the job ran the
     storyboard and nothing failed. `ungradable` means the job could not reach the
     assertions at all — a coverage hole that a naive "0 failures" reading would
     score as a pass.
@@ -131,10 +131,10 @@ def _status_cell(row: dict[str, Any]) -> str:
     would throw away a real measurement.
     """
     if failures := row["ledgered_failures"]:
-        return f"**FAILING** — {len(failures)} ledgered"
+        return f"**FAILING** — {len(failures)} recorded"
     if row["requires_controller"]:
         return "ungradable (comply_test_controller)"
-    return "no ledger entries"
+    return "no recorded failures"
 
 
 def _render_issue_cell(entry: dict[str, Any] | None) -> str:
@@ -165,7 +165,7 @@ def _ledgered_failures(repo: Path) -> dict[str, list[str]]:
     host-side numbers do not carry over. They stay in the repo as history.
     """
     failures: dict[str, list[str]] = {}
-    for check_id in ledger.load(ledger.ledger_path(repo)):
+    for check_id in ledger.measured_failures(repo):
         # storyboard_key normalizes hyphens to underscores: the ledger carries
         # the runner's underscore spelling (webhook_emission) while
         # coverage_map stems are hyphenated for universal/ (webhook-emission).
@@ -281,7 +281,7 @@ def render(result: dict[str, Any]) -> str:
         "in-network Storyboard Conformance CI job, and the ticket to reuse (or **TO FILE**). "
         "Generated — do not hand-edit; regenerate with `scripts/audit/storyboard_roadmap.py`. "
         "Every column but **Ticket** derives from the pinned compliance tree, this repo's "
-        "`.feature` files, and `tests/storyboard/known_failures.txt`; **Ticket** comes from "
+        "`.feature` files, and the newest runner summaries (offline fallback `tests/storyboard/known_failures.txt`); **Ticket** comes from "
         "the curated `storyboard-issue-map.yaml`, the one hand-maintained input.",
         "",
         f"- on-path storyboards: **{result['totals']['on_path']}**",
