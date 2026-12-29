@@ -277,6 +277,20 @@ def _refuse_a_product_with_no_format_arm(
         )
 
 
+def _refuse_a_config_the_ad_server_rejects(adapter_class: type[Adapter], config: dict[str, Any]) -> None:
+    """:class:`InvalidFormInput` when the product's ad server cannot book a product configured with *config*.
+
+    The ad server's own check (``validate_product_config``), the one ``create_media_buy`` asks
+    before it books, so a stored configuration is one the ad server accepted. Its reason is
+    written by that check.
+    """
+    is_valid, reason = adapter_class.validate_product_config(config)
+    if not is_valid:
+        raise InvalidFormInput(
+            FormIssue("implementation_config", reason or "The ad server cannot book a product configured this way")
+        )
+
+
 def _legacy_format_facts(product) -> dict[str, object]:
     """What the edit form shows, read-only, about the product's legacy named formats.
 
@@ -1065,6 +1079,8 @@ def add_product(tenant_id):
                         custom_key_ids = read.inventory_ids
                         implementation_config["custom_targeting_keys"] = read.stored
 
+                _refuse_a_config_the_ad_server_rejects(adapter_class, implementation_config)
+
                 # Build product kwargs, excluding None values for JSON fields that have database constraints
                 product_kwargs = {
                     "product_id": form_data.get("product_id") or f"prod_{uuid.uuid4().hex[:8]}",
@@ -1443,8 +1459,17 @@ def edit_product(tenant_id, product_id):
             # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
             # ast-grep-ignore: no-ad-server-id-branch
             if adapter_type == gam.ID:
-                # Start with existing config to preserve fields not in the form
-                base_config = product.implementation_config.copy() if product.implementation_config else {}
+                # Start with existing config to preserve fields not in the form; a product with none
+                # starts from the configuration its ad server seeds, as a new product does.
+                base_config = dict(
+                    product.implementation_config
+                    or adapter_class.default_product_config(
+                        product.delivery_type or "non_guaranteed",
+                        None,
+                        format_options=product.format_contract.format_options,
+                    )
+                    or {}
+                )
 
                 # Add ad unit/placement targeting if provided
                 ad_unit_ids = form_data.get("targeted_ad_unit_ids", "").strip()
@@ -1498,6 +1523,8 @@ def edit_product(tenant_id, product_id):
                     if read.inventory_ids or stored is not None:
                         custom_key_ids = read.inventory_ids
                         base_config["custom_targeting_keys"] = read.stored
+
+                _refuse_a_config_the_ad_server_rejects(adapter_class, base_config)
 
                 # Store targeting_template in product
                 product.targeting_template = targeting_template

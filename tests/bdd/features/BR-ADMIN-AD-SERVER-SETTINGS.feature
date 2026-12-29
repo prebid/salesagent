@@ -197,6 +197,24 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | mock              | no ad-server configuration                                     |
       | google_ad_manager | Google Ad Manager's line-item defaults and a 300x250 placeholder |
 
+  # A product is stored only with a configuration its seller's ad server can book: the save asks
+  # the ad server the question create_media_buy asks before booking (validate_product_config), so
+  # no buyer meets a stored configuration the ad server refuses (@T-UC-002-local-gam-product-config-refused).
+  # Google Ad Manager books a line item at a priority from 1 to 16.
+  @T-ADMIN-ADSETTINGS-041
+  Scenario: A product saved with a configuration its seller's ad server cannot book is refused, and not stored
+    Given the seller holds a verified property of publisher "refused-config-psatest.com"
+    And the seller runs the "google_ad_manager" ad server
+    When the operator submits the add product form for "refused-config-psatest.com:all_inventory" with:
+      | field      | value                |
+      | product_id | bdd_refused_config   |
+      | name       | Refused Config Probe |
+      | priority   | 99                   |
+    Then the page returns status 200
+    And the page shows the "InvalidFormInput" refusal
+    And the page contains "priority must be an integer between 1 and 16"
+    And no product "bdd_refused_config" is stored
+
   # A tenant gets its ad server the way an existing tenant changes it: every route that creates one
   # stores the posted settings through the adapter's own Settings, which say what a value may be.
   # Google Ad Manager's ids are numbers, and an API caller may send one as a number.

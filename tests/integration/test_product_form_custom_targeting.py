@@ -30,6 +30,10 @@ MALFORMED = {"groups": [{"criteria": [{"keyId": "sport", "values": ["football"]}
 VALID = {"groups": [{"criteria": [{"keyId": "11001", "values": ["448512"]}]}]}
 #: The add form refuses a product with no format declaration.
 IMAGE_300X250 = json.dumps([{"format_kind": "image", "params": {"width": 300, "height": 250}}])
+#: What a stored GAM product needs beside its custom targeting for GAM to book it: a priority and
+#: a creative placeholder (``gam.Adapter.validate_product_config``). The edit page refuses to store a
+#: configuration GAM cannot book, so a product stored without them could never be saved.
+BOOKABLE = {"priority": 8, "creative_placeholders": [{"width": 300, "height": 250, "expected_creative_count": 1}]}
 
 
 @pytest.fixture
@@ -88,7 +92,9 @@ def test_add_saves_custom_targeting_gam_can_take(authenticated_admin_session, ga
 
 
 def test_edit_refusal_leaves_stored_custom_targeting_unchanged(authenticated_admin_session, gam_tenant):
-    product = ProductFactory(tenant=gam_tenant, name="Existing", implementation_config={"custom_targeting_keys": VALID})
+    product = ProductFactory(
+        tenant=gam_tenant, name="Existing", implementation_config={**BOOKABLE, "custom_targeting_keys": VALID}
+    )
 
     response = _edit_product(authenticated_admin_session, product, MALFORMED)
 
@@ -103,7 +109,10 @@ def test_a_legacy_name_of_digits_stays_a_name_through_the_edit_page(authenticate
     """The widget edits what the model wrote, so saving it back cannot turn the name into a value ID."""
     legacy = {"11001": "448512"}
     product = ProductFactory(
-        tenant=gam_tenant, name="Legacy", targeting_template={}, implementation_config={"custom_targeting_keys": legacy}
+        tenant=gam_tenant,
+        name="Legacy",
+        targeting_template={},
+        implementation_config={**BOOKABLE, "custom_targeting_keys": legacy},
     )
 
     handed = _widget_document(authenticated_admin_session, product.product_id)["key_value_pairs"]
@@ -123,7 +132,7 @@ def test_saving_the_edit_page_keeps_custom_targeting_it_cannot_show(authenticate
         tenant=gam_tenant,
         name="Unreadable",
         targeting_template={},
-        implementation_config={"custom_targeting_keys": unreadable},
+        implementation_config={**BOOKABLE, "custom_targeting_keys": unreadable},
     )
 
     page = authenticated_admin_session.get(f"/tenant/{TENANT_ID}/products/{product.product_id}/edit").get_data(
@@ -140,7 +149,9 @@ def test_saving_the_edit_page_keeps_custom_targeting_it_cannot_show(authenticate
 
 def test_saving_no_custom_targeting_clears_it(authenticated_admin_session, gam_tenant):
     """The widget sends an empty groups document once the last criterion is removed."""
-    product = ProductFactory(tenant=gam_tenant, name="Cleared", implementation_config={"custom_targeting_keys": VALID})
+    product = ProductFactory(
+        tenant=gam_tenant, name="Cleared", implementation_config={**BOOKABLE, "custom_targeting_keys": VALID}
+    )
 
     response = _edit_product(authenticated_admin_session, product, {"groups": []})
 
