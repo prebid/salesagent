@@ -173,8 +173,12 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
 
   # A refusal GAM will not change by being asked again (any reason but one it may clear, such as
   # NO_FORECAST_YET) ends the seller's approval of a held buy at the first ask: the approval fails,
-  # and no background approval asks again. The seller's approval rule is ungraded by the
-  # storyboard runner. On e2e the configured network answers for itself.
+  # and no background approval asks again. The seller's ad server declined the buy, so the code is
+  # MEDIA_BUY_REJECTED, terminal: the platform code the mock adapter answers when its ad server
+  # declines a buy. The pinned error-code.json (3.2.7) has no code for an ad server refusing an
+  # order. The seller's approval is no buyer request, so its outcome is the typed error the admin
+  # route reports; the storyboard runner does not grade it. On e2e the configured network answers
+  # for itself.
   @T-UC-002-local-gam-order-approval-refused-on-approval @extension
   Scenario: A held buy whose GAM order Google Ad Manager refuses to approve fails the seller's approval at the first ask
     Given a valid create_media_buy request
@@ -185,7 +189,7 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     When the Buyer Agent sends the create_media_buy request
     Then the response status should be "submitted"
     When the seller approves the media buy
-    Then the seller's approval fails with error code "SERVICE_UNAVAILABLE"
+    Then the seller's approval fails with error code "MEDIA_BUY_REJECTED", recovery "terminal"
     And Google Ad Manager was asked once to approve the order it created
     And the seller started no background approval of the order
 
@@ -212,6 +216,25 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
       | failure              |
       | times out            |
       | drops the connection |
+
+  # An order GAM still cannot approve when the seller's approval has asked as often as it asks
+  # (NO_FORECAST_YET each time) fails the approval as an ad-server outage, SERVICE_UNAVAILABLE,
+  # transient: approving the buy again later may succeed (enums/error-code.json @ 3.2.7:
+  # "Seller service is temporarily unavailable. Retry with exponential backoff. Recovery:
+  # transient."). No background approval asks again. Ungraded by the storyboard runner. On e2e the
+  # configured network answers for itself.
+  @T-UC-002-local-gam-order-approval-not-ready-on-approval @extension
+  Scenario: A held buy whose GAM order Google Ad Manager cannot approve yet fails the seller's approval as transient once its asks run out
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the tenant requires manual approval
+    And Google Ad Manager refuses every approval of an order the seller's approval asks for with "ForecastError.NO_FORECAST_YET"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response status should be "submitted"
+    When the seller approves the media buy
+    Then the seller's approval fails with error code "SERVICE_UNAVAILABLE", recovery "transient"
+    And the seller started no background approval of the order
 
   # The buy is booked when it is created and held for the creative under review. The approved
   # creative is created in GAM and placed on the line item at create, once (#2378). Approving
