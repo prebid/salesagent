@@ -57,7 +57,7 @@ class GAMAutomationTester:
         self.principal = Principal(
             principal_id="test_advertiser",
             name="GAM Test Advertiser",
-            platform_mappings={"gam_advertiser_id": advertiser_id},
+            platform_mappings={gam.ID: {"advertiser_id": advertiser_id}},
         )
 
         self.gam_settings = gam.Settings(

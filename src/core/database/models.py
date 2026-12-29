@@ -863,15 +863,15 @@ class Principal(Base, JSONValidatorMixin):
         self.token_prefix = token_prefix(token)
         return token
 
-    def get_adapter_id(self, adapter_id: str) -> str | None:
-        """Get the adapter-specific ID for this principal.
+    def advertiser_id_on(self, adapter_id: str) -> str | None:
+        """This principal's advertiser on the ad server *adapter_id* names.
 
-        Delegates to the shared resolve_adapter_id() so ORM and Pydantic
+        Delegates to the shared resolve_advertiser_id() so ORM and Pydantic
         Principal objects use identical lookup logic.
         """
-        from src.core.platform_mappings import resolve_adapter_id
+        from src.core.platform_mappings import resolve_advertiser_id
 
-        return resolve_adapter_id(self.platform_mappings, adapter_id)
+        return resolve_advertiser_id(self.platform_mappings, adapter_id)
 
 
 class PrincipalSigningKeyid(Base):
