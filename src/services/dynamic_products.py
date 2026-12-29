@@ -193,10 +193,9 @@ def generate_variants_from_signals(
                 new_expiration = datetime.now(UTC) + timedelta(days=ttl_days)
                 if not existing.expires_at or existing.expires_at < new_expiration:
                     existing.expires_at = new_expiration
-                # Variants made before #2291 have no pricing options; give them
-                # the template's now so an old row cannot fail the whole catalogue.
-                if not existing.pricing_options:
-                    existing.pricing_options = _pricing_options_from_template(template, existing.product_id)
+                # Variants made before #2291 have no pricing options and may carry
+                # no ACL of a restricted template; repair both on the existing row.
+                repair_variant_from_template(existing, template)
                 variants.append(existing)
                 logger.debug(f"Updated existing variant {variant_id}")
                 continue
@@ -292,6 +291,21 @@ def generate_variant_id(template_id: str, activation_key: dict) -> str:
     hash_suffix = hashlib.md5(hash_input.encode()).hexdigest()[:8]
 
     return f"{template_id}__variant_{hash_suffix}"
+
+
+def repair_variant_from_template(variant: Product, template: Product) -> None:
+    """Fill in the template data a legacy variant was stored without (#2291).
+
+    Variants made before #2291 have no pricing rows, so catalogue conversion
+    refuses them, and a variant generated from a principal-restricted template
+    was stored with no ``allowed_principal_ids``, so the access filter treated
+    it as public. Only missing values are filled: a variant that already holds
+    its own pricing or its own ACL keeps it.
+    """
+    if not variant.allowed_principal_ids and template.allowed_principal_ids:
+        variant.allowed_principal_ids = list(template.allowed_principal_ids)
+    if not variant.pricing_options:
+        variant.pricing_options = _pricing_options_from_template(template, variant.product_id)
 
 
 def _pricing_options_from_template(template: Product, variant_id: str) -> list[PricingOption]:
@@ -390,6 +404,9 @@ def create_variant_from_template(
         "publisher_selections": ProductPublisherSelection.from_selectors(
             template.tenant_id, template.stored_publisher_properties
         ),
+        # The variant is served under the template's principal restriction: without
+        # this copy a restricted template's variant is public to every buyer.
+        "allowed_principal_ids": list(template.allowed_principal_ids) if template.allowed_principal_ids else None,
         # A product needs at least one pricing option to convert to the AdCP schema
         # (core/product.json); a variant with none failed conversion downstream (#2291).
         "pricing_options": _pricing_options_from_template(template, variant_id),

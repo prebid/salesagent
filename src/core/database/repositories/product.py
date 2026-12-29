@@ -153,10 +153,17 @@ class ProductRepository(Repository):
         product for the tenant with two eager loads, so filtering afterwards would
         load the whole catalogue to find a handful of templates.
         """
-        stmt = select(Product).where(
-            Product.tenant_id == self._tenant_id,
-            Product.is_dynamic.is_(True),
-            Product.archived_at.is_(None),
+        # pricing_options is loaded eagerly: the generator copies them onto each variant,
+        # and the signals-registry query that runs first closes the thread's scoped
+        # session, so a lazy load here would raise DetachedInstanceError (#2291).
+        stmt = (
+            select(Product)
+            .options(selectinload(Product.pricing_options))
+            .where(
+                Product.tenant_id == self._tenant_id,
+                Product.is_dynamic.is_(True),
+                Product.archived_at.is_(None),
+            )
         )
         return list(self._session.scalars(stmt).all())
 

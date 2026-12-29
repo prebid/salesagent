@@ -147,3 +147,65 @@ def then_announced_field(ctx: dict, field: str, expected: str) -> None:
 @then(parsers.parse("the announced pricing option ids are {expected}"))
 def then_announced_ids(ctx: dict, expected: str) -> None:
     assert sorted(option["pricing_option_id"] for option in _announced_options(ctx)) == json.loads(expected)
+
+
+# ── Dynamic variant pricing ──────────────────────────────────────────
+
+
+@given(
+    parsers.parse(
+        'the seller stores a dynamic product template with a fixed "{pricing_model}" pricing option at {rate} "{currency}"'
+    )
+)
+def given_dynamic_template_fixed_option(ctx: dict, pricing_model: str, rate: str, currency: str) -> None:
+    product = ProductFactory(
+        tenant=ctx["tenant"],
+        product_id="tmpl_dyn_1",
+        is_dynamic=True,
+        is_dynamic_variant=False,
+        signals_agent_ids=["sig_agent_1"],
+        max_signals=5,
+    )
+    PricingOptionFactory(
+        product=product,
+        pricing_model=pricing_model,
+        currency=currency,
+        is_fixed=True,
+        rate=_decimal_or_none(rate),
+    )
+    ctx["template"] = product
+
+
+@given(parsers.parse('a signals agent offers a live segment "{segment_id}" with activation key "{key}" = "{value}"'))
+def given_signals_agent_segment(ctx: dict, segment_id: str, key: str, value: str) -> None:
+    tenant = ctx["tenant"]
+    signal = {
+        "signal_agent_segment_id": segment_id,
+        "signal_type": "custom",
+        "name": "Auto Intenders",
+        "description": "Users researching vehicles",
+        "data_provider": "Oracle Data Cloud",
+        "coverage_percentage": 85,
+        "deployments": [
+            {
+                "type": "agent",
+                "agent_url": tenant.agent_url,
+                "is_live": True,
+                "activation_key": {"type": "key_value", "key": key, "value": value},
+            }
+        ],
+    }
+    ctx["env"].use_real_dynamic_variants([signal])
+
+
+@then(
+    parsers.parse('the buyer receives the dynamic variant "{variant_id}" with the pricing option "{pricing_option_id}"')
+)
+def then_dynamic_variant_served(ctx: dict, variant_id: str, pricing_option_id: str) -> None:
+    entry = wire_entry(ctx, "products", product_id=variant_id)
+    options = entry.get("pricing_options") or []
+    assert options, f"variant carries no pricing_options on the wire: {entry!r}"
+    assert options[0]["pricing_option_id"] == pricing_option_id
+    assert options[0]["pricing_model"] == "cpm"
+    assert options[0]["currency"] == "USD"
+    assert options[0]["fixed_price"] == 12.5
