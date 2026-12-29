@@ -4607,16 +4607,13 @@ def given_creative_with_known_http_format(ctx: dict) -> None:
     that production had no path to produce.
 
     HTTP-BASED: asserted rather than assumed, because a non-HTTP agent_url names no agent
-    this seller dials and is refused (@T-UC-006-local-non-http-agent-url); the same
-    predicate production uses for a catalogue format decides it here.
+    this seller dials and is refused (@T-UC-006-local-non-http-agent-url).
     """
-    from src.core.format_resolver import is_dialled_agent_url
-
     env = ctx["env"]
     fmt = env.configure_agent_served_creative(generative=False, format_id=_CATALOG_FORMAT_ID)
-    assert is_dialled_agent_url(fmt["agent_url"]), (
+    assert fmt["agent_url"].startswith(("http://", "https://")), (
         f"this sentence promises an HTTP-based format, but the agent_url is {fmt['agent_url']!r}, "
-        "which production classifies as an adapter format and exempts from external validation"
+        "which the egress seam refuses"
     )
     given_creative_with_format(ctx)
 
