@@ -31,7 +31,7 @@ def get_adapter_schemas(adapter_type: str) -> AdapterSchemas | None:
     Returns:
         AdapterSchemas if adapter exists, None otherwise
     """
-    adapter_class = ADAPTER_REGISTRY.get(adapter_type.lower())
+    adapter_class = ADAPTER_REGISTRY.get(adapter_type)
     if not adapter_class:
         return None
 
@@ -45,7 +45,7 @@ def get_adapter_schemas(adapter_type: str) -> AdapterSchemas | None:
 
 def get_adapter(adapter_type: str, config: dict, principal):
     """Factory function to get the appropriate adapter instance."""
-    adapter_class = ADAPTER_REGISTRY.get(adapter_type.lower())
+    adapter_class = ADAPTER_REGISTRY.get(adapter_type)
     if not adapter_class:
         raise AdCPConfigurationError()
     return adapter_class(config, principal)
@@ -53,7 +53,7 @@ def get_adapter(adapter_type: str, config: dict, principal):
 
 def get_adapter_class(adapter_type: str) -> type[AdServerAdapter]:
     """Get the adapter class for a given adapter type."""
-    adapter_class = ADAPTER_REGISTRY.get(adapter_type.lower())
+    adapter_class = ADAPTER_REGISTRY.get(adapter_type)
     if not adapter_class:
         raise AdCPConfigurationError()
     return adapter_class
