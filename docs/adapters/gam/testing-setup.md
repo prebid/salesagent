@@ -85,14 +85,14 @@ python tests/manual/test_gam_automation_real.py \
 
 You can supply the refresh token through the `GAM_TEST_REFRESH_TOKEN` environment variable instead of `--refresh-token`.
 
-The lifecycle tests:
+The script runs these lifecycle tests:
 
-1. `test_lifecycle_activate_order` — activation of non-guaranteed orders.
-2. `test_lifecycle_submit_for_approval` — submitting guaranteed orders for approval.
-3. `test_lifecycle_activation_blocking` — guaranteed orders route activation through a workflow instead of activating directly.
-4. `test_lifecycle_archive_order` — archival of orders.
+1. `test_lifecycle_submit_for_approval` — submitting guaranteed orders for approval.
+2. `test_lifecycle_archive_order` — archival of orders.
 
 Each test creates a real order through `gam.Adapter.create_media_buy()` and then drives it through `update_media_buy()` lifecycle actions.
+
+The GAM adapter creates no approval workflow of its own. Whether a buy waits for the seller's approval is the host's decision, made before GAM is called. When the tenant requires approval, or the adapter's settings set `manual_approval_required`, the buy waits for the seller's approval. Only then does the host book the order and ask GAM to approve it.
 
 ### Safety features
 
@@ -103,8 +103,6 @@ Each test creates a real order through `gam.Adapter.create_media_buy()` and then
 
 ### Expected results
 
-- Non-guaranteed activation succeeds.
-- Guaranteed orders do not activate directly — activation creates an approval workflow step, which the blocking test verifies.
 - Approval submission succeeds for guaranteed orders.
 - Archival works for the orders the run created.
 
