@@ -384,7 +384,7 @@ def update_mappings(tenant_id, principal_id):
     if not data:
         return jsonify({"error": "Invalid request"}), 400
 
-    platform_mappings = posted_platform_mappings(data.get("platform_mappings"), field="platform_mappings")
+    platform_mappings = posted_platform_mappings(tenant_id, data.get("platform_mappings"), field="platform_mappings")
 
     # The GAM advertiser the adapter will book with, validated as GAM company ids are: integers.
     if advertiser_id := resolve_advertiser_id(platform_mappings, gam.ID):

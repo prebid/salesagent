@@ -1,10 +1,11 @@
 # Posted platform mappings are read through one function (#2523, #2939).
 #
 # A principal's platform_mappings are keyed by adapter id. The principal row checks their shape
-# (src/core/json_validators.py PlatformMappingModel) but cannot check the keys against the adapter
-# registry, because the data layer imports no adapter (ruff-layers.toml). So the registry check is
-# made where posted mappings come in: src/core/posted_settings.py `posted_platform_mappings`, which
-# refuses a mapping of the wrong shape or under an id no adapter runs, for the field it was posted as.
+# (src/core/json_validators.py PlatformMappingModel) but cannot check the keys against the seller's
+# ad servers, because the data layer imports no adapter (ruff-layers.toml). So the check is made where
+# posted mappings come in: src/core/posted_settings.py `posted_platform_mappings`, which takes the
+# tenant and refuses a mapping of the wrong shape or under an id none of the seller's connections
+# runs (`seller_connections`), for the field it was posted as.
 #
 # WHAT THIS BANS, in src/ and scripts/: reading the key "platform_mappings" from a value (a posted
 # body, a form) by `.get(...)` or a subscript, anywhere but as an argument of

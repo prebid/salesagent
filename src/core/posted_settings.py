@@ -1,7 +1,7 @@
 """Ad-server settings an operator posts: merged into the tenant's settings, validated, stored.
 
 A principal's posted platform mappings are read here too (:func:`posted_platform_mappings`),
-because whether each names an ad server this seller runs is a question for the adapter registry.
+because whether each names an ad server this seller runs is a question for the seller's connections.
 
 The one way posted values become an adapter's ``Settings`` and reach the settings store
 (``adapter_factory.store_settings``), for every writer: the settings page, the GAM page, the
@@ -20,7 +20,7 @@ from src.adapters.base import AdapterModule, AdapterSettings
 from src.core.adapter_factory import (
     UnknownAdServerError,
     default_settings,
-    registered_adapter_ids,
+    seller_connections,
     settings_for_edit,
     store_settings,
 )
@@ -115,19 +115,22 @@ def new_tenant_settings(tenant_id: str, chosen: object, posted: Mapping[str, obj
     return posted_settings(chosen_defaults(tenant_id, chosen, chosen_field="ad_server"), posted, field=None)
 
 
-def posted_platform_mappings(posted: object, *, field: str) -> dict[str, dict[str, Any]]:
+def posted_platform_mappings(tenant_id: str, posted: object, *, field: str) -> dict[str, dict[str, Any]]:
     """A principal's platform mappings as an operator posted them as *field*: the one way posted ones are read.
 
     The principal row's own check (``PlatformMappingModel``: at least one, none empty) knows no
-    adapter, because the data layer imports none, so whether each key is an ad server this seller
-    runs is checked here, where the mappings come in. A key no adapter reads is refused, never
-    stored.
+    adapter, because the data layer imports none, so whether each key is an ad server the seller
+    *tenant_id* runs is checked here, where the mappings come in: the ad servers of the seller's
+    own connections, not every one the registry holds. A key none of them reads is refused, never
+    stored. Reads the connections in a session of its own, so call it before opening one.
 
     Raises:
         InvalidFormInput: The mappings are not that shape, or a key names no ad server this seller runs.
+        TenantNotConfiguredError: The seller has no ad server, or one the factory refuses (``seller_connections``).
     """
     mappings = validated_form_document(PlatformMappingModel, field, posted).root
-    if unknown := sorted(mappings.keys() - registered_adapter_ids()):
+    runs = {connection.adapter_id for connection in seller_connections(tenant_id)}
+    if unknown := sorted(mappings.keys() - runs):
         raise InvalidFormInput(*(FormIssue.no_ad_server(field, f"{field}.{key}") for key in unknown))
     return mappings
 
