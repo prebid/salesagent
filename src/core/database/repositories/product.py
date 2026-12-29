@@ -11,8 +11,11 @@ import logging
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
+from typing import cast as type_cast
 
-from sqlalchemy import func, select
+from sqlalchemy import cast, func, or_, select, update
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.database.models import InventoryProfile, Product, Publisher, Tenant
@@ -22,6 +25,15 @@ from src.core.operator_errors import ProductNotFound
 from src.core.publisher_format_catalog import PublisherCatalog, format_option_refusal
 
 logger = logging.getLogger(__name__)
+
+#: A product that has no configuration, as the read path reads it: ``implementation_config or {}``
+#: (``Product.effective_implementation_config``) is empty for SQL NULL, a JSON null and ``{}``.
+#: ``JSONType`` stores Python ``None`` as SQL NULL; a JSON null is still read as none.
+_HAS_NO_IMPLEMENTATION_CONFIG = or_(
+    Product.implementation_config.is_(None),
+    func.jsonb_typeof(Product.implementation_config) == "null",
+    cast(Product.implementation_config, JSONB) == func.jsonb_build_object(),
+)
 
 
 @dataclass(frozen=True)
@@ -266,3 +278,22 @@ class ProductRepository(Repository):
         refuse_outside_common_intersection(product)
         self._session.flush()
         return product
+
+    def seed_implementation_config(self, product_id: str, config: dict[str, Any]) -> bool:
+        """Store *config* as this tenant's product's configuration while it has none; whether it did.
+
+        The check and the write are one ``UPDATE``, so a configuration the seller stores after
+        a buyer's request read the catalog and before this write is kept: the row lock
+        re-evaluates the condition on the row as committed. Does NOT commit — the UoW does.
+        """
+        stmt = (
+            update(Product)
+            .where(
+                Product.tenant_id == self._tenant_id,
+                Product.product_id == product_id,
+                _HAS_NO_IMPLEMENTATION_CONFIG,
+            )
+            .values(implementation_config=config)
+            .execution_options(synchronize_session=False)
+        )
+        return type_cast("CursorResult[Any]", self._session.execute(stmt)).rowcount == 1

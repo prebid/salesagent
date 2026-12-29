@@ -649,6 +649,53 @@ def then_gam_holds_created_order_approved(ctx: dict) -> None:
     assert statuses == ["APPROVED"], f"expected GAM to hold one APPROVED order; it holds orders in {statuses}"
 
 
+# ═══════════════════════════════════════════════════════════════════════
+# The GAM configuration a booking stores on a product that has none
+# ═══════════════════════════════════════════════════════════════════════
+
+
+@given(parsers.re(r"the seller's product has (?P<stored>no GAM configuration|an empty GAM configuration)$"))
+def given_seller_product_without_gam_configuration(ctx: dict, stored: str) -> None:
+    """Replace the configuration the seller Given stored on the default product: SQL NULL, or ``{}``.
+
+    Both read as no configuration (``Product.effective_implementation_config``).
+    """
+    config = None if stored == "no GAM configuration" else {}
+    ctx["env"].set_product_columns(ctx["default_product"].product_id, implementation_config=config)
+
+
+@given("another tenant holds a product under the same product id, with no GAM configuration")
+def given_other_tenant_product_under_same_id(ctx: dict) -> None:
+    ctx["other_tenant_id"] = ctx["env"].seed_product_of_another_tenant(ctx["default_product"].product_id)
+
+
+@then("the seller's product has stored the GAM configuration generated for its delivery type and formats")
+def then_seller_product_stores_generated_gam_configuration(ctx: dict) -> None:
+    """Read from the database after the request: exactly the generator's output for the product's own columns."""
+    env = ctx["env"]
+    product_id = ctx["default_product"].product_id
+    stored = env.stored_implementation_config(env.tenant_id, product_id)
+    expected = env.generated_gam_configuration(product_id)
+    assert stored == expected, f"expected the product to store {expected!r}; it stores {stored!r}"
+
+
+@then("the other tenant's product still has no GAM configuration")
+def then_other_tenant_product_has_no_gam_configuration(ctx: dict) -> None:
+    env = ctx["env"]
+    stored = env.stored_implementation_config(ctx["other_tenant_id"], ctx["default_product"].product_id)
+    assert stored is None, f"the other tenant's product stores {stored!r}"
+
+
+@then("the seller's product keeps the GAM configuration the seller stored")
+def then_seller_product_keeps_stored_gam_configuration(ctx: dict) -> None:
+    """Read from the database after the request, against what the seller Given stored."""
+    env = ctx["env"]
+    product_id = ctx["default_product"].product_id
+    stored = env.stored_implementation_config(env.tenant_id, product_id)
+    expected = env.gam_configuration_sold(product_id)
+    assert stored == expected, f"expected the product to keep {expected!r}; it stores {stored!r}"
+
+
 #: The keys of a GAM line item or order that carry its flight.
 _FLIGHT_KEYS = ("startDateTimeType", "startDateTime", "endDateTime")
 

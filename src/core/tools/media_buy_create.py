@@ -3459,11 +3459,12 @@ async def _create_media_buy_impl(
                         format_options=schema_product.format_options,
                     )
 
-                    # Persist the auto-generated config to database
+                    # Persist the auto-generated config to database, on this tenant's product and
+                    # only while it still has none: a configuration the seller stored meanwhile stays.
                     with MediaBuyUoW(tenant.tenant_id) as gam_uow:
                         assert gam_uow.products is not None
-                        if gam_uow.products.update_fields(
-                            schema_product.product_id, implementation_config=schema_product.implementation_config
+                        if gam_uow.products.seed_implementation_config(
+                            schema_product.product_id, schema_product.implementation_config
                         ):
                             logger.info(f"Saved auto-generated GAM config for product {schema_product.product_id}")
 

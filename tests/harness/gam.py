@@ -16,8 +16,10 @@ be made into declares that, with its own reason.
 
 from __future__ import annotations
 
+import copy
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from googleads.ad_manager import AdManagerClient as _AD_MANAGER_CLIENT
@@ -367,6 +369,8 @@ class GamSellerMixin:
     _gam_ad_unit_id: str | None = None
     #: On e2e, the configured network :meth:`sell_through_gam` made the tenant a seller on.
     _gam_network: ConfiguredGamNetwork | None = None
+    #: Each product's GAM configuration as the seller stored it when it was sold, by product id.
+    _gam_configurations_sold: Mapping[str, Mapping[str, Any]] = MappingProxyType({})
 
     if TYPE_CHECKING:
         # Declared, not implemented: this mixin is only ever composed with IntegrationEnv,
@@ -815,6 +819,30 @@ class GamSellerMixin:
                 product.delivery_type, product.format_ids, format_options=product.format_options
             )
         product.implementation_config = {**generated, "targeted_ad_unit_ids": [ad_unit_id], **implementation_config}
+        self._gam_configurations_sold = {
+            **self._gam_configurations_sold,
+            product.product_id: copy.deepcopy(product.implementation_config),
+        }
+
+    def gam_configuration_sold(self, product_id: str) -> Mapping[str, Any]:
+        """*product_id*'s GAM configuration as the seller stored it when :meth:`sell_through_gam` sold it."""
+        return self._gam_configurations_sold[product_id]
+
+    def generated_gam_configuration(self, product_id: str) -> dict[str, Any]:
+        """The GAM configuration ``GAMProductConfigService.generate_default_config`` generates for the
+        delivery type and formats this tenant's product *product_id* stores.
+
+        The generator the buyer's create path seeds a product with no configuration from, and the
+        Admin UI's product form calls.
+        """
+        from src.core.database.models import Product
+        from src.services.gam_product_config_service import GAMProductConfigService
+
+        product = self._session.get(Product, (self._tenant_id, product_id))
+        assert product is not None, f"no product {product_id!r} on tenant {self._tenant_id!r}"
+        return GAMProductConfigService.generate_default_config(
+            product.delivery_type, product.format_ids, format_options=product.format_options
+        )
 
     @realize_e2e(
         e2e_unsupported(
