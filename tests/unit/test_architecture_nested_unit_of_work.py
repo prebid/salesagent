@@ -107,7 +107,6 @@ ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset(
         ("src/admin/tests/unit/test_auth.py", "test_is_super_admin_with_domain", "is_super_admin"),
         ("src/admin/tests/unit/test_auth.py", "test_is_super_admin_with_email", "is_super_admin"),
         ("src/admin/tests/unit/test_utils.py", "test_get_tenant_config_not_found", "get_tenant_config_from_db"),
-        ("src/services/background_sync_service.py", "_run_sync_thread", "update_progress"),
     }
 )
 
