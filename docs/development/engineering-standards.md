@@ -67,9 +67,13 @@ needs, not the files the change happens to open:
   them under "Out of scope" in the pull request description and open an
   issue for each. Pre-existing duplicates are paid down through
   `.duplication-baseline`, not folded into an unrelated change.
-- **Split independent work** when each part can be reviewed and merged on
-  its own; keep coupled changes together rather than splitting to shrink
-  a diff.
+- **Split independent work** into separate pull requests targeting `main`.
+  Keep coupled work together when it fits in one reviewable diff. If it
+  is too large for one review, [stack dependent pull requests](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs)
+  so reviewers can assess each step separately. Target `main` with the
+  first branch and the preceding branch with each subsequent one.
+- Host all branches for a very large change in `prebid/salesagent`.
+  If you lack write access, ask a maintainer to host them for you.
 
 ## Review the change
 

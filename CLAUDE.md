@@ -14,7 +14,7 @@ This guide surfaces the repository-specific rules for the Prebid Sales Agent cod
 - **Any feature or bug fix**: TDD — the failing test comes first, and every change is gated by `make quality` (full cycles in `.claude/rules/workflows/tdd-workflow.md` and `bug-reporting.md`)
 - **Refactorings**: additionally run `tox -e integration` and verify imports with `uv run python -c "from module import thing"` — pre-commit hooks can't catch import errors
 - **Scope and review**: read [engineering-standards.md § Keep the change to that outcome](docs/development/engineering-standards.md#keep-the-change-to-that-outcome) and [§ Review the change](docs/development/engineering-standards.md#review-the-change) before opening or reviewing a pull request
-- **Very large PRs must not come from forks.** If a change is too large to review as one diff, split it into focused PRs on branches in `prebid/salesagent`. Target `main` for independent changes and [stack dependent PRs](https://docs.github.com/en/pull-requests/get-started/about-stacked-prs) so reviewers can assess each step separately. If you lack write access, ask a maintainer to host the branches.
+- For very large changes, follow the [branch hosting and stacking rules](docs/development/engineering-standards.md#keep-the-change-to-that-outcome) in `prebid/salesagent`.
 
 ### Key files to know
 - `src/core/main.py` — MCP server and tool registration
