@@ -7,7 +7,7 @@ Iron Rule: The unit test stub defines WHAT to test. These integration tests veri
 the SAME behavior with real database. If a test fails, fix production code.
 """
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from unittest.mock import MagicMock
 
@@ -171,6 +171,15 @@ def _setup_base_state(session) -> dict:
     }
 
 
+def _days_from_today(days: int) -> date:
+    """The date *days* after today (before it, for a negative count).
+
+    A buy's status is evaluated at today, not at the request's end date (get_media_buy_delivery.mdx,
+    3.2.7: ``status`` is the "Current status"), so a flight that grades a status sits around today.
+    """
+    return datetime.now(UTC).date() + timedelta(days=days)
+
+
 def _create_media_buy(
     session,
     *,
@@ -235,8 +244,8 @@ class TestDeliverySingleBuyIntegration:
             _create_media_buy(
                 session,
                 media_buy_id="mb_int_single",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                start_date=_days_from_today(-30),
+                end_date=_days_from_today(30),
                 raw_request={
                     "packages": [request_package(package_id="pkg_a", product_id="prod_display")],
                 },
@@ -288,7 +297,7 @@ class TestDeliverySingleBuyIntegration:
         assert len(delivery.by_package) == 1
         assert delivery.by_package[0].package_id == "pkg_a"
 
-        # status computed correctly (2025-06-30 between start/end)
+        # status computed at today, which the flight spans; the window bounds only the metrics
         assert delivery.status == "active"
 
         # no errors
@@ -349,26 +358,26 @@ class TestDeliveryStatusFilterIntegration:
         with get_db_session() as session:
             _setup_base_state(session)
 
-            # ready: start in future relative to reference_date (2025-06-15)
+            # ready: starts after today
             _create_media_buy(
                 session,
                 media_buy_id="mb_ready",
-                start_date=date(2025, 7, 1),
-                end_date=date(2025, 12, 31),
+                start_date=_days_from_today(30),
+                end_date=_days_from_today(60),
             )
-            # active: reference_date between start and end
+            # active: today between start and end
             _create_media_buy(
                 session,
                 media_buy_id="mb_active",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                start_date=_days_from_today(-30),
+                end_date=_days_from_today(30),
             )
-            # completed: end before reference_date
+            # completed: ended before today
             _create_media_buy(
                 session,
                 media_buy_id="mb_completed",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 5, 1),
+                start_date=_days_from_today(-60),
+                end_date=_days_from_today(-30),
             )
             session.commit()
 
@@ -413,24 +422,24 @@ class TestDeliveryStatusFilterIntegration:
 
         Covers: UC-004-ALT-STATUS-FILTERED-DELIVERY-05
         Spec: UNSPECIFIED. With real DB, verifies that without status_filter,
-        only buys whose dates span the reference date are returned.
+        only buys whose dates span today are returned.
         """
         with get_db_session() as session:
             _setup_base_state(session)
 
-            # active: reference_date between start/end
+            # active: today between start/end
             _create_media_buy(
                 session,
                 media_buy_id="mb_active_only",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                start_date=_days_from_today(-30),
+                end_date=_days_from_today(30),
             )
-            # completed: end before reference_date
+            # completed: ended before today
             _create_media_buy(
                 session,
                 media_buy_id="mb_done",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 5, 1),
+                start_date=_days_from_today(-60),
+                end_date=_days_from_today(-30),
             )
             session.commit()
 
@@ -442,7 +451,7 @@ class TestDeliveryStatusFilterIntegration:
             packages=[{"package_id": "pkg_mb_active_only", "impressions": 100, "spend": 10.0}],
         )
 
-        # No status_filter + end_date=2025-06-15 (reference_date)
+        # No status_filter: the default ["active"], read at today; the window bounds only the metrics
         req = GetMediaBuyDeliveryRequest(
             start_date="2025-01-01",
             end_date="2025-06-15",
@@ -467,8 +476,8 @@ class TestDeliveryStatusFilterIntegration:
             _create_media_buy(
                 session,
                 media_buy_id="mb_only_active",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                start_date=_days_from_today(-30),
+                end_date=_days_from_today(30),
             )
             session.commit()
 
@@ -485,7 +494,9 @@ class TestDeliveryStatusFilterIntegration:
             response = _get_media_buy_delivery_impl(req, identity)
 
         assert response.media_buy_deliveries == []
-        assert response.aggregated_totals.media_buy_count == 0
+        # No row, so no denomination: neither the response-wide currency nor the aggregated_totals
+        # that requires it (get-media-buy-delivery-response.json /properties/currency, /allOf/2, 3.2.7).
+        assert (response.currency, response.aggregated_totals) == (None, None)
 
 
 @pytest.mark.requires_db

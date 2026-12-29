@@ -199,7 +199,7 @@ def delivery_for_media_buy(
     identity = identity_of(tenant_id, media_buy_id)
     with MediaBuyUoW(tenant_id) as uow:
         assert uow.media_buys is not None
-        if not _get_target_media_buys(req, identity, uow.media_buys, _reporting_window(req)[1].date()):
+        if not _get_target_media_buys(req, identity, uow.media_buys, datetime.now(UTC).date()):
             return None
     return get_media_buy_delivery(req, identity=identity, webhook_context=True)
 
@@ -207,7 +207,9 @@ def delivery_for_media_buy(
 def _reporting_window(req: GetMediaBuyDeliveryRequest) -> tuple[datetime, datetime]:
     """The (start, end) *req* reports over: its dates, or the last 30 days when it names none.
 
-    The end is also the reference date a buy's status is evaluated against.
+    The window bounds the metrics only. A buy's status is its current one, evaluated at today
+    (get_media_buy_delivery.mdx, 3.2.7: ``status`` is the "Current status"), so an exclusive end that
+    reaches into tomorrow does not make a buy starting tomorrow active.
 
     Raises:
         AdCPValidationError: The start is not before the end.
@@ -250,8 +252,9 @@ def get_media_buy_delivery(
     start_dt, end_dt = _reporting_window(req)
     reporting_period = MediaBuyReportingPeriod(start=start_dt, end=end_dt)
 
-    # Determine reference date for status calculations use end_date, it either will be today or the user provided end_date.
-    reference_date = end_dt.date()
+    # One instant for the whole read: every buy's status is its current one, and the adapter
+    # reports up to now. The window bounds the metrics only (:func:`_reporting_window`).
+    now = datetime.now(UTC)
 
     # Determine which media buys to fetch from database
     # UoW scope encompasses all code that accesses MediaBuy ORM objects to prevent
@@ -263,7 +266,7 @@ def get_media_buy_delivery(
         assert uow.media_buys is not None
         repo = uow.media_buys
 
-        target_media_buys = _get_target_media_buys(req, identity, repo, reference_date)
+        target_media_buys = _get_target_media_buys(req, identity, repo, now.date())
         # Diff requested IDs vs found IDs to report missing ones
         not_found_errors: list[Error] = []
         # Per-buy adapter failures degrade (UC-004): record an advisory error and continue
@@ -326,9 +329,9 @@ def get_media_buy_delivery(
         total_spend = 0.0
         total_impressions = 0
         media_buy_count = 0
-        total_clicks = 0
         # Spec-optional ("if applicable") — stay None (omitted) unless at least
         # one buy reports the metric; never zeroed.
+        total_clicks: float | None = None
         total_conversions: float | None = None
         total_conversion_value: float | None = None
 
@@ -349,7 +352,7 @@ def get_media_buy_delivery(
                 # status_filter path and get_media_buys. A canceled, rejected,
                 # or draft buy inside its flight window must not report "active"
                 # just because the dates line up.
-                status = resolve_canonical_status(buy, end_dt.date())
+                status = resolve_canonical_status(buy, now.date())
 
                 # Override status when circuit breaker is open (reporting
                 # degraded). "reporting_delayed" means "delivery data temporarily
@@ -367,9 +370,8 @@ def get_media_buy_delivery(
                 adapter_ext: dict[str, Any] = {}  # Ext data from adapter response
                 total_spend_from_adapter = 0.0
                 total_impressions_from_adapter = 0
-                adapter_conversions: float | None = None
-                adapter_conversion_value: float | None = None
-                adapter_viewability: float | None = None
+                # The ad server's totals for the buy; none for a buy no adapter reaches.
+                reported: DeliveryTotals | None = None
                 expected_availability: datetime | None = None
 
                 if adapter is None:
@@ -386,7 +388,7 @@ def get_media_buy_delivery(
                         adapter_response = adapter.get_media_buy_delivery(
                             media_buy_id=media_buy_id,
                             date_range=reporting_period,
-                            today=end_dt,
+                            today=now,
                         )
 
                         # Map adapter's by_package to package_id -> metrics
@@ -406,18 +408,11 @@ def get_media_buy_delivery(
                         # `totals`, but the SDK types them optional, so a None here is a
                         # non-conformant adapter response rather than a value to coerce.
                         # `or 0` would silently report zero delivery for one.
-                        totals = adapter_response.totals
-                        if totals.spend is None or totals.impressions is None:
+                        reported = adapter_response.totals
+                        if reported.spend is None or reported.impressions is None:
                             raise AdCPInternalError(details=EntityRefDetails(media_buy_id=media_buy_id))
-                        spend = float(totals.spend)
-                        impressions = int(totals.impressions)
-                        raw_conversions = getattr(adapter_response.totals, "conversions", None)
-                        adapter_conversions = float(raw_conversions) if raw_conversions is not None else None
-                        raw_conversion_value = getattr(adapter_response.totals, "conversion_value", None)
-                        adapter_conversion_value = (
-                            float(raw_conversion_value) if raw_conversion_value is not None else None
-                        )
-                        adapter_viewability = getattr(adapter_response.totals, "viewability", None)
+                        spend = float(reported.spend)
+                        impressions = int(reported.impressions)
 
                         # The ad server has not finished reporting the period. Any buy, not only an
                         # active one: a buy that completed yesterday still has figures to come.
@@ -499,11 +494,7 @@ def get_media_buy_delivery(
                         )
                     )
 
-                # Calculate clicks and CTR (click-through rate) where applicable
-
-                clicks = 0
-
-                ctr = (clicks / impressions) if clicks is not None and impressions > 0 else None
+                row_totals = _row_totals(spend, impressions, reported)
 
                 # Validate the resolver's string against the library enum at the
                 # construction site (instead of casting a lie past mypy): a status
@@ -512,21 +503,15 @@ def get_media_buy_delivery(
                 status_typed = MediaBuyDeliveryStatus(status)
                 delivery_data = MediaBuyDeliveryData(
                     media_buy_id=media_buy_id,
+                    # The row's denomination is the stored buy's: get-media-buy-delivery-response.json
+                    # (3.2.7) /properties/media_buy_deliveries/items/properties/currency, "For
+                    # AdCP-authored buys it MUST equal the media-buy currency".
+                    currency=buy.currency,
                     status=status_typed,
                     pricing_model=PricingModel(
                         "cpm"
                     ),  # TODO: @yusuf - remove this from adcp protocol. MediaBuy itself doesn't have pricing model. It is in package level
-                    totals=DeliveryTotals(
-                        impressions=impressions,
-                        spend=spend,
-                        clicks=clicks,  # Optional field
-                        ctr=ctr,  # Optional field
-                        completed_views=None,  # Optional field
-                        completion_rate=None,  # Optional field
-                        conversions=adapter_conversions,  # From adapter totals
-                        conversion_value=adapter_conversion_value,  # From adapter totals
-                        viewability=adapter_viewability,  # From adapter totals
-                    ),
+                    totals=row_totals,
                     by_package=package_deliveries,
                     daily_breakdown=None,  # Optional field, not calculated in this implementation
                     expected_availability=expected_availability,
@@ -536,11 +521,12 @@ def get_media_buy_delivery(
                 total_spend += spend
                 total_impressions += impressions
                 media_buy_count += 1
-                total_clicks += clicks if clicks is not None else 0
-                if adapter_conversions is not None:
-                    total_conversions = (total_conversions or 0.0) + adapter_conversions
-                if adapter_conversion_value is not None:
-                    total_conversion_value = (total_conversion_value or 0.0) + adapter_conversion_value
+                if row_totals.clicks is not None:
+                    total_clicks = (total_clicks or 0.0) + row_totals.clicks
+                if row_totals.conversions is not None:
+                    total_conversions = (total_conversions or 0.0) + row_totals.conversions
+                if row_totals.conversion_value is not None:
+                    total_conversion_value = (total_conversion_value or 0.0) + row_totals.conversion_value
 
             except AdCPSalesAgentError:
                 # A typed AdCPSalesAgentError from per-buy processing propagates to the boundary
@@ -646,21 +632,35 @@ def get_media_buy_delivery(
         # Normalize advisory error codes to guaranteed-standard wire codes.
         advisory_errors = not_found_errors + adapter_errors + suppressed_stream_errors
 
-        # Create AdCP-compliant response
-        response = GetMediaBuyDeliveryResponse(
-            reporting_period={"start": reporting_period.start, "end": reporting_period.end},
-            currency="USD",  # TODO: @yusuf - This is wrong. Currency should be at the media buy delivery level, not on aggregated totals.
-            aggregated_totals=AggregatedTotals(
+        # The response-wide currency "may be used only when every monetary value in the response
+        # has that denomination" (get-media-buy-delivery-response.json /properties/currency,
+        # 3.2.7), so it is the rows' one currency, or absent. The legacy aggregated_totals sums
+        # spend across the rows, and the schema's allOf/2 requires currency wherever it is present,
+        # so it goes with the currency: a read whose rows share no one currency, or that has no
+        # rows, carries neither.
+        row_currencies = {delivery.currency for delivery in deliveries}
+        currency = row_currencies.pop() if len(row_currencies) == 1 else None
+        aggregated_totals = (
+            AggregatedTotals(
                 impressions=float(total_impressions),
                 spend=total_spend,
-                clicks=float(total_clicks) if total_clicks else None,
+                clicks=total_clicks,
                 completed_views=None,
                 conversions=total_conversions,
                 conversion_value=total_conversion_value,
                 roas=roas,
                 cost_per_acquisition=cost_per_acquisition,
                 media_buy_count=media_buy_count,
-            ),
+            )
+            if currency is not None
+            else None
+        )
+
+        # Create AdCP-compliant response
+        response = GetMediaBuyDeliveryResponse(
+            reporting_period={"start": reporting_period.start, "end": reporting_period.end},
+            currency=currency,
+            aggregated_totals=aggregated_totals,
             media_buy_deliveries=deliveries,
             attribution_window=attribution_window,
             errors=advisory_errors or None,
@@ -673,6 +673,27 @@ def get_media_buy_delivery(
 
     _audit_delivery_failures(tenant.tenant_id, principal_id, delivery_failures)
     return response
+
+
+def _row_totals(spend: float, impressions: int, reported: DeliveryTotals | None) -> DeliveryTotals:
+    """A delivery row's ``totals``: *spend* and *impressions*, and what the ad server reported beside them.
+
+    The one place the ad server's totals become the row's. Clicks, conversions, conversion value
+    and viewability are the ad server's (*reported*; ``None`` for a buy no adapter reaches).
+    ``ctr`` is derived as clicks / impressions and never copied: core/delivery-metrics.json
+    (3.2.7) defines it as "Click-through rate (clicks/impressions)" with ``maximum: 1``, and GAM's
+    ``average_ctr`` is a percentage.
+    """
+    clicks = reported.clicks if reported is not None else None
+    return DeliveryTotals(
+        impressions=impressions,
+        spend=spend,
+        clicks=clicks,
+        ctr=clicks / impressions if clicks is not None and impressions > 0 else None,
+        conversions=reported.conversions if reported is not None else None,
+        conversion_value=reported.conversion_value if reported is not None else None,
+        viewability=reported.viewability if reported is not None else None,
+    )
 
 
 def _audit_delivery_failures(tenant_id: str, principal_id: str, failures: list[tuple[str, Exception]]) -> None:
@@ -756,9 +777,12 @@ def _get_target_media_buys(
     req: GetMediaBuyDeliveryRequest,
     identity: ResolvedIdentity,
     repo: MediaBuyRepository,
-    reference_date: date,
+    today: date,
 ) -> list[tuple[str, MediaBuy]]:
-    """The caller's buys the request asks for and reaches (``get_by_principal``), each with its id."""
+    """The caller's buys the request asks for and reaches (``get_by_principal``), each with its id.
+
+    The status filter reads each buy's status at *today*, the status the read reports.
+    """
     principal_id = identity.principal_id
     # The internal delivery filter vocabulary is exactly the canonical status
     # set (pending_creatives, pending_start, active, paused, completed,
@@ -778,9 +802,9 @@ def _get_target_media_buys(
         principal_id, account_id=identity.account_id, media_buy_ids=req.media_buy_ids or None
     )
 
-    # Filter on the persisted status (authoritative), date-refined against the same
-    # reference date the reported status uses.
-    kept = [buy for buy in fetched_buys if resolve_canonical_status(buy, reference_date) in filter_statuses]
+    # Filter on the persisted status (authoritative), date-refined at today, as the reported
+    # status is.
+    kept = [buy for buy in fetched_buys if resolve_canonical_status(buy, today) in filter_statuses]
     repo.load_packages(kept)
     return [(buy.media_buy_id, buy) for buy in kept]
 

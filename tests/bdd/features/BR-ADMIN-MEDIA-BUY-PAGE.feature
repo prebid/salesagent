@@ -74,6 +74,35 @@ Feature: BR-ADMIN-MEDIA-BUY-PAGE The operator's media buy page shows what the se
     When the operator opens the page of the buy "mb_future"
     Then the page shows no delivery figures, and says no delivery is reported yet
 
+  # The card shows the delivery read's row for the buy, so it carries what the buyer's read does:
+  # spend in the buy's own currency and the clicks the ad server reported, with the CTR derived
+  # from them. AdCP 3.2.7 media-buy/get-media-buy-delivery-response.json, media_buy_deliveries[].currency:
+  # "For AdCP-authored buys it MUST equal the media-buy currency"; core/delivery-metrics.json: ctr is
+  # "Click-through rate (clicks/impressions)", maximum 1, which the page shows as a percentage
+  # (get_media_buy_delivery.mdx prints `(delivery.totals.ctr * 100).toFixed(2)`%).
+  # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/media-buy/get-media-buy-delivery-response.json pointer=/properties/media_buy_deliveries/items/properties/currency
+  # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/delivery-metrics.json pointer=/properties/ctr
+  @T-ADMIN-MBPAGE-008
+  Scenario: The page shows a EUR buy's spend in euros, and the clicks and CTR its ad server reported
+    Given the buy "mb_eur" is active in EUR, and its ad server reports 2000 impressions, 50.00 spend and 40 clicks
+    When the operator opens the page of the buy "mb_eur"
+    Then the page shows exactly these delivery figures:
+      | figure       | shown     |
+      | Impressions: | 2,000     |
+      | Spend:       | EUR 50.00 |
+      | Clicks:      | 40        |
+      | CTR:         | 2.00%     |
+
+  # The page reads delivery up to tomorrow, an exclusive end (get_media_buy_delivery.mdx at v3.2.7:
+  # end_date is "exclusive"), so today's figures are included. The window bounds the figures only: a
+  # buy's status is its current one (the same page: `status` is the "Current status"), so a buy
+  # starting tomorrow has not started and has no delivery to report.
+  @T-ADMIN-MBPAGE-009
+  Scenario: The page of an approved buy starting tomorrow says no delivery is reported yet
+    Given the buy "mb_tomorrow" is approved, starts tomorrow, and its ad server reports 1200 impressions and 34.50 spend
+    When the operator opens the page of the buy "mb_tomorrow"
+    Then the page shows no delivery figures, and says no delivery is reported yet
+
   # Interim: the owner's 2026-12-16 ruling lets reads proceed on a suspended account
   # (docs/accounts/overview.mdx :117 at v3.2.7); this row flips when the run re-checks the
   # account per task (#2903, #2904). Today the owner does not resolve, so the page names that.

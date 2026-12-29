@@ -87,6 +87,63 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
     And the response carries currency "USD" whenever it carries aggregated_totals
     And the delivery of "mb-001" omits "daily_breakdown" and "totals.completed_views"
 
+  # LOCAL ADDITION. A buy's row is denominated in the buy's own currency and carries the clicks its
+  # ad server reported, with ctr derived from them. AdCP 3.2.7:
+  # get-media-buy-delivery-response.json, media_buy_deliveries[].currency: "For AdCP-authored buys
+  # it MUST equal the media-buy currency, and every by_package[].currency MUST equal it"; the
+  # response-wide currency "may be used only when every monetary value in the response has that
+  # denomination". core/delivery-metrics.json: ctr is "Click-through rate (clicks/impressions)",
+  # maximum 1, so it is derived, never copied from an ad server that reports a percentage.
+  # Ungraded by storyboard: delivery_reporting's get_delivery step does not read currency or clicks.
+  # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/media-buy/get-media-buy-delivery-response.json pointer=/properties/media_buy_deliveries/items/properties/currency
+  # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/media-buy/get-media-buy-delivery-response.json pointer=/properties/currency
+  # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/delivery-metrics.json pointer=/properties/ctr
+  @T-UC-004-local-row-currency-and-clicks @main-flow @polling @post-s1
+  Scenario: A EUR buy's row is denominated in euros and carries the clicks its ad server reported
+    Given a media buy "mb-001" in EUR owned by "buyer-001" with status "active"
+    And package "pkg_a" uses pricing_model "cpm" with rate 20.00 and currency "EUR"
+    And the ad server adapter reports 2000 impressions, 40.00 spend and 50 clicks for "pkg_a"
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001"]
+    Then the response is compliant with the get_media_buy_delivery spec
+    And the delivery of "mb-001" is denominated in "EUR"
+    And the delivery of "mb-001" reports 50 clicks over 2000 impressions, a ctr of 0.025
+    And the response is denominated in "EUR"
+
+  # LOCAL ADDITION. A read of buys in two currencies has no one denomination, so it carries no
+  # response-wide currency, and so no aggregated_totals: the schema's allOf/2 requires currency
+  # wherever aggregated_totals is present, and get_media_buy_delivery.mdx says the legacy aggregate
+  # is "Deprecated in 3.2; removed in 4.0" and sellers should omit it. Each row keeps its own.
+  # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/media-buy/get-media-buy-delivery-response.json pointer=/allOf/2
+  # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_media_buy_delivery.mdx
+  @T-UC-004-local-mixed-currency-read @main-flow @polling @post-s4
+  Scenario: A read of a USD buy and a EUR buy carries each row's currency, and no response-wide currency or aggregated totals
+    Given a media buy "mb-001" in USD owned by "buyer-001" with status "active"
+    And package "pkg_usd" uses pricing_model "cpm" with rate 20.00 and currency "USD"
+    And the ad server adapter reports 1000 impressions and 20.00 spend for "pkg_usd"
+    And a media buy "mb-002" in EUR owned by "buyer-001" with status "active"
+    And package "pkg_eur" uses pricing_model "cpm" with rate 20.00 and currency "EUR"
+    And the ad server adapter reports 3000 impressions and 60.00 spend for "pkg_eur"
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001", "mb-002"]
+    Then the response is compliant with the get_media_buy_delivery spec
+    And the delivery of "mb-001" is denominated in "USD"
+    And the delivery of "mb-002" is denominated in "EUR"
+    And the response carries neither a response-wide currency nor aggregated_totals
+
+  # LOCAL ADDITION. The request's dates bound the metrics only; a buy's status is its current one.
+  # get_media_buy_delivery.mdx at v3.2.7: end_date is "exclusive", so a window ending the day after
+  # tomorrow takes in tomorrow; media_buy_deliveries[].status is the "Current status". A buy approved
+  # to start tomorrow is pending_start today, so the default status filter ("active") leaves it out.
+  # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_media_buy_delivery.mdx
+  @T-UC-004-local-status-at-today @alternative @status-filter
+  Scenario: A buy approved to start tomorrow is not active in a read whose window takes in tomorrow
+    Given a media buy "mb-001" owned by "buyer-001", approved to start tomorrow
+    And the ad server adapter has delivery data for "mb-001"
+    And a media buy "mb-002" owned by "buyer-001" with status "active"
+    And the ad server adapter has delivery data for "mb-002"
+    When the Buyer Agent requests delivery metrics without media_buy_ids, from today to the day after tomorrow
+    Then the response is compliant with the get_media_buy_delivery spec
+    And the response should include delivery data for "mb-002" only
+
   @T-UC-004-main-multi @main-flow @polling @post-s4
   Scenario: Polling delivery metrics for multiple media buys with aggregated totals
     Given a media buy "mb-001" owned by "buyer-001" with status "active"

@@ -15,7 +15,7 @@ Each test targets exactly one obligation ID and follows the 6 hard rules:
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -27,6 +27,18 @@ from src.core.exceptions import (
 from src.core.schemas import GetMediaBuyDeliveryResponse, PricingModel
 from tests.factories import PricingOptionFactory
 from tests.factories.media_buy import request_package
+
+
+def _flight_around_today() -> dict[str, date]:
+    """A flight that started 30 days ago and ends in 30 days: a serving buy is active today.
+
+    A buy's status is evaluated at today, not at the request's end date (get_media_buy_delivery.mdx,
+    3.2.7: ``status`` is the "Current status"), so a test grading an active buy needs a flight
+    around today, whatever window it reads.
+    """
+    today = datetime.now(UTC).date()
+    return {"start_date": today - timedelta(days=30), "end_date": today + timedelta(days=30)}
+
 
 # ---------------------------------------------------------------------------
 # UC-004-ALT-WEBHOOK-PUSH-REPORTING-03
@@ -815,8 +827,7 @@ class TestPackageLevelBreakdowns:
                 principal=principal,
                 media_buy_id="mb_active",
                 status="active",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                **_flight_around_today(),
                 raw_request={
                     "packages": [
                         request_package(package_id="pkg_X", product_id="prod_X"),
@@ -904,7 +915,8 @@ class TestPackageDeliveryStatus:
     """Media buy status computation based on package delivery states.
 
     The production code computes media-buy-level status (pending_start/active/completed)
-    based on date comparison against the request end_date (reference_date).
+    based on date comparison against today: the status is the buy's current one, and the
+    request's dates bound only its metrics.
 
     Covers: UC-004-MAIN-10
     """
@@ -987,7 +999,7 @@ class TestPackageDeliveryStatus:
             assert resp.media_buy_deliveries == []
 
     def test_rq2_buy_in_flight_has_active_status(self, integration_db):
-        """Media buy within its flight dates gets status 'active'.
+        """Media buy within its flight dates today gets status 'active', whatever window it reads.
 
         Covers: UC-004-MAIN-10
         """
@@ -1002,8 +1014,7 @@ class TestPackageDeliveryStatus:
                 principal=principal,
                 media_buy_id="mb_active",
                 status="active",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                **_flight_around_today(),
             )
             env.set_adapter_response("mb_active", impressions=1000, spend=50.0)
 
@@ -1075,8 +1086,7 @@ class TestPackageDeliveryStatus:
                 principal=principal,
                 media_buy_id="mb_active",
                 status="active",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                **_flight_around_today(),
             )
             MediaBuyFactory(
                 tenant=tenant,
@@ -1145,8 +1155,7 @@ class TestLegacyPersistedStatusNotStranded:
                 principal=principal,
                 media_buy_id="mb_legacy",
                 status=legacy_status,
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                **_flight_around_today(),
             )
             env.set_adapter_response("mb_legacy", impressions=1000, spend=50.0)
 
@@ -1909,9 +1918,10 @@ class TestNonexistentMediaBuyIdsReturnEmptyDeliveries:
             )
 
         assert result.media_buy_deliveries == []
-        assert result.aggregated_totals.media_buy_count == 0
-        assert result.aggregated_totals.impressions == 0.0
-        assert result.aggregated_totals.spend == 0.0
+        # No row, so no denomination: the response-wide currency "may be used only when every
+        # monetary value in the response has that denomination", and aggregated_totals requires
+        # it (get-media-buy-delivery-response.json /properties/currency and /allOf/2, 3.2.7).
+        assert (result.currency, result.aggregated_totals) == (None, None)
 
 
 # ---------------------------------------------------------------------------
