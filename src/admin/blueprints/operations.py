@@ -373,65 +373,40 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
                 step.step_id, user=user_email, text="Approved via media buy detail page"
             )
 
-            # Commit the step BEFORE calling the writer. The callee opens nested
-            # sessions, and get_db_session()'s exit closes the shared thread-scoped
-            # session without committing — which discards whatever this route still
-            # had pending. The step's approval and its audit comment must not depend
-            # on what the adapter does next: a successful approval that leaves the
-            # step reading 'requires_approval' is what the operator sees.
+            # Commit the step BEFORE the writer runs. get_db_session()'s exit closes the
+            # session without committing, which discards whatever this route still had
+            # pending. The step's approval and its audit comment must not depend on what
+            # the adapter does next: a successful approval that leaves the step reading
+            # 'requires_approval' is what the operator sees.
             db_session.commit()
 
-            if media_buy and media_buy.status == "pending_approval":
-                # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
-                approval = approve_media_buy_through_writer(media_buy_id, tenant_id, approved_by=user_email)
-
-                if approval.outcome is ApprovalOutcome.HELD_PENDING_CREATIVES or not approval.ok:
-                    return redirect(
-                        url_for("operations.media_buy_detail", tenant_id=tenant_id, media_buy_id=media_buy_id)
-                    )
-
-                logger.info(f"[APPROVAL] Adapter creation succeeded for {media_buy_id}")
-
-                # Send webhook notification to buyer
-                webhook_config = None
-                if media_buy_data and media_buy_data["push_notification_url"]:
-                    stmt_webhook = (
-                        select(PushNotificationConfig)
-                        .filter_by(
-                            tenant_id=tenant_id,
-                            principal_id=media_buy_data["principal_id"],
-                            url=media_buy_data["push_notification_url"],
-                            is_active=True,
-                        )
-                        .order_by(PushNotificationConfig.created_at.desc())
-                    )
-                    webhook_config = db_session.scalars(stmt_webhook).first()
-
-                if webhook_config and media_buy_data:
-                    approve_repo = MediaBuyRepository(db_session, tenant_id)
-                    all_packages = approve_repo.get_packages(media_buy_id)
-
-                    # Both columns come off the ApprovalResult, not a re-read. The
-                    # writer reports what it wrote; a route that re-reads the row after
-                    # the call is the shape that made a detached read possible here.
-                    create_media_buy_approved_result = CreateMediaBuySuccess.sync_success(
-                        media_buy_id=media_buy_id,
-                        message=f"Media buy {media_buy_id} created successfully.",
-                        packages=[Package(package_id=x.package_id) for x in all_packages],
-                        confirmed_at=approval.confirmed_at,
-                        revision=approval.revision,
-                    )
-                    _notify_buyer(
-                        webhook_config,
-                        _media_buy_webhook_task(step_data, tenant_id, media_buy_id, media_buy_data),
-                        AdcpTaskStatus.completed,
-                        create_media_buy_approved_result,
-                    )
-
-                flash("Media buy approved and order created successfully", "success")
-            else:
+            if not (media_buy and media_buy.status == "pending_approval"):
                 db_session.commit()
                 flash("Media buy approved successfully", "success")
+                return redirect(url_for("operations.media_buy_detail", tenant_id=tenant_id, media_buy_id=media_buy_id))
+
+            # What the buyer's webhook needs, read now: the writer runs after this session
+            # closes. The config is the buyer's, and the packages are the ones the buy was
+            # stored with, which the approval does not change.
+            webhook_config = None
+            if media_buy_data and media_buy_data["push_notification_url"]:
+                stmt_webhook = (
+                    select(PushNotificationConfig)
+                    .filter_by(
+                        tenant_id=tenant_id,
+                        principal_id=media_buy_data["principal_id"],
+                        url=media_buy_data["push_notification_url"],
+                        is_active=True,
+                    )
+                    .order_by(PushNotificationConfig.created_at.desc())
+                )
+                webhook_config = db_session.scalars(stmt_webhook).first()
+
+            package_ids = (
+                [x.package_id for x in approve_repo.get_packages(media_buy_id)]
+                if webhook_config and media_buy_data
+                else []
+            )
 
         elif action == "reject":
             step.status = "rejected"
@@ -507,8 +482,42 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
                 )
 
             flash("Media buy rejected", "info")
+            return redirect(url_for("operations.media_buy_detail", tenant_id=tenant_id, media_buy_id=media_buy_id))
 
+        else:
+            return redirect(url_for("operations.media_buy_detail", tenant_id=tenant_id, media_buy_id=media_buy_id))
+
+    # Only the approval of a buy awaiting approval reaches here. The writer runs after this
+    # route's session closed: it opens units of its own, and get_db_session() hands out the
+    # thread's scoped session, which their exit would close under this route (#1644).
+    approval = approve_media_buy_through_writer(media_buy_id, tenant_id, approved_by=user_email)
+
+    if approval.outcome is ApprovalOutcome.HELD_PENDING_CREATIVES or not approval.ok:
         return redirect(url_for("operations.media_buy_detail", tenant_id=tenant_id, media_buy_id=media_buy_id))
+
+    logger.info(f"[APPROVAL] Adapter creation succeeded for {media_buy_id}")
+
+    # Send webhook notification to buyer
+    if webhook_config and media_buy_data:
+        # Both columns come off the ApprovalResult, not a re-read. The writer reports what it
+        # wrote; a route that re-reads the row after the call is the shape that made a
+        # detached read possible here.
+        create_media_buy_approved_result = CreateMediaBuySuccess.sync_success(
+            media_buy_id=media_buy_id,
+            message=f"Media buy {media_buy_id} created successfully.",
+            packages=[Package(package_id=package_id) for package_id in package_ids],
+            confirmed_at=approval.confirmed_at,
+            revision=approval.revision,
+        )
+        _notify_buyer(
+            webhook_config,
+            _media_buy_webhook_task(step_data, tenant_id, media_buy_id, media_buy_data),
+            AdcpTaskStatus.completed,
+            create_media_buy_approved_result,
+        )
+
+    flash("Media buy approved and order created successfully", "success")
+    return redirect(url_for("operations.media_buy_detail", tenant_id=tenant_id, media_buy_id=media_buy_id))
 
 
 @operations_bp.route("/media-buy/<media_buy_id>/trigger-delivery-webhook", methods=["POST"])

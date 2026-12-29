@@ -104,7 +104,6 @@ ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset(
     {
         # FIXME(#1644): each holds a get_db_session() session open across a call that opens
         # its own session on the same thread-scoped registry, and that exit closes the outer one.
-        ("src/admin/blueprints/operations.py", "approve_media_buy", "approve_media_buy_through_writer"),
         ("src/admin/tests/unit/test_auth.py", "test_is_super_admin_with_domain", "is_super_admin"),
         ("src/admin/tests/unit/test_auth.py", "test_is_super_admin_with_email", "is_super_admin"),
         ("src/admin/tests/unit/test_utils.py", "test_get_tenant_config_not_found", "get_tenant_config_from_db"),
