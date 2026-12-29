@@ -196,15 +196,7 @@ class GAMCreativesManager:
                         plans, None if asset.get("platform_creative_id") else plan.creative["size"]
                     ),
                 )
-                # Content that changed was held from serving while it was under review
-                # (``set_creative_serving``); its approval is what this push carries.
-                if asset.get("platform_creative_outdated"):
-                    self.set_creative_serving(str(gam_creative_id), serving=True)
-                else:
-                    # An association turned off when its assignment was removed serves again
-                    # once the creative is assigned to that line item again.
-                    for line_item_id in turned_off:
-                        self._set_associations_serving(str(gam_creative_id), line_item_id, serving=True)
+                self._serve_after_push(str(gam_creative_id), asset, turned_off)
 
                 created_asset_statuses.append(_approved(asset["creative_id"], str(gam_creative_id)))
 
@@ -299,6 +291,20 @@ class GAMCreativesManager:
             sizes = list(plan.lica_sizes) or [plan.creative["size"]]
             by_line_item[line_item_id] = [] if sizes == [creative_size] else sizes
         return by_line_item
+
+    def _serve_after_push(self, gam_creative_id: str, asset: AdapterCreativeAsset, turned_off: Sequence[str]) -> None:
+        """Turn on what the push makes servable again.
+
+        Content that changed was held from serving on every association while it was under
+        review (``set_creative_serving``); its approval is what this push carries. Otherwise an
+        association turned off when its assignment was removed serves again once the creative
+        is assigned to that line item again (*turned_off*).
+        """
+        if asset.get("platform_creative_outdated"):
+            self.set_creative_serving(gam_creative_id, serving=True)
+            return
+        for line_item_id in turned_off:
+            self._set_associations_serving(gam_creative_id, line_item_id, serving=True)
 
     def set_creative_serving(self, gam_creative_id: str, *, serving: bool) -> None:
         """Activate or deactivate every line item creative association of a GAM creative.
@@ -434,6 +440,31 @@ class GAMCreativesManager:
                 # Weights will still be set on LICAs even if rotation type update fails
                 logger.error(f"Failed to update rotation type for line item {line_item_id}: {e}", exc_info=True)
 
+    def _held_associations(self, gam_creative_id: str, asset: AdapterCreativeAsset, lica_service) -> dict[str, str]:
+        """The line items GAM already holds the creative on, each with its association's status.
+
+        A creative GAM held before this push may already be on some of the line items: GAM is
+        asked, and only the missing associations are created. The statement names the creative
+        and the line item is matched as a string, because GAM ids arrive as numbers or strings.
+        An association GAM reports with no status is ACTIVE, as GAM creates it. Ceiling: one page,
+        the statement builder's default limit (500). An association past it is not seen, its
+        create is sent again, and the asset comes back failed; a creative on more line items
+        than that needs paging.
+        """
+        if not asset.get("platform_creative_id"):
+            return {}
+        statement = (
+            self.client_manager.get_statement_builder()
+            .Where("creativeId = :creativeId")
+            .WithBindVariable("creativeId", int(gam_creative_id))
+        )
+        page = lica_service.getLineItemCreativeAssociationsByStatement(statement.ToStatement())
+        return {
+            str(a["lineItemId"]): a["status"] if "status" in a else "ACTIVE"
+            for a in getattr(page, "results", None) or []
+            if str(a["creativeId"]) == str(gam_creative_id)
+        }
+
     def _associate_creative_with_line_items(
         self,
         gam_creative_id: str,
@@ -464,32 +495,13 @@ class GAMCreativesManager:
                 "Overrides the value set for Creative.size" (Ad Manager API v202608). A line
                 item with none states none.
         """
-        # A creative GAM held before this call may already be on some of these line items:
-        # GAM is asked, and only the missing associations are created. The statement names
-        # the creative and the line item is matched here, as strings, because GAM ids arrive
-        # as numbers or strings. Ceiling: one page, the statement builder's default limit
-        # (500). An association past it is not seen, its create is sent again, and the asset
-        # comes back failed; a creative on more line items than that needs paging. An
-        # inactive association counts as held, and its line item is returned.
-        held: set[tuple[str, str]] = set()
-        inactive: set[tuple[str, str]] = set()
-        if asset.get("platform_creative_id"):
-            statement = (
-                self.client_manager.get_statement_builder()
-                .Where("creativeId = :creativeId")
-                .WithBindVariable("creativeId", int(gam_creative_id))
-            )
-            page = lica_service.getLineItemCreativeAssociationsByStatement(statement.ToStatement())
-            for a in getattr(page, "results", None) or []:
-                held.add((str(a["creativeId"]), str(a["lineItemId"])))
-                if "status" in a and a["status"] == "INACTIVE":
-                    inactive.add((str(a["creativeId"]), str(a["lineItemId"])))
+        held = self._held_associations(gam_creative_id, asset, lica_service)
 
         turned_off: list[str] = []
         for line_item_id, weight in _line_item_weights(asset.get("package_assignments", [])):
-            if (str(gam_creative_id), line_item_id) in held:
+            if line_item_id in held:
                 logger.info(f"Creative {gam_creative_id} is already on line item {line_item_id}")
-                if (str(gam_creative_id), line_item_id) in inactive:
+                if held[line_item_id] == "INACTIVE":
                     turned_off.append(line_item_id)
                 continue
 
