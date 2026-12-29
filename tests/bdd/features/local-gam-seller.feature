@@ -132,6 +132,26 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Then Google Ad Manager holds the order it created as approved
     And Google Ad Manager was asked three times to approve the order it created
 
+  # The background approval records each ask on its job, and a failed approval reports the asks it
+  # made, on the job and in the buyer's webhook. Here GAM cannot approve the order yet on the
+  # booking's ask and on the background's first two, and declines it on the third
+  # (OrderActionError.CANNOT_APPROVE_COMPANY_CREDIT_STATUS_NOT_ACTIVE, Ad Manager API v202608). The
+  # approval webhook is this seller's own notification; the storyboard runner does not grade it.
+  # On e2e the configured network answers for itself.
+  @T-UC-002-local-gam-order-approval-refused-in-background @extension
+  Scenario: An order Google Ad Manager declines in the background reports the background's asks on the failed job and in the buyer's webhook
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the buyer registers a webhook with the create, and its endpoint answers
+    And Google Ad Manager refuses the first three approvals of an order with "ForecastError.NO_FORECAST_YET", and the fourth with "OrderActionError.CANNOT_APPROVE_COMPANY_CREDIT_STATUS_NOT_ACTIVE"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    When the seller's background approval of the order ends
+    Then Google Ad Manager was asked four times to approve the order it created
+    And the seller recorded the approval of the order it created as failed after 3 attempts
+    And the buyer was told by webhook that the approval of the order it created failed after 3 attempts
+
   # GAM's settings can require the seller's approval of every buy (manual_approval_required).
   # The seller decides that once, before the ad server is asked: the buy waits for the seller's
   # approval, and once the seller approves it GAM books the order and is asked once to approve

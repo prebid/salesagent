@@ -18,7 +18,7 @@ from src.adapters.base import ApprovalAttempt
 from src.core.adapter_factory import SELLER_REFUSALS, Adapter, adapter_id_of, get_adapter, seller_refusal
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
-from src.core.database.repositories.uow import ProductUoW
+from src.core.database.repositories.uow import ProductUoW, SyncJobUoW
 from src.core.errors.details import ProductRefDetails
 from src.core.exceptions import AdCPProductNotFoundError
 from src.core.operator_errors import safe_error_message
@@ -226,18 +226,13 @@ def start_order_approval_background(
         ValueError: If an approval is already running for this order
     """
     max_attempts, poll_interval_seconds = BACKGROUND_APPROVAL_ATTEMPTS, BACKGROUND_APPROVAL_INTERVAL_SECONDS
-    # Check if approval already running
-    with get_db_session() as db:
-        stmt = select(SyncJob).where(
-            SyncJob.sync_type == "order_approval",
-            SyncJob.status == "running",
-        )
-        existing_approvals = db.scalars(stmt).all()
-
-        # Check if any existing approval is for this order
-        for approval in existing_approvals:
-            if approval.progress and approval.progress.get("order_id") == order_id:
-                raise ValueError(f"Approval already running for order {order_id}: {approval.sync_id}")
+    # Known limit: a check, not a claim. Two starts in separate transactions can both find
+    # none; the one caller starts one approval per order it has just booked.
+    with SyncJobUoW(identity.tenant_id) as uow:
+        assert uow.sync_jobs is not None
+        running = uow.sync_jobs.find_running_order_approval(order_id)
+        if running is not None:
+            raise ValueError(f"Approval already running for order {order_id}: {running.sync_id}")
 
     approval_id = _record_approval_job(
         order_id,
@@ -295,21 +290,16 @@ def _record_approval_job(
     """Record a running ``order_approval`` job for *order_id*, committed, and answer its id.
 
     The one record of an approval: the background approval updates it as it asks, and
-    :func:`_mark_approval_failed` or :func:`_mark_approval_complete` ends it.
+    :func:`_mark_approval_failed` or :func:`_mark_approval_complete` ends it. The repository
+    names the job.
     """
-    from src.core.database.repositories.sync_job import SyncJobRepository
-
-    approval_id = f"approval_{order_id}_{int(datetime.now(UTC).timestamp())}"
-    with get_db_session() as db:
-        SyncJobRepository(db, identity.tenant_id).create(
-            approval_id,
-            "order_approval",
+    with SyncJobUoW(identity.tenant_id) as uow:
+        assert uow.sync_jobs is not None
+        job = uow.sync_jobs.create_order_approval(
+            order_id,
             adapter_type=adapter_id,
-            status="running",
-            triggered_by="order_creation",
             triggered_by_id=media_buy_id,
             progress={
-                "order_id": order_id,
                 "media_buy_id": media_buy_id,
                 "principal_id": identity.principal_id,
                 "webhook_url": webhook_url,
@@ -318,8 +308,7 @@ def _record_approval_job(
                 "phase": "Starting approval polling",
             },
         )
-        db.commit()
-    return approval_id
+        return job.sync_id
 
 
 def _refused_message(attempts: int, max_attempts: int) -> str:
@@ -371,7 +360,7 @@ def _run_approval_thread(
 
         def record_attempt(attempt: int) -> None:
             _update_approval_progress(
-                approval_id, {"attempts": attempt, "phase": f"Approval attempt {attempt}/{max_attempts}"}
+                tenant_id, approval_id, {"attempts": attempt, "phase": f"Approval attempt {attempt}/{max_attempts}"}
             )
             logger.info(f"[{approval_id}] Approval attempt {attempt}/{max_attempts} for order {order_id}")
 
@@ -444,19 +433,12 @@ def _run_approval_thread(
         _active_approvals.remove(approval_id)
 
 
-def _update_approval_progress(approval_id: str, progress_data: dict[str, Any]):
-    """Update approval job progress in database."""
+def _update_approval_progress(tenant_id: str, approval_id: str, progress_data: dict[str, Any]):
+    """Merge *progress_data* into the approval job's stored progress."""
     try:
-        with get_db_session() as db:
-            stmt = select(SyncJob).where(SyncJob.sync_id == approval_id)
-            approval_job = db.scalars(stmt).first()
-            if approval_job:
-                # Merge with existing progress
-                if approval_job.progress:
-                    approval_job.progress.update(progress_data)
-                else:
-                    approval_job.progress = progress_data
-                db.commit()
+        with SyncJobUoW(tenant_id) as uow:
+            assert uow.sync_jobs is not None
+            uow.sync_jobs.write_progress(approval_id, progress_data)
     except Exception as e:
         logger.warning(f"Failed to update approval progress: {e}")
 

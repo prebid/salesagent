@@ -145,7 +145,7 @@ def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_con
         webhook_url=None,
     )
 
-    assert approval_id.startswith("approval_12345_")
+    assert approval_id.startswith("approval_")
 
     # Join FIRST, then read the status exactly once. After the join the worker is
     # provably finished, so its terminal write is already committed and there is
@@ -199,9 +199,8 @@ def test_start_approval_persists_running_row_with_webhook_url_before_worker_runs
     The terminal test above cannot observe either fact: by the time it looks, the worker
     has already rewritten ``status`` and ``completed_at``, and it must pass
     ``webhook_url=None`` to keep the failure path from POSTing. So here the worker body
-    is gated on an Event and never executes — the same block
-    ``tests/unit/test_order_approval_service.py:111-115`` uses to beat the dead-thread
-    reaper.
+    is gated on an Event and never executes, which also keeps the dead-thread reaper
+    from dropping its registry entry.
 
     The patch must be entered BEFORE the call: ``threading.Thread`` binds the module
     global as its ``target`` at construction (``order_approval_service.py:95-109``),
@@ -234,3 +233,49 @@ def test_start_approval_persists_running_row_with_webhook_url_before_worker_runs
             # the reason the terminal test's require_found=False is an oracle and not a
             # no-op.
             _join_worker(approval_id, require_found=True)
+
+
+def test_two_tenants_that_share_an_order_id_each_start_an_approval(approval_env):
+    """Two sellers whose ad servers both answer order 12345 each get an approval job of their own.
+
+    The running-job check is the tenant's, and the repository names each job, so neither
+    seller's approval reads as "already running" for the other, and their job ids do not
+    collide on ``sync_id``, the table's key. The same seller starting a second approval of
+    the order is refused.
+    """
+    from tests.factories import TenantFactory
+
+    other = TenantFactory(tenant_id="approval_tenant_other", ad_server=None)
+    gate = threading.Event()
+
+    def start(tenant_id: str) -> str:
+        return start_order_approval_background(
+            order_id="12345",
+            media_buy_id="mb_123",
+            identity=PrincipalFactory.make_identity(tenant_id=tenant_id, principal_id="principal_1"),
+            product_id=approval_env.product_id,
+            adapter_id="google_ad_manager",
+        )
+
+    with patch(
+        "src.services.order_approval_service._run_approval_thread",
+        side_effect=lambda *args, **kwargs: gate.wait(timeout=_GATE_TIMEOUT_SECONDS),
+    ):
+        first = start(approval_env.tenant_id)
+        second = None
+        try:
+            second = start(other.tenant_id)
+            assert first != second, f"two sellers' approvals of order 12345 got one job id, {first!r}"
+            with pytest.raises(ValueError, match="Approval already running for order 12345"):
+                start(approval_env.tenant_id)
+        finally:
+            gate.set()
+            # Released before the join, so a worker may already be gone: the gated test
+            # above pins the thread name.
+            _join_worker(first, require_found=False)
+            if second is not None:
+                _join_worker(second, require_found=False)
+
+    approval_env.session.rollback()
+    jobs = approval_env.session.scalars(select(SyncJob).where(SyncJob.sync_id.in_([first, second]))).all()
+    assert {job.tenant_id for job in jobs} == {approval_env.tenant_id, other.tenant_id}

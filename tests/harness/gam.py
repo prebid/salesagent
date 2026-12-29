@@ -992,6 +992,13 @@ class GamSellerMixin:
         """
         self._fail_gam_order_approvals([reason] * times)
 
+    @realize_e2e(
+        e2e_unsupported("a real network decides its own approvals: a scenario cannot state when it refuses one")
+    )
+    def refuse_gam_order_approvals_in_turn(self, reasons: list[str]) -> None:
+        """The stand-in GAM network refuses its next order approvals with *reasons*, one each, in order."""
+        self._fail_gam_order_approvals(reasons)
+
     @realize_e2e(e2e_unsupported("a real network decides its own approvals: a scenario cannot cut its connection"))
     def cut_off_first_gam_order_approval(self, failure: str) -> None:
         """The next order approval sent to the stand-in GAM network gets no answer: *failure* is how it fails.
@@ -1047,6 +1054,18 @@ class GamSellerMixin:
             tenant_id=self._tenant_id, sync_type="order_approval", triggered_by_id=order_id
         )
         return list(self._session.scalars(stmt))
+
+    def order_approval_attempts_of(self, order_id: str) -> list[int | None]:
+        """The attempts each approval job of GAM order *order_id* has stored, read fresh from the database."""
+        from sqlalchemy import select
+
+        from src.core.database.models import SyncJob
+
+        self._session.expire_all()
+        stmt = select(SyncJob.progress).filter_by(
+            tenant_id=self._tenant_id, sync_type="order_approval", triggered_by_id=order_id
+        )
+        return [(progress or {}).get("attempts") for progress in self._session.scalars(stmt)]
 
     @realize_e2e(
         e2e_unsupported("the live server delivers to the capture service, not to an endpoint the test process runs")

@@ -1627,6 +1627,16 @@ def given_gam_refuses_first_order_approvals(ctx: dict, count: str | None, reason
 
 
 @given(
+    parsers.parse(
+        'Google Ad Manager refuses the first three approvals of an order with "{reason}", and the fourth with "{last}"'
+    )
+)
+def given_gam_refuses_three_then_one(ctx: dict, reason: str, last: str) -> None:
+    """GAM refuses three order approvals with *reason*, then the next with *last*."""
+    ctx["env"].refuse_gam_order_approvals_in_turn([reason] * 3 + [last])
+
+
+@given(
     parsers.re(r"the first approval of an order sent to Google Ad Manager (?P<failure>times out|drops the connection)$")
 )
 def given_first_order_approval_gets_no_answer(ctx: dict, failure: str) -> None:
@@ -1649,7 +1659,11 @@ def then_gam_approved_created_order_on_booking_and_creative_approval(ctx: dict) 
     then_gam_approved_created_order(ctx, "twice")
 
 
-@then(parsers.re(r"Google Ad Manager was asked (?P<times>once|twice|three times) to approve the order it created$"))
+@then(
+    parsers.re(
+        r"Google Ad Manager was asked (?P<times>once|twice|three times|four times) to approve the order it created$"
+    )
+)
 def then_gam_approved_created_order(ctx: dict, times: str) -> None:
     """Every approval the seller sent GAM names the one order GAM created, as many times as stated."""
     (order,) = _orders_created(ctx)
@@ -1660,7 +1674,7 @@ def then_gam_approved_created_order(ctx: dict, times: str) -> None:
         for bound in statement["values"]
         if bound["key"] == "orderId"
     ]
-    expected = [str(order["id"])] * {"once": 1, "twice": 2, "three times": 3}[times]
+    expected = [str(order["id"])] * {"once": 1, "twice": 2, "three times": 3, "four times": 4}[times]
     assert approvals == expected, f"expected {times} approvals of order {order['id']}; GAM got {approvals}"
 
 
@@ -1698,6 +1712,29 @@ def then_buyer_told_approval_failed(ctx: dict) -> None:
         if body.get("event") == "order_approval_update"
     ]
     assert told == [("failed", str(order["id"]))], f"expected one failed approval webhook; the buyer got {told}"
+
+
+@then(parsers.parse("the seller recorded the approval of the order it created as failed after {attempts:d} attempts"))
+def then_order_approval_recorded_failed_after(ctx: dict, attempts: int) -> None:
+    """One failed approval job of the order, whose stored progress counts *attempts* asks."""
+    then_order_approval_recorded_failed(ctx)
+    (order,) = _orders_created(ctx)
+    stored = ctx["env"].order_approval_attempts_of(str(order["id"]))
+    assert stored == [attempts], f"expected the failed approval job to store {attempts} attempts; it stores {stored}"
+
+
+@then(
+    parsers.parse(
+        "the buyer was told by webhook that the approval of the order it created failed after {attempts:d} attempts"
+    )
+)
+def then_buyer_told_approval_failed_after(ctx: dict, attempts: int) -> None:
+    """The one failed approval webhook reports *attempts* asks."""
+    then_buyer_told_approval_failed(ctx)
+    told = [
+        body.get("attempts") for body in ctx["env"].buyer_webhooks() if body.get("event") == "order_approval_update"
+    ]
+    assert told == [attempts], f"expected the failed approval webhook to report {attempts} attempts; it reported {told}"
 
 
 @then("the seller held the media buy as failed when the webhook reached the buyer")

@@ -10,6 +10,7 @@ import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
+from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -76,6 +77,46 @@ class SyncJobRepository(Repository):
             progress=progress,
         )
         self._session.add(job)
+        return job
+
+    def create_order_approval(
+        self, order_id: str, *, adapter_type: str, triggered_by_id: str, progress: dict[str, Any]
+    ) -> SyncJob:
+        """Add a running ``order_approval`` job of this tenant for the ad server's order *order_id*.
+
+        The repository names the job: an id built from the order id and the time collided across
+        tenants that share an order number, and ``sync_id`` alone is the table's key.
+        """
+        return self.create(
+            f"approval_{uuid4().hex}",
+            "order_approval",
+            adapter_type=adapter_type,
+            status="running",
+            triggered_by="order_creation",
+            triggered_by_id=triggered_by_id,
+            progress=stamp_progress({**progress, "order_id": order_id}),
+        )
+
+    def find_running_order_approval(self, order_id: str) -> SyncJob | None:
+        """This tenant's running ``order_approval`` job for the ad server's order *order_id*, or ``None``.
+
+        Not a claim: two starts in different transactions can both find none. The only caller
+        starts one approval for an order it has just booked (``approve_on_booking``).
+        """
+        return next(
+            (job for job in self._running(("order_approval",)) if (job.progress or {}).get("order_id") == order_id),
+            None,
+        )
+
+    def write_progress(self, sync_id: str, changes: dict[str, Any]) -> SyncJob | None:
+        """Merge *changes* into the job *sync_id*'s progress, stamped with the time; ``None`` if there is none.
+
+        The merged progress is a new value: ``progress`` is a JSON column without mutation
+        tracking, so a change made to the stored dict in place is never written.
+        """
+        job = self.get(sync_id)
+        if job is not None:
+            job.progress = stamp_progress({**(job.progress or {}), **changes})
         return job
 
     def get(self, sync_id: str) -> SyncJob | None:
