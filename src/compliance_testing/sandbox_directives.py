@@ -24,7 +24,7 @@ from src.core.schemas import (
     LibraryErrorSource,
 )
 from src.core.schemas.notification import PushNotificationConfig
-from src.core.tools.products import _SERVED_BUYING_MODES, _get_products_impl
+from src.core.tools.products import _SERVED_BUYING_MODES
 from src.core.webhooks.registration import accept_push_notification_config
 
 #: How long a registered directive waits for the call it shapes before it is discarded.
@@ -236,9 +236,16 @@ def _open_submitted_task(req: GetProductsRequest, identity: ResolvedIdentity, ta
 SANDBOX_DIRECTIVES = SandboxDirectives()
 
 
-async def controller_get_products_impl(req: GetProductsRequest, identity: PublicIdentity) -> GetProductsResult:
-    directive = SANDBOX_DIRECTIVES.take_get_products(req, identity)
-    if directive is None:
-        return await _get_products_impl(req, identity)
-    assert isinstance(identity, ResolvedIdentity)
-    return await directive.answer(req, identity, _get_products_impl)
+def wrap_get_products(
+    discover: Discover,
+) -> Callable[[GetProductsRequest, PublicIdentity], Awaitable[GetProductsResult]]:
+    """Install sandbox directives around the discovery implementation supplied by the registry."""
+
+    async def controller_get_products_impl(req: GetProductsRequest, identity: PublicIdentity) -> GetProductsResult:
+        directive = SANDBOX_DIRECTIVES.take_get_products(req, identity)
+        if directive is None:
+            return await discover(req, identity)
+        assert isinstance(identity, ResolvedIdentity)
+        return await directive.answer(req, identity, discover)
+
+    return controller_get_products_impl
