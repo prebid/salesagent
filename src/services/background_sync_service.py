@@ -213,6 +213,7 @@ def _run_sync_thread(
 
         # Phase 0: Full reset - delete all existing inventory (only for full sync)
         if sync_mode == "full":
+            # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
             update_progress("Deleting Existing Inventory", 1)
             with get_db_session() as db:
                 from sqlalchemy import delete

@@ -94,6 +94,7 @@ def list_principals(tenant_id):
         # Get tenant config for features
         from src.admin.utils import get_tenant_config_from_db
 
+        # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
         config = get_tenant_config_from_db(tenant_id)
         features = config.get("features", {})
 

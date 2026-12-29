@@ -13,8 +13,8 @@ from src.admin.services.business_activity_service import get_business_activities
 from src.admin.services.media_buy_readiness_service import MediaBuyReadinessService
 from src.core.adapter_factory import route_answers
 from src.core.database.database_session import get_db_session
-from src.core.database.models import Creative, PersistedMediaBuyStatus, Product, Tenant
-from src.core.database.repositories import MediaBuyRepository
+from src.core.database.models import PersistedMediaBuyStatus, Tenant
+from src.core.database.repositories import MediaBuyRepository, TenantLookupRepository
 from src.core.operator_errors import best_effort
 from src.core.schemas import CreativeStatusEnum
 
@@ -37,13 +37,7 @@ class DashboardService:
         """Get tenant object, cached for this service instance."""
         if self._tenant is None:
             with get_db_session() as db_session:
-                from sqlalchemy import select
-                from sqlalchemy.orm import joinedload
-
-                # The record is loaded with the tenant: the dashboard reads its adapter_type
-                # after this session closes.
-                stmt = select(Tenant).options(joinedload(Tenant.adapter_config)).filter_by(tenant_id=self.tenant_id)
-                self._tenant = db_session.scalars(stmt).first()
+                self._tenant = TenantLookupRepository(db_session).find_by_id(self.tenant_id)
                 # Read while the row is attached: the property loads adapter_config lazily,
                 # and the row this method returns outlives its session.
                 # FIXME(#2932): setup and readiness ask which ad server the record names; the adapter answers instead.
@@ -80,14 +74,12 @@ class DashboardService:
             readiness_summary = MediaBuyReadinessService.get_tenant_readiness_summary(self.tenant_id)
 
             # Core business metrics
-            from sqlalchemy import func, select
-
+            from src.core.database.repositories.creative import CreativeRepository
             from src.core.database.repositories.principal import PrincipalRepository
+            from src.core.database.repositories.product import ProductRepository
 
             principals_count = PrincipalRepository(db_session, self.tenant_id).count()
-            products_count = db_session.scalar(
-                select(func.count()).select_from(Product).where(Product.tenant_id == self.tenant_id)
-            )
+            products_count = ProductRepository(db_session, self.tenant_id).count()
 
             # Calculate total spend from live and completed media buys
             total_spend_buys = repo.list_by_statuses(
@@ -102,14 +94,12 @@ class DashboardService:
             revenue_change = self._calculate_revenue_change(revenue_data)
 
             # Get recent BUSINESS activities (not raw audit logs)
+            # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
             recent_activity = get_business_activities(self.tenant_id, limit=10)
 
             # Count creatives pending review
-            pending_creatives_count = db_session.scalar(
-                select(func.count())
-                .select_from(Creative)
-                .where(Creative.tenant_id == self.tenant_id)
-                .where(Creative.status == CreativeStatusEnum.pending_review.value)
+            pending_creatives_count = CreativeRepository(db_session, self.tenant_id).admin_count_with_status(
+                CreativeStatusEnum.pending_review.value
             )
 
             # Calculate needs attention count (includes pending creatives)
@@ -117,7 +107,7 @@ class DashboardService:
                 readiness_summary.get("needs_creatives", 0)
                 + readiness_summary.get("needs_approval", 0)
                 + readiness_summary.get("failed", 0)
-                + (pending_creatives_count or 0)
+                + pending_creatives_count
             )
 
             return {
@@ -128,7 +118,7 @@ class DashboardService:
                 "needs_attention": needs_attention,
                 "needs_creatives": readiness_summary.get("needs_creatives", 0),
                 "needs_approval": readiness_summary.get("needs_approval", 0),
-                "pending_creatives": pending_creatives_count or 0,
+                "pending_creatives": pending_creatives_count,
                 "paused_buys": readiness_summary.get("paused", 0),
                 "completed_buys": readiness_summary.get("completed", 0),
                 "failed_buys": readiness_summary.get("failed", 0),

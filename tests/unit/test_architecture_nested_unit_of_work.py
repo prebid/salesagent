@@ -100,7 +100,24 @@ KNOWN_UNCOVERED = (
 #: SHRINK-ONLY. Each entry is an OPEN defect, not a blessing — when its ticket
 #: lands, ``assert_violations_match_allowlist`` reports the entry as stale and
 #: fails until it is deleted.
-ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset()
+ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset(
+    {
+        # FIXME(#1644): each holds a get_db_session() session open across a call that opens
+        # its own session on the same thread-scoped registry, and that exit closes the outer one.
+        ("src/admin/blueprints/auth.py", "tenant_login", "get_oidc_config_for_auth"),
+        ("src/admin/blueprints/operations.py", "approve_media_buy", "approve_media_buy_through_writer"),
+        ("src/admin/blueprints/principals.py", "list_principals", "get_tenant_config_from_db"),
+        ("src/admin/blueprints/products.py", "add_product", "_render_add_product_form"),
+        ("src/admin/services/dashboard_service.py", "get_dashboard_metrics", "get_business_activities"),
+        ("src/admin/tests/unit/test_auth.py", "test_is_super_admin_with_domain", "is_super_admin"),
+        ("src/admin/tests/unit/test_auth.py", "test_is_super_admin_with_email", "is_super_admin"),
+        ("src/admin/tests/unit/test_utils.py", "test_get_tenant_config_not_found", "get_tenant_config_from_db"),
+        ("src/core/format_resolver.py", "_get_product_format_override", "get_format"),
+        ("src/services/auth_config_service.py", "get_auth_config_summary", "is_oidc_config_valid"),
+        ("src/services/auth_config_service.py", "get_oidc_config_for_auth", "is_oidc_config_valid"),
+        ("src/services/background_sync_service.py", "_run_sync_thread", "update_progress"),
+    }
+)
 
 _MARKER = structural_guard_marker_re("nested-unit-of-work")
 
@@ -111,10 +128,14 @@ _MARKER = structural_guard_marker_re("nested-unit-of-work")
 
 
 def _opens_unit_of_work(expr: ast.expr) -> bool:
-    """``CreativeUoW(...)``, or ``stack.enter_context(CreativeUoW(...))``."""
+    """``CreativeUoW(...)``, ``get_db_session()``, or ``stack.enter_context(CreativeUoW(...))``.
+
+    ``get_db_session()`` counts: it hands out the same thread-scoped session a unit does and
+    closes it on exit the same way, so holding one across a unit-opener tears it (#1644).
+    """
     if isinstance(expr, ast.Call):
         name = ast.unparse(expr.func)
-        if name.endswith("UoW"):
+        if name.endswith("UoW") or name.split(".")[-1] == "get_db_session":
             return True
         if name.endswith("enter_context"):
             return any(_opens_unit_of_work(arg) for arg in expr.args)

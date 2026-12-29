@@ -37,12 +37,13 @@ would make a second lookup unrepresentable.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from typing import Any
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, Row, or_, select
 from sqlalchemy.orm import Session, selectinload
 
-from src.core.database.models import Tenant
+from src.core.database.models import AdapterConfig, Tenant
 from src.core.http_utils import hostname_of
 
 
@@ -93,9 +94,11 @@ class TenantLookupRepository:
         """The tenants with these ids, active or not, keyed by tenant_id, in ONE query.
 
         The bulk sibling of :meth:`find_by_id`, for an admin view of many tenants at once.
-        An id no tenant holds is absent from the result.
+        An id no tenant holds is absent from the result. Each tenant's ``adapter_config``
+        record loads in one more query, so a view reading each tenant's ad server issues no
+        query per tenant.
         """
-        stmt = select(Tenant).where(Tenant.tenant_id.in_(list(tenant_ids)))
+        stmt = select(Tenant).where(Tenant.tenant_id.in_(list(tenant_ids))).options(selectinload(Tenant.adapter_config))
         return {tenant.tenant_id: tenant for tenant in self._session.scalars(stmt).all()}
 
     def find_by_id_or_subdomain(self, tenant_id: str, subdomain: str) -> Tenant | None:
@@ -139,6 +142,27 @@ class TenantLookupRepository:
         """
         active = self._session.scalars(select(Tenant).filter_by(is_active=True).limit(2)).all()
         return active[0] if len(active) == 1 else None
+
+    # ── Listings ────────────────────────────────────────────────────────────
+
+    def listing(self) -> Sequence[Row[Any]]:
+        """Every tenant, newest first, with the ad server its record names (``adapter_type``, ``None`` with no record).
+
+        ``adapter_config`` is keyed by tenant_id, so the left join keeps one row per tenant.
+        """
+        return self._session.execute(
+            select(
+                Tenant.tenant_id,
+                Tenant.name,
+                Tenant.subdomain,
+                Tenant.is_active,
+                Tenant.billing_plan,
+                Tenant.created_at,
+                AdapterConfig.adapter_type,
+            )
+            .outerjoin(AdapterConfig, Tenant.tenant_id == AdapterConfig.tenant_id)
+            .order_by(Tenant.created_at.desc())
+        ).all()
 
     # ── First run ───────────────────────────────────────────────────────────
 

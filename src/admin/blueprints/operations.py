@@ -382,6 +382,7 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
             db_session.commit()
 
             if media_buy and media_buy.status == "pending_approval":
+                # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
                 approval = approve_media_buy_through_writer(media_buy_id, tenant_id, approved_by=user_email)
 
                 if approval.outcome is ApprovalOutcome.HELD_PENDING_CREATIVES or not approval.ok:
@@ -537,45 +538,34 @@ def webhooks(tenant_id, **kwargs):
     from flask import render_template
 
     from src.core.database.database_session import get_db_session
-    from src.core.database.models import AuditLog, MediaBuy, Tenant
+    from src.core.database.repositories.audit_log import AuditLogRepository
+    from src.core.database.repositories.tenant_config import TenantConfigRepository
 
     with get_db_session() as db:
         # Get tenant
-        tenant = db.query(Tenant).filter_by(tenant_id=tenant_id).first()
+        tenant = TenantConfigRepository(db, tenant_id).get_tenant()
         if not tenant:
             return "Tenant not found", 404
 
-        # Build query for webhook audit logs
-        query = (
-            db.query(AuditLog)
-            .filter_by(tenant_id=tenant_id, operation="send_delivery_webhook")
-            .order_by(AuditLog.timestamp.desc())
-        )
-
-        # Filter by media buy if specified
+        # Webhook audit logs, by media buy and principal if specified
         media_buy_filter = request.args.get("media_buy_id")
-        if media_buy_filter:
-            query = query.filter(AuditLog.details["media_buy_id"].astext == media_buy_filter)
-
-        # Filter by principal if specified
         principal_filter = request.args.get("principal_id")
-        if principal_filter:
-            query = query.filter_by(principal_id=principal_filter)
-
-        # Limit results
         limit = int(request.args.get("limit", 100))
-        webhook_logs = query.limit(limit).all()
+        audit_logs = AuditLogRepository(db, tenant_id)
+        webhook_logs = audit_logs.list_recent(
+            "send_delivery_webhook", limit, media_buy_id=media_buy_filter, principal_id=principal_filter
+        )
 
         # Get all media buys for filter dropdown
-        media_buys = (
-            db.query(MediaBuy).filter_by(tenant_id=tenant_id).order_by(MediaBuy.created_at.desc()).limit(50).all()
-        )
+        media_buys = MediaBuyRepository(db, tenant_id).list_recent(50)
 
         # Get all principals for filter dropdown
         principals = PrincipalRepository(db, tenant_id).list_all()
 
         # Calculate summary stats
-        total_webhooks = query.count()
+        total_webhooks = audit_logs.count(
+            "send_delivery_webhook", media_buy_id=media_buy_filter, principal_id=principal_filter
+        )
         unique_media_buys = len({log.details.get("media_buy_id") for log in webhook_logs if log.details})
 
         return render_template(
