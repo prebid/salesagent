@@ -88,6 +88,7 @@ class TestAuthUtilities:
         mock_session.scalars.return_value = mock_scalars
 
         # Test matching email
+        # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
         assert is_super_admin("admin@example.com")
         assert is_super_admin("super@example.com")
         assert not is_super_admin("user@example.com")
@@ -122,6 +123,7 @@ class TestAuthUtilities:
         mock_session.scalars.side_effect = scalars_side_effect
 
         # Test matching domain
+        # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
         assert is_super_admin("user@admin.com")
 
         # Reset counter for next test

@@ -890,6 +890,7 @@ def add_product(tenant_id):
         # Validate required fields
         if not form_data.get("name"):
             flash("Product name is required", "error")
+            # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
             return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
 
         try:

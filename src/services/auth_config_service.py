@@ -317,6 +317,7 @@ def get_oidc_config_for_auth(tenant_id: str) -> dict | None:
         if not config or not config.oidc_enabled:
             return None
 
+        # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
         if not is_oidc_config_valid(tenant_id):
             logger.warning(f"OIDC config invalid for tenant {tenant_id}")
             return None
@@ -383,6 +384,7 @@ def get_auth_config_summary(tenant_id: str) -> dict:
             "oidc_provider": config.oidc_provider,
             "oidc_verified": config.oidc_verified_at is not None,
             "oidc_verified_at": config.oidc_verified_at.isoformat() if config.oidc_verified_at else None,
+            # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
             "oidc_valid": is_oidc_config_valid(tenant_id),
             "redirect_uri": current_redirect_uri,
             "redirect_uri_changed": (

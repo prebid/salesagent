@@ -12,7 +12,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.database.models import InventoryProfile, Product, Publisher, Tenant
@@ -140,6 +140,21 @@ class ProductRepository(Repository):
             .order_by(Product.product_id)
         )
         return list(self._session.execute(stmt).unique().scalars().all())
+
+    def get_inventory_profile(self, profile_id: int) -> InventoryProfile | None:
+        """The tenant's inventory profile *profile_id*, the template its products take inventory from."""
+        return self._session.scalars(
+            select(InventoryProfile).where(
+                InventoryProfile.tenant_id == self._tenant_id, InventoryProfile.id == profile_id
+            )
+        ).first()
+
+    def count(self, inventory_profile_id: int | None = None) -> int:
+        """How many products the tenant holds; only those on inventory profile *inventory_profile_id*, when given."""
+        stmt = select(func.count()).select_from(Product).where(Product.tenant_id == self._tenant_id)
+        if inventory_profile_id is not None:
+            stmt = stmt.where(Product.inventory_profile_id == inventory_profile_id)
+        return self._session.scalar(stmt) or 0
 
     def list_dynamic_templates(self) -> list[Product]:
         """Live dynamic product templates for the tenant.

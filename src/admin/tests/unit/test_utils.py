@@ -20,6 +20,7 @@ class TestConfigUtilities:
         mock_get_db_session.return_value.__enter__.return_value = mock_session
         mock_session.query.return_value.filter_by.return_value.first.return_value = None
 
+        # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
         config = get_tenant_config_from_db("nonexistent")
         assert config == {}
 

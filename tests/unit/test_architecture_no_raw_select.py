@@ -1,8 +1,11 @@
-"""Guard: No raw select(OrmModel) outside repository/infrastructure files.
+"""Guard: No raw select of an ORM model outside repository/infrastructure files.
 
 All ORM model data access in production code must go through repository classes.
 Direct select() calls bypass tenant isolation, skip business logic, and violate
-the repository pattern (CLAUDE.md Pattern #3).
+the repository pattern (CLAUDE.md Pattern #3). A select reads a model when the model
+appears anywhere in its statement: ``select(Model)``, a column select
+``select(Model.col)``, ``select(func.count()).select_from(Model)``, or a count whose
+FROM comes from ``.where(Model.col == x)`` (``find_raw_select_violations``).
 
 ORM model names are auto-discovered from src/core/database/models.py — any new
 model gets coverage automatically without manual listing.
@@ -61,8 +64,8 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/adapters/gam/adapter.py", "create_media_buy"),
     ("src/adapters/gam/adapter.py", "get_packages_snapshot"),
     # ── Admin app ──
+    # inject_context is nested in create_app: its select counts under create_app.
     ("src/admin/app.py", "create_app"),
-    ("src/admin/app.py", "inject_context"),
     # ── Admin blueprints ──
     ("src/admin/blueprints/activity_stream.py", "get_recent_activities"),
     # save_adapter_config removed — uses the settings store (adapter_factory.store_settings)
@@ -174,7 +177,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/admin/domain_access.py", "find_tenants_by_authorized_email"),
     ("src/admin/domain_access.py", "find_tenants_by_user_record"),
     ("src/admin/services/business_activity_service.py", "get_business_activities"),
-    ("src/admin/services/dashboard_service.py", "get_tenant"),
     ("src/admin/services/media_buy_readiness_service.py", "get_readiness_state"),
     ("src/admin/sync_api.py", "get_sync_history"),
     ("src/admin/sync_api.py", "get_sync_stats"),
@@ -236,7 +238,8 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/dynamic_pricing_service.py", "_calculate_product_pricing"),
     ("src/services/dynamic_products.py", "archive_expired_variants"),
     ("src/services/format_metrics_service.py", "_process_and_store_metrics"),
-    # _update_adapter_config_targeting_keys removed — uses AdapterConfigRepository
+    # _update_adapter_config_targeting_keys, _write_inventory_batch and _write_custom_targeting_keys
+    # fixed — their column selects go through GAMInventoryRepository
     ("src/services/gam_inventory_service.py", "_upsert_inventory_item"),
     ("src/services/gam_inventory_service.py", "get_ad_unit_tree"),
     ("src/services/gam_inventory_service.py", "get_all_targeting_data"),
