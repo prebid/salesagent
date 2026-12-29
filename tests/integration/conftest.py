@@ -1072,17 +1072,18 @@ def seed_error_test_tenant(
     ``cpm_usd_fixed`` pricing option id the budget pins reference.
 
     Returns the seeded ``tenant`` / ``principal`` / ``product`` rows, the ``identity``
-    (``ResolvedIdentity`` bound to the principal, carrying the tenant derived from its own
-    row), and ``principal_id`` / ``access_token`` for callers that need them separately.
+    (``AccountIdentity`` for the principal and its default account), and ``principal_id`` /
+    ``access_token`` for callers that need them separately.
     """
-    from src.core.tenant_context import TenantContext
     from tests.factories import (
         PricingOptionFactory,
         PrincipalFactory,
         ProductFactory,
         TenantFactory,
     )
+    from tests.factories.account import seed_default_account
     from tests.factories.principal import plaintext_token_for
+    from tests.integration.media_buy_helpers import make_media_buy_identity
 
     # Keyword arguments on the factory, not a dict. There was a ``tenant_dict`` here that got
     # splatted into the factory AND, separately, into ``make_tenant`` for the identity's
@@ -1112,32 +1113,14 @@ def seed_error_test_tenant(
     # session, so the production validate_setup_complete gate passes for create flows.
     session = TenantFactory._meta.sqlalchemy_session
     add_required_setup_data(session, tenant_id)
+    seed_default_account(tenant_id, principal_id)
     session.commit()
 
-    # No set_current_tenant. The ambient-tenant ContextVar and its setter were deleted with
-    # the file-based config loader (76c2a96fb) -- tests/smoke/test_smoke_basic.py records it --
-    # so this import raised at collection and took every test in this helper's one consumer
-    # with it. The identity built below CARRIES the tenant, which is what production reads.
-
-    # make_identity takes the principal and the tenant and nothing else. It refuses
-    # unknown keywords by design rather than dropping them, so auth_token= and
-    # protocol= are removed here instead of being silently ignored: the credential is
-    # presented in a header the harness builds, and the transport is the harness's
-    # choice, so neither is a property of the resolved identity.
-    # The tenant context DERIVED from the row, through production's own constructor, so the
-    # identity cannot describe a tenant the database disagrees with. It used to be built by
-    # ``make_tenant(**tenant_dict)`` from the same dict that made the row -- a second
-    # construction with its own defaults for every field the dict omitted.
-    identity = PrincipalFactory.make_identity(
-        principal_id=principal_id,
-        tenant_id=tenant_id,
-        tenant=TenantContext.from_orm_model(tenant),
-    )
     return {
         "tenant": tenant,
         "principal": principal,
         "product": product,
-        "identity": identity,
+        "identity": make_media_buy_identity(principal_id, tenant_id),
         "principal_id": principal_id,
         # The token that actually authenticates this principal, derived the one way
         # the resolver can match. The ``access_token`` parameter is kept in the
