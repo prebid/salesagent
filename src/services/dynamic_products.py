@@ -415,7 +415,11 @@ def create_variant_from_template(
         # The policies the template enforces hold for every variant; without them a
         # get_products required_policies filter drops the variant (core/product.json).
         "enforced_policies": template.enforced_policies,
-        "implementation_config": template.implementation_config,
+        # The template's EFFECTIVE config, not its raw column: a template linked to an
+        # inventory profile keeps its ad units/placements in the profile and the variant
+        # does not carry the profile link, so the raw config would generate a variant with
+        # no inventory that the GAM booking path rejects (#2291).
+        "implementation_config": template.effective_implementation_config,
         "publisher_selections": ProductPublisherSelection.from_selectors(
             template.tenant_id, template.stored_publisher_properties
         ),

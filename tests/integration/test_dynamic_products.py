@@ -865,6 +865,69 @@ class TestDynamicVariantPricingAndResponse:
             assert variant is not None
             assert variant.format_options == [{"publisher_domain": domain, "format_option_id": "news_leaderboard"}]
 
+    def test_profile_inventory_is_copied_to_generated_variant(self, factory_session):
+        """A template whose inventory lives only in its profile yields a variant with that inventory (#2291)."""
+        from src.core.database.repositories.uow import ProductUoW
+        from src.core.signals_agent_registry import SignalsAgentRegistry
+        from tests.factories import (
+            InventoryProfileFactory,
+            PricingOptionFactory,
+            ProductFactory,
+            SignalsAgentFactory,
+            TenantFactory,
+        )
+
+        tenant_id = "dyn-2291-profile-inventory"
+        tenant = TenantFactory(tenant_id=tenant_id, subdomain="dyn-2291-profile-inventory")
+        selector = [{"publisher_domain": "publisher.psatest.com", "selection_type": "all"}]
+        profile = InventoryProfileFactory(
+            tenant=tenant,
+            publisher_properties=selector,
+            inventory_config={
+                "ad_units": ["111", "222"],
+                "placements": ["333"],
+                "include_descendants": False,
+            },
+        )
+        template = ProductFactory(
+            tenant=tenant,
+            product_id="tmpl_2291_profile_inventory",
+            is_dynamic=True,
+            is_dynamic_variant=False,
+            signals_agent_ids=["sig_agent_1"],
+            max_signals=5,
+            inventory_profile_id=profile.id,
+            implementation_config={"priority": 8},
+            properties=selector,
+        )
+        PricingOptionFactory(product=template)
+        SignalsAgentFactory(tenant=tenant, agent_url="https://signals.example.com/mcp", enabled=True)
+        signal = _make_signal(
+            segment_id="seg_2291_profile_inventory",
+            name="Profile Inventory",
+            value="inv_2291",
+            agent_url=tenant.agent_url,
+        )
+        real_registry = SignalsAgentRegistry()
+        with (
+            patch.object(SignalsAgentRegistry, "_fetch_signals_operator", AsyncMock(return_value=[signal])),
+            patch("src.services.dynamic_products.get_signals_agent_registry", return_value=real_registry),
+        ):
+            result = asyncio.run(generate_variants_for_brief(tenant_id, "targeting brief", tenant.agent_url))
+
+        assert len(result) == 1
+        with ProductUoW(tenant_id) as uow:
+            variant = uow.products.get_by_id_with_pricing(result[0])
+            assert variant is not None
+            assert variant.inventory_profile_id is None
+            assert variant.implementation_config == {
+                "priority": 8,
+                "targeted_ad_unit_ids": ["111", "222"],
+                "targeted_placement_ids": ["333"],
+                "include_descendants": False,
+            }
+            assert variant.effective_implementation_config == variant.implementation_config
+
     def test_concurrent_pricing_backfill_creates_one_option_per_template_option(self, factory_session):
         """Two app instances repairing the same legacy variant must not both insert pricing rows."""
         import threading
