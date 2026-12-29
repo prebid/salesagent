@@ -38,8 +38,9 @@ def posted_settings(current: AdapterSettings, posted: Mapping[str, object], *, f
     """*current* once *posted* is applied and validated, not stored.
 
     *posted* is merged setting by setting, so one it does not name keeps its value, and the
-    adapter's ``Settings`` say what each may be and what each is posted as (``POSTED_NAMES``): a
-    name another ad server posts under is refused as any unknown name. *field* is the field that
+    adapter's ``Settings`` say what each may be and which names an operator posts
+    (``AdapterSettings.posted_setting``): a name another ad server posts under, or a setting the
+    seller's own work writes, is refused as any unknown name. *field* is the field that
     held *posted*, or None when its names are fields of the request itself.
 
     The adapter's ``POSTED_OAUTH_TOKEN`` posted blank or null removes the stored OAuth token and
@@ -77,11 +78,33 @@ def answered_settings(settings: AdapterSettings) -> dict[str, Any]:
 
 
 def _merged(current: AdapterSettings, posted: Mapping[str, object], *, field: str | None) -> AdapterSettings:
-    """*current* with *posted* merged in by setting name, validated as its adapter's ``Settings``."""
-    names = type(current).POSTED_NAMES
-    posted_as = {names.get(name, name): name for name in posted}
-    changes = {names.get(name, name): value for name, value in posted.items()}
-    return validated_form_document(type(current), field, {**dict(current), **changes}, posted_as=posted_as)
+    """*current* with *posted* merged in by setting name, validated as its adapter's ``Settings``.
+
+    Only the names the adapter declares an operator posts are taken (``AdapterSettings.posted_setting``):
+    any other, a setting the seller's own work writes included, is refused as a name the settings do
+    not accept. Two names posted for one setting with different values are refused for the later
+    name, so the answer never depends on the order the names were sent in.
+
+    Raises:
+        InvalidFormInput: A name is not taken, two names disagree, or a value is refused.
+    """
+    settings_type = type(current)
+    issues: list[FormIssue] = []
+    posted_as: dict[str, str] = {}
+    changes: dict[str, object] = {}
+    for name, value in posted.items():
+        location = name if field is None else f"{field}.{name}"
+        setting = settings_type.posted_setting(name)
+        if setting is None:
+            issues.append(FormIssue.refused_by(field or name, location, "additionalProperties"))
+        elif setting in changes and changes[setting] != value:
+            issues.append(FormIssue.refused_by(field or name, location, "not"))
+        else:
+            posted_as.setdefault(setting, name)
+            changes[setting] = value
+    if issues:
+        raise InvalidFormInput(*issues)
+    return validated_form_document(settings_type, field, {**dict(current), **changes}, posted_as=posted_as)
 
 
 def chosen_defaults(tenant_id: str, chosen: object, *, chosen_field: str = "adapter") -> AdapterSettings:
@@ -153,7 +176,9 @@ def save_posted_settings(
     else:
         current = settings_for_edit(adapter_configs)
     if reconfigure:
-        posted = {**dict.fromkeys(type(current).RECONFIGURED_BY_CLEARING), **posted}
+        # Cleared on the stored settings, not posted: a posted name for the same setting would be a
+        # second name for it.
+        current = current.model_copy(update=dict.fromkeys(type(current).RECONFIGURED_BY_CLEARING))
     settings = posted_settings(current, posted, field=field)
     store_settings(adapter_configs, settings)
     return settings

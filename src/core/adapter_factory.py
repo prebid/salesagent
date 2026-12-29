@@ -349,6 +349,23 @@ def registered_named_settings() -> tuple[str, ...]:
     return tuple(dict.fromkeys(name for module in ADAPTERS.values() for name in module.Settings.POSTED_AS_NAMED))
 
 
+def registered_names_of(setting: str) -> frozenset[str]:
+    """Every name a registered adapter takes *setting* under: its own, and each ``POSTED_NAMES`` name for it.
+
+    For a page that must know whether a request posted *setting* under any name, such as a form
+    whose unticked box is absent.
+    """
+    return frozenset(
+        {setting}
+        | {
+            name
+            for module in ADAPTERS.values()
+            for name, posted_setting in module.Settings.POSTED_NAMES.items()
+            if posted_setting == setting
+        }
+    )
+
+
 def seller_refusal(error: TenantNotConfiguredError | OperatorRefusal) -> OperatorRefusal:
     """How an operator page or a job names a seller the factory refuses: the refusal's operator face.
 

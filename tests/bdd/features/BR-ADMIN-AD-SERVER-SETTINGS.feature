@@ -255,6 +255,32 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | an OAuth token    | the tenant is onboarded to Google Ad Manager                                                                 | ""    | auth              | None                                   |
       | an OAuth token    | the tenant is onboarded to Google Ad Manager                                                                 | " "   | auth              | None                                   |
 
+  # An operator writes only the settings the adapter declares (AdapterSettings.posted_setting): a
+  # name in POSTED_NAMES, the setting it names, or a setting in POSTED_AS_NAMED. GAM's
+  # custom_targeting_key_ids is the cache the inventory sync writes, so it is not one. Two names
+  # for one setting that carry different values are refused for the later name, whichever order
+  # they arrive in, so the stored value never depends on key order. Nothing is stored.
+  @T-ADMIN-ADSETTINGS-044 @json @adapter-config
+  Scenario Outline: An adapter settings save naming a setting no operator writes, or one setting twice with two values, is refused - <posted>
+    Given the tenant is onboarded to Google Ad Manager
+    When the adapter settings save the body {"adapter_type": "google_ad_manager", "config": <posted>}
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field  | text                    |
+      | config | config.<name>: <reason> |
+    And the seller's ad server is built as "google_ad_manager" with:
+      | field                    | value |
+      | manual_approval_required | false |
+      | custom_targeting_key_ids | {}    |
+
+    Examples:
+      | posted                                                                  | name                         | reason                                          |
+      | {"custom_targeting_key_ids": {"sports": "101"}}                         | custom_targeting_key_ids     | This field is not accepted here.                |
+      | {"gam_manual_approval_required": true, "gam_manual_approval": false}    | gam_manual_approval          | This field matches a shape the schema forbids. |
+      | {"gam_manual_approval": false, "gam_manual_approval_required": true}    | gam_manual_approval_required | This field matches a shape the schema forbids. |
+      | {"manual_approval_required": true, "gam_manual_approval_required": false} | gam_manual_approval_required | This field matches a shape the schema forbids. |
+
   # The business-rules form also sets the ad server's approval setting. A tenant whose ad-server
   # settings the factory refuses has the whole form refused, before any of it is stored: the
   # settings are read before the policies are written, so the operator never gets an error for a
