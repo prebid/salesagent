@@ -11,16 +11,14 @@ from pathlib import Path
 
 import pytest
 
-from scripts.ci.workflow_helpers import load_ci_workflow
+from scripts.ci.workflow_helpers import load_ci_workflow, workflow_step
 from tests.helpers.bash_stubs import run_bash_with_stubs
 
 _NEEDS_RESULT = re.compile(r"\$\{\{ needs\.([a-z0-9-]+)\.result \}\}")
 
 
 def _summary_script() -> str:
-    steps = load_ci_workflow()["jobs"]["summary"]["steps"]
-    (step,) = [s for s in steps if s.get("name") == "Validate job results"]
-    return step["run"]
+    return workflow_step(load_ci_workflow(), "summary", name="Validate job results")["run"]
 
 
 def _run_summary(tmp_path: Path, event: str, windows: str) -> int:
