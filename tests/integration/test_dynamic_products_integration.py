@@ -620,3 +620,62 @@ class TestCreateVariantFromTemplate:
 
         assert variant.format_options == profile_declarations
         assert variant.format_ids is None
+
+
+class TestActivationKeyTargeting:
+    """The signal activation key is ANDed into the variant's GAM booking targeting (#2291)."""
+
+    def test_key_name_resolves_through_tenant_mapping(self, factory_env):
+        tenant = TenantFactory(tenant_id="test-ak-map", subdomain="ak-map")
+        template = _make_template(
+            tenant,
+            product_id="template_ak_map",
+            implementation_config={"priority": 8, "targeted_ad_unit_ids": ["111"]},
+        )
+
+        variant = create_variant_from_template(
+            template,
+            _make_signal(),
+            {"type": "key_value", "key": "audience", "value": "premium"},
+            "template_ak_map__variant_abc",
+            "video ads",
+            targeting_key_ids={"audience": "11001"},
+        )
+
+        assert variant.implementation_config == {
+            "priority": 8,
+            "targeted_ad_unit_ids": ["111"],
+            "custom_targeting_keys": {
+                "groups": [
+                    {
+                        "criteria": [
+                            {"keyId": "11001", "values": [{"name": "premium"}], "exclude": False}
+                        ]
+                    }
+                ]
+            },
+        }
+
+    def test_segment_id_targets_through_axe_include_key(self, factory_env):
+        tenant = TenantFactory(tenant_id="test-ak-segment", subdomain="ak-segment")
+        template = _make_template(
+            tenant,
+            product_id="template_ak_segment",
+            implementation_config={"priority": 8, "targeted_ad_unit_ids": ["111"]},
+        )
+
+        variant = create_variant_from_template(
+            template,
+            _make_signal(key_type="segment_id", value="seg_42"),
+            {"type": "segment_id", "segment_id": "seg_42"},
+            "template_ak_segment__variant_abc",
+            "video ads",
+            targeting_key_ids={"axe_include": "12002"},
+            axe_include_key="axe_include",
+        )
+
+        assert variant.implementation_config["custom_targeting_keys"] == {
+            "groups": [
+                {"criteria": [{"keyId": "12002", "values": [{"name": "seg_42"}], "exclude": False}]}
+            ]
+        }

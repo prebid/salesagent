@@ -982,3 +982,58 @@ class TestDynamicVariantPricingAndResponse:
             repaired = uow.products.get_by_id_with_pricing(variant_id)
             assert repaired is not None
             assert [option.pricing_option_id for option in repaired.pricing_options] == ["cpm_usd_fixed"]
+
+    def test_activation_key_is_merged_into_variant_booking_targeting(self, factory_session):
+        """A generated variant targets its own signal, ANDed with the template's targeting (#2291)."""
+        from src.core.database.repositories.uow import ProductUoW
+        from src.core.signals_agent_registry import SignalsAgentRegistry
+        from tests.factories import PricingOptionFactory, ProductFactory, SignalsAgentFactory, TenantFactory
+
+        tenant_id = "dyn-2291-activation-targeting"
+        tenant = TenantFactory(tenant_id=tenant_id, subdomain="dyn-2291-activation-targeting")
+        template = ProductFactory(
+            tenant=tenant,
+            product_id="tmpl_2291_activation",
+            is_dynamic=True,
+            is_dynamic_variant=False,
+            signals_agent_ids=["sig_agent_1"],
+            max_signals=5,
+            implementation_config={
+                "priority": 8,
+                "targeted_ad_unit_ids": ["111"],
+                "custom_targeting_keys": {
+                    "groups": [{"criteria": [{"keyId": "900", "values": [{"name": "existing"}]}]}]
+                },
+            },
+        )
+        PricingOptionFactory(product=template)
+        SignalsAgentFactory(tenant=tenant, agent_url="https://signals.example.com/mcp", enabled=True)
+        signal = _make_signal(
+            segment_id="seg_2291_activation",
+            name="Auto Intenders",
+            value="auto_2291",
+            key="11001",
+            agent_url=tenant.agent_url,
+        )
+        real_registry = SignalsAgentRegistry()
+        with (
+            patch.object(SignalsAgentRegistry, "_fetch_signals_operator", AsyncMock(return_value=[signal])),
+            patch("src.services.dynamic_products.get_signals_agent_registry", return_value=real_registry),
+        ):
+            result = asyncio.run(generate_variants_for_brief(tenant_id, "targeting brief", tenant.agent_url))
+
+        assert len(result) == 1
+        with ProductUoW(tenant_id) as uow:
+            variant = uow.products.get_by_id_with_pricing(result[0])
+            assert variant is not None
+            assert variant.implementation_config["targeted_ad_unit_ids"] == ["111"]
+            assert variant.implementation_config["custom_targeting_keys"] == {
+                "groups": [
+                    {
+                        "criteria": [
+                            {"keyId": "900", "values": [{"name": "existing"}], "exclude": False},
+                            {"keyId": "11001", "values": [{"name": "auto_2291"}], "exclude": False},
+                        ]
+                    }
+                ]
+            }

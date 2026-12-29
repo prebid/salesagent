@@ -11,6 +11,7 @@ Architecture:
 - Deployment specified per AdCP spec (our agent_url as destination)
 """
 
+import copy
 import hashlib
 import logging
 from datetime import UTC, datetime, timedelta
@@ -112,6 +113,12 @@ async def generate_variants_for_brief(tenant_id: str, brief: str, our_agent_url:
             logger.error(f"Error querying signals agents for tenant {tenant_id}: {e}", exc_info=True)
             return []
 
+        # The tenant's GAM key-name to key-ID mapping and AXE include key, for resolving the
+        # signal activation key into the variant's booking targeting.
+        adapter_config = uow.adapter_configs.find_by_tenant() if uow.adapter_configs else None
+        targeting_key_ids = dict(adapter_config.custom_targeting_keys or {}) if adapter_config else {}
+        axe_include_key = adapter_config.axe_include_key if adapter_config else None
+
         # Generate variants for each template using the signals
         for template in templates:
             if not template.signals_agent_ids:
@@ -124,7 +131,13 @@ async def generate_variants_for_brief(tenant_id: str, brief: str, our_agent_url:
 
                 # Generate variants from signals
                 template_variants = generate_variants_from_signals(
-                    uow.products, template, template_signals, brief, our_agent_url
+                    uow.products,
+                    template,
+                    template_signals,
+                    brief,
+                    our_agent_url,
+                    targeting_key_ids=targeting_key_ids,
+                    axe_include_key=axe_include_key,
                 )
                 variants.extend(template_variants)
 
@@ -142,6 +155,8 @@ def generate_variants_from_signals(
     signals: list[dict],
     brief: str,
     our_agent_url: str | None = None,
+    targeting_key_ids: dict | None = None,
+    axe_include_key: str | None = None,
 ) -> list[Product]:
     """Generate product variants from template and signals.
 
@@ -196,12 +211,26 @@ def generate_variants_from_signals(
                 # Variants made before #2291 have no pricing options and may carry
                 # no ACL of a restricted template; repair both on the existing row.
                 existing = repair_variant_from_template(existing, template, products)
+                base_config = existing.implementation_config or template.effective_implementation_config
+                merged_config = _merge_activation_key_targeting(
+                    base_config, activation_key, targeting_key_ids, axe_include_key
+                )
+                if merged_config != existing.implementation_config:
+                    existing.implementation_config = merged_config
                 variants.append(existing)
                 logger.debug(f"Updated existing variant {variant_id}")
                 continue
 
             # Create new variant from template
-            variant = create_variant_from_template(template, signal, activation_key, variant_id, brief)
+            variant = create_variant_from_template(
+                template,
+                signal,
+                activation_key,
+                variant_id,
+                brief,
+                targeting_key_ids=targeting_key_ids,
+                axe_include_key=axe_include_key,
+            )
 
             # create() validates tenant_id and flushes; the UoW commits on exit.
             products.create(variant)
@@ -342,8 +371,98 @@ def _pricing_options_from_template(template: Product, variant_id: str) -> list[P
     ]
 
 
+def _numeric_gam_key_id(value: object) -> int | None:
+    """A positive GAM custom targeting key ID, or None when *value* is not one."""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isascii() and text.isdecimal() and int(text) > 0:
+            return int(text)
+    return None
+
+
+def _activation_criterion(
+    activation_key: dict,
+    targeting_key_ids: dict | None = None,
+    axe_include_key: str | None = None,
+):
+    """The GAM booking criterion for a signal activation key, or None when it names none.
+
+    ``key_value`` names a custom targeting key (its numeric GAM key ID, or a key name in the
+    tenant's synced ``custom_targeting_keys`` mapping) and a value name. ``segment_id`` targets
+    the segment through the tenant's AXE include key.
+    """
+    from src.adapters.gam_implementation_config_schema import CustomCriterion
+
+    kind = activation_key.get("type")
+    mapping = targeting_key_ids or {}
+    if kind == "key_value":
+        key = activation_key.get("key")
+        value = activation_key.get("value")
+        if not isinstance(value, str) or not value:
+            return None
+        mapped = mapping.get(key) if isinstance(key, str) else None
+        key_id = _numeric_gam_key_id(mapped) if mapped is not None else _numeric_gam_key_id(key)
+        if key_id is None:
+            return None
+        return CustomCriterion(key_id=key_id, values=(value,))
+    if kind == "segment_id":
+        segment = activation_key.get("segment_id")
+        if not isinstance(segment, str) or not segment:
+            return None
+        key_name = axe_include_key or "axe_include_segment"
+        key_id = _numeric_gam_key_id(mapping.get(key_name))
+        if key_id is None:
+            return None
+        return CustomCriterion(key_id=key_id, values=(segment,))
+    return None
+
+
+def _merge_activation_key_targeting(
+    config: dict,
+    activation_key: dict | None,
+    targeting_key_ids: dict | None = None,
+    axe_include_key: str | None = None,
+) -> dict:
+    """Copy *config* and AND the signal activation key into its ``custom_targeting_keys``.
+
+    A template with inventory but no custom targeting otherwise books every variant against
+    the whole template inventory, so variants for different signals target the same thing.
+    """
+    merged_config = copy.deepcopy(config or {})
+    if not activation_key:
+        return merged_config
+    criterion = _activation_criterion(activation_key, targeting_key_ids, axe_include_key)
+    if criterion is None:
+        return merged_config
+    from pydantic import ValidationError
+
+    from src.adapters.gam_implementation_config_schema import CustomTargeting
+
+    try:
+        stored = merged_config.get("custom_targeting_keys")
+        current = CustomTargeting.from_stored(stored) if stored else CustomTargeting()
+    except ValidationError:
+        return merged_config
+    if current.branches and all(criterion in branch for branch in current.branches):
+        return merged_config
+    merged = current & CustomTargeting(branches=((criterion,),))
+    merged_config["custom_targeting_keys"] = merged.to_stored()
+    return merged_config
+
+
 def create_variant_from_template(
-    template: Product, signal: dict, activation_key: dict, variant_id: str, brief: str
+    template: Product,
+    signal: dict,
+    activation_key: dict,
+    variant_id: str,
+    brief: str,
+    *,
+    targeting_key_ids: dict | None = None,
+    axe_include_key: str | None = None,
 ) -> Product:
     """Create a new product variant from template.
 
@@ -418,8 +537,14 @@ def create_variant_from_template(
         # The template's EFFECTIVE config, not its raw column: a template linked to an
         # inventory profile keeps its ad units/placements in the profile and the variant
         # does not carry the profile link, so the raw config would generate a variant with
-        # no inventory that the GAM booking path rejects (#2291).
-        "implementation_config": template.effective_implementation_config,
+        # no inventory that the GAM booking path rejects (#2291). The signal's activation
+        # key is ANDed into the booking targeting, so a variant targets its own audience.
+        "implementation_config": _merge_activation_key_targeting(
+            template.effective_implementation_config,
+            activation_key,
+            targeting_key_ids,
+            axe_include_key,
+        ),
         "publisher_selections": ProductPublisherSelection.from_selectors(
             template.tenant_id, template.stored_publisher_properties
         ),
