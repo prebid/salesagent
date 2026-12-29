@@ -275,6 +275,23 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     And the media buy still awaits approval
     And Google Ad Manager received no order and no line item
 
+  # Before booking, the seller asks its ad server whether it can book each product's stored
+  # configuration (validate_product_config). GAM books a line item only at a priority from 1
+  # to 16, so a stored priority of 99 is one it refuses. The configuration is the seller's,
+  # which the buyer can neither see nor change: CONFIGURATION_ERROR, "the buyer cannot fix it,
+  # retrying will not help ... Recovery: terminal" (enums/error-code.json enumDescriptions @
+  # 3.2.7; docs/snippets/compliance-error-codes.mdx § CONFIGURATION_ERROR), naming the stored
+  # field. Ungraded at 3.2.7: no storyboard under dist/compliance/3.2.7/ grades it.
+  @T-UC-002-local-gam-product-config-refused @extension
+  Scenario: A product whose stored configuration GAM cannot book refuses the buy, and nothing is written to GAM
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"priority": 99}'
+    When the Buyer Agent sends the create_media_buy request
+    Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "implementation_config"
+    And no media buy is persisted for the tenant
+    And Google Ad Manager received no order and no line item
+
   # The pre-booking check computes every package's placeholders, also for a package that names
   # no creative, so what the placeholder computation refuses is refused before the order is
   # written. Here the product's GAM settings exclude the display family of the image option

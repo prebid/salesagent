@@ -1183,6 +1183,9 @@ class AdCPPersistedStateError(AdCPConfigurationError):
     status" and this docstring says so rather than describing the narrower case it
     was written for. A package row without the pricing terms a delivery report reads is
     the same defect with no value to name, so its ``details`` name the package.
+    A stored product ``implementation_config`` that the ad server adapter's
+    ``validate_product_config`` refuses is the same seller-side store defect, and its
+    ``details`` name the product.
     All are SELLER-side store defects — the buyer neither supplied the value nor can
     correct it — so this inherits ``CONFIGURATION_ERROR`` / ``terminal`` from
     ``AdCPConfigurationError`` rather than restating them. That is also what the
