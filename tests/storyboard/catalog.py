@@ -45,8 +45,8 @@ def storyboard_reset(tenant_id: str, auth_token: str) -> Callable[[], None]:
 
 
 @contextmanager
-def catalog_boundaries(reset: Callable[[], None]) -> Iterator[int]:
-    """Return the descriptor to inherit. A failed reset must stop the runner."""
+def catalog_boundaries(reset: Callable[[], None]) -> Iterator[socket.socket]:
+    """Yield the socket the runner inherits. A failed reset must stop the runner."""
     parent, child = socket.socketpair()
 
     def serve() -> int:
@@ -63,6 +63,6 @@ def catalog_boundaries(reset: Callable[[], None]) -> Iterator[int]:
     with ThreadPoolExecutor(max_workers=1) as pool:
         with child:
             result = pool.submit(serve)
-            yield child.fileno()
+            yield child
         if not result.result():
             raise RuntimeError("No storyboard boundaries received. Check the installed runner patch.")

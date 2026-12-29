@@ -23,15 +23,13 @@ def test_measurement_uses_sandbox_without_changing_the_grade(tmp_path):
 
 
 def test_storyboard_boundary_waits_for_each_reset():
-    import os
-
     from tests.storyboard.catalog import catalog_boundaries
 
     resets = []
-    with catalog_boundaries(lambda: resets.append("reset")) as fd:
+    with catalog_boundaries(lambda: resets.append("reset")) as boundary:
         for count in (1, 2):
-            os.write(fd, b"R")
-            assert os.read(fd, 1) == b"K"
+            boundary.sendall(b"R")
+            assert boundary.recv(1) == b"K"
             assert len(resets) == count
 
 

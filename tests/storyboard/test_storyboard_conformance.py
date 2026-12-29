@@ -485,7 +485,8 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
     # empty directory surviving in git.
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.unlink(missing_ok=True)
-    with catalog.catalog_boundaries(catalog.storyboard_reset(tenant_id, auth_token)) as fd:
+    with catalog.catalog_boundaries(catalog.storyboard_reset(tenant_id, auth_token)) as boundary:
+        fd = boundary.fileno()
         result = subprocess.run(  # noqa: S603
             cmd,
             cwd=_RUNNER_DIR,
