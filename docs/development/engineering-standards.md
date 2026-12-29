@@ -122,9 +122,8 @@ there.
   not edit, including one that standard's own section calls a defect,
   unless it makes the changed code behave wrongly. Name it so it becomes
   an issue; it is never a merge blocker.
-- **Live-GAM failures do not block a change that does not touch GAM.**
-  They are tracked separately; a change to the GAM adapter or its
-  callers is graded on them.
+- Before merging a GAM behavior change, run its BDD scenarios on `e2e_rest` against [your own GAM test network](ci-pipeline.md#gam-regression-d13-1477). They must pass. Record the result under Verification. A run that prints `GAM: not configured` provides no evidence.
+  Track live-GAM failures separately on changes unrelated to GAM.
 - **An unverified concern is a question**, not a finding.
 - **Raise each concern once.** Group related findings into one comment,
   rather than a summary plus the same point inline.
@@ -241,7 +240,7 @@ acceptable second copy, a coincidental match, or test or glue code that
 reads better repeated stays, wrapped in `# pylint: disable=duplicate-code` /
 `# pylint: enable=duplicate-code` with a one-line reason.
 
-Duplication in the code a change writes is a must-fix in that change.
+Extract tier 1 and tier 3 duplication in the change that introduces it. The same deadline applies when a reviewer requests extraction under tier 2. A follow-up issue cannot replace required extraction.
 
 ## Follow the codebase's own conventions
 

@@ -33,6 +33,7 @@ Over-scoped pull requests are the most common and most expensive problem in revi
 
 **For coding agents**
 
+- Consolidate duplicates of the logic you change, including in direct callers and callees. Keep unrelated cleanup out of the PR.
 - After running a fixer (`make lint-fix`, `ruff check --fix`), check `git status` and revert anything outside your change.
 - When addressing review, fix the findings inside the change's scope. For the rest, reply with a one-line reason and a follow-up issue, and tell the user.
 - Before you report the work done, run the self-check above and include the file list with one line per file.
@@ -63,6 +64,8 @@ DRY means each rule, fact or calculation is stated in one place, so a fix applie
 1. **Single-source-of-truth logic MUST stay single-sourced from the second copy.** This covers business rules and the constants and thresholds they use, protocol and AdCP spec mappings, security and validation logic, and core domain calculations (budgets, pricing, delivery). Reuse the existing function or extract one.
 2. **A second copy of other logic is discouraged.** Prefer reusing what exists, and a reviewer may ask for extraction. It is not a hard failure, and coincidental similarity can stay.
 3. **A third occurrence of the same logical operation is a non-negotiable invariant.** It MUST be extracted into a shared helper. This is a correctness requirement, equivalent to type safety or test integrity, and the third copy is a defect: the next person who fixes a bug in one copy misses the others, which has caused real bugs in this codebase. Refactoring it is a bug fix.
+
+Extract tier 1 and tier 3 duplication in the change that introduces it. The same deadline applies when a reviewer requests extraction under tier 2. A follow-up issue cannot replace required extraction.
 
 Pre-existing duplicates elsewhere are paid down through `.duplication-baseline`, not folded into an unrelated change.
 
@@ -499,7 +502,7 @@ These are the points reviewers raise most often on merged PRs, by area. Each one
 **BDD scenarios**
 - Every changed behavior is graded by a scenario that runs on all transports, dispatched through the harness and asserted with the generic wire Then steps.
 - Reuse the steps in `tests/bdd/steps/generic/` and existing outline rows; a second step with the same body is a finding. `tests/bdd/CLAUDE.md` says how steps are written.
-- If a scenario can't pass, the harness or production is wrong: fix it, or file an issue and cite it. Don't bring back unit tests that grade nothing in its place.
+- [Ship the scenario with the behavior](docs/development/engineering-standards.md#prove-behavior-with-live-bdd-scenarios). If it fails, fix production or the harness in this PR or one that lands first. Only an urgent production fix may ship first, with its scenario in the very next PR.
 - Removing a `known_failures` or xfail entry goes with the scenario actually passing. Prove a new or changed scenario executes, as rule 5 ("Prove it executes") of [tests/CLAUDE.md § BDD authoring discipline](tests/CLAUDE.md#bdd-authoring-discipline-the-five-rules) says.
 
 **Spec and storyboard compliance**
@@ -526,6 +529,7 @@ These are the points reviewers raise most often on merged PRs, by area. Each one
 
 **Ad-server adapters (GAM)**
 - Credentials are read and written through the model's property and setter; a value is derived once in the adapter's manager rather than per entry point.
+- Before merging a GAM behavior change, run its BDD scenarios on `e2e_rest` against [your own GAM test network](docs/development/ci-pipeline.md#gam-regression-d13-1477). They must pass. Record the result under Verification. A run that prints `GAM: not configured` provides no evidence.
 - A PR that doesn't touch GAM is not held on live-GAM failures; those are tracked separately.
 
 **Admin UI**
@@ -550,7 +554,7 @@ make quality              # quality-ci (format check, ruff incl. egress/boundary
                           # + unit and harness tests; this is what the CI quality gate runs
 uv run pytest tests/unit/test_adcp_contract.py                 # schema changes
 scripts/run-test.sh tests/integration/test_foo.py -x           # one integration test (starts Postgres)
-make test-bdd TARGET=tests/bdd/ ARGS="-k uc004"                # the scenarios you changed
+make test-bdd TARGET=tests/bdd/ ARGS="-rxX -k uc004"                # the scenarios you changed
 tox -e integration        # refactors
 ./run_all_tests.sh        # protocol or schema changes (make quality-full = make quality + ./run_all_tests.sh ci)
 ```
@@ -561,7 +565,7 @@ Then check:
 
 - [ ] The [self-check](#keep-pull-requests-small) holds: every file justified, no dependency changes the outcome doesn't need, no whitespace-only files, only this PR's commits.
 - [ ] The title uses a Conventional Commits prefix, and the description fills every section of `.github/pull_request_template.md`: `Closes #`, Goal, Out of scope (an issue per item), Spec, Verification.
-- [ ] Each changed behavior has a scenario on all transports; after touching step files you ran the slice and read the output (rule 5 of [tests/CLAUDE.md § BDD authoring discipline](tests/CLAUDE.md#bdd-authoring-discipline-the-five-rules)); and you confirmed each new test fails without the change.
+- [ ] Each changed behavior has a scenario on all transports; for every new or changed scenario or step you ran the slice with `-rxX` and confirmed a pass with no xfail (rule 5 of [tests/CLAUDE.md § BDD authoring discipline](tests/CLAUDE.md#bdd-authoring-discipline-the-five-rules)); and you confirmed each new test fails without the change.
 - [ ] No allowlist, baseline, xfail or `known_failures` entry was added (`git diff main...HEAD` over those files shows removals only).
 - [ ] Docs and guide text whose rule the change alters are updated in the same PR, without restating a rule that already has a home.
 
