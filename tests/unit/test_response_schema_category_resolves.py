@@ -181,10 +181,7 @@ def test_spec_response_model_is_a_class_production_answers_with(tool: str):
     if model is None:
         return  # covered by test_spec_response_model_returns_none_only_when_explained
     production = _production_response_type(tool)
-    # A tool whose answer is a root over outcome branches (``GetProductsResult``) answers a
-    # completed call with one branch; the parse-back model must be in THAT branch's MRO.
-    answered = (production, *production.__subclasses__())
-    assert any(model in shape.__mro__ for shape in answered), (
+    assert model in production.__mro__, (
         f"{tool}: the harness parses responses back through {model.__module__}.{model.__name__}, "
         f"which is NOT in the MRO of {production.__module__}.{production.__name__} — the model "
         f"production actually answers with. The harness would grade this seller against a "

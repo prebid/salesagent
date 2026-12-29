@@ -1,37 +1,4 @@
-"""Sandbox directives: what ``comply_test_controller`` asks the next ``get_products`` call to do.
-
-AdCP ``comply-test-controller.mdx`` defines two scenarios that shape a LATER tool call rather
-than seed state. ``force_get_products_arm`` registers "a one-shot directive for the caller's
-sandbox account": the next brief-mode ``get_products`` returns the submitted task envelope or
-the structured rejection (``get_products_async.yaml``, ``get_products_rejected.yaml``).
-``force_upstream_unavailable`` marks an upstream unreachable, so ``get_products`` answers from
-"cache" with a ``STALE_RESPONSE`` advisory in ``errors[]`` (``stale-response-advisory.yaml``).
-
-The controller writes here, and ``get_products`` reads here, through one seam
-(:meth:`SandboxDirectives.take_get_products`). Production cannot be affected:
-
-* **Written only by the controller.** :data:`SANDBOX_DIRECTIVES`' ``force_*`` methods are
-  called from ``src/compliance_testing`` alone
-  (``.ast-grep/rules/sandbox-directives-written-only-by-the-controller.yml``), a package
-  release images do not contain.
-* **Scoped to one sandbox account.** A directive is keyed on ``(tenant, principal, account)``,
-  and the writer refuses an identity whose account is not sandbox. The one exception is an
-  outage registered by a bare ``{sandbox: true}`` assertion (``force_upstream_unavailable``
-  has no account in its spec signature): it is keyed on ``(tenant, principal)``, and still
-  applied only to a call whose resolved account is one of that principal's sandbox accounts.
-* **Never acted on for a live account.** The reader checks ``identity.in_sandbox`` (the one
-  sandbox predicate, ``ResolvedIdentity.in_sandbox``) FIRST and returns ``None`` for anything
-  else, so a directive stored under a live account's key is never read.
-* **Free when absent.** For a live or anonymous caller the read is that one attribute check,
-  with no lock, no database read and no I/O.
-* **One-shot, and expiring.** Taking a directive removes it, and one not taken within
-  :data:`DIRECTIVE_TTL_SECONDS` is discarded.
-
-Process memory, not a table: every storyboard that uses these scenarios registers the
-directive and makes the call it shapes within one run, against one server process
-(``scripts/run_server.py`` runs a single uvicorn worker), so nothing has to outlive the
-process. A deployment running several workers would need shared storage here.
-"""
+"""Sandbox-only discovery directives. The registry installs this wrapper only in opted-in builds."""
 
 from __future__ import annotations
 
@@ -41,10 +8,11 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from adcp.types import BuyingMode
+from adcp.types.domains.error_details.stale_response import Upstream as StaleUpstream
 
 from src.core.database.repositories.uow import WorkflowUoW
 from src.core.errors.codes import ErrorCode
-from src.core.errors.details import StaleResponseDetails, StaleUpstream
+from src.core.errors.details import StaleResponseDetails
 from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
 from src.core.schemas import (
     Error,
@@ -56,6 +24,7 @@ from src.core.schemas import (
     LibraryErrorSource,
 )
 from src.core.schemas.notification import PushNotificationConfig
+from src.core.tools.products import _SERVED_BUYING_MODES, _get_products_impl
 from src.core.webhooks.registration import accept_push_notification_config
 
 #: How long a registered directive waits for the call it shapes before it is discarded.
@@ -69,13 +38,6 @@ GET_PRODUCTS = "get_products"
 
 #: The modes a forced arm shapes: brief, and a request naming no mode.
 _BRIEF_MODES: frozenset[BuyingMode | None] = frozenset({BuyingMode.brief, None})
-
-#: The modes get_products answers rather than refuses, so an outage can apply to them.
-_SERVED_MODES: frozenset[BuyingMode | None] = frozenset({BuyingMode.brief, BuyingMode.wholesale, None})
-
-#: The ``request_data`` key a forced task records its sandbox account under, so the controller
-#: can tell a previous run's task for this account from another account's.
-FORCED_TASK_ACCOUNT_KEY = "sandbox_account_id"
 
 Discover = Callable[[GetProductsRequest, PublicIdentity], Awaitable[GetProductsResponse]]
 
@@ -132,6 +94,7 @@ class UpstreamOutage:
             ErrorCode.STALE_RESPONSE,
             field="products",
             details=StaleResponseDetails(
+                served_from_cache=True,
                 cache_age_seconds=self.cache_age_seconds,
                 upstream=StaleUpstream(name=self.upstream_name) if self.upstream_name else None,
             ),
@@ -141,28 +104,11 @@ class UpstreamOutage:
         return response
 
 
-class TaskIdReserved(ValueError):
-    """Another sandbox account's pending submitted arm already names this ``task_id``."""
-
-
 GetProductsArm = SubmittedArm | RejectedArm
 GetProductsDirective = SubmittedArm | RejectedArm | UpstreamOutage
 
 #: ``(tenant_id, principal_id, account_id)``: the sandbox account and the caller holding it.
-_AccountKey = tuple[str, str, str]
-
-
-#: ``(tenant_id, principal_id)``: a caller, for a directive registered with no account.
-_CallerKey = tuple[str, str]
-
-
-def _caller_key(identity: ResolvedIdentity) -> _CallerKey:
-    return identity.tenant_id, identity.principal_id
-
-
-def _account_key(identity: ResolvedIdentity) -> _AccountKey:
-    assert identity.account is not None  # in_sandbox is True only with an account
-    return identity.tenant_id, identity.principal_id, identity.account.account_id
+_AccountKey = tuple[str, str, str | None]
 
 
 class SandboxDirectives:
@@ -176,24 +122,12 @@ class SandboxDirectives:
         self._lock = threading.Lock()
         self._arms: dict[_AccountKey, tuple[GetProductsArm, float]] = {}
         self._outages: dict[tuple[_AccountKey, str], tuple[UpstreamOutage, float]] = {}
-        self._caller_outages: dict[tuple[_CallerKey, str], tuple[UpstreamOutage, float]] = {}
 
     def force_get_products_arm(self, account: ResolvedIdentity, arm: GetProductsArm) -> None:
-        """Register *arm* for *account*'s next brief-mode get_products, replacing any pending one.
-
-        A submitted arm reserves its ``task_id``: :class:`TaskIdReserved` when another
-        account's unexpired submitted arm already names it, because the second task could
-        never be stored under the same primary key. Replacing or expiring an arm releases it.
-        """
+        """Register *arm* for *account*'s next brief-mode get_products, replacing any pending one."""
         key = _sandbox_key(account)
         now = self._clock()
         with self._lock:
-            if isinstance(arm, SubmittedArm) and any(
-                other_key != key and isinstance(other, SubmittedArm) and other.task_id == arm.task_id
-                for other_key, (other, expires) in self._arms.items()
-                if expires >= now
-            ):
-                raise TaskIdReserved(arm.task_id)
             self._arms[key] = (arm, now + DIRECTIVE_TTL_SECONDS)
 
     def force_upstream_unavailable(self, account: ResolvedIdentity, tool: str, outage: UpstreamOutage) -> None:
@@ -214,7 +148,10 @@ class SandboxDirectives:
         principal's live account, an account-less call, or another principal.
         """
         with self._lock:
-            self._caller_outages[(_caller_key(caller), tool)] = (outage, self._clock() + DIRECTIVE_TTL_SECONDS)
+            self._outages[((caller.tenant_id, caller.principal_id, None), tool)] = (
+                outage,
+                self._clock() + DIRECTIVE_TTL_SECONDS,
+            )
 
     def take_get_products(self, req: GetProductsRequest, identity: PublicIdentity) -> GetProductsDirective | None:
         """THE SEAM ``get_products`` reads: the directive this call consumes, or ``None``.
@@ -230,14 +167,16 @@ class SandboxDirectives:
         if not identity.in_sandbox:
             return None
         assert isinstance(identity, ResolvedIdentity)  # in_sandbox is True only on a resolved account
-        key = _account_key(identity)
+        key = identity.replay_scope()
         now = self._clock()
         with self._lock:
             if req.buying_mode in _BRIEF_MODES and (arm := _take(self._arms, key, now)) is not None:
                 return arm
-            if req.buying_mode in _SERVED_MODES:
+            if req.buying_mode is None or req.buying_mode in _SERVED_BUYING_MODES:
                 outage = _take(self._outages, (key, GET_PRODUCTS), now)
-                return outage or _take(self._caller_outages, (_caller_key(identity), GET_PRODUCTS), now)
+                return outage or _take(
+                    self._outages, ((identity.tenant_id, identity.principal_id, None), GET_PRODUCTS), now
+                )
             return None
 
 
@@ -245,7 +184,7 @@ def _sandbox_key(account: ResolvedIdentity) -> _AccountKey:
     """*account*'s key, or ``ValueError`` when its account is not sandbox: a live account holds no directive."""
     if not account.in_sandbox:
         raise ValueError("sandbox directives are registered only for a sandbox account")
-    return _account_key(account)
+    return account.replay_scope()
 
 
 def _take[K, V](store: dict[K, tuple[V, float]], key: K, now: float) -> V | None:
@@ -259,16 +198,10 @@ def _take[K, V](store: dict[K, tuple[V, float]], key: K, now: float) -> V | None
 def _open_submitted_task(req: GetProductsRequest, identity: ResolvedIdentity, task_id: str) -> None:
     """Persist the get_products task *task_id*, owned by the caller, for the task tools to report.
 
-    A workflow step under a context of the caller's principal, which is how ``get_task_status``
-    and ``list_tasks`` scope a task. ``pending`` reads as the spec's ``submitted``. Its
-    ``request_data`` is the request as sent, ``account`` reference included (what
-    ``force_task_completion`` resolves the task's account from), plus the resolved sandbox
-    account id under :data:`FORCED_TASK_ACCOUNT_KEY`. A
-    ``push_notification_config`` passes the registration gate every protocol surface uses and
-    is stashed where the completion webhook reads it, as ``create_media_buy`` stores its own.
+    The context owns the public task id and resolved account. The workflow keeps its internal key.
     """
     assert identity.account is not None  # a directive is only ever taken for a sandbox account
-    metadata: dict[str, object] = {FORCED_TASK_ACCOUNT_KEY: identity.account.account_id}
+    metadata: dict[str, object] = {}
     if req.push_notification_config:
         # get_products' DTO carries the SDK's block; the gate takes the local subtype every
         # registration site names, adopted from the instance.
@@ -279,10 +212,17 @@ def _open_submitted_task(req: GetProductsRequest, identity: ResolvedIdentity, ta
         metadata["push_notification_config"] = registration.to_stash()
     with WorkflowUoW(identity.tenant_id) as uow:
         assert uow.workflows is not None
-        context = uow.workflows.create_context(principal_id=identity.principal_id)
+        context = uow.workflows.new_task_context(
+            principal_id=identity.principal_id,
+            account_id=identity.account.account_id,
+            task_id=task_id,
+            tool_name=GET_PRODUCTS,
+        )
         uow.workflows.create_step(
             persistent_context=context,
-            step_id=task_id,
+            object_mappings=[{"object_type": "task", "object_id": context.context_id, "action": GET_PRODUCTS}]
+            if req.push_notification_config
+            else None,
             step_type="tool_call",
             owner="system",
             status="pending",
@@ -294,3 +234,11 @@ def _open_submitted_task(req: GetProductsRequest, identity: ResolvedIdentity, ta
 
 #: The directives of this process. ``get_products`` reads it through :meth:`SandboxDirectives.take_get_products`.
 SANDBOX_DIRECTIVES = SandboxDirectives()
+
+
+async def controller_get_products_impl(req: GetProductsRequest, identity: PublicIdentity) -> GetProductsResult:
+    directive = SANDBOX_DIRECTIVES.take_get_products(req, identity)
+    if directive is None:
+        return await _get_products_impl(req, identity)
+    assert isinstance(identity, ResolvedIdentity)
+    return await directive.answer(req, identity, _get_products_impl)

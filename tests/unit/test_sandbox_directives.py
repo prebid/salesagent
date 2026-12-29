@@ -15,15 +15,15 @@ from typing import Any
 import pytest
 from adcp.types import BuyingMode
 
-from src.core.product_conversion import default_reporting_capabilities
-from src.core.resolved_identity import AccountIdentity, PublicIdentity
-from src.core.sandbox_directives import (
+from src.compliance_testing.sandbox_directives import (
     GET_PRODUCTS,
     RejectedArm,
     SandboxDirectives,
     SubmittedArm,
     UpstreamOutage,
 )
+from src.core.product_conversion import default_reporting_capabilities
+from src.core.resolved_identity import AccountIdentity, PublicIdentity
 from src.core.schemas import (
     Account,
     GetProductsRejected,
@@ -125,7 +125,7 @@ def test_a_directive_is_consumed_once() -> None:
 
 
 def test_a_directive_not_taken_in_time_expires() -> None:
-    from src.core.sandbox_directives import DIRECTIVE_TTL_SECONDS
+    from src.compliance_testing.sandbox_directives import DIRECTIVE_TTL_SECONDS
 
     clock = _Clock()
     store = SandboxDirectives(clock=clock)
@@ -155,19 +155,14 @@ def test_a_refine_request_consumes_nothing() -> None:
     assert store.take_get_products(_brief(), _caller(sandbox=True)) == _REJECTED
 
 
-def test_a_pending_submitted_arm_reserves_its_task_id() -> None:
-    """Two accounts cannot both be promised one task id; replacing or expiring the first releases it."""
-    from src.core.sandbox_directives import DIRECTIVE_TTL_SECONDS, TaskIdReserved
-
-    clock = _Clock()
-    store = SandboxDirectives(clock=clock)
-    submitted = SubmittedArm(task_id="task_async_products_acme_q3")
-    store.force_get_products_arm(_caller(sandbox=True), submitted)
-    store.force_get_products_arm(_caller(sandbox=True), submitted)  # the same account re-registers freely
-    with pytest.raises(TaskIdReserved):
-        store.force_get_products_arm(_caller(sandbox=True, account_id="acct_other"), submitted)
-    clock.now += DIRECTIVE_TTL_SECONDS + 1
-    store.force_get_products_arm(_caller(sandbox=True, account_id="acct_other"), submitted)
+def test_the_same_task_id_can_be_armed_by_two_accounts():
+    store = SandboxDirectives()
+    arm = SubmittedArm(task_id="task_async_products_acme_q3")
+    buyers = [_caller(sandbox=True, account_id=key) for key in ("first", "second")]
+    for buyer in buyers:
+        store.force_get_products_arm(buyer, arm)
+    for buyer in buyers:
+        assert store.take_get_products(_brief(), buyer) == arm
 
 
 def test_a_forced_arm_is_taken_before_an_outage() -> None:
@@ -256,7 +251,7 @@ def test_a_bare_assertion_registers_no_directive(
     req = ComplyTestControllerRequest.model_validate(
         {"scenario": scenario, "params": params, "account": {"sandbox": True}}
     )
-    result = asyncio.run(dispatch(SalesAgentControllerStore(None, "storyboard"), req, sandbox=True))
+    result = asyncio.run(dispatch(SalesAgentControllerStore(None), req, sandbox=True))
     assert (result["success"], result["error"]) == (False, "FORBIDDEN")
     assert store._arms == {} and store._outages == {}
 
@@ -311,9 +306,9 @@ def test_a_bare_assertion_on_force_upstream_unavailable_registers_for_the_admitt
             "account": {"sandbox": True},
         }
     )
-    result = asyncio.run(dispatch(SalesAgentControllerStore(None, "storyboard", caller=caller), req, sandbox=True))
+    result = asyncio.run(dispatch(SalesAgentControllerStore(None, caller=caller), req, sandbox=True))
     assert result["success"] is True
-    assert store._outages == {} and store._arms == {}
+    assert len(store._outages) == 1 and store._arms == {}
     assert store.take_get_products(_brief(), _caller(sandbox=True)) == _outage()
 
 
@@ -334,6 +329,6 @@ def test_a_bare_assertion_on_force_get_products_arm_still_writes_nothing(monkeyp
             "account": {"sandbox": True},
         }
     )
-    result = asyncio.run(dispatch(SalesAgentControllerStore(None, "storyboard", caller=caller), req, sandbox=True))
+    result = asyncio.run(dispatch(SalesAgentControllerStore(None, caller=caller), req, sandbox=True))
     assert (result["success"], result["error"]) == (False, "FORBIDDEN")
-    assert store._arms == {} and store._caller_outages == {}
+    assert store._arms == {} and store._outages == {}

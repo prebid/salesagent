@@ -1,7 +1,7 @@
 """Slice 3b: ``force_get_products_arm`` and ``force_upstream_unavailable``.
 
 Both register a directive the targeted sandbox account's next ``get_products`` call obeys,
-in :data:`src.core.sandbox_directives.SANDBOX_DIRECTIVES`; that module documents why a
+in :data:`src.compliance_testing.sandbox_directives.SANDBOX_DIRECTIVES`; that module documents why a
 directive cannot reach a live account. Spec: AdCP ``comply-test-controller.mdx`` at the
 pinned version; graded by ``get_products_async.yaml``, ``get_products_rejected.yaml`` and
 ``stale-response-advisory.yaml``.
@@ -13,46 +13,18 @@ from typing import TYPE_CHECKING, Any
 
 from adcp.server import TestControllerError
 
-from src.compliance_testing.scenarios._base import ScenarioBase, required
-from src.core.database.repositories.uow import WorkflowUoW
-from src.core.resolved_identity import AccountIdentity
-from src.core.sandbox_directives import (
+from src.compliance_testing.sandbox_directives import (
     DEFAULT_CACHE_AGE_SECONDS,
-    FORCED_TASK_ACCOUNT_KEY,
     GET_PRODUCTS,
     SANDBOX_DIRECTIVES,
     RejectedArm,
     SubmittedArm,
-    TaskIdReserved,
     UpstreamOutage,
 )
+from src.compliance_testing.scenarios._base import ScenarioBase, required
 
 if TYPE_CHECKING:
     from adcp.server.base import ToolContext
-
-
-def _claim_task_id(identity: AccountIdentity, task_id: str) -> None:
-    """Free *task_id* for the next get_products task, or ``INVALID_PARAMS`` when another task holds it.
-
-    A task id is a primary key across tenants, and the runner forces the same deterministic id
-    on every run (once per protocol against one server). So a get_products task this caller
-    was given under that id for this same sandbox account is the previous run's, and is
-    removed. Any other holder, in this tenant or another, is left alone and the directive is
-    refused before it is registered.
-    """
-    with WorkflowUoW(identity.tenant_id) as uow:
-        assert uow.workflows is not None
-        if not uow.workflows.step_id_in_use(task_id):
-            return
-        own = uow.workflows.get_by_step_id(task_id, principal_id=identity.principal_id)
-        previous_run = (
-            own is not None
-            and own.tool_name == GET_PRODUCTS
-            and (own.request_data or {}).get(FORCED_TASK_ACCOUNT_KEY) == identity.account.account_id
-        )
-        if not previous_run:
-            raise TestControllerError("INVALID_PARAMS", f"task_id {task_id!r} already names another task")
-        uow.workflows.delete_step(task_id, principal_id=identity.principal_id)
 
 
 class DirectiveScenarios(ScenarioBase):
@@ -76,13 +48,7 @@ class DirectiveScenarios(ScenarioBase):
         identity = self._writable("force_get_products_arm")
         if arm == "submitted":
             claimed = required(task_id, "task_id")
-            _claim_task_id(identity, claimed)
-            try:
-                SANDBOX_DIRECTIVES.force_get_products_arm(identity, SubmittedArm(task_id=claimed, message=message))
-            except TaskIdReserved as exc:
-                raise TestControllerError(
-                    "INVALID_PARAMS", f"task_id {claimed!r} is already reserved by another pending directive"
-                ) from exc
+            SANDBOX_DIRECTIVES.force_get_products_arm(identity, SubmittedArm(task_id=claimed, message=message))
             forced: dict[str, Any] = {"arm": "submitted", "task_id": claimed}
         else:
             stated = required(reason, "reason")

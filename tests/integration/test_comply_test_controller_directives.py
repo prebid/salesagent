@@ -27,18 +27,11 @@ _TASK_ID = "task_async_products_acme_q3"
 
 @pytest.fixture(autouse=True)
 def _fresh_state(monkeypatch: pytest.MonkeyPatch):
-    """Each test starts with no directives and no storyboard scope: both live in the process."""
-    from src.compliance_testing import seeding
-    from src.compliance_testing.scenarios import _base
+    from src.compliance_testing import sandbox_directives
     from src.compliance_testing.scenarios import directives as directive_scenarios
-    from src.core import sandbox_directives
-    from src.core.tools import products
 
-    scopes = seeding.SeedScopes()
-    monkeypatch.setattr(seeding, "SEED_SCOPES", scopes)
-    monkeypatch.setattr(_base, "SEED_SCOPES", scopes)
     store = sandbox_directives.SandboxDirectives()
-    for module in (sandbox_directives, products, directive_scenarios):
+    for module in (sandbox_directives, directive_scenarios):
         monkeypatch.setattr(module, "SANDBOX_DIRECTIVES", store)
     return store
 
@@ -59,7 +52,7 @@ def _brief():
 
 
 def _get_products(identity):
-    from src.core.tools.products import _get_products_impl
+    from src.compliance_testing.sandbox_directives import controller_get_products_impl as _get_products_impl
 
     return asyncio.run(_get_products_impl(req=_brief(), identity=identity))
 
@@ -104,7 +97,7 @@ def test_a_bare_assertion_outage_reaches_only_the_callers_sandbox_account(integr
     The caller holds a sandbox account and a live one. Neither the live account nor an
     account-less call consumes the outage; the sandbox account's next get_products does.
     """
-    from src.core.sandbox_directives import UpstreamOutage
+    from src.compliance_testing.sandbox_directives import UpstreamOutage
 
     with ComplyTestControllerEnv() as env:
         env.setup_caller(sandbox=True)
@@ -129,7 +122,7 @@ def test_a_bare_assertion_outage_from_a_caller_with_no_sandbox_account_is_refuse
             "force_upstream_unavailable", _FORCES["force_upstream_unavailable"], account={"sandbox": True}
         )
     assert (result.success, result.error) == (False, "FORBIDDEN")
-    assert _fresh_state._caller_outages == {}
+    assert _fresh_state._outages == {}
 
 
 def test_the_rejected_arm_shapes_the_next_brief_once(integration_db, _fresh_state) -> None:
@@ -186,7 +179,7 @@ def test_a_rerun_reuses_its_own_task_id(integration_db, _fresh_state) -> None:
     assert isinstance(answered, GetProductsSubmitted)
 
 
-def test_a_task_id_another_task_holds_is_refused(integration_db, _fresh_state) -> None:
+def test_a_step_owned_by_another_principal_does_not_reserve_a_task_id(integration_db, _fresh_state) -> None:
     from tests.factories import ContextFactory, WorkflowStepFactory
 
     with ComplyTestControllerEnv() as env:
@@ -194,13 +187,12 @@ def test_a_task_id_another_task_holds_is_refused(integration_db, _fresh_state) -
         _, other = env.setup_party(tenant.tenant_id, "someone_else")
         WorkflowStepFactory(step_id=_TASK_ID, context=ContextFactory(principal=other), tool_name="get_products")
         result = env.call_impl("force_get_products_arm", {"arm": "submitted", "task_id": _TASK_ID})
-        nothing = _nothing_pending(_fresh_state, env)
-    assert (result.success, result.error) == (False, "INVALID_PARAMS")
-    assert nothing is True
+        assert result.success
+        assert _get_products(_account(env)).task_id == _TASK_ID
 
 
 def test_an_upstream_outage_is_registered_for_get_products(integration_db, _fresh_state) -> None:
-    from src.core.sandbox_directives import UpstreamOutage
+    from src.compliance_testing.sandbox_directives import UpstreamOutage
 
     with ComplyTestControllerEnv() as env:
         env.setup_caller()
@@ -224,9 +216,9 @@ def test_an_outage_for_another_tool_is_refused(integration_db, _fresh_state) -> 
 
 def test_a_forced_task_records_the_request_account_for_completion(integration_db, _fresh_state) -> None:
     """force_task_completion resolves the task's account from ``request_data["account"]``, as a real dump carries it."""
+    from src.compliance_testing.sandbox_directives import controller_get_products_impl as _get_products_impl
     from src.core.database.repositories.uow import WorkflowUoW
     from src.core.schemas import GetProductsRequest
-    from src.core.tools.products import _get_products_impl
 
     with ComplyTestControllerEnv() as env:
         env.setup_caller()
@@ -238,11 +230,16 @@ def test_a_forced_task_records_the_request_account_for_completion(integration_db
         asyncio.run(_get_products_impl(req=req, identity=identity))
         with WorkflowUoW(env.identity.tenant_id) as uow:
             assert uow.workflows is not None
-            step = uow.workflows.get_by_step_id(_TASK_ID, principal_id=env.identity.principal_id)
+            step = uow.workflows.buyer_task(
+                _TASK_ID,
+                principal_id=env.identity.principal_id,
+                account_id=env.caller_account_id(True),
+            )
             assert step is not None
+            assert step.context.account_id == env.caller_account_id(True)
             stored = dict(step.request_data)
     assert stored["account"] == {"account_id": env.caller_account_id(True)}
-    assert stored["sandbox_account_id"] == env.caller_account_id(True)
+    assert "sandbox_account_id" not in stored
 
 
 def test_another_sandbox_accounts_task_is_not_reused(integration_db, _fresh_state) -> None:
@@ -264,11 +261,26 @@ def test_another_sandbox_accounts_task_is_not_reused(integration_db, _fresh_stat
             {"arm": "submitted", "task_id": _TASK_ID},
             account={"account_id": "acct_second_sandbox", "sandbox": True},
         )
-    assert (result.success, result.error) == (False, "INVALID_PARAMS")
+        assert result.success
+        from adcp.types import AccountReferenceById
+
+        from src.core.resolved_identity import with_account
+
+        second = with_account(env.identity, AccountReferenceById(account_id="acct_second_sandbox"))
+        assert _get_products(second).task_id == _TASK_ID
+        from src.core.database.repositories.uow import WorkflowUoW
+
+        with WorkflowUoW(env.identity.tenant_id) as uow:
+            assert uow.workflows
+            tasks = [
+                uow.workflows.buyer_task(_TASK_ID, principal_id=env.identity.principal_id, account_id=a)
+                for a in ("acct_second_sandbox", env.caller_account_id(True))
+            ]
+            assert len({step.step_id for step in tasks if step}) == 2
 
 
-def test_a_task_id_another_tenant_holds_is_refused(integration_db, _fresh_state) -> None:
-    """Step ids are unique across tenants, so the force is refused rather than failing get_products later."""
+def test_a_step_owned_by_another_tenant_does_not_reserve_a_task_id(integration_db, _fresh_state) -> None:
+    """Public ids are independent of internal step ids."""
     from tests.factories import ContextFactory, WorkflowStepFactory
 
     with ComplyTestControllerEnv() as env:
@@ -276,9 +288,8 @@ def test_a_task_id_another_tenant_holds_is_refused(integration_db, _fresh_state)
         _, elsewhere = env.setup_party("other_tenant", "other_runner")
         WorkflowStepFactory(step_id=_TASK_ID, context=ContextFactory(principal=elsewhere), tool_name="get_products")
         result = env.call_impl("force_get_products_arm", {"arm": "submitted", "task_id": _TASK_ID})
-        nothing = _nothing_pending(_fresh_state, env)
-    assert (result.success, result.error) == (False, "INVALID_PARAMS")
-    assert nothing is True
+        assert result.success
+        assert _get_products(_account(env)).task_id == _TASK_ID
 
 
 def test_a_live_sibling_cannot_count_list_or_poll_sandbox_tasks(integration_db, _fresh_state):
@@ -299,3 +310,27 @@ def test_a_live_sibling_cannot_count_list_or_poll_sandbox_tasks(integration_db, 
             assert result.query_summary.total_matching == result.pagination.total_count == 0
             with pytest.raises(AdCPTaskNotFoundError):
                 asyncio.run(_get_task_status_impl(req=GetTaskStatusRequest(task_id=_TASK_ID), identity=identity))
+
+
+def test_full_length_task_id_preserves_the_webhook_filter(integration_db, _fresh_state):
+    from src.compliance_testing.sandbox_directives import controller_get_products_impl
+    from src.core.schemas import GetProductsRequest, GetTaskStatusRequest, ListTasksRequest
+    from src.core.tools.task_management import _get_task_status_impl, _list_tasks_impl
+
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller()
+        identity = _account(env)
+        key = "t" * 128
+        assert env.call_impl("force_get_products_arm", {"arm": "submitted", "task_id": key}).success
+        req = GetProductsRequest(
+            brief="Display inventory",
+            buying_mode="brief",
+            push_notification_config={"url": "https://buyer.example/hook", "operation_id": "op_discovery"},
+        )
+        assert asyncio.run(controller_get_products_impl(req, identity)).task_id == key
+        status = asyncio.run(_get_task_status_impl(GetTaskStatusRequest(task_id=key), identity))
+        assert status.has_webhook is True
+        for enabled in (True, False):
+            listed = asyncio.run(_list_tasks_impl(ListTasksRequest(filters={"has_webhook": enabled}), identity))
+            assert [t.task_id for t in listed.tasks] == ([key] if enabled else [])
+            assert listed.query_summary.total_matching == int(enabled)
