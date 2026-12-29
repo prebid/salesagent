@@ -119,6 +119,19 @@ class PushNotificationConfigRepository:
         stmt = self._scoped(principal_id, active_only=active_only).where(PushNotificationConfig.url == url)
         return self._session.scalars(stmt).first()
 
+    def find_detached_by_url(self, principal_id: str, url: str) -> PushNotificationConfig | None:
+        """The active config for *url*, detached so it outlives the session that read it.
+
+        For a sender that closes its session before opening a socket (#1757): the row is
+        read, then expunged before the unit commits, so the commit does not expire it and
+        its columns stay readable after the unit closes. Only the columns are loaded: the
+        ``tenant`` and ``principal`` relationships are lazy and unreadable once detached.
+        """
+        config = self.find_by_url(principal_id, url)
+        if config is not None:
+            self._session.expunge(config)
+        return config
+
     def list_active_by_principal(self, principal_id: str) -> list[PushNotificationConfig]:
         """Return all active configs for a principal within this tenant."""
         return list(self._session.scalars(self._scoped(principal_id, active_only=True)).all())

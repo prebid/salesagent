@@ -1,0 +1,44 @@
+# The delivery read writes nothing in the buyer's delivery sequence.
+#
+# get_media_buy_delivery answers the buyer's poll, the scheduled report and the operations page.
+# Only the first two report to the buyer, so only they may number an answer in the buy's
+# sequence. When the read itself recorded the number, an operator opening a buy's page advanced
+# the buyer's sequence. The number is now written by one function, stamp_poll_sequence, and called
+# by the two callers that report to the buyer.
+#
+# WHAT THIS BANS, in src/ and scripts/: a call of the repository's record_poll_sequence anywhere
+# but inside stamp_poll_sequence, and a call of stamp_poll_sequence anywhere but inside the tool
+# (_get_media_buy_delivery_impl) and the scheduled report (_send_report_for_media_buy). The read
+# functions call neither, so no path from the read reaches the sequence write.
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: delivery-read-writes-no-sequence
+language: Python
+severity: error
+message: >-
+  The buyer's delivery sequence is written by stamp_poll_sequence alone, and stamp_poll_sequence
+  is called by the callers that report to the buyer (the tool and the scheduled report) alone.
+  The delivery read, and any caller that only shows delivery, writes no sequence number.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+rule:
+  any:
+    - all:
+        - pattern: $R.record_poll_sequence($$$)
+        - not:
+            inside:
+              kind: function_definition
+              stopBy: end
+              has:
+                field: name
+                regex: ^stamp_poll_sequence$
+    - all:
+        - pattern: stamp_poll_sequence($$$)
+        - not:
+            inside:
+              kind: function_definition
+              stopBy: end
+              has:
+                field: name
+                regex: ^(_get_media_buy_delivery_impl|_send_report_for_media_buy)$

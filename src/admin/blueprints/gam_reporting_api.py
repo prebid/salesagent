@@ -5,6 +5,9 @@ Provides REST API endpoints for accessing GAM reporting data with:
 - Spend and impression numbers by advertiser, order, and line item
 - Three date range options: lifetime, this month, today
 - Timezone handling and data freshness timestamps
+
+Every route builds its reporting service first, before any other read (``_reporting_service``),
+so each refuses a seller GAM cannot report for in the same way.
 """
 
 import logging
@@ -165,10 +168,9 @@ def get_advertiser_summary(tenant_id: str, advertiser_id: str):
     # Validate IDs
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
+    reporting_service = _reporting_service(tenant_id)
     if not validate_numeric_id(advertiser_id):
         return jsonify({"error": "Invalid advertiser ID format"}), 400
-
-    reporting_service = _reporting_service(tenant_id)
 
     # Get query parameters
     date_range = request.args.get("date_range")
@@ -205,6 +207,7 @@ def get_principal_reporting(tenant_id: str, principal_id: str):
     # Validate IDs
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
+    reporting_service = _reporting_service(tenant_id)
     if not validate_principal_id(principal_id):
         return jsonify({"error": "Invalid principal ID format"}), 400
 
@@ -234,8 +237,6 @@ def get_principal_reporting(tenant_id: str, principal_id: str):
     timezone = request.args.get("timezone", "America/New_York")
     if not validate_timezone(timezone):
         return jsonify({"error": "Invalid timezone"}), 400
-
-    reporting_service = _reporting_service(tenant_id)
 
     # Get the reporting data
     # Type narrowing: We validated date_range above
@@ -399,6 +400,7 @@ def get_principal_summary(tenant_id: str, principal_id: str):
     # Validate IDs
     if not validate_tenant_id(tenant_id):
         return jsonify({"error": "Invalid tenant ID format"}), 400
+    reporting_service = _reporting_service(tenant_id)
     if not validate_principal_id(principal_id):
         return jsonify({"error": "Invalid principal ID format"}), 400
 
@@ -418,8 +420,6 @@ def get_principal_summary(tenant_id: str, principal_id: str):
     timezone = request.args.get("timezone", "America/New_York")
     if not validate_timezone(timezone):
         return jsonify({"error": "Invalid timezone"}), 400
-
-    reporting_service = _reporting_service(tenant_id)
 
     # Get the advertiser summary
     # Type narrowing: We validated date_range above

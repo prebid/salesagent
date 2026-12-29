@@ -1,0 +1,31 @@
+# An adapter operation that a service wraps is called by that service alone.
+#
+# The service is where the rules of the operation live: which buys it reaches, as whom, which
+# statuses report, and what a buy no adapter reaches answers. A host caller that holds an adapter
+# and calls the operation itself applies its own copy of those rules, and the two answers drift.
+# The operations page did that for delivery: it read the adapter directly with a status list of
+# its own and refused a buy whose products were gone, where the delivery read reports it with zero
+# figures and an advisory, so the page and the scheduled delivery report disagreed for one buy.
+#
+# WHAT THIS BANS, in src/ and scripts/ outside src/adapters/: a call of one of these operations
+# anywhere but its service. Call the service (delivery_for_media_buy, get_media_buy_delivery, the
+# update and create services) instead.
+#
+# approve_order is not here: it has two owners, the approval executor (media_buy_create.py) and the
+# order-approval poller (order_approval_service.py), each a workflow of its own.
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: delivery-read-by-the-delivery-service
+language: Python
+severity: error
+message: >-
+  An adapter's delivery read is called by the delivery service alone. Call delivery_for_media_buy
+  (work with no request) or get_media_buy_delivery, so every caller reports a buy the same way.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/adapters/**"
+  - "src/core/tools/media_buy_delivery.py"
+rule:
+  pattern: $A.get_media_buy_delivery($$$)

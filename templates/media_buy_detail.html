@@ -88,7 +88,9 @@
     </div>
 </div>
 
-{% if delivery_metrics %}
+{% set reported = delivery.media_buy_deliveries[0] if delivery and delivery.media_buy_deliveries else none %}
+{# A serving buy the delivery read answers nothing for has not started its flight. #}
+{% if delivery or delivery_refusal or media_buy.status in ['active', 'approved', 'completed'] %}
 <div class="custom-card">
     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
         <h2 style="margin: 0;">📊 Delivery Metrics</h2>
@@ -100,34 +102,43 @@
         </form>
         {% endif %}
     </div>
+    {% if delivery %}
+    {% if reported %}
     <div class="detail-rows">
         <div class="detail-row">
             <span class="label">Impressions:</span>
-            <span class="value">{{ "{:,}".format(delivery_metrics.impressions|int) }}</span>
+            <span class="value">{{ "{:,}".format(reported.totals.impressions|int) }}</span>
         </div>
         <div class="detail-row">
             <span class="label">Spend:</span>
-            <span class="value">{{ delivery_metrics.currency }} {{ "{:,.2f}".format(delivery_metrics.spend) }}</span>
+            <span class="value">{{ delivery.currency }} {{ "{:,.2f}".format(reported.totals.spend) }}</span>
         </div>
-        {% if delivery_metrics.clicks %}
+        {% if reported.totals.clicks %}
         <div class="detail-row">
             <span class="label">Clicks:</span>
-            <span class="value">{{ "{:,}".format(delivery_metrics.clicks|int) }}</span>
+            <span class="value">{{ "{:,}".format(reported.totals.clicks|int) }}</span>
         </div>
         {% endif %}
-        {% if delivery_metrics.ctr %}
+        {% if reported.totals.ctr %}
         <div class="detail-row">
             <span class="label">CTR:</span>
-            <span class="value">{{ "{:.2f}".format(delivery_metrics.ctr) }}%</span>
+            <span class="value">{{ "{:.2f}".format(reported.totals.ctr) }}%</span>
         </div>
         {% endif %}
     </div>
+    {% endif %}
 
-    {% if delivery_metrics.by_package %}
+    {% for advisory in delivery.errors or [] %}
+    <p class="delivery-advisory" data-error-code="{{ advisory.code }}" style="color: #666; margin: 0.5rem 0 0 0;">
+        <em>{{ advisory.message }}</em>
+    </p>
+    {% endfor %}
+
+    {% if reported and reported.by_package %}
     <div style="margin-top: 1rem;">
         <h3 style="font-size: 0.9rem; color: #666; margin-bottom: 0.5rem;">By Package</h3>
         <div style="display: grid; gap: 0.5rem;">
-        {% for pkg in delivery_metrics.by_package %}
+        {% for pkg in reported.by_package %}
         <div style="border: 1px solid #e0e0e0; border-radius: 4px; padding: 0.75rem; background: #f9f9f9;">
             <div style="font-weight: 500; margin-bottom: 0.5rem;">{{ pkg.package_id }}</div>
             <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 0.5rem; font-size: 0.85rem;">
@@ -152,29 +163,19 @@
     </div>
     {% endif %}
 
+    {% if reported %}
     <div style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #e0e0e0; font-size: 0.85rem; color: #666;">
         <em>Metrics fetched from {{ media_buy.adapter_type|default('ad server') }} in real-time</em>
     </div>
-</div>
-{% elif media_buy.status in ['active', 'approved', 'completed'] %}
-<div class="custom-card">
-    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-        <h2 style="margin: 0;">📊 Delivery Metrics</h2>
-        {% if media_buy.raw_request and media_buy.raw_request.get('reporting_webhook') %}
-        <form method="POST" action="{{ url_for('operations.trigger_delivery_webhook', tenant_id=tenant_id, media_buy_id=media_buy.media_buy_id) }}" style="margin: 0;">
-            <button type="submit" class="btn btn-sm btn-secondary" title="Trigger delivery report webhook now" onclick="return confirm('Send delivery report webhook now?');">
-                🔔 Test Webhook
-            </button>
-        </form>
-        {% endif %}
-    </div>
-    {% if delivery_refusal %}
-    <p class="delivery-refusal" data-error-code="{{ delivery_refusal }}" style="color: #666; margin: 0;">
-        <em>Delivery metrics unavailable: the seller cannot read this buy from its ad server ({{ delivery_refusal }}).</em>
+    {% endif %}
+    {% elif delivery_refusal %}
+    <p class="delivery-refusal" data-error-code="{{ delivery_refusal.code }}" style="color: #666; margin: 0;">
+        <em>Delivery metrics unavailable. {{ delivery_refusal.message }}</em>
     </p>
-    {% else %}
-    <p style="color: #666; margin: 0;">
-        <em>Delivery metrics are being loaded from the ad server...</em>
+    {% endif %}
+    {% if not reported and not delivery_refusal and not (delivery and delivery.errors) %}
+    <p class="delivery-none" style="color: #666; margin: 0;">
+        <em>No delivery reported yet.</em>
     </p>
     {% endif %}
 </div>

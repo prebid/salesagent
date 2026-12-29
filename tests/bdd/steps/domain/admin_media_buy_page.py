@@ -46,6 +46,17 @@ def given_active_buy_reporting(ctx: dict, label: str, impressions: int, spend: f
     _env(ctx).seed_active_buy_reporting(_buy_id(ctx, label), impressions=impressions, spend=spend)
 
 
+@given(
+    parsers.parse(
+        'the buy "{label}" is approved, starts next week, and its ad server reports {impressions:d} impressions'
+        " and {spend:f} spend"
+    )
+)
+def given_approved_buy_starting_next_week(ctx: dict, label: str, impressions: int, spend: float) -> None:
+    """An approved buy before its flight, whose ad server would answer its delivery read with these figures."""
+    _env(ctx).seed_approved_buy_starting_next_week(_buy_id(ctx, label), impressions=impressions, spend=spend)
+
+
 @given(parsers.parse('the seller deleted the product of the buy "{label}"'))
 def given_seller_deleted_buy_product(ctx: dict, label: str) -> None:
     """The seller deletes the product the buy books, through the Admin UI's delete route."""
@@ -56,6 +67,11 @@ def given_seller_deleted_buy_product(ctx: dict, label: str) -> None:
 def given_buy_account_status(ctx: dict, label: str, status: str) -> None:
     """The buy is on an account of its principal's in *status* (enums/account-status.json)."""
     _env(ctx).put_buy_on_account(_buy_id(ctx, label), status=status)
+
+
+@given("the seller's ad server fails every delivery read")
+def given_ad_server_fails_delivery(ctx: dict) -> None:
+    _env(ctx).fail_ad_server_delivery()
 
 
 @when(parsers.parse('the operator opens the page of the buy "{label}"'))
@@ -99,10 +115,46 @@ def then_page_shows_delivery(ctx: dict, impressions: str, spend: str) -> None:
     assert (rows.get("Impressions:"), rows.get("Spend:")) == (impressions, spend), f"the card shows {rows}"
 
 
+def _codes(card: Any, class_: str) -> list[str]:
+    """The error codes the card names under *class_* (``delivery-advisory``, ``delivery-refusal``)."""
+    return [p.get("data-error-code") for p in card.find_all(class_=class_)]
+
+
+def _figures(card: Any) -> list[str]:
+    return [row.get_text(strip=True) for row in card.find_all(class_="detail-row")]
+
+
+@then(parsers.parse("the delivery figures carry the advisory {code}"))
+def then_delivery_carries_advisory(ctx: dict, code: str) -> None:
+    """The Delivery Metrics card names the delivery read's advisories (``errors[]``): exactly *code*."""
+    advisories = _codes(_delivery_card(ctx), "delivery-advisory")
+    assert advisories == [code], f"the card names advisories {advisories}"
+
+
+@then(parsers.parse("the page shows no delivery figures, and names the advisory {code}"))
+def then_page_shows_delivery_advisory_only(ctx: dict, code: str) -> None:
+    """The Delivery Metrics card carries no figures, and the delivery read's advisory (``errors[]``): exactly *code*."""
+    card = _delivery_card(ctx)
+    advisories, figures = _codes(card, "delivery-advisory"), _figures(card)
+    assert (advisories, figures) == ([code], []), f"the card shows advisories {advisories} and figures {figures}"
+
+
 @then(parsers.parse("the page shows no delivery figures, and names the refusal {code}"))
 def then_page_shows_delivery_refusal(ctx: dict, code: str) -> None:
     """The Delivery Metrics card carries no figures, and the code the seller's factory refused the read with."""
     card = _delivery_card(ctx)
-    refusals = [p.get("data-error-code") for p in card.find_all(class_="delivery-refusal")]
-    figures = [row.get_text(strip=True) for row in card.find_all(class_="detail-row")]
+    refusals, figures = _codes(card, "delivery-refusal"), _figures(card)
     assert (refusals, figures) == ([code], []), f"the card shows refusals {refusals} and figures {figures}"
+
+
+@then("the page shows no delivery figures, and says no delivery is reported yet")
+def then_page_shows_no_delivery_yet(ctx: dict) -> None:
+    """The Delivery Metrics card carries no figures, advisory or refusal, and one line saying nothing is reported."""
+    card = _delivery_card(ctx)
+    shown = (
+        _figures(card),
+        _codes(card, "delivery-advisory"),
+        _codes(card, "delivery-refusal"),
+        len(card.find_all(class_="delivery-none")),
+    )
+    assert shown == ([], [], [], 1), f"the card shows figures, advisories, refusals and no-delivery lines {shown}"
