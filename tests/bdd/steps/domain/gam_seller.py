@@ -143,6 +143,12 @@ def given_seller_sells_through_gam(
     )
 
 
+@given(parsers.parse("the seller's stored Google Ad Manager service-account key is '{key_json}'"))
+def given_stored_gam_service_account_key(ctx: dict, key_json: str) -> None:
+    """The seller's GAM credential is a service account whose stored key is *key_json*, as it is."""
+    ctx["env"].store_gam_service_account_key(key_json)
+
+
 @given(parsers.re(r"the seller's (?P<delivery>guaranteed|non-guaranteed) products? (?:has|have) pricing options:"))
 def given_seller_products_with_pricing_options(ctx: dict, delivery: str, datatable: Any) -> None:
     """Build the scenario's products, one per ``product_id`` in the table, with the listed pricing options.

@@ -46,7 +46,7 @@ wheels = [
 
 [[package]]
 name = "adcp"
-version = "9.3.0"
+version = "9.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "a2a-sdk" },
@@ -67,9 +67,9 @@ dependencies = [
     { name = "tldextract" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/15/24/c2e26825a0912ea48ccaf302163afce518e6e2c5cf10eed9ed59a31b7bc1/adcp-9.3.0.tar.gz", hash = "sha256:39d4d16e55b39227531c8271857782de4ea2531cf5873b620226a82c7e34c03c", size = 48251502, upload-time = "2026-10-27T11:18:02.224Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/84/b0/725da4edfb0977cb32495304798b321ecc819456fd3b4aa15a9273e53598/adcp-9.7.1.tar.gz", hash = "sha256:b7fe430764290870f8e32aa4829d92c37e258d019ac7060cde95a9059cf88d25", size = 48375980, upload-time = "2026-11-22T18:11:17.352Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/01/56/634922b06bdaa3ccaa6dfa7441f0ec278d3e4436a1267c8bb4b35fecebe0/adcp-9.3.0-py3-none-any.whl", hash = "sha256:6b3d73b5c3c8755eb831cb0882aee2ca4c60a9e3ee3da88fc1a0e8ce020db4ff", size = 51322409, upload-time = "2026-10-27T11:17:56.419Z" },
+    { url = "https://files.pythonhosted.org/packages/34/58/9574ecb2e50de926979da02db044061edf45d170b1d69975d43ed5838021/adcp-9.7.1-py3-none-any.whl", hash = "sha256:37218e0b4887e75cf6714413f52fd7ad8ad6ac70b8e4ec7a28449761db661553", size = 51390106, upload-time = "2026-11-22T18:11:13.638Z" },
 ]
 
 [[package]]
@@ -168,7 +168,7 @@ dev = [
 requires-dist = [
     { name = "a2a-sdk", extras = ["http-server"], specifier = ">=1.0.1" },
     { name = "a2wsgi", specifier = ">=1.10.0" },
-    { name = "adcp", specifier = "==9.3.0" },
+    { name = "adcp", specifier = "==9.7.1" },
     { name = "alembic", specifier = ">=1.13.0" },
     { name = "allure-pytest", marker = "extra == 'ui-tests'", specifier = "==2.16.2" },
     { name = "authlib", specifier = ">=1.9.1" },
@@ -3989,11 +3989,11 @@ wheels = [
 
 [[package]]
 name = "types-psycopg2"
-version = "2.9.21.20261206"
+version = "2.9.21.20261226"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/98/57/372a4f09a02b727eda0b8d933b15595641edaf2c219fccb47148f22fdab0/types_psycopg2-2.9.21.20261206.tar.gz", hash = "sha256:3e15a99387f71d395cb2b8b60022a403b4d7e077448ee3250ccfb38279f0ecf3", size = 28123, upload-time = "2026-12-06T09:35:32.461Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/49/77/d9625ed4d3eb5d15102e2f58b60809e5e1a6333bb48fc1acea0a325198cd/types_psycopg2-2.9.21.20261226.tar.gz", hash = "sha256:a27832bd84c32f12c1f76354de4b053c317d100aee092d45228601c131fb7400", size = 28192, upload-time = "2026-12-26T07:55:38.234Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0f/27/916670b1564904b34b911d203c0f5c3a0a00b6d6ee9ed77756535bb2ce1e/types_psycopg2-2.9.21.20261206-py3-none-any.whl", hash = "sha256:8ff2bfe533f58c1c4df7f8ef6992284eaf0f90651cb69372a1d523096819ed32", size = 25055, upload-time = "2026-12-06T09:35:31.548Z" },
+    { url = "https://files.pythonhosted.org/packages/89/37/01f601ef05e77e500cea5d0c3eadf26d75a80660dcbb4dbf2adb54e49154/types_psycopg2-2.9.21.20261226-py3-none-any.whl", hash = "sha256:99d71f3f1019ce6024c4d3e626c1b2388e465320c7deff29f9b58dfbfb4c1993", size = 25082, upload-time = "2026-12-26T07:55:37.506Z" },
 ]
 
 [[package]]

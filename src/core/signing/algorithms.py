@@ -76,13 +76,9 @@ from src.core.exceptions import AdCPConfigurationError
 # alembic autogenerate churns.
 SIGNING_ALG_VALUES: tuple[str, ...] = tuple(sorted(ALLOWED_ALGS))
 
-# The SDK's keygen accepts ("request-signing", "webhook-signing"); we mint the
-# first ONLY. ``webhook-signing`` is deprecated pending removal (security.mdx
-# "adcp_use" §, adcp#5555) and webhooks are signed with a request-signing key
-# (security.mdx "One JWK per adcp_use") — blast-radius isolation comes from a
-# second key under a distinct ``kid``, not from a distinct purpose. So this is a
-# hand-written literal ON PURPOSE: deriving it from ``keygen._ADCP_USE_VALUES``
-# would wrongly admit the value we are refusing to stamp into published material.
+# SDK keygen accepts an open vocabulary. This seller mints request-signing
+# keys only, including for webhooks (security.mdx, adcp#5555). Use separate
+# keys with distinct key IDs to isolate the two surfaces.
 # The direction a narrowing cannot self-check — that the SDK still accepts what
 # we DO mint — is pinned by tests/unit/test_signing_alg_parity.py.
 MINTABLE_PURPOSES: tuple[str, ...] = ("request-signing",)
@@ -189,13 +185,7 @@ def narrow_alg(alg: str) -> SigningAlgorithm:
 
 
 def narrow_purpose(purpose: str) -> Literal["request-signing", "webhook-signing"]:
-    """Validate a stored ``purpose`` and return it as the SDK's ``Literal``.
-
-    Same boundary problem as :func:`narrow_alg` — ``pem_to_adcp_jwk(purpose=...)``
-    and ``generate_signing_keypair(purpose=...)`` are typed against the SDK's two
-    values. Membership is checked against OUR narrowed set, not the SDK's, so a
-    row carrying the deprecated purpose is refused rather than re-published.
-    """
+    """Reject stored purposes outside the seller's policy before publishing a key."""
     if purpose not in MINTABLE_PURPOSES:
         raise AdCPConfigurationError(
             field="purpose",
