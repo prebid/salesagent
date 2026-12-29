@@ -13,6 +13,7 @@ from scripts.ci.workflow_helpers import load_ci_workflow, rendered_ci_check_name
 REQUIRED_RENDERED_CHECKS = {
     "CI / Quality Gate",
     "CI / Type Check",
+    "CI / Controller stripped from default image",
     "CI / Schema Contract",
     "CI / Security Audit",
     "CI / Quickstart",
@@ -56,7 +57,6 @@ REQUIRED_RENDERED_CHECKS = {
     # listed here regardless of blocking status.
     "CI / Storyboard Conformance",
     "CI / Migration Roundtrip",
-    "CI / Controller stripped from default image",
     "CI / Coverage",
     "CI / Summary",
 }
