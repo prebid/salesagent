@@ -27,7 +27,6 @@ from typing import Any
 from adcp.server import TestControllerError
 from adcp.types import AccountReferenceById
 
-from src.compliance_testing import seeding
 from src.compliance_testing.accounts import fixture_account, sandbox_account
 from src.compliance_testing.seeding import SeedOutcome, refuse_divergence
 from src.core.database.models import MediaBuy, PersistedMediaBuyStatus
@@ -185,7 +184,7 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
                 )
             product_id = package.get("product_id")
             product = uow.products.get_by_id_with_pricing(product_id) if product_id else None
-            if product_id and product is None:
+            if product_id and (product is None or product.seed_principal_id not in (None, identity.principal_id)):
                 raise TestControllerError(
                     "INVALID_PARAMS", f"packages[{i}].product_id {product_id!r} was not seeded before the media buy"
                 )
@@ -228,7 +227,6 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
                 weight=weight,
                 placement_ids=list(placement_ids) or None,
             )
-    seeding.SEED_SCOPES.created_media_buy(identity.tenant_id, media_buy_id)
     return SeedOutcome(created=True, message=f"media buy {media_buy_id!r} seeded")
 
 

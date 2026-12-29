@@ -92,13 +92,6 @@ def _sandbox_gate(req: ComplyTestControllerRequest, identity: ResolvedIdentity) 
     return sandbox_account(identity, reference)
 
 
-def _seed_scope(req: ComplyTestControllerRequest) -> str | None:
-    """The storyboard this request belongs to: its ``context.correlation_id`` up to the last ``--``."""
-    context = req.get_context()
-    correlation = (context.model_extra or {}).get("correlation_id") if context is not None else None
-    return correlation.rsplit("--", 1)[0] if isinstance(correlation, str) and correlation else None
-
-
 async def _comply_test_controller_impl(
     req: ComplyTestControllerRequest, identity: ResolvedIdentity
 ) -> ComplyTestControllerResult:
@@ -117,7 +110,7 @@ async def _comply_test_controller_impl(
         scoped = _sandbox_gate(req, identity)
     except TestControllerError as refusal:
         return ComplyControllerError(success=False, error=refusal.code, error_detail=str(refusal))
-    store = SalesAgentControllerStore(scoped, _seed_scope(req), caller=identity)
+    store = SalesAgentControllerStore(scoped, caller=identity)
     # A bare assertion reaches here only when the caller holds a sandbox account.
     result = await dispatch(store, req, sandbox=scoped is None or scoped.in_sandbox)
     if result.get("error") == "INTERNAL_ERROR":

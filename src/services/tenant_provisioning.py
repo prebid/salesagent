@@ -202,20 +202,15 @@ def seeded_product(tenant_id: str, spec: ProductSpec, publisher_selectors: list[
     to ``None`` explicitly, because the table's constraints tell SQL NULL from an absent key.
     """
     pricing = spec["pricing"]
-    return Product(
+    return build_seed_product(
         tenant_id=tenant_id,
         product_id=spec["product_id"],
         name=spec["name"],
         description=spec["description"],
-        format_options=format_options_document(spec["format_options"]),
+        format_options=spec["format_options"],
         targeting_template=spec["targeting_template"],
         delivery_type=spec["delivery_type"],
-        measurement=None,
-        creative_policy=None,
-        price_guidance=None,
-        countries=None,
-        implementation_config=None,
-        publisher_selections=ProductPublisherSelection.from_selectors(tenant_id, publisher_selectors),
+        publisher_selectors=publisher_selectors,
         pricing_options=[
             PricingOption.create(
                 tenant_id=tenant_id,
@@ -227,6 +222,38 @@ def seeded_product(tenant_id: str, spec: ProductSpec, publisher_selectors: list[
                 price_guidance=None,  # Not used for fixed-price products
             )
         ],
+    )
+
+
+def build_seed_product(
+    *,
+    tenant_id: str,
+    product_id: str,
+    name: str,
+    description: str,
+    format_options: list[LibraryFormatDeclaration],
+    targeting_template: dict[str, Any],
+    delivery_type: str,
+    publisher_selectors: list[dict[str, Any]],
+    pricing_options: list[PricingOption],
+    creative_policy: dict[str, Any] | None = None,
+) -> Product:
+    """Shared provisioning and compliance row, including explicit SQL nulls."""
+    return Product(
+        tenant_id=tenant_id,
+        product_id=product_id,
+        name=name,
+        description=description,
+        format_options=format_options_document(format_options),
+        targeting_template=targeting_template,
+        delivery_type=delivery_type,
+        measurement=None,
+        creative_policy=creative_policy,
+        price_guidance=None,
+        countries=None,
+        implementation_config=None,
+        pricing_options=pricing_options,
+        publisher_selections=ProductPublisherSelection.from_selectors(tenant_id, publisher_selectors),
     )
 
 

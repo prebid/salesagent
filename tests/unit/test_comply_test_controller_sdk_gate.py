@@ -53,7 +53,7 @@ def _run(scenario: str, *, sandbox: bool) -> dict[str, Any]:
             "context": {"sandbox": True, "correlation_id": "storyboard--step"},
         }
     )
-    return asyncio.run(dispatch(SalesAgentControllerStore(None, "storyboard"), req, sandbox=sandbox))
+    return asyncio.run(dispatch(SalesAgentControllerStore(None), req, sandbox=sandbox))
 
 
 @pytest.fixture(autouse=True)
@@ -93,7 +93,7 @@ def test_an_unimplemented_scenario_is_a_coverage_gap() -> None:
 def test_the_advertised_scenarios_are_the_store_overrides() -> None:
     """The capability block and ``list_scenarios`` both come from the store's overrides."""
     req = ComplyTestControllerRequest.model_validate({"scenario": "list_scenarios", "account": {"sandbox": True}})
-    listed = asyncio.run(dispatch(SalesAgentControllerStore(None, None), req, sandbox=True))
+    listed = asyncio.run(dispatch(SalesAgentControllerStore(None), req, sandbox=True))
     overridden = {
         name
         for cls in SalesAgentControllerStore.__mro__[: SalesAgentControllerStore.__mro__.index(TestControllerStore)]

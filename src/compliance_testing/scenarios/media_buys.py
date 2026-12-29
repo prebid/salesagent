@@ -29,5 +29,6 @@ class MediaBuyScenarios(ScenarioBase):
         account: dict[str, Any] | None = None,
         context: ToolContext | None = None,
     ) -> dict[str, Any]:
-        assert self._caller is not None
-        return purge_media_buy(self._caller, required(media_buy_id, "media_buy_id"))
+        identity = self._caller
+        assert identity is not None
+        return purge_media_buy(identity, required(media_buy_id, "media_buy_id"))

@@ -9,11 +9,8 @@ Semantics follow ``comply-test-controller.mdx`` § "Seeding semantics and orderi
 
 KNOWN CEILINGS, each a deliberate limit rather than an oversight:
 
-- Seeded products and media buys are scoped to the storyboard that seeded them (:class:`SeedScopes`), held
-  in this process. A server restart forgets the scope, so rows seeded before it stay
-  until a later reseed; and a storyboard that seeds nothing still sees the rows the
-  previous seeding storyboard left, until the next one seeds. Seeded accounts are not
-  scoped: an account is found again by its natural key, so a later storyboard reuses it.
+- Seed ownership and the accepted fixture are committed with the product. Only sandbox
+  calls by its principal can see it. Correlation IDs carry no lifecycle authority.
 - A product fixture maps onto the columns this seller stores. Fields with no column
   (``collections``, ``signal_targeting_options``, ``demographic_targeting``, ...) are
   accepted and reported back in ``message`` as not applied, rather than refused, so the
@@ -24,9 +21,10 @@ KNOWN CEILINGS, each a deliberate limit rather than an oversight:
 
 from __future__ import annotations
 
-import threading
-from collections.abc import Mapping
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -37,13 +35,12 @@ from adcp.types.domains.core.product_format_declaration import ProductFormatDecl
 from pydantic import TypeAdapter, ValidationError
 
 from src.core.creative_agent_registry import PUBLIC_DEFAULT_AGENT_URL
-from src.core.database.models import PricingOption, Product, ProductPublisherSelection
-from src.core.database.repositories.uow import MediaBuyUoW, ProductUoW
+from src.core.database.models import PricingOption, Product
+from src.core.database.repositories.uow import ProductUoW
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
-from src.core.json_validators import format_options_document
 from src.core.product_conversion import convert_product_model_to_schema, default_reporting_capabilities
 from src.core.resolved_identity import AccountIdentity
-from src.services.tenant_provisioning import whole_publisher_selectors
+from src.services.tenant_provisioning import build_seed_product, whole_publisher_selectors
 
 _FORMAT_OPTIONS = TypeAdapter(list[LibraryFormatDeclaration])
 _PRICING_OPTION: TypeAdapter[Any] = TypeAdapter(LibraryPricingOption)
@@ -78,6 +75,15 @@ class SeedOutcome:
     message: str
 
 
+@contextmanager
+def validate_fixture(label: str) -> Iterator[None]:
+    """Translate SDK validation failures at the scenario boundary."""
+    try:
+        yield
+    except ValidationError as exc:
+        raise TestControllerError("INVALID_PARAMS", f"{label}: {exc.errors()[0]['msg']}") from exc
+
+
 def diverging(stored: Mapping[str, Any], wanted: Mapping[str, Any]) -> list[str]:
     return sorted(field for field, value in wanted.items() if stored.get(field) != value)
 
@@ -89,71 +95,6 @@ def refuse_divergence(kind: str, entity_id: str, fields: list[str]) -> None:
             f"{kind} {entity_id!r} already exists with a different fixture (diverging: {', '.join(fields)}); "
             "re-seeding does not merge, use a force_* scenario to change state",
         )
-
-
-# --------------------------------------------------------------------------- seed scope
-
-
-@dataclass
-class _Scope:
-    name: str | None = None
-    product_ids: set[str] = field(default_factory=set)
-    media_buy_ids: set[str] = field(default_factory=set)
-
-
-class SeedScopes:
-    """Which storyboard's seeded products and media buys each tenant holds, so the next one starts clean.
-
-    comply-test-controller.mdx scopes a seed to the session that made it; this seller's
-    catalogue has no per-session visibility, so a product one storyboard seeds would otherwise
-    be served to every later storyboard's ``get_products``. The scope is the storyboard, named
-    by the prefix of the runner's ``context.correlation_id`` (``<storyboard>--<step>``, the
-    split the runner's own seeding uses). When a seed arrives under a new scope, the products
-    and media buys the controller CREATED under the previous one are deleted first. Rows the controller did
-    not create, such as the tenant's own catalogue, are never touched. A seed with no
-    correlation id keeps the current scope.
-
-    In this process only: see the module's KNOWN CEILINGS.
-    """
-
-    def __init__(self) -> None:
-        self._lock = threading.Lock()
-        self._by_tenant: dict[str, _Scope] = {}
-
-    def enter(self, tenant_id: str, name: str | None) -> None:
-        """Delete the previous storyboard's media buys and products when *name* starts a new scope.
-
-        Its own unit of work, committed before the seed that follows runs, so a seed that
-        fails afterwards cannot roll the deletion back while the scope has already moved on.
-        """
-        with self._lock:
-            scope = self._by_tenant.setdefault(tenant_id, _Scope())
-            if name is None or name == scope.name:
-                return
-            with MediaBuyUoW(tenant_id) as buys:
-                assert buys.media_buys is not None
-                buys.media_buys.delete_by_ids(scope.media_buy_ids)
-            with ProductUoW(tenant_id) as uow:
-                assert uow.products is not None
-                uow.products.delete_by_ids(scope.product_ids)
-            self._by_tenant[tenant_id] = _Scope(name=name)
-
-    def owns_product(self, tenant_id: str, product_id: str) -> bool:
-        """Only a product this controller committed in this scope can receive new options."""
-        with self._lock:
-            scope = self._by_tenant.get(tenant_id)
-            return scope is not None and product_id in scope.product_ids
-
-    def created(self, tenant_id: str, product_id: str) -> None:
-        with self._lock:
-            self._by_tenant.setdefault(tenant_id, _Scope()).product_ids.add(product_id)
-
-    def created_media_buy(self, tenant_id: str, media_buy_id: str) -> None:
-        with self._lock:
-            self._by_tenant.setdefault(tenant_id, _Scope()).media_buy_ids.add(media_buy_id)
-
-
-SEED_SCOPES = SeedScopes()
 
 
 # --------------------------------------------------------------------------- pricing
@@ -186,12 +127,8 @@ def _stored_amount(pricing_option_id: str, name: str, value: Any) -> Decimal | N
 
 def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingOption:
     """The stored row for a wire ``PricingOption`` fixture (the inverse of ``convert_pricing_option_to_adcp``)."""
-    try:
+    with validate_fixture(f"pricing option {pricing_option_id!r}"):
         _PRICING_OPTION.validate_python({**fixture, "pricing_option_id": pricing_option_id})
-    except ValidationError as exc:
-        raise TestControllerError(
-            "INVALID_PARAMS", f"pricing option {pricing_option_id!r}: {exc.errors()[0]['msg']}"
-        ) from exc
     pricing_model = str(fixture["pricing_model"]).lower()
     fixed = fixture.get("fixed_price")
     floor = fixture.get("floor_price")
@@ -249,14 +186,16 @@ def seed_pricing_option(
                 "INVALID_PARAMS",
                 f"product {product_id!r} does not exist; seed_product must run before seed_pricing_option",
             )
+        if product.seed_principal_id is None:
+            raise TestControllerError("INVALID_PARAMS", "seed_product must create the product before pricing")
+        if (product.seed_principal_id, product.seed_account_id) != (identity.principal_id, identity.account.account_id):
+            raise TestControllerError("NOT_FOUND", "seeded product not found")
         for existing in product.pricing_options:
             if existing.pricing_option_id == pricing_option_id:
                 refuse_divergence(
                     "pricing option", pricing_option_id, diverging(_pricing_shape(existing), _pricing_shape(row))
                 )
                 return SeedOutcome(created=False, message=f"pricing option {pricing_option_id!r} already seeded")
-        if not SEED_SCOPES.owns_product(identity.tenant_id, product_id):
-            raise TestControllerError("INVALID_PARAMS", f"product {product_id!r} is not owned by this seed scope")
         uow.products.add_pricing_option(product_id, row)
         _refuse_unservable(uow, identity, product_id)
     return SeedOutcome(created=True, message=f"pricing option {pricing_option_id!r} seeded on {product_id!r}")
@@ -325,14 +264,10 @@ def _reporting_capabilities(product_id: str, value: Any) -> LibraryReportingCapa
     if isinstance(value, LibraryReportingCapabilities):
         return value
     default = default_reporting_capabilities()
-    try:
+    with validate_fixture(f"product {product_id!r} reporting_capabilities"):
         return LibraryReportingCapabilities.model_validate(
             {**{name: getattr(default, name) for name in default.model_fields_set}, **dict(value)}
         )
-    except ValidationError as exc:
-        raise TestControllerError(
-            "INVALID_PARAMS", f"product {product_id!r} reporting_capabilities: {exc.errors()[0]['msg']}"
-        ) from exc
 
 
 # AdCP 3.2.7 provenance_truth_of_claim and provenance_audit_observation use the
@@ -361,63 +296,40 @@ def _build_product(
     tenant_id: str, product_id: str, fixture: Mapping[str, Any], selectors: list[dict[str, Any]]
 ) -> Product:
     _check_verifier_destinations(fixture.get("creative_policy"))
-    try:
+    with validate_fixture(f"product {product_id!r} format_options"):
         format_options = _FORMAT_OPTIONS.validate_python(_declarations(fixture))
-    except ValidationError as exc:
-        raise TestControllerError(
-            "INVALID_PARAMS", f"product {product_id!r} format_options: {exc.errors()[0]['msg']}"
-        ) from exc
     pricing = [
         _pricing_row(str(option.get("pricing_option_id") or ""), option)
         for option in fixture.get("pricing_options") or []
     ]
-    return Product(
+    product = build_seed_product(
         tenant_id=tenant_id,
         product_id=product_id,
         name=fixture.get("name") or product_id,
         description=fixture.get("description") or f"Seeded compliance fixture {product_id}",
-        format_options=format_options_document(format_options),
+        format_options=format_options,
         targeting_template={},
         delivery_type=fixture.get("delivery_type") or "non_guaranteed",
-        measurement=None,
-        price_guidance=None,
-        countries=None,
-        implementation_config=None,
-        publisher_selections=ProductPublisherSelection.from_selectors(tenant_id, selectors),
+        creative_policy=fixture.get("creative_policy"),
+        publisher_selectors=selectors,
         pricing_options=pricing,
-        reporting_capabilities=_reporting_capabilities(product_id, fixture.get("reporting_capabilities")),
-        **{column: fixture[column] for column in _PRODUCT_COLUMNS if column in fixture},
     )
+    product.reporting_capabilities = _reporting_capabilities(product_id, fixture.get("reporting_capabilities"))
+    for column in _PRODUCT_COLUMNS:
+        if column in fixture and column != "creative_policy":
+            setattr(product, column, fixture[column])
+    return product
 
 
-def _product_shape(product: Product, fixture: Mapping[str, Any]) -> dict[str, Any]:
-    """The fields *fixture* states, read off *product*: a column the fixture omits is the
-    seller's default and cannot diverge from it."""
-    shape: dict[str, Any] = {
-        "name": product.name,
-        "description": product.description,
-        "delivery_type": product.delivery_type,
-        "format_options": product.format_options,
-    }
-    shape.update({column: getattr(product, column) for column in _PRODUCT_COLUMNS if column in fixture})
-    if "reporting_capabilities" in fixture:
-        shape["reporting_capabilities"] = _reporting_capabilities(product.product_id, product.reporting_capabilities)
-    if "publisher_properties" in fixture:
-        shape["publishers"] = sorted(
-            (s.publisher_domain, s.selection_type, tuple(s.property_ids or ()), tuple(s.property_tags or ()))
-            for s in product.publisher_selections
-        )
-    shape.update({f"pricing:{o.pricing_option_id}": _pricing_shape(o) for o in product.pricing_options})
-    return shape
-
-
-def _refuse_unoffered(uow: ProductUoW, product_id: str) -> list[Any]:
-    offered = uow.list_offered([product_id])
-    if not offered:
+def _refuse_unoffered(uow: ProductUoW, product: Product) -> None:
+    """Validate publisher authorization independently of whether pricing has arrived."""
+    assert uow.publishers is not None
+    catalog = uow.publishers.catalog(datetime.now(UTC))
+    if not product.resolve_publisher_properties(catalog.refs):
         raise TestControllerError(
-            "INVALID_PARAMS", f"product {product_id!r} would not be offered: no publisher of this tenant authorizes it"
+            "INVALID_PARAMS",
+            f"product {product.product_id!r} would not be offered: no publisher of this tenant authorizes it",
         )
-    return offered
 
 
 def _refuse_unservable(uow: ProductUoW, identity: AccountIdentity, product_id: str) -> None:
@@ -427,7 +339,9 @@ def _refuse_unservable(uow: ProductUoW, identity: AccountIdentity, product_id: s
     row the read path cannot convert would fail every later ``get_products`` in the tenant,
     so the seed is checked through the same read and conversion production uses.
     """
-    offered = _refuse_unoffered(uow, product_id)
+    offered = uow.list_offered([product_id], sandbox_principal_id=identity.principal_id)
+    if not offered:
+        raise TestControllerError("INVALID_PARAMS", f"product {product_id!r} would not be offered")
     try:
         convert_product_model_to_schema(
             offered[0].product, identity.tenant.ad_server, publisher_properties=offered[0].publisher_properties
@@ -442,27 +356,30 @@ def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[st
     note = f"; fields not applied (no column): {', '.join(unapplied)}" if unapplied else ""
     with ProductUoW(identity.tenant_id) as uow:
         assert uow.products is not None
-        wanted = _build_product(identity.tenant_id, product_id, fixture, _publisher_selectors(uow, fixture))
         existing = uow.products.get_by_id_with_pricing(product_id)
         if existing is not None:
-            # Compared on the fixture's fields only: options added later through
-            # seed_pricing_option are not part of this fixture.
-            refuse_divergence(
-                "product", product_id, diverging(_product_shape(existing, fixture), _product_shape(wanted, fixture))
-            )
+            if (existing.seed_principal_id, existing.seed_account_id) != (
+                identity.principal_id,
+                identity.account.account_id,
+            ):
+                raise TestControllerError("NOT_FOUND", "seeded product not found")
+            stored = existing.seed_fixture or {}
+            fields = [
+                key
+                for key in stored.keys() | fixture.keys()
+                if key not in stored or key not in fixture or stored[key] != fixture[key]
+            ]
+            refuse_divergence("product", product_id, sorted(fields))
             return SeedOutcome(created=False, message=f"product {product_id!r} already seeded{note}")
+        wanted = _build_product(identity.tenant_id, product_id, fixture, _publisher_selectors(uow, fixture))
+        wanted.seed_principal_id = identity.principal_id
+        wanted.seed_account_id = identity.account.account_id
+        wanted.seed_fixture = dict(fixture)
         try:
             uow.products.create(wanted)
         except FormatOptionsOutsideCommonIntersection as exc:
             raise TestControllerError("INVALID_PARAMS", f"product {product_id!r}: {exc}") from exc
-        # A product with no pricing yet is unservable by definition (core/product.json requires
-        # pricing_options); the runner seeds its options next, and seed_pricing_option runs
-        # the served-shape check then. CEILING: if that seed never comes, the row
-        # stays in the catalogue unpriced.
+        _refuse_unoffered(uow, wanted)
         if wanted.pricing_options:
             _refuse_unservable(uow, identity, product_id)
-        else:
-            _refuse_unoffered(uow, product_id)
-    # Only a successful commit gives scope cleanup permission to delete this id.
-    SEED_SCOPES.created(identity.tenant_id, product_id)
     return SeedOutcome(created=True, message=f"product {product_id!r} seeded{note}")

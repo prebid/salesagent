@@ -1,13 +1,6 @@
 """ComplyTestControllerEnv -- integration environment for the sandbox-only ``comply_test_controller``.
 
-The controller is wired only on a deployment that opts in (``src/compliance_testing``,
-``src/core/tools/registry.py::_install_compliance_testing``), so it has no registry row in
-the test process and no transport can reach it here. This env therefore drives the
-implementation directly (``call_impl``) against a real database, and reads the seeded state
-back through the SAME reads production serves: ``ProductUoW.list_offered`` plus the wire
-conversion ``get_products`` uses, and the access-scoped account lookup.
-
-Creative sync uses the captured reference registry, as in CreativeSyncEnv.
+The opt-in wire tests install the registry. Creative sync uses the captured reference registry.
 """
 
 from __future__ import annotations
@@ -22,6 +15,8 @@ from tests.harness.delivery_poll import DeliveryDispatchMixin
 class ComplyTestControllerEnv(DeliveryDispatchMixin, IntegrationEnv):
     """A mock-adapter tenant that declares sandbox accounts, and its principal."""
 
+    MCP_TOOL = A2A_SKILL = "comply_test_controller"
+    RESPONSE_MODEL = dict
     EXTERNAL_PATCHES: dict[str, str] = {"registry": "src.core.creative_agent_registry.get_creative_agent_registry"}
 
     def _configure_mocks(self) -> None:
@@ -95,7 +90,7 @@ class ComplyTestControllerEnv(DeliveryDispatchMixin, IntegrationEnv):
         from src.core.database.repositories.uow import ProductUoW
 
         with ProductUoW(self._tenant_id) as uow:
-            return bool(uow.list_offered([product_id]))
+            return bool(uow.list_offered([product_id], sandbox_principal_id=self._principal_id))
 
     def offered_product(self, product_id: str) -> Any:
         """The product as ``get_products`` would serve it, or ``None`` when buyers are not offered it."""
@@ -103,7 +98,7 @@ class ComplyTestControllerEnv(DeliveryDispatchMixin, IntegrationEnv):
         from src.core.product_conversion import convert_product_model_to_schema
 
         with ProductUoW(self._tenant_id) as uow:
-            offered = uow.list_offered([product_id])
+            offered = uow.list_offered([product_id], sandbox_principal_id=self._principal_id)
             if not offered:
                 return None
             return convert_product_model_to_schema(
