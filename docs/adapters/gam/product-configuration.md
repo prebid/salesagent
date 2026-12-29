@@ -326,8 +326,11 @@ For the automated end-to-end stack, see [E2E testing](../../development/e2e-test
 
 ### GAM configuration service
 
+Core reaches it through the adapter: `Adapter.default_product_config()` seeds a product, and
+`Adapter.validate_product_config()` checks one before a buy books it. Inside the GAM module:
+
 ```python
-from src.services.gam_product_config_service import GAMProductConfigService
+from src.adapters.gam.product_config import GAMProductConfigService
 
 service = GAMProductConfigService()
 
