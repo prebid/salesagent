@@ -262,7 +262,7 @@ def _create_assignment(session, tenant_id: str, creative_id: str, media_buy_id: 
 
 # Patch at the use site: creatives.py binds this name via `from ... import`, so the
 # definition module (src.core.tools.media_buy_create) is not where the call resolves.
-_PUSH_PATCH = "src.admin.blueprints.creatives.push_creative_to_existing_buy"
+_PUSH_PATCH = "src.admin.blueprints.creatives.push_approved_creative_as_buy_owner"
 
 
 class _HeldBuy(NamedTuple):
@@ -308,7 +308,7 @@ class TestCreativeApprovalRetroactivePush:
     """approve_creative triggers retroactive push for already-active media buys (#1038)."""
 
     def test_active_buy_triggers_retroactive_push(self, client, test_tenant, factory_session):
-        """Approving a creative assigned to an active buy calls push_creative_to_existing_buy."""
+        """Approving a creative assigned to an active buy calls push_approved_creative_as_buy_owner."""
         admin_auth_session(client, test_tenant)
         creative_id = _create_creative_for_retro_push(factory_session, test_tenant, status="pending_review")
         media_buy_id, package_id = _create_active_media_buy(factory_session, test_tenant, status="active")
@@ -326,7 +326,6 @@ class TestCreativeApprovalRetroactivePush:
 
         assert response.status_code == 200
         mock_push.assert_called_once_with(
-            identity=None,  # the seller's approval: the push resolves the buy's owner
             creative_id=creative_id,
             media_buy_id=media_buy_id,
             tenant_id=test_tenant,
@@ -412,7 +411,6 @@ class TestCreativeApprovalRetroactivePush:
 
         assert response.status_code == 200
         mock_push.assert_called_once_with(
-            identity=None,  # the seller's approval: the push resolves the buy's owner
             creative_id=creative_id,
             media_buy_id=media_buy_id,
             tenant_id=test_tenant,
@@ -437,7 +435,6 @@ class TestCreativeApprovalRetroactivePush:
 
         assert response.status_code == 200
         mock_push.assert_called_once_with(
-            identity=None,  # the seller's approval: the push resolves the buy's owner
             creative_id=creative_id,
             media_buy_id=media_buy_id,
             tenant_id=test_tenant,

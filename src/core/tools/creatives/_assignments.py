@@ -467,10 +467,9 @@ def _process_assignments(
             for (creative_id, media_buy_id), package_ids in ad_server_pushes.items():
                 # structural-guard: nested-unit-of-work - after_commit runs this once the unit that committed has closed
                 failure = push_creative_to_existing_buy(
-                    identity=identity,
+                    identity,
                     creative_id=creative_id,
                     media_buy_id=media_buy_id,
-                    tenant_id=identity.tenant_id,
                     package_ids=package_ids,
                 )
                 if failure is None:
