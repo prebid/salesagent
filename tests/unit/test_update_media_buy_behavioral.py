@@ -1275,7 +1275,12 @@ class TestUC003UpdateCreativeAssignments:
             env.mock["uow"].return_value.media_buys.get_by_id.return_value = mock_mb
 
             # Package with product that has placements
-            mock_pkg = stub_package_row(package_config={"product_id": "prod_1"})
+            mock_pkg = stub_package_row(
+                package_config={
+                    "product_id": "prod_1",
+                    "booked_placements": [{"placement_id": "P1"}, {"placement_id": "P2"}, {"placement_id": "P3"}],
+                }
+            )
             env.mock["uow"].return_value.media_buys.get_package.return_value = mock_pkg
 
             # The package's product, read through the products repository, with placements
@@ -1316,7 +1321,7 @@ class TestUC003UpdateCreativeAssignments:
             mock_mb.media_buy_id = "mb_no_placement"
             env.mock["uow"].return_value.media_buys.get_by_id.return_value = mock_mb
 
-            mock_pkg = stub_package_row(package_config={"product_id": "prod_1"})
+            mock_pkg = stub_package_row(package_config={"product_id": "prod_1", "booked_placements": []})
             env.mock["uow"].return_value.media_buys.get_package.return_value = mock_pkg
 
             # Product WITHOUT placements
@@ -2315,7 +2320,12 @@ class TestUC003ExtM:
             mock_mb.media_buy_id = "mb_bad_placement"
             env.mock["uow"].return_value.media_buys.get_by_id.return_value = mock_mb
 
-            mock_pkg = stub_package_row(package_config={"product_id": "prod_1"})
+            mock_pkg = stub_package_row(
+                package_config={
+                    "product_id": "prod_1",
+                    "booked_placements": [{"placement_id": "P1"}, {"placement_id": "P2"}],
+                }
+            )
             env.mock["uow"].return_value.media_buys.get_package.return_value = mock_pkg
 
             mock_product = MagicMock()
@@ -2359,7 +2369,7 @@ class TestUC003ExtM:
             mock_mb.media_buy_id = "mb_no_placements"
             env.mock["uow"].return_value.media_buys.get_by_id.return_value = mock_mb
 
-            mock_pkg = stub_package_row(package_config={"product_id": "prod_1"})
+            mock_pkg = stub_package_row(package_config={"product_id": "prod_1", "booked_placements": []})
             env.mock["uow"].return_value.media_buys.get_package.return_value = mock_pkg
 
             mock_product = env.mock["uow"].return_value.products.get_by_id.return_value

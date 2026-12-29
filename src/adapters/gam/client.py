@@ -6,7 +6,7 @@ Provides centralized access to GAM API services with health checking.
 """
 
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -55,6 +55,21 @@ def safe_get(obj, key, default=None):
     if hasattr(obj, "get"):
         return obj.get(key, default)
     return getattr(obj, key, default)
+
+
+def iter_gam_results(
+    get_page: Callable[[Any], Any], statement: ad_manager.StatementBuilder, *, fetch_all: bool = True
+) -> Iterator[Any]:
+    """Read GAM Page results, advancing by returned rows until the matching set is exhausted."""
+    while True:
+        page = get_page(statement.ToStatement())
+        results = list(getattr(page, "results", None) or [])
+        yield from results
+        if not fetch_all or not results:
+            return
+        statement.offset += len(results)
+        if statement.offset >= int(getattr(page, "totalResultSetSize", 0)):
+            return
 
 
 def _network_summary(network) -> dict[str, Any]:

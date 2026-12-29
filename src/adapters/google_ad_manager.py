@@ -14,7 +14,7 @@ __all__ = [
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -44,6 +44,7 @@ from src.adapters.gam.managers import (
 )
 
 # Re-export constants for backward compatibility
+from src.adapters.gam.managers.creatives import _placement_targeting_name
 from src.adapters.gam.managers.orders import (
     GUARANTEED_LINE_ITEM_TYPES,
     NON_GUARANTEED_LINE_ITEM_TYPES,
@@ -179,7 +180,6 @@ class GoogleAdManager(AdServerAdapter):
         self._order_name_template: str | None = naming_templates[0] if naming_templates else None
         self._line_item_name_template: str | None = naming_templates[1] if naming_templates else None
         self._tenant_ai_config = tenant_ai_config
-        self._placement_targeting_map: dict[str, str] = {}
 
         if not self.key_file and not self.service_account_json and not self.refresh_token:
             raise AdCPConfigurationError(
@@ -346,6 +346,15 @@ class GoogleAdManager(AdServerAdapter):
     @property
     def SUPPORTED_MEDIA_TYPES(self):
         return self.targeting_manager.SUPPORTED_MEDIA_TYPES
+
+    def validate_creative_routing(
+        self,
+        placement_ids: Sequence[str] | None,
+        platform_placement_targeting: Mapping[str, str] | None,
+        *,
+        field: str,
+    ) -> None:
+        _placement_targeting_name(placement_ids, platform_placement_targeting, field=field)
 
     def validate_media_buy_request(
         self,
@@ -566,6 +575,7 @@ class GoogleAdManager(AdServerAdapter):
         # Validate products have required inventory targeting BEFORE creating order
         # This prevents the "hidden failure" where order is created but line items fail
         product_custom_targeting: dict[str, CustomTargeting] = {}
+        platform_placement_targeting: dict[str, dict[str, str]] = {}
         for package in packages:
             product_config = products_map.get(package.package_id)
             if not product_config:
@@ -600,9 +610,12 @@ class GoogleAdManager(AdServerAdapter):
             # Read here because the line item's targeting is built here. The pre-booking
             # check has already read the same settings for this package
             # (``line_item_placeholders``), so a value GAM cannot take was refused there.
-            product_custom_targeting[package.package_id] = read_product_settings(
-                product_impl_config, package, self.log
-            ).custom_targeting_keys
+            settings = read_product_settings(product_impl_config, package, self.log)
+            product_custom_targeting[package.package_id] = settings.custom_targeting_keys
+            bindings = {rule.placement_id: rule.targeting_name for rule in settings.placement_targeting}
+            if len(bindings) != len(settings.placement_targeting):
+                raise AdCPConfigurationError(field="placement_targeting")
+            platform_placement_targeting[package.package_id] = bindings
 
         # Validate targeting from MediaPackage objects (targeting_overlay is populated from request)
         unsupported_features = [
@@ -702,31 +715,6 @@ class GoogleAdManager(AdServerAdapter):
 
         self.log(f"✓ Created GAM Order ID: {order_id}")
 
-        # Build placement_targeting_map from all products' impl_configs (adcp#208)
-        # This maps placement_id → targeting_name for creative-level targeting
-        self._placement_targeting_map.clear()  # Reset for this order
-        for _pid, prod_info in products_map.items():
-            if not prod_info or not isinstance(prod_info, dict):
-                continue
-            prod_impl_config = cast(dict[str, Any], prod_info.get("implementation_config", {}) or {})
-            placement_targeting = cast(list[dict[str, Any]], prod_impl_config.get("placement_targeting", []))
-            for pt in placement_targeting:
-                placement_id = pt.get("placement_id")
-                targeting_name = pt.get("targeting_name")
-                if placement_id and targeting_name:
-                    # Warn if there's a collision from different products
-                    if placement_id in self._placement_targeting_map:
-                        existing = self._placement_targeting_map[placement_id]
-                        if existing != targeting_name:
-                            self.log(
-                                f"[yellow]Warning: placement_id '{placement_id}' has conflicting "
-                                f"targeting_names: '{existing}' vs '{targeting_name}'. Using '{targeting_name}'[/yellow]"
-                            )
-                    self._placement_targeting_map[placement_id] = targeting_name
-
-        if self._placement_targeting_map:
-            self.log(f"Built placement_targeting_map with {len(self._placement_targeting_map)} placements")
-
         # Create line items for each package
         try:
             line_item_ids = self.orders_manager.create_line_items(
@@ -824,6 +812,7 @@ class GoogleAdManager(AdServerAdapter):
                 packages,
                 creative_deadline_days=None,
                 platform_line_item_ids=platform_line_item_ids,
+                platform_placement_targeting=platform_placement_targeting,
             )
 
         # media_buy_create.py persists platform_line_item_ids onto the MediaPackage rows
@@ -832,6 +821,7 @@ class GoogleAdManager(AdServerAdapter):
             packages,
             creative_deadline_days=None,
             platform_line_item_ids=platform_line_item_ids,
+            platform_placement_targeting=platform_placement_targeting,
         )
 
     def archive_order(self, order_id: str) -> bool:
@@ -919,12 +909,9 @@ class GoogleAdManager(AdServerAdapter):
                     )
                 return asset_statuses
 
-        # Automatic mode - process creatives directly
-        # Pass placement_targeting_map for creative-level targeting (adcp#208)
-        placement_targeting_map = getattr(self, "_placement_targeting_map", None)
-        return self.creatives_manager.add_creative_assets(
-            media_buy_id, assets, today, placement_targeting_map=placement_targeting_map
-        )
+        # Each assignment carries its own booked placement bindings, including on
+        # a fresh adapter. Nothing is recovered from mutable product discovery.
+        return self.creatives_manager.add_creative_assets(media_buy_id, assets, today)
 
     def associate_creatives(self, line_item_ids: list[str], platform_creative_ids: list[str]) -> list[dict[str, Any]]:
         """Associate already-uploaded creatives with line items.
