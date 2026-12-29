@@ -355,6 +355,41 @@ export DATABASE_URL=postgresql://adcp_user:secure_password_change_me@127.0.0.1:5
 uv run pytest tests/e2e/ -m requires_gam -v --timeout=300
 ```
 
+### Maintainer check for a PR's GAM inventory
+
+Use [GAM PR inventory regression](../../.github/workflows/gam-pr.yml) when a
+contributor needs help verifying ad-unit targeting. Review the exact commit,
+including its tests. A maintainer or admin can choose **Run workflow** on
+`main`, enter the open PR number and full reviewed head SHA, and select a suite.
+
+| Suite | What runs on the PR with Google's client stubbed | What trusted main checks on GAM |
+|---|---|---|
+| `seller` | REST order creation and order approval | Seller's first configured ad unit, including descendants |
+| `inventory-profile` | REST profile selection, precedence and mapping fallback on immediate and approved buys | Second distinct configured ad unit, including descendants |
+
+The second suite requires the inventory-profile BDD module on the PR. Its six
+ad-unit cases must all produce the expected targeting. Placement cases run
+against the stub only. A missing case or changed head stops the live check.
+Both suites use dependencies from `main`.
+
+The PR runs inside a disposable container with a private Postgres service.
+Treat its result as untrusted. A PR could change its tests to claim success.
+A separate hosted runner checks the PR head again and uses only the fixed
+targeting rules on `main`. It receives no PR files, logs, caches or request
+bodies. Keep the service account in the `gam-nightly` environment restricted to
+`main`. Use its existing network settings and approval rules.
+
+Each suite needs one live order and line item because all its cases map to the
+same physical target. The job reads the line item back and attempts to archive
+both objects even on failure. Archived objects still count toward quota. Avoid
+overlap with release and weekly runs. Re-running jobs skips bookings. A fresh
+dispatch spends quota again.
+
+Post the run link, suite and tested SHA on the PR. Describe the result as
+**REST targeting plus a live GAM inventory round trip**. The PR server never
+authenticates to Google. This leaves end-to-end authentication, the full booking
+payload and the live `e2e_rest` suite unverified.
+
 ## Layered pre-commit model (PR 4 of #1234)
 
 | Layer | Trigger | Enforcement |
