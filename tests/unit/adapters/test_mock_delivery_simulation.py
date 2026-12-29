@@ -50,7 +50,7 @@ def _seeded_response(media_buy_id: str = "mb_seed") -> AdapterGetMediaBuyDeliver
 
 @contextmanager
 def _patched_session(row):
-    """Patch get_db_session so the repository .get() returns ``row``."""
+    """Patch get_db_session so the repository .load() returns ``row``."""
     fake_session = MagicMock()
 
     @contextmanager
@@ -61,7 +61,7 @@ def _patched_session(row):
         patch("src.core.database.database_session.get_db_session", _cm),
         patch("src.core.database.repositories.delivery_simulation.DeliverySimulationConfigRepository") as repo_cls,
     ):
-        repo_cls.return_value.get.return_value = row
+        repo_cls.return_value.load.return_value = row
         yield fake_session, repo_cls
 
 
@@ -70,13 +70,10 @@ class TestDeliverySimulationRead:
         """A seeded row is returned verbatim — in-memory _media_buys is not consulted."""
         adapter = _adapter()
         seeded = _seeded_response("mb_seed")
-        row = MagicMock()
-        row.response_payload = seeded.model_dump(mode="json")
-
         # Poison the in-memory path: if it were consulted, totals would differ.
         adapter._media_buys = {}
 
-        with _patched_session(row) as (_session, repo_cls):
+        with _patched_session(seeded) as (_session, repo_cls):
             today = datetime(2026, 1, 5, tzinfo=UTC)
             result = adapter.get_media_buy_delivery(
                 "mb_seed",

@@ -114,6 +114,7 @@ services:
       # this value, so the three change together.
       SUPER_ADMIN_DOMAIN: "operator.bdd-refusals.example"
       ADCP_TESTING: ${ADCP_TESTING:-true}
+      ADCP_MOCK_DELIVERY_SEED: "true"
       # The status-sweep scenarios run their own tick. At the 60-second default the
       # server's scheduler can flip the unpoisoned siblings first, and the scenario
       # then reports "1 updated, 1 errors". A day keeps that loop out of the run.

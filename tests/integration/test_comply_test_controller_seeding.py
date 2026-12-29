@@ -212,7 +212,7 @@ def test_failed_seed_cannot_claim_an_ordinary_product_or_mutate_its_prices(integ
         with monkeypatch.context() as m:
             m.setattr(seeding, "_refuse_unoffered", refuse)
             result = env.call_impl("seed_product", {"product_id": "ordinary", "fixture": _PRODUCT})
-        assert not result.success
+        assert (result.success, result.error) == (False, "INVALID_PARAMS")
         ProductFactory(tenant=tenant, product_id="ordinary")
         price = env.call_impl(
             "seed_pricing_option", {"product_id": "ordinary", "pricing_option_id": "foreign", "fixture": _PRICING}
@@ -652,7 +652,7 @@ def test_simulate_delivery_adds_to_the_report_get_media_buy_delivery_serves(inte
             {"media_buy_id": "mb_delivering", "impressions": 15000, "clicks": 230, "reach": 6000},
         )
         report = env.reported_delivery("mb_delivering")
-        served = env.delivery("mb_delivering")
+        served = env._call_delivery_impl(media_buy_ids=["mb_delivering"])
     assert first.success is True, first
     assert second.simulated["impressions"] == 15000
     assert (second.cumulative["impressions"], second.cumulative["clicks"]) == (25000, 380)
@@ -737,3 +737,45 @@ def test_a_price_the_seller_would_round_is_refused(integration_db) -> None:
         )
     assert (result.success, result.error) == (False, "INVALID_PARAMS")
     assert "precision" in result.error_detail
+
+
+def test_simulated_delivery_filters_dates_and_preserves_package_metrics(integration_db):
+    fixture = {**_MEDIA_BUY, "packages": [{"package_id": "pkg_1", "budget": 5000}]}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_dates", "fixture": fixture})
+        for day, count in (("01", 100), ("15", 200), ("16", 400)):
+            response = env.call_impl(
+                "simulate_delivery",
+                {
+                    "media_buy_id": "mb_dates",
+                    "delivery_date": f"2026-04-{day}",
+                    "impressions": count,
+                    "clicks": count // 10,
+                    "plays": count // 2,
+                    "conversion_value": 0.1,
+                    "commissionable_value": 0.1,
+                },
+            )
+            assert response.success, response
+        assert response.cumulative["conversion_value"] == response.cumulative["commissionable_value"] == 0.3
+        full = env._call_delivery_impl(media_buy_ids=["mb_dates"]).media_buy_deliveries[0]
+        filtered = env._call_delivery_impl(
+            media_buy_ids=["mb_dates"], start_date="2026-04-15", end_date="2026-04-16"
+        ).media_buy_deliveries[0]
+        assert full.totals.impressions == 700
+        for metrics in (filtered.totals, filtered.by_package[0]):
+            assert (metrics.impressions, metrics.clicks, metrics.plays) == (200, 20, 100)
+
+
+@pytest.mark.parametrize(
+    "field,value", [("plays", 123), ("dooh_metrics", {"loop_plays": 5, "screens_used": 1, "screen_time_seconds": 30})]
+)
+def test_multi_package_simulation_rejects_single_package_metrics(integration_db, field, value):
+    fixture = {**_MEDIA_BUY, "packages": [{"package_id": f"pkg_{i}", "budget": 1000} for i in (1, 2)]}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_multi", "fixture": fixture})
+        result = env.call_impl("simulate_delivery", {"media_buy_id": "mb_multi", field: value})
+        assert env.reported_delivery("mb_multi") is None
+        assert (result.success, result.error) == (False, "INVALID_PARAMS")

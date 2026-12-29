@@ -234,10 +234,9 @@ class TestGetMediaBuyDeliveryResponseMethods:
 
 class TestAdapterPackageDelivery:
     def test_fields(self):
-        assert set(AdapterPackageDelivery.model_fields.keys()) == {
+        assert set(AdapterPackageDelivery.model_fields) == {
+            *DeliveryTotals.model_fields,
             "package_id",
-            "impressions",
-            "spend",
             "by_placement",
             "by_geo",
             "by_device_type",

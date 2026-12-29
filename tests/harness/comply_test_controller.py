@@ -16,9 +16,10 @@ import asyncio
 from typing import Any
 
 from tests.harness._base import IntegrationEnv
+from tests.harness.delivery_poll import DeliveryDispatchMixin
 
 
-class ComplyTestControllerEnv(IntegrationEnv):
+class ComplyTestControllerEnv(DeliveryDispatchMixin, IntegrationEnv):
     """A mock-adapter tenant that declares sandbox accounts, and its principal."""
 
     EXTERNAL_PATCHES: dict[str, str] = {"registry": "src.core.creative_agent_registry.get_creative_agent_registry"}
@@ -176,11 +177,3 @@ class ComplyTestControllerEnv(IntegrationEnv):
             buy = uow.media_buys.get_by_id(media_buy_id)
             assert buy is not None
             return buy.revision, buy.confirmed_at
-
-    def delivery(self, media_buy_id: str) -> Any:
-        """``get_media_buy_delivery`` for *media_buy_id*, as this env's caller, through the real mock adapter."""
-        from src.core.schemas.delivery import GetMediaBuyDeliveryRequest
-        from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
-
-        self._commit_factory_data()
-        return _get_media_buy_delivery_impl(GetMediaBuyDeliveryRequest(media_buy_ids=[media_buy_id]), self.identity)

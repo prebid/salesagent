@@ -459,7 +459,7 @@ def given_media_buys_owned_by(ctx: dict, owner: str) -> None:
 def given_adapter_has_data(ctx: dict, mb_id: str) -> None:
     """Configure adapter mock to return delivery data for the media buy."""
     env = ctx["env"]
-    env.set_adapter_response(media_buy_id=mb_id)
+    env.set_adapter_response(media_buy_id=mb_id, clicks=150)
 
 
 @given(parsers.parse('the ad server adapter reports {impressions:d} impressions and {spend:g} spend for "{pkg_id}"'))
@@ -1919,10 +1919,7 @@ def then_has_metrics(ctx: dict) -> None:
         f"impressions must be numeric, got {type(totals.impressions).__name__}"
     )
     assert isinstance(totals.spend, (int, float)), f"spend must be numeric, got {type(totals.spend).__name__}"
-    # clicks is present (may be None or numeric per schema)
-    assert totals.clicks is None or isinstance(totals.clicks, (int, float)), (
-        f"clicks must be numeric or None, got {type(totals.clicks).__name__}"
-    )
+    assert totals.clicks == 150, f"Expected the adapter's 150 clicks, got {totals.clicks}"
     # Cross-field consistency: nonzero spend implies nonzero impressions
     if totals.spend > 0:
         assert totals.impressions > 0, f"Nonzero spend ({totals.spend}) with zero impressions"

@@ -87,6 +87,7 @@ class RuntimeSettings(BaseSettings):
         ),
     )
 
+    adcp_mock_delivery_seed: bool = False
     adcp_comply_test_controller: bool = Field(
         default=False,
         description=(
@@ -786,8 +787,10 @@ class Settings:
 
     @property
     def mock_delivery_seed_enabled(self) -> bool:
-        """The mock ad server reads seeded delivery rows; the table has no production writer."""
-        return self.testing.adcp_testing
+        """Explicitly enabled mock reports, including sandbox controller simulations."""
+        return not self.runtime.is_production and (
+            self.runtime.adcp_mock_delivery_seed or self.runtime.adcp_comply_test_controller
+        )
 
     @property
     def mock_adapter_counts_as_configured(self) -> bool:
