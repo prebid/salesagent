@@ -4958,3 +4958,67 @@ def then_refusal_names_available_cadence(ctx: dict, cadence: str) -> None:
         f"buy's products advertise. A refusal that names the wrong set is worse than one that "
         f"names none, because the buyer acts on it."
     )
+
+
+@given(
+    parsers.parse(
+        "a comply_test_controller has injected simulated delivery with impressions {impressions:d}, clicks {clicks:d}, and spend {spend:g} USD into a media buy"
+    )
+)
+def injected_delivery(ctx, installed_controller, impressions, clicks, spend):
+    from tests.harness.transport import Transport
+
+    env = ctx["env"]
+    env.setup_caller()
+    account = {"account_id": env.caller_account_id(True), "sandbox": True}
+    buy = "mb_injected"
+    metrics = {"impressions": impressions, "clicks": clicks, "reported_spend": {"amount": spend, "currency": "USD"}}
+    setup_transport = Transport.E2E_MCP if env.is_e2e else Transport.MCP
+    for scenario, fields in (
+        (
+            "seed_media_buy",
+            {
+                "fixture": {
+                    "status": "active",
+                    "currency": "USD",
+                    "total_budget": 5000,
+                    "packages": [{"package_id": "injected_pkg", "budget": 5000}],
+                }
+            },
+        ),
+        ("simulate_delivery", metrics),
+    ):
+        result = ctx["client"].call(
+            "comply_test_controller",
+            {"scenario": scenario, "params": {"media_buy_id": buy, **fields}, "account": account},
+            setup_transport,
+        )
+        assert result.wire_response and result.wire_response["success"], result
+    ctx["injection"] = (buy, account["account_id"], impressions, clicks, spend)
+
+
+@when("the Buyer Agent calls get_media_buy_delivery for the media buy with include_package_daily_breakdown true")
+def read_injected_delivery(ctx):
+    from tests.bdd.steps.generic._dispatch import dispatch_via_client
+
+    buy, account, *_ = ctx["injection"]
+    dispatch_via_client(
+        ctx,
+        "get_media_buy_delivery",
+        {"media_buy_ids": [buy], "account": {"account_id": account}, "include_package_daily_breakdown": True},
+    )
+
+
+@then("the response should carry a media_buy_deliveries array with at least one entry")
+def injected_entries(ctx):
+    assert wire_field(ctx, "media_buy_deliveries")
+
+
+@then("the per-package breakdown should reflect the injected impressions and spend")
+def injected_package_metrics(ctx):
+    buy, _, impressions, clicks, spend = ctx["injection"]
+    _assert_wire_delivery_totals(ctx, buy, impressions=impressions, spend=spend)
+    entry = wire_entry(ctx, "media_buy_deliveries", media_buy_id=buy)
+    (package,) = entry["by_package"]
+    assert package["package_id"] == "injected_pkg"
+    assert (package["impressions"], package["clicks"], package["spend"]) == (impressions, clicks, spend)
