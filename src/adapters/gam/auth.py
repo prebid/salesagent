@@ -66,13 +66,16 @@ class GAMAuthManager:
         """Service-account credentials from the key document, wrapped for ``AdManagerClient``."""
         import json
 
+        # A stored key google-auth cannot build credentials from is the seller's configuration, as
+        # a key that is not JSON is: google-auth's MalformedError is a ValueError, and so is a
+        # private key cryptography cannot load. A key stored before ServiceAccount.for_key checked
+        # keys can be either.
         try:
-            key_data = json.loads(key_json)
-        except json.JSONDecodeError as e:
+            credentials = google.oauth2.service_account.Credentials.from_service_account_info(
+                json.loads(key_json), scopes=["https://www.googleapis.com/auth/dfp"]
+            )
+        except ValueError as e:
             raise AdCPConfigurationError(internal_detail=e) from e
-        credentials = google.oauth2.service_account.Credentials.from_service_account_info(
-            key_data, scopes=["https://www.googleapis.com/auth/dfp"]
-        )
         logger.info("Using service account credentials from JSON string")
         return oauth2.GoogleCredentialsClient(credentials)
 
