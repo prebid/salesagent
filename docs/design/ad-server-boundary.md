@@ -75,7 +75,12 @@ Work on a buy goes through one entry, `BuyAdapters`, opened on the request's uni
 a buy being created, it answers from the products the request names. For stored buys, it loads
 each buy's products, calls `get_adapter` for each with the identity its caller passes, and groups
 the buys by the adapter they got. A request that names an account reaches only that account's buys,
-and a sandbox account makes the whole request sandbox (`sandbox.mdx` :11, v3.2.7).
+and a sandbox account makes the whole request sandbox (`sandbox.mdx` :11, v3.2.7). A
+`get_media_buys` or `get_media_buy_delivery` read that names no account returns the buys of every
+account the caller can use (`get_media_buys.mdx` :28, `get_media_buy_delivery.mdx` :41), sandbox and
+live together. The spec leaves that combination open; by owner decision (2026-12-24) the read
+returns all of them, and each buy's own account decides: its sandbox buys reach the simulator and
+the rest their adapters.
 A request passes its own identity; work with no request passes the
 identity of the buy's owner, resolved where that work starts (see
 [Work outside a request](#work-outside-a-request)). A buy sits on one ad-server connection, the tenant's, until #2483 books one buy
@@ -205,14 +210,18 @@ that follows a sync runs as the sync's caller.
 
 **Work on a stored buy with no request** (the admin's approval, the push after the seller approves
 a creative, the operations page's delivery metrics, the daily delivery report) acts as the buy's
-owner. The admin's approval resolves that identity once from the stored ids,
-`identity_of(tenant_id, principal_id, account_id)`, on the buy's account, with no unit of work open.
-The push and the operations page act as the buy's principal with no account, as on main, and reach
-the ad server through the buy's products. They refuse a buy whose products were deleted
-([Products under a live buy](#products-under-a-live-buy)), and the ad server is asked nothing.
+owner on the buy's account. The work names the buy by its id. `identity_of(tenant_id,
+media_buy_id)` reads the buy's owner in a unit of work of its own and resolves the owner once,
+after that unit has closed. The owner doesn't resolve when the buy's principal is gone, or when its
+account is in a status that blocks operations (suspended, closed, payment required). The push and
+the operations page then refuse the buy, and the ad server is asked nothing.
 
-One part of this is interim:
+Two parts of this are interim:
 
+- The account statuses come from the request-time check, which refuses every operation on such an
+  account. The spec is narrower (`docs/accounts/overview.mdx`, v3.2.7): `suspended` "allows
+  read-only access to existing data" and `payment_required` "allows managing existing buys". When
+  that check refuses by operation (#2905), the push and the operations page follow it.
 - A push that fails, for example because the buy's product was deleted, still writes the
   assignment row first and keeps it, as main does, so `list_creatives` reads it back. The refusal
   moves ahead of the write when the run re-checks the buy per task (#2903, #2904).

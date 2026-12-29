@@ -246,6 +246,22 @@ def given_media_buy_with_status(ctx: dict, mb_id: str, owner: str, status: str) 
     _ensure_media_buy_in_db(ctx, mb_id, owner, status)
 
 
+@given(parsers.parse('the media buy "{mb_id}" is on a sandbox account of its buyer\'s'))
+def given_media_buy_on_sandbox_account(ctx: dict, mb_id: str) -> None:
+    """The buy is on a new sandbox account granted to its principal, as a sandbox create leaves it."""
+    ctx["env"].put_buy_on_account(mb_id, sandbox=True)
+
+
+@given(
+    parsers.parse(
+        'the seller\'s simulator has delivered {impressions:d} impressions and {spend:g} spend for media buy "{mb_id}"'
+    )
+)
+def given_simulator_delivered(ctx: dict, impressions: int, spend: float, mb_id: str) -> None:
+    """The simulating adapter production builds reports these figures for the buy, and no other adapter does."""
+    ctx["env"].simulate_delivery(mb_id, impressions=impressions, spend=spend)
+
+
 @given(
     parsers.re(
         r'packages? "(?P<pkg_ids>[^"]+)" uses? pricing_model "(?P<pricing_model>[^"]+)" '

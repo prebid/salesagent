@@ -1102,6 +1102,18 @@ class DeliveryPollMixin(AdServerStandInMixin):
         )
         self._realize_adapter_response(resp)
 
+    def simulate_delivery(self, media_buy_id: str, *, impressions: int, spend: float) -> None:
+        """The seller's simulating adapter (``mock.Adapter``) reports *impressions* and *spend* for *media_buy_id*.
+
+        The seeded row production's own simulator reads (#1418), written on every transport:
+        unlike :meth:`set_adapter_response`, it answers where the factory builds the real
+        simulator, as it does for a buy on a sandbox account once the tenant sells through an
+        ad server (``sell_through_tenant_adapter``). No other adapter reads the row.
+        """
+        _persist_simulation_config(
+            self, self._build_adapter_delivery(media_buy_id, impressions, spend, "pkg_001", None, None)
+        )
+
     @realize_e2e(_persist_simulation_config)
     def _realize_adapter_response(self, resp: AdapterGetMediaBuyDeliveryResponse) -> None:
         """In-process realization: register the response on the adapter mock."""
