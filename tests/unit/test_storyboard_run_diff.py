@@ -227,3 +227,11 @@ def test_a_zero_graded_comparison_is_refused(tmp_path: Path, monkeypatch, capsys
     monkeypatch.setattr("sys.argv", ["diff", str(base), str(head), "--protocol", "mcp"])
     assert main() == 2
     assert "nothing was graded" in capsys.readouterr().err
+
+
+def test_named_pass_lost_despite_offsetting_gain(tmp_path: Path) -> None:
+    from scripts.audit.storyboard_run_diff import lost_passes
+
+    record = tmp_path / "record.json"
+    _record(record, [("core", "discovery", "products", False), ("core", "discovery", "accounts", True)])
+    assert lost_passes(record, ["core::discovery::s0"]) == {"core::discovery::s0": "failed"}

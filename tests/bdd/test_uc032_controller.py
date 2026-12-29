@@ -1,0 +1,149 @@
+"""Sandbox controller scenarios on the two advertised transports."""
+
+import pytest
+from pytest_bdd import given, parsers, scenario, then, when
+
+pytestmark = [pytest.mark.requires_db, pytest.mark.usefixtures("installed_controller")]
+FEATURE = "features/BR-UC-032-compliance-test-controller.feature"
+CONTEXT = {"correlation_id": "opaque", "nested": {"case": "AsSent"}}
+
+
+@scenario(FEATURE, "Production account rejected — seller verifies persisted record and returns FORBIDDEN")
+def test_live():
+    pass
+
+
+@scenario(FEATURE, "Production account rejected even when caller omits the account declaration")
+def test_undeclared():
+    pass
+
+
+@scenario(FEATURE, "Sandbox account accepted — gate passes, scenario handler dispatched")
+def test_sandbox():
+    pass
+
+
+@scenario(FEATURE, "list_scenarios returns the seller's advertised scenario set")
+def test_list():
+    pass
+
+
+@scenario(FEATURE, "seed_product pre-populates a product fixture with stable ID")
+def test_seed():
+    pass
+
+
+@scenario(FEATURE, "UNKNOWN_SCENARIO — seller cannot decode the scenario string")
+def test_unknown():
+    pass
+
+
+@given("the Runner has an authenticated connection to the Seller Agent")
+def authenticated(ctx):
+    assert ctx["env"].credential()
+
+
+@given(parsers.parse('an account "{account_id}" exists in the seller\'s persisted records with sandbox flag {sandbox}'))
+def grant(ctx, account_id, sandbox):
+    from tests.factories.account import seed_default_account
+
+    env = ctx["env"]
+    env.setup_default_data(account_sandbox=True)
+    seed_default_account(
+        env._tenant_id,
+        env._principal_id,
+        account_id=account_id,
+        natural_key=(env.CALLER_BRAND, env.CALLER_OPERATOR, sandbox == "true"),
+    )
+    ctx["account"] = {"sandbox": True, "account_id": account_id}
+    env._commit_factory_data()
+    ctx["before"] = env.accessible_account_ids()
+
+
+@given("the Runner targets a sandbox-flagged account")
+def target(ctx):
+    from tests.factories.publisher import authorize_properties
+
+    env = ctx["env"]
+    tenant = env.setup_caller()
+    authorize_properties(tenant, "outdoormagazine.example", [("outdoormagazine_example", ())])
+    ctx["account"] = {"sandbox": True, "account_id": env.caller_account_id(True)}
+
+
+def invoke(ctx, scenario, **params):
+    payload = {"scenario": scenario, "context": CONTEXT}
+    if ctx.get("account"):
+        payload["account"] = ctx["account"]
+    if params:
+        payload["params"] = params
+    result = ctx["env"].call_via(ctx["transport"], **payload)
+    assert result.wire_response is not None, result.error
+    ctx["response"] = result.wire_response
+
+
+@when(parsers.re(r'the Runner invokes comply_test_controller with scenario "(?P<name>[^"]+)"(?P<suffix>.*)'))
+def dispatch(ctx, name, suffix):
+    if "omits the account" in suffix:
+        ctx["account"] = None
+    if name == "seed_product":
+        invoke(
+            ctx,
+            name,
+            product_id="test-product",
+            fixture={"name": "Display", "delivery_type": "non_guaranteed", "channels": ["display"]},
+        )
+    else:
+        invoke(ctx, name)
+
+
+@then(parsers.parse("the response has success {expected}"))
+def success(ctx, expected):
+    assert ctx["response"]["success"] is (expected == "true"), ctx["response"]
+
+
+@then(parsers.parse('the response has error "{error}"'))
+def refused(ctx, error):
+    assert ctx["response"]["error"] == error
+
+
+@then("the response has error_detail mentioning that the account is not a sandbox account")
+@then("the seller verified the persisted record rather than trusting the caller's omitted declaration")
+def sandbox_only(ctx):
+    assert "sandbox" in ctx["response"]["error_detail"]
+
+
+@then("the persisted state of the targeted entity is unchanged")
+def unchanged(ctx):
+    assert ctx["env"].accessible_account_ids() == ctx["before"]
+
+
+@then("the sandbox-only gate passes")
+@then("the response contains a scenarios array")
+@then("each scenarios entry is a string from the documented scenario enum or a forward-compatible unknown string")
+def scenarios(ctx):
+    from src.compliance_testing import SCENARIOS
+
+    assert ctx["response"]["scenarios"] == list(SCENARIOS)
+
+
+@then("the request context is echoed unchanged in the response")
+def echoed(ctx):
+    assert ctx["response"]["context"] == CONTEXT
+
+
+@then(parsers.parse('the product "{product_id}" is available for reference by ID in subsequent storyboard steps'))
+def priced(ctx, product_id):
+    assert ctx["response"]["success"]
+    invoke(
+        ctx,
+        "seed_pricing_option",
+        product_id=product_id,
+        pricing_option_id="price",
+        fixture={"pricing_model": "cpm", "currency": "USD", "floor_price": 22.0},
+    )
+    assert ctx["response"]["success"]
+    assert ctx["env"].is_offered(product_id)
+    from src.core.database.repositories.uow import ProductUoW
+
+    with ProductUoW(ctx["env"]._tenant_id) as uow:
+        assert not uow.list_offered([product_id], sandbox_principal_id="other_buyer")

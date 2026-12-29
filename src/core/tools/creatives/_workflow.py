@@ -21,6 +21,7 @@ def _create_sync_workflow_steps(
     push_notification_config: PushNotificationConfig | None,
     *,
     uow: CreativeUoW,
+    account_id: str | None = None,
 ) -> None:
     """Create workflow steps for creatives requiring approval.
 
@@ -41,7 +42,7 @@ def _create_sync_workflow_steps(
     # Context creation joins the caller's transaction too. The repository
     # takes no tenant_id (it uses its own scope) and create_step takes the
     # Context INSTANCE, so a step can never be attached across tenants.
-    persistent_ctx = uow.workflows.create_context(principal_id=principal_id)
+    persistent_ctx = uow.workflows.create_context(principal_id=principal_id, account_id=account_id)
 
     if persistent_ctx is None:
         raise AdCPAdapterError()

@@ -18,17 +18,6 @@ from tests.harness.comply_test_controller import ComplyTestControllerEnv
 pytestmark = pytest.mark.requires_db
 
 
-@pytest.fixture(autouse=True)
-def _fresh_seed_scopes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Each test starts with no storyboard scope: the scope record lives in the process, the rows do not."""
-    from src.compliance_testing import seeding
-    from src.compliance_testing.scenarios import _base
-
-    scopes = seeding.SeedScopes()
-    monkeypatch.setattr(seeding, "SEED_SCOPES", scopes)
-    monkeypatch.setattr(_base, "SEED_SCOPES", scopes)
-
-
 _SANDBOX_ACCOUNT = {
     "brand": {"domain": "acmeoutdoor.example"},
     "operator": "pinnacle-agency.example",
@@ -107,6 +96,9 @@ def test_a_live_account_is_refused_before_any_write(integration_db, scenario: st
     with ComplyTestControllerEnv() as env:
         _authorized_tenant(env, sandbox=True)
         env.call_impl("seed_product", {"product_id": "p_before", "fixture": _PRODUCT}, storyboard="earlier")
+        env.call_impl(
+            "seed_pricing_option", {"product_id": "p_before", "pricing_option_id": "cpm", "fixture": _PRICING}
+        )
         env.setup_caller(sandbox=False)
         before = env.accessible_account_ids()
         result = env.call_impl(
@@ -163,26 +155,32 @@ def test_a_bare_assertion_from_a_live_mode_caller_is_refused(integration_db) -> 
     assert (result.success, result.error) == (False, "FORBIDDEN")
 
 
-def test_a_new_storyboard_starts_without_the_previous_ones_seeded_products(integration_db) -> None:
-    """Seed scoping: the products a storyboard seeded are gone once the next one seeds."""
+def test_correlation_changes_neither_ownership_nor_visibility(integration_db) -> None:
+    from src.core.database.repositories.uow import ProductUoW
+
     with ComplyTestControllerEnv() as env:
         _authorized_tenant(env)
-        env.call_impl("seed_product", {"product_id": "p_first", "fixture": _PRODUCT}, storyboard="first")
-        env.call_impl(
+        assert env.call_impl("seed_product", {"product_id": "p_first", "fixture": _PRODUCT}, storyboard="first").success
+        assert not env.is_offered("p_first")
+        assert env.call_impl(
             "seed_pricing_option",
             {"product_id": "p_first", "pricing_option_id": "cpm", "fixture": _PRICING},
-            storyboard="first",
-        )
-        within = env.call_impl("seed_product", {"product_id": "p_second", "fixture": _PRODUCT}, storyboard="first")
-        first_kept = env.is_offered("p_first")
-        env.call_impl("seed_product", {"product_id": "p_third", "fixture": _PRODUCT}, storyboard="second")
-        first_gone = env.is_offered("p_first")
-        second_gone = env.is_offered("p_second")
-        third = env.is_offered("p_third")
-    assert within.success is True
-    assert first_kept is True
-    assert (first_gone, second_gone) == (False, False)
-    assert third is True
+            storyboard="second",
+        ).success
+        assert env.is_offered("p_first")
+        with ProductUoW(env.identity.tenant_id) as uow:
+            assert not uow.list_offered(["p_first"], sandbox_principal_id="other")
+            assert not uow.list_offered(["p_first"])
+
+
+@pytest.mark.parametrize("key,value", [("collections", ["another"]), ("collection_targeting_allowed", True)])
+def test_seed_compares_even_fields_without_columns(integration_db, key, value) -> None:
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        assert env.call_impl("seed_product", {"product_id": "p", "fixture": _PRODUCT}).success
+        result = env.call_impl("seed_product", {"product_id": "p", "fixture": {**_PRODUCT, key: value}})
+        assert (result.success, result.error) == (False, "INVALID_PARAMS")
+        assert key in result.error_detail
 
 
 def test_failed_seed_cannot_claim_an_ordinary_product_or_mutate_its_prices(integration_db, monkeypatch):

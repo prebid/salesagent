@@ -227,7 +227,9 @@ class _OffersProducts:
     products: ProductRepository | None
     publishers: PublisherRepository | None
 
-    def list_offered(self, product_ids: Collection[str] | None = None) -> list[OfferedProduct]:
+    def list_offered(
+        self, product_ids: Collection[str] | None = None, *, sandbox_principal_id: str | None = None
+    ) -> list[OfferedProduct]:
         """The tenant's offered products (:func:`offered_products`), or only those of *product_ids*.
 
         ``get_products``, ``get_product_catalog`` and ``create_media_buy`` all read products
@@ -235,7 +237,10 @@ class _OffersProducts:
         """
         assert self.products is not None
         assert self.publishers is not None
-        return offered_products(self.products.list_for_offer(product_ids), self.publishers.catalog(datetime.now(UTC)))
+        return offered_products(
+            self.products.list_for_offer(product_ids, sandbox_principal_id=sandbox_principal_id),
+            self.publishers.catalog(datetime.now(UTC)),
+        )
 
 
 class MediaBuyUoW(_OffersProducts, BaseUoW):

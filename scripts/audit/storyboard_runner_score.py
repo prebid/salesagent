@@ -24,7 +24,6 @@ Reporting only: the floor is asserted by the suite, not here. Read-only. Emits J
 from __future__ import annotations
 
 import json
-import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -38,7 +37,6 @@ from scripts.audit import ledger, run_identity, storyboard_spec  # noqa: E402
 RESULTS_GLOB = "test-results/*/storyboard/summary_*.json"
 #: The per-protocol pass floor the conformance suite enforces.
 PASS_FLOOR = Path(".storyboard-pass-floor")
-_STORYBOARD_ID_RE = re.compile(r"^id:\s*(\S+)\s*$", re.M)
 #: How much of the runner's reason a table cell carries.
 _REASON_WIDTH = 160
 
@@ -60,9 +58,9 @@ def _storyboard_paths(repo: Path, adcp: Path) -> dict[str, list[str]]:
         return {}
     paths: dict[str, list[str]] = {}
     for storyboard in storyboard_spec.storyboards(dist):
-        match = _STORYBOARD_ID_RE.search(storyboard.text)
-        if match:
-            paths.setdefault(match.group(1), []).append(storyboard.rel)
+        identifier = storyboard_spec.storyboard_id(storyboard.text)
+        if identifier:
+            paths.setdefault(identifier, []).append(storyboard.rel)
     return paths
 
 
@@ -86,9 +84,9 @@ def _gaps(path: Path, paths: dict[str, list[str]], issue_map: dict[str, dict[str
     return rows
 
 
-def _floor(repo: Path) -> dict[str, int]:
+def pass_floors(repo: Path) -> dict[str, int]:
     path = repo / PASS_FLOOR
-    return {k: int(v) for k, v in json.loads(path.read_text(encoding="utf-8")).items()} if path.is_file() else {}
+    return {k: int(v) for k, v in json.loads(path.read_text(encoding="utf-8")).items()}
 
 
 def _score(path: Path) -> dict[str, Any]:
@@ -127,7 +125,7 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
         "run": newest.name if newest else None,
         "scores": sorted((_score(p) for p in chosen), key=lambda s: s["protocol"]),
         "runs_available": sorted({p.parent.parent.name for p in summaries}),
-        "floor": _floor(repo),
+        "floor": pass_floors(repo) if (repo / PASS_FLOOR).exists() else {},
         "gaps": sorted(gaps, key=lambda g: (str(g["storyboard_id"]), str(g["step_id"]), g["protocol"])),
     }
 

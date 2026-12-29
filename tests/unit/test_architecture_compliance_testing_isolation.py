@@ -21,14 +21,12 @@ fails there; this file is the static half that runs on every commit.
 
 from __future__ import annotations
 
-import json
 import re
-import subprocess
 from pathlib import Path
 
 import pytest
 
-from tests.unit._architecture_helpers import repo_root, stage_ast_grep_root, venv_ast_grep, write_ast_grep_probe
+from tests.unit._architecture_helpers import repo_root, run_ast_grep_rule, stage_ast_grep_root, write_ast_grep_probe
 
 _REPO = Path(__file__).resolve().parents[2]
 RULE_ID = "compliance-testing-imported-only-by-its-install-hook"
@@ -55,17 +53,7 @@ NOTE = "the controller lives in src/compliance_testing"
 
 
 def _scan(*paths: str, cwd: Path) -> list[dict]:
-    proc = subprocess.run(
-        [str(venv_ast_grep()), "scan", "--rule", RULE_FILE, *paths, "--json=compact"],
-        capture_output=True,
-        text=True,
-        cwd=cwd,
-        check=False,
-    )
-    # 0 is clean and 1 is "violations found"; anything else means the rule did not run, and a
-    # parse of its empty stdout would read as a clean scan.
-    assert proc.returncode in (0, 1), f"ast-grep exited {proc.returncode}: {proc.stderr[:400]!r}"
-    return json.loads(proc.stdout or "[]")
+    return run_ast_grep_rule(RULE_FILE, *paths, cwd=cwd)[1]
 
 
 @pytest.fixture

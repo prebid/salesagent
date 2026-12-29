@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import functools
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -1970,6 +1971,19 @@ def assert_scanned_paths_exist(paths: Iterable[str], *, why: str) -> None:
 
 AST_GREP_CONFIG = "sgconfig.yml"
 AST_GREP_RULE_DIR = ".ast-grep"
+
+
+def run_ast_grep_rule(rule: str, *paths: str, cwd: Path) -> tuple[int, list[dict]]:
+    """Return the exit status and matches. Fail if ast-grep could not run the rule."""
+    proc = subprocess.run(
+        [str(venv_ast_grep()), "scan", "--rule", rule, *paths, "--json=compact"],
+        capture_output=True,
+        text=True,
+        cwd=cwd,
+        check=False,
+    )
+    assert proc.returncode in (0, 1), f"ast-grep exited {proc.returncode}: {proc.stderr[:400]!r}"
+    return proc.returncode, json.loads(proc.stdout or "[]")
 
 
 def venv_ast_grep() -> Path:
