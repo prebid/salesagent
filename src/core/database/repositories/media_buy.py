@@ -232,21 +232,10 @@ class MediaBuyRepository(SessionEffectsMixin):
             select(MediaBuy).where(
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
-                _on_account(account_id),
+                _on_account(self._tenant_id, principal_id, account_id),
                 MediaBuy.idempotency_key == idempotency_key,
             )
         ).first()
-
-    def get_by_id_or_idempotency_key(self, identifier: str, principal_id: str, *, account_id: str) -> MediaBuy | None:
-        """Get a media buy by ID first, then fall back to idempotency_key.
-
-        ``account_id`` scopes the idempotency-key fallback to the spec's
-        (agent, account, key) tuple.
-        """
-        result = self.get_by_id(identifier)
-        if result is None:
-            result = self.find_by_idempotency_key(identifier, principal_id, account_id=account_id)
-        return result
 
     # ------------------------------------------------------------------
     # List queries
