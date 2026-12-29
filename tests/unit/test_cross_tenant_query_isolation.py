@@ -159,8 +159,8 @@ class TestApproveMediaBuyTenantIsolation:
 # query's NULL comparison, which matched nothing.)
 #
 # MediaPackage queries are not covered here
-# because MediaPackage has no tenant_id column -- its isolation comes through the
-# media_buy_id FK to MediaBuy (globally unique PK).
+# because a package is read through its buy -- its isolation comes through the
+# (media_buy_id, tenant_id) key to MediaBuy.
 
 
 class TestAdminDeliveryTenantIsolation:
@@ -311,4 +311,4 @@ class TestAdminDeliveryTenantIsolation:
         )
 
     # NOTE: _get_media_buy_delivery_impl MediaPackage query is NOT tested here because
-    # MediaPackage has no tenant_id column. Tenant isolation via media_buy_id FK is sufficient.
+    # a package is read through its buy, on the (media_buy_id, tenant_id) key.

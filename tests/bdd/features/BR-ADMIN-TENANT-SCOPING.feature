@@ -266,8 +266,9 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
   # The media buys page names the products each buy's packages name. The buyer chose those
   # ids, so the page looks them up in the target tenant's catalogue alone
   # (tenants.media_buys_list): an id another tenant uses must not put that tenant's product
-  # name on this page. The seeded buy names a product id the target's catalogue lacks. The
-  # name holds no character HTML escapes, so its absence from the page is not an escape.
+  # name on this page. The seeded buy books the target's own catalogue product, and another
+  # tenant holds a product under the same id. The name holds no character HTML escapes, so its
+  # absence from the page is not an escape.
   @T-ADMIN-SCOPE-015 @auth @edge-case
   Scenario: The media buys page names no product of another tenant
     Given another tenant holds a product named "Product of another tenant" under the product id the target tenant's media buy names

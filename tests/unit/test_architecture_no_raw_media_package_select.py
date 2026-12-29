@@ -2,7 +2,7 @@
 
 Production code reaches a buy's packages through the buy: it reads the
 MediaBuy through MediaBuyRepository and takes ``buy.packages``. A direct
-select() bypasses tenant isolation (MediaPackage has no tenant_id) and
+select() bypasses the buy's tenant check and
 the repository pattern.
 
 Integration tests are excluded — they need direct DB access for assertions.

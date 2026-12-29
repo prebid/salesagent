@@ -290,7 +290,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         The buy's one package collection: a unit reads and writes a buy's packages through it,
         so a package written on the unit is in every later read, and an in-place change to a
         package is a change to the collection's row. Tenant isolation is the buy's
-        (:meth:`get_by_id`): ``MediaPackage`` has no ``tenant_id`` column.
+        (:meth:`get_by_id`), and a package is on its buy's tenant (``fk_media_packages_media_buy``).
         """
         buy = self.get_by_id(media_buy_id)
         return [] if buy is None else list(buy.packages)
@@ -420,6 +420,23 @@ class MediaBuyRepository(SessionEffectsMixin):
                     MediaBuy.tenant_id == self._tenant_id,
                     MediaBuy.status.in_(statuses),
                 )
+            ).all()
+        )
+
+    def buys_booking(self, product_id: str) -> list[MediaBuy]:
+        """The tenant's buys, in any status, with a package that books *product_id*, oldest first.
+
+        Read off the package rows (``MediaPackage.product_id``, the foreign key that keeps a booked
+        product from being deleted), never the stored request.
+        """
+        booking = select(MediaPackage.media_buy_id).where(
+            MediaPackage.tenant_id == self._tenant_id, MediaPackage.product_id == product_id
+        )
+        return list(
+            self._session.scalars(
+                select(MediaBuy)
+                .where(MediaBuy.tenant_id == self._tenant_id, MediaBuy.media_buy_id.in_(booking))
+                .order_by(MediaBuy.created_at, MediaBuy.media_buy_id)
             ).all()
         )
 

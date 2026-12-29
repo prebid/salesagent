@@ -323,39 +323,16 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
         seed_default_account(obj.tenant_id, obj.principal_id)
 
     @factory.post_generation
-    def persisted_packages(obj, create, extracted, **kwargs):  # noqa: N805 — factory_boy hook signature
-        """Materialize the ``MediaPackage`` row each persisted request package names.
-
-        A buy production created always has them: ``create_media_buy`` writes one row per
-        package and injects that row's ``package_id`` back into ``raw_request``. The rows
-        are the buy's packages: ``get_media_buy_delivery`` reports one entry per row, priced
-        from the row's ``pricing_info``. A factory buy without them is a shape production
-        cannot produce — the same reason ``account_id`` above seeds a real Account row.
-
-        Only packages that NAME a ``package_id`` get a row (``persisted_request_packages``).
-
-        Named ``persisted_packages`` rather than ``packages`` so the model's own
-        relationship stays reachable as a constructor kwarg.
-        """
-        if not create or MediaBuyFactory._meta.sqlalchemy_session is None:
-            return
-        for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
-            MediaPackageFactory(media_buy=obj, package_id=package["package_id"])
-
-    @factory.post_generation
     def booked_products(obj, create, extracted, **kwargs):  # noqa: N805 — factory_boy hook signature
         """Store each product the buy's packages book, when the tenant does not hold it yet.
 
-        A buy production created books products its tenant sells, and every call on a booked
-        buy reaches its ad server through those products (``adapter_factory.BuyAdapters``,
-        #2523). A factory buy naming a product the
-        tenant does not hold is a shape production cannot produce. Each stored product carries
-        the pricing options its packages name, since a product the catalog offers has at least
-        one. Runs after ``persisted_packages``, so the package rows are as before.
-        ``booked_products=False`` leaves the products out.
+        A buy production created books products its tenant sells, and a package row names its
+        product by a foreign key (``fk_media_packages_product``, #2964), so this runs before
+        ``persisted_packages``. Each stored product carries the pricing options its packages
+        name, since a product the catalog offers has at least one.
         """
         session = MediaBuyFactory._meta.sqlalchemy_session
-        if not create or extracted is False or session is None:
+        if not create or session is None:
             return
         from src.core.database.models import Product
         from tests.factories.product import priced_product
@@ -378,6 +355,26 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
                 ]
                 or [{}],
             )
+
+    @factory.post_generation
+    def persisted_packages(obj, create, extracted, **kwargs):  # noqa: N805 — factory_boy hook signature
+        """Materialize the ``MediaPackage`` row each persisted request package names.
+
+        A buy production created always has them: ``create_media_buy`` writes one row per
+        package and injects that row's ``package_id`` back into ``raw_request``. The rows
+        are the buy's packages: ``get_media_buy_delivery`` reports one entry per row, priced
+        from the row's ``pricing_info``. A factory buy without them is a shape production
+        cannot produce — the same reason ``account_id`` above seeds a real Account row.
+
+        Only packages that NAME a ``package_id`` get a row (``persisted_request_packages``).
+
+        Named ``persisted_packages`` rather than ``packages`` so the model's own
+        relationship stays reachable as a constructor kwarg.
+        """
+        if not create or MediaBuyFactory._meta.sqlalchemy_session is None:
+            return
+        for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
+            MediaPackageFactory(media_buy=obj, package_id=package["package_id"])
 
 
 def _ensure_default_account(tenant_id: str) -> str:
@@ -436,8 +433,15 @@ class MediaPackageFactory(UpdatedInPlaceMixin, ParentRowsFactory):
     @classmethod
     def _create(cls, model_class, *args, **kwargs):
         session = cls._meta.sqlalchemy_session
-        if session is not None and "package_config" in kwargs:
-            kwargs["package_config"] = _with_booked_contract(session, kwargs)
+        if session is not None:
+            # A package is on its buy's tenant (fk_media_packages_media_buy), which
+            # MediaBuy.packages copies when production appends a row; a factory row is
+            # added on its own, so it copies the tenant here.
+            if "tenant_id" not in kwargs:
+                media_buy = kwargs.get("media_buy") or session.get(MediaBuy, kwargs["media_buy_id"])
+                kwargs["tenant_id"] = media_buy.tenant_id
+            if "package_config" in kwargs:
+                kwargs["package_config"] = _with_booked_contract(session, kwargs)
         return super()._create(model_class, *args, **kwargs)
 
     class Params:
