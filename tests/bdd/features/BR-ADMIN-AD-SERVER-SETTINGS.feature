@@ -281,6 +281,19 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | {"gam_manual_approval": false, "gam_manual_approval_required": true}    | gam_manual_approval_required | This field matches a shape the schema forbids. |
       | {"manual_approval_required": true, "gam_manual_approval_required": false} | gam_manual_approval_required | This field matches a shape the schema forbids. |
 
+  # The admin app prints a None as nothing (jinja_env.finalize in src/admin/app.py), so a page
+  # carries an unset optional setting back empty. The GAM connection card's hidden trafficker id is
+  # what "Refresh GAM Info" posts to /gam/configure, which refuses the text "None" as not numeric.
+  @T-ADMIN-ADSETTINGS-045
+  Scenario: The settings page carries an unset GAM trafficker id back as an empty value
+    Given the seller runs the "google_ad_manager" ad server with:
+      | field        | value             |
+      | network_code | 12345678          |
+      | auth         | bdd-refresh-token |
+    When the operator opens the seller's settings page
+    Then the page returns status 200
+    And the settings page's GAM connection card carries back an empty trafficker id
+
   # The business-rules form also sets the ad server's approval setting. A tenant whose ad-server
   # settings the factory refuses has the whole form refused, before any of it is stored: the
   # settings are read before the policies are written, so the operator never gets an error for a

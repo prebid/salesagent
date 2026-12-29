@@ -263,6 +263,16 @@ def when_open_settings_page(ctx: dict) -> None:
     ctx["admin_page"] = _env(ctx).open_tenant_settings()
 
 
+@then("the settings page's GAM connection card carries back an empty trafficker id")
+def then_gam_card_carries_empty_trafficker_id(ctx: dict) -> None:
+    """The card's hidden ``gam_trafficker_id``, which "Refresh GAM Info" posts, is the empty string."""
+    soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+    carried = [
+        field.get("value") for field in soup.find_all("input", attrs={"id": "gam_trafficker_id", "type": "hidden"})
+    ]
+    assert carried == [""], f"the GAM connection card carries the trafficker ids {carried}"
+
+
 def _index_row_status(ctx: dict, name: str) -> Any:
     """The status cell of the tenant index's row for the tenant named *name*."""
     soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
