@@ -14,7 +14,7 @@ __all__ = [
 
 import logging
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -85,6 +85,7 @@ from src.core.exceptions import (
     AdCPValidationError,
     AdCPWorkflowError,
 )
+from src.core.format_slots import ProductFormats
 from src.core.schemas import (
     AdapterGetMediaBuyDeliveryResponse,
     AffectedPackage,
@@ -1513,22 +1514,18 @@ class Adapter(AdServerAdapter[Settings]):
         )
 
     @classmethod
-    def default_product_config(
-        cls,
-        delivery_type: str,
-        formats: Sequence[object] | None = None,
-        *,
-        format_options: Iterable[object] | None = None,
-    ) -> dict[str, Any]:
+    def default_product_config(cls, delivery_type: str, formats: ProductFormats) -> dict[str, Any]:
         """GAM's defaults for the delivery type, with a creative placeholder per slot the formats state."""
-        return GAMProductConfigService.generate_default_config(delivery_type, formats, format_options=format_options)
+        return GAMProductConfigService.generate_default_config(
+            delivery_type, formats.format_ids, format_options=formats.format_options
+        )
 
     @classmethod
-    def creative_slot_sizes(
-        cls, formats: Iterable[object] | None, format_options: Iterable[object] | None
-    ) -> list[tuple[int, int]]:
+    def creative_slot_sizes(cls, formats: ProductFormats) -> list[tuple[int, int]]:
         """GAM's slots: a native kind's 1x1 native slot, and every other kind's fixed sizes."""
-        return [(slot["width"], slot["height"]) for slot in product_gam_slots(formats, format_options)]
+        return [
+            (slot["width"], slot["height"]) for slot in product_gam_slots(formats.format_ids, formats.format_options)
+        ]
 
     @classmethod
     def validate_product_config(cls, config: dict[str, Any]) -> tuple[bool, str | None]:

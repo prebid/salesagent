@@ -8,8 +8,8 @@ arms through :func:`product_slots` with its own reading of a declaration;
 """
 
 import logging
-from collections.abc import Callable, Hashable, Iterable
-from typing import Any
+from collections.abc import Callable, Hashable, Iterable, Sequence
+from typing import Any, Protocol
 
 from pydantic import ValidationError
 
@@ -20,6 +20,21 @@ logger = logging.getLogger(__name__)
 
 #: A slot's ``(width, height)``.
 Size = tuple[int, int]
+
+
+class ProductFormats(Protocol):
+    """A product's formats as one value: its ``format_options[]`` and its deprecated ``format_ids[]``.
+
+    The adapter contract takes this one value, not the two lists, so no caller can pass one list
+    and drop the other. A ``FormatContract`` (``product.format_contract``, or the contract the add
+    form builds) and a schema ``Product`` each satisfy it as they are.
+    """
+
+    @property
+    def format_ids(self) -> Sequence[object] | None: ...
+
+    @property
+    def format_options(self) -> Iterable[object] | None: ...
 
 
 def declaration_sizes(declaration: Any) -> list[Size]:

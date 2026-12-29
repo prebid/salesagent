@@ -966,14 +966,10 @@ def add_product(tenant_id):
                     else:
                         delivery_type = "non_guaranteed"
 
-                # The ad server's defaults for a new product. ``None`` for the legacy arm: a
-                # product created here has none. The seeder takes ``format_options`` so it can
-                # derive its placeholder from the canonical declarations (cd0d9921f) the product
-                # will be served -- its profile's when it links one.
-                implementation_config = (
-                    adapter_class.default_product_config(delivery_type, None, format_options=contract.format_options)
-                    or {}
-                )
+                # The ad server's defaults for a new product, seeded from the format contract the
+                # product will be served -- its profile's when it links one -- as the booking path
+                # seeds it from the served product.
+                implementation_config = adapter_class.default_product_config(delivery_type, contract) or {}
                 # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
                 # ast-grep-ignore: no-ad-server-id-branch
                 if adapter_type == gam.ID:
