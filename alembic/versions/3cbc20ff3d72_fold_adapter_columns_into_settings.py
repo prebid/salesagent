@@ -33,7 +33,11 @@ The same upgrade folds each principal's flat ``<x>_advertiser_id`` keys, which a
 wrote, under the adapter's id: ``{"gam_advertiser_id": "9"}`` becomes
 ``{"google_ad_manager": {"advertiser_id": "9"}}``, the one form every reader looks at
 (``src/core/platform_mappings.py``). Main's reader preferred a nested advertiser to a flat key,
-so a mapping that has both keeps the nested one, and a flat key that names no advertiser goes.
+so a mapping that has both keeps the nested one, unless the nested one is empty or null, where
+main's GAM booking fell back to the flat key. A flat key that names no advertiser goes.
+
+The upgrade stops before any write when a record names an ``adapter_type`` outside the two
+registered adapters and the removed ones, listing each such tenant (``_refuse_unplaced_ids``).
 
 DOWNGRADE leaves the principals' nested advertisers, which main's reader looks at first. It
 recreates the columns with their previous types and defaults and writes each value
@@ -140,8 +144,8 @@ def _folded_mappings(mappings: dict[str, Any]) -> dict[str, Any]:
         value = folded.pop(flat_key)
         nested = folded.get(adapter_id)
         nested = nested if isinstance(nested, dict) else {}
-        if any(field in nested for field in _ADVERTISER_FIELDS) or not value:
-            continue  # main read the nested advertiser, or the flat key named none
+        if any(nested.get(field) for field in _ADVERTISER_FIELDS) or not value:
+            continue  # main booked with the nested advertiser, or the flat key named none
         folded[adapter_id] = {**nested, "advertiser_id": value}
     return folded
 
@@ -239,9 +243,31 @@ def _write_document(tenant_id: str, document: dict[str, Any]) -> None:
     )
 
 
+#: Every ``adapter_type`` this revision places: the two registered adapters and the removed
+#: ones, whose columns it keeps under their names. A frozen copy, as ``_FLAT_ADVERTISER_KEYS``.
+_PLACED_IDS = frozenset({_GAM, _MOCK, "kevel", "triton", "triton_digital", "broadstreet", "xandr"})
+
+
+def _refuse_unplaced_ids() -> None:
+    """Stop before any write when a record names an ``adapter_type`` this revision cannot place.
+
+    Such a record has no settings model to fold into, and guessing one would book on an ad server
+    the seller never chose. The operator re-points each listed record, then runs the upgrade again.
+    """
+    rows = op.get_bind().execute(sa.text("SELECT tenant_id, adapter_type FROM adapter_config")).all()
+    unplaced = sorted((tenant_id, adapter_type) for tenant_id, adapter_type in rows if adapter_type not in _PLACED_IDS)
+    if unplaced:
+        listed = ", ".join(f"{tenant_id} ({adapter_type!r})" for tenant_id, adapter_type in unplaced)
+        raise RuntimeError(
+            f"adapter_config records name an ad server this revision cannot place: {listed}. "
+            "Set each record's adapter_type to google_ad_manager or mock, then upgrade again."
+        )
+
+
 def upgrade() -> None:
     """Write each record's settings document from its columns, drop the columns, and fold the
-    principals' flat advertiser keys."""
+    principals' flat advertiser keys. Stops first when a record names an id it cannot place."""
+    _refuse_unplaced_ids()
     for row in _rows([*_GAM_FIELDS, *_GAM_AUTH_COLUMNS, *_KEVEL_TRITON, "mock_manual_approval_required"]):
         if row["adapter_type"] == _GAM:
             document = _gam_document(row)

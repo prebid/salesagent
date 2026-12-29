@@ -77,6 +77,20 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     And Google Ad Manager received no order and no line item
     And Google Ad Manager was asked twice for the user it signs in as
 
+  # A stored key google-auth cannot build credentials from is the seller's configuration, as a
+  # key that is not JSON is: CONFIGURATION_ERROR (compliance-error-codes.mdx), never an internal
+  # error. ServiceAccount.for_key refuses such a key, so only a key stored before it checked keys
+  # can be one; the settings fold copies a stored key as it is. GAM receives nothing.
+  @T-UC-002-local-gam-malformed-service-account-key @extension
+  Scenario: A seller whose stored service-account key Google cannot read books nothing, and the buyer reads CONFIGURATION_ERROR
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the seller's stored Google Ad Manager service-account key is '{}'
+    When the Buyer Agent sends the create_media_buy request
+    Then the response contains error code CONFIGURATION_ERROR
+    And Google Ad Manager received no order and no line item
+
   @T-UC-002-local-gam-trafficker-lookup-quota-retried @extension
   Scenario: A seller whose network refuses to name its user for quota once asks again, and books the buy
     Given a valid create_media_buy request

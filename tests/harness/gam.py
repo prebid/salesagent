@@ -1169,6 +1169,23 @@ class GamSellerMixin:
                 thread.join(timeout=30)
                 assert not thread.is_alive(), f"background approval {thread.name} did not end"
 
+    def store_gam_service_account_key(self, key_json: str) -> None:
+        """The seller signs in to GAM with a service account whose stored key is *key_json*, as it is.
+
+        The key is stored as the settings fold leaves one stored before ``ServiceAccount.for_key``
+        checked keys: its ciphertext and no email. No writer stores such a key today. On e2e the
+        live server reads the same record.
+        """
+        from src.adapters import gam
+        from src.adapters.gam.settings import ServiceAccount
+        from src.core.adapter_factory import stored_settings
+        from src.core.database.models import AdapterConfig
+        from src.core.utils.encryption import Secret
+
+        settings = stored_settings(self._session.get(AdapterConfig, self._tenant_id))
+        settings.auth = ServiceAccount(key_json=Secret.encrypt(key_json))
+        self.run_ad_server(gam.ID, settings)
+
     @realize_e2e(_sync_a_line_item_on_the_configured_network)
     def record_line_item_sync(self, line_item_id: str, *, impressions: int) -> None:
         """The seller's last sync of GAM line item *line_item_id*, just now, recorded *impressions*."""
