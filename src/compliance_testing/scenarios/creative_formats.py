@@ -14,13 +14,13 @@ from typing import TYPE_CHECKING, Any
 
 from adcp.server import TestControllerError
 
-from src.compliance_testing.sandbox_directives import SANDBOX_DIRECTIVES, SeededFormat
+from src.compliance_testing.sandbox_directives import SANDBOX_DIRECTIVES
 from src.compliance_testing.scenarios._base import ScenarioBase, required
-from src.compliance_testing.seeding import diverging, refuse_divergence, validate_fixture
+from src.compliance_testing.seeding import refuse_divergence, validate_fixture
 from src.core.creative_agent_registry import get_creative_agent_registry
 from src.core.resolved_identity import PublicIdentity
-from src.core.schemas import Format, ListCreativeFormatsRequest, ListCreativeFormatsResponse
-from src.core.tools.creative_formats import _list_creative_formats_impl, catalogue_lists_format, declared_formats
+from src.core.schemas import Format
+from src.core.tools.creative_formats import catalogue_lists_format, declared_formats, make_format_listing
 
 if TYPE_CHECKING:
     from adcp.server.base import ToolContext
@@ -39,12 +39,11 @@ def _seeded_format(format_id: str, fixture: Mapping[str, Any]) -> Format:
         return Format.model_validate({**declared, "format_id": {"agent_url": agent_url, "id": format_id}})
 
 
-def controller_list_formats_impl(
-    req: ListCreativeFormatsRequest | None, identity: PublicIdentity
-) -> ListCreativeFormatsResponse:
-    return _list_creative_formats_impl(
-        req, identity, extra_formats=tuple(SANDBOX_DIRECTIVES.seeded_creative_formats(identity))
-    )
+def _seeded_formats(identity: PublicIdentity) -> list[Format]:
+    return SANDBOX_DIRECTIVES.seeded_creative_formats(identity)
+
+
+controller_list_formats_impl = make_format_listing(_seeded_formats)
 
 
 class CreativeFormatScenarios(ScenarioBase):
@@ -66,13 +65,12 @@ class CreativeFormatScenarios(ScenarioBase):
         declared = declared_formats(identity.tenant_id)
         if catalogue_lists_format(registry, declared, candidate):
             raise TestControllerError("INVALID_PARAMS", f"format {seeded_id!r} is reserved by the seller catalogue")
-        wanted = candidate.model_dump(mode="json", exclude_none=True)
-        previous = SANDBOX_DIRECTIVES.seed_creative_format(identity, SeededFormat(format=candidate, fixture=wanted))
+        previous = SANDBOX_DIRECTIVES.seed_creative_format(identity, candidate)
         if previous is None:
             return {"message": f"creative format {seeded_id!r} seeded"}
         refuse_divergence(
             "creative format",
             seeded_id,
-            sorted(set(diverging(previous.fixture, wanted)) | set(diverging(wanted, previous.fixture))),
+            sorted(name for name in Format.model_fields if getattr(previous, name) != getattr(candidate, name)),
         )
         return {"message": f"creative format {seeded_id!r} already seeded"}

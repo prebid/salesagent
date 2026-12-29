@@ -20,7 +20,6 @@ from src.compliance_testing.sandbox_directives import (
     GET_PRODUCTS,
     RejectedArm,
     SandboxDirectives,
-    SeededFormat,
     SubmittedArm,
     UpstreamOutage,
 )
@@ -338,11 +337,11 @@ def test_a_bare_assertion_on_force_get_products_arm_still_writes_nothing(monkeyp
     assert store._arms == {} and store._outages == {}
 
 
-def _seeded(format_id: str = "pagination_integrity_format_1", name: str = "Format A") -> SeededFormat:
+def _seeded(format_id: str = "pagination_integrity_format_1", name: str = "Format A") -> Format:
     fmt = Format.model_validate(
         {"format_id": {"agent_url": "https://creative.adcontextprotocol.org", "id": format_id}, "name": name}
     )
-    return SeededFormat(format=fmt, fixture={"name": name})
+    return fmt
 
 
 def test_a_format_under_a_live_accounts_key_is_never_listed() -> None:
@@ -382,7 +381,7 @@ def test_an_equivalent_reseed_is_kept_and_a_diverging_one_is_not_stored() -> Non
     assert store.seed_creative_format(_caller(sandbox=True), _seeded()) is None
     assert store.seed_creative_format(_caller(sandbox=True), _seeded()) == _seeded()
     previous = store.seed_creative_format(_caller(sandbox=True), _seeded(name="Renamed"))
-    assert previous is not None and previous.fixture == {"name": "Format A"}
+    assert previous is not None and previous.name == "Format A"
     assert [f.name for f in store.seeded_creative_formats(_caller(sandbox=True))] == ["Format A"]
 
 

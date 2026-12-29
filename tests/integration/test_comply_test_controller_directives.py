@@ -40,10 +40,15 @@ def _brief():
     return GetProductsRequest(buying_mode="brief", brief="Curate display inventory for a fall trail campaign.")
 
 
-def _get_products(identity):
-    from src.compliance_testing.sandbox_directives import controller_get_products_impl as _get_products_impl
+async def _controlled_products(req, identity):
+    from src.compliance_testing import wrap_get_products
+    from src.core.tools.products import _get_products_impl
 
-    return asyncio.run(_get_products_impl(req=_brief(), identity=identity))
+    return await wrap_get_products(_get_products_impl)(req, identity)
+
+
+def _get_products(identity):
+    return asyncio.run(_controlled_products(req=_brief(), identity=identity))
 
 
 def _nothing_pending(store, env: ComplyTestControllerEnv) -> bool:
@@ -205,7 +210,6 @@ def test_an_outage_for_another_tool_is_refused(integration_db, _fresh_state) -> 
 
 def test_a_forced_task_records_the_request_account_for_completion(integration_db, _fresh_state) -> None:
     """force_task_completion resolves the task's account from ``request_data["account"]``, as a real dump carries it."""
-    from src.compliance_testing.sandbox_directives import controller_get_products_impl as _get_products_impl
     from src.core.database.repositories.uow import WorkflowUoW
     from src.core.schemas import GetProductsRequest
 
@@ -216,7 +220,7 @@ def test_a_forced_task_records_the_request_account_for_completion(integration_db
         req = GetProductsRequest(
             buying_mode="brief", brief="Curate display inventory.", account={"account_id": env.caller_account_id(True)}
         )
-        asyncio.run(_get_products_impl(req=req, identity=identity))
+        asyncio.run(_controlled_products(req=req, identity=identity))
         with WorkflowUoW(env.identity.tenant_id) as uow:
             assert uow.workflows is not None
             step = uow.workflows.buyer_task(
@@ -302,7 +306,6 @@ def test_a_live_sibling_cannot_count_list_or_poll_sandbox_tasks(integration_db, 
 
 
 def test_full_length_task_id_preserves_the_webhook_filter(integration_db, _fresh_state):
-    from src.compliance_testing.sandbox_directives import controller_get_products_impl
     from src.core.schemas import GetProductsRequest, GetTaskStatusRequest, ListTasksRequest
     from src.core.tools.task_management import _get_task_status_impl, _list_tasks_impl
 
@@ -316,7 +319,7 @@ def test_full_length_task_id_preserves_the_webhook_filter(integration_db, _fresh
             buying_mode="brief",
             push_notification_config={"url": "https://buyer.example/hook", "operation_id": "op_discovery"},
         )
-        assert asyncio.run(controller_get_products_impl(req, identity)).task_id == key
+        assert asyncio.run(_controlled_products(req, identity)).task_id == key
         status = asyncio.run(_get_task_status_impl(GetTaskStatusRequest(task_id=key), identity))
         assert status.has_webhook is True
         for enabled in (True, False):
