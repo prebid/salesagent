@@ -307,30 +307,3 @@ class TestCreativeAssignmentRepositoryCreate:
 
         db_obj = session.add.call_args[0][0]
         assert db_obj.weight == 100
-
-
-class TestCreativeAssignmentRepositoryDelete:
-    """delete() removes an assignment by ID."""
-
-    def test_deletes_existing(self):
-        """delete() returns True when assignment found and deleted."""
-        session = MagicMock()
-        fake_assignment = MagicMock()
-        session.scalars.return_value.first.return_value = fake_assignment
-
-        repo = CreativeAssignmentRepository(session, "t1")
-        result = repo.delete("assign_1")
-
-        assert result is True
-        session.delete.assert_called_once_with(fake_assignment)
-
-    def test_returns_false_when_not_found(self):
-        """delete() returns False when assignment not found."""
-        session = MagicMock()
-        session.scalars.return_value.first.return_value = None
-
-        repo = CreativeAssignmentRepository(session, "t1")
-        result = repo.delete("nonexistent")
-
-        assert result is False
-        session.delete.assert_not_called()

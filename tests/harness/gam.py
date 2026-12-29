@@ -680,15 +680,37 @@ class GamSellerMixin:
         return str(self.get_one(MediaPackage, package_id=package_id).media_buy_id)
 
     def unassign_creative(self, creative_id: str, package_id: str) -> None:
-        """*creative_id* is no longer assigned to *package_id*: the row gone, as ``update_media_buy`` removes it.
+        """The buyer removes *creative_id* from *package_id* through ``update_media_buy``, and the seller accepts.
 
-        Nothing is asked of GAM, which keeps the association it made.
+        The removal is the spec's ``remove_creative`` (update_media_buy.mdx v3.2.7): the
+        package's ``creative_assignments`` sent as the desired set, without the creative. Sent
+        over the REST route on every transport, in process or against the live stack, so the
+        seller's own removal runs, the ad server's stop included; the scenario's transport
+        grades what follows.
         """
-        from src.core.database.models import CreativeAssignment
+        import uuid
 
-        assignment = self.get_one(CreativeAssignment, creative_id=creative_id, package_id=package_id)
-        self.get_session().delete(assignment)
+        from src.core.database.models import CreativeAssignment, MediaBuy
+
         self._commit_factory_data()
+        media_buy_id = self.booked_buy_id(package_id)
+        kept = [
+            {"creative_id": assignment.creative_id}
+            for assignment in self.query(CreativeAssignment, media_buy_id=media_buy_id, package_id=package_id)
+            if assignment.creative_id != creative_id
+        ]
+        body = {
+            "account": {"account_id": self.get_one(MediaBuy, media_buy_id=media_buy_id).account_id},
+            "idempotency_key": f"unassign-{uuid.uuid4().hex}",
+            "packages": [{"package_id": package_id, "creative_assignments": kept}],
+        }
+        response = self._http_request(
+            "PUT", f"/api/v1/media-buys/{media_buy_id}", body=body, credential=self.credential()
+        )
+        assert response.status_code == 200, (
+            f"the seller refused the buyer's removal of {creative_id!r} from {package_id!r}: "
+            f"{response.status_code} {response.text}"
+        )
 
     def pause_booked_package(self, package_id: str) -> None:
         """Pause *package_id* of the env's buyer's booked buy, in the column ``update_media_buy`` writes."""

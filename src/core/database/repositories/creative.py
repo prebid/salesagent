@@ -746,27 +746,11 @@ class CreativeAssignmentRepository:
     def delete_row(self, assignment: CreativeAssignment) -> None:
         """Delete an assignment this repository already handed the caller.
 
-        ``delete(assignment_id)`` re-selects; the replace-a-package's-creatives paths
-        have just listed the rows and know which to drop, so re-reading each one by id
-        is a query per row for information already in hand.
+        The one way an assignment is removed. Its one caller is update_media_buy's drop rule
+        (``_replace_package_assignments``), which also stops the creative on the package's
+        line item at the ad server.
         """
         self._session.delete(assignment)
-
-    def delete(self, assignment_id: str) -> bool:
-        """Delete an assignment by its ID within this tenant.
-
-        Returns True if deleted, False if not found.
-        """
-        assignment = self._session.scalars(
-            select(CreativeAssignment).where(
-                CreativeAssignment.tenant_id == self._tenant_id,
-                CreativeAssignment.assignment_id == assignment_id,
-            )
-        ).first()
-        if assignment is None:
-            return False
-        self._session.delete(assignment)
-        return True
 
     # ------------------------------------------------------------------
     # Cross-model lookups (for assignment workflow)

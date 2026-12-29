@@ -280,9 +280,10 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
   # GAM keeps a creative's associations until it is told otherwise, so in both states below the
   # prior revision goes on serving. "The prior revision is not kept serving during review"
   # (sync_creatives.mdx v3.2.7 :275) names no state that ends the obligation. The hold reaches the
-  # ad server through the creative's buys and their products, so both reach nothing until the
-  # defect named above each is fixed; both are strict expected failures against that issue
-  # (tests/bdd/conftest.py _XFAIL_TAGS). The buyer sends the change alone and assigns it nowhere.
+  # ad server through the creative's buys and their products, so neither state reaches it. A
+  # deleted product is a strict expected failure against its issue (tests/bdd/conftest.py
+  # _XFAIL_TAGS). A removed assignment stopped serving when it was removed, so there is nothing
+  # left to hold. The buyer sends the change alone and assigns it nowhere.
 
   # The buy's product was deleted, so the buy reaches no adapter. #2483 archives products instead
   # of deleting them, and the buy keeps reaching its adapter.
@@ -297,8 +298,10 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
     And Google Ad Manager holds that creative on line items "5000031" as not serving
 
-  # The buyer removed the creative from its last package, so the creative has no buy. #2944 stops
-  # the creative on that line item at the ad server when the assignment is removed.
+  # The buyer removed the creative from its last package, so the creative has no buy. The removal
+  # is update_media_buy.mdx's remove_creative (v3.2.7), "Creative omitted from ...
+  # packages[].creative_assignments on a replacement payload", and the seller stopped the creative
+  # on that package's line item at the ad server when it accepted the removal (#2944).
   @T-UC-006-local-gam-change-under-review-held-assignment-removed
   Scenario: A changed creative under review stops serving at GAM after it was removed from its last package
     Given the buyer holds a buy booked in Google Ad Manager as order "6000031" in status "pending_start" whose package "pkg-only" is line item "5000031" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
@@ -309,6 +312,21 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     When the Buyer Agent syncs the creative with assignments
     Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
     And Google Ad Manager holds that creative on line items "5000031" as not serving
+
+  # Removing a creative from one package stops it on that package's line item and nowhere else:
+  # update_media_buy.mdx (v3.2.7) remove_creative omits the creative from that package's
+  # replacement payload, and the creative's other assignments stand (#2944). Assigned to that
+  # package again, the creative serves there again: the push turns on the association GAM kept
+  # turned off. The two buys are separate orders, so the push to one does not reach the other.
+  @T-UC-006-local-gam-removed-assignment-serves-again-once-reassigned
+  Scenario: A creative removed from one package stops serving only there, and serves there again once it is assigned back
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000052" in status "pending_start" whose package "pkg-kept" is line item "5000052" accepting 300x250
+    And the buyer holds a buy booked in Google Ad Manager as order "6000053" in status "pending_start" whose package "pkg-removed" is line item "5000053" accepting 300x250
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to packages "pkg-kept, pkg-removed"
+    And the buyer removed creative "cr-banner" from package "pkg-removed"
+    When the Buyer Agent references library creative "cr-banner", without resending it, assigned to package "pkg-removed"
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000052, 5000053" as serving
 
   # The hold acts for the sync's caller on the account the request names: the creative's buys on
   # that account, through their products' adapters (owner ruling 2026-12-23). Every piece of state

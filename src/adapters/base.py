@@ -211,6 +211,10 @@ class CreativeTrafficker(Protocol):
 
     def set_creative_serving(self, creative_id: str, /, *, serving: bool) -> None: ...
 
+    def set_creative_serving_on_packages(
+        self, creative_id: str, packages: Sequence[StoredPackage], /, *, serving: bool
+    ) -> None: ...
+
 
 class InventorySync(Protocol):
     """Reads the ad server's inventory and orders into the seller's store, each call as one recorded sync job.
