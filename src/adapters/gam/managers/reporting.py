@@ -27,23 +27,11 @@ class GAMReportingManager:
         """
         self.gam_client = gam_client
         self.config = config
-        # ThreadRegistry reaps dead reporting threads on every read. The reap
-        # callback drops the parallel _stop_signals entry in lockstep
-        # (lock-free dict.pop — ABBA-safe vs self._lock).
+        # ThreadRegistry reaps dead reporting threads on every read, and drops
+        # each one's stop signal with it.
         self._active_reports = ThreadRegistry()
-        self._stop_signals: dict[str, threading.Event] = {}
-        self._lock = threading.Lock()  # Protect _stop_signals
-        self._active_reports.add_reap_callback(self._on_report_reaped)
 
         logger.info("✅ GAM Reporting Manager initialized")
-
-    def _on_report_reaped(self, media_buy_id: str) -> None:
-        """Drop the parallel _stop_signals entry when a dead report is reaped.
-
-        Lock-free (``dict.pop`` is atomic under the GIL). MUST NOT acquire
-        ``self._lock`` — see ThreadRegistry.add_reap_callback docstring.
-        """
-        self._stop_signals.pop(media_buy_id, None)
 
     def start_delivery_reporting(
         self,
@@ -70,16 +58,11 @@ class GAMReportingManager:
             total_budget: Total campaign budget
             reporting_interval_hours: Hours between reports (default: 24)
         """
-        # Atomically reserve the slot via _stop_signals under self._lock.
-        # Concurrent callers serialize here. Never call into the registry
-        # while holding self._lock (registry has its own lock + a reap
-        # callback that re-enters _stop_signals — ABBA avoidance).
-        with self._lock:
-            if media_buy_id in self._stop_signals:
-                logger.warning(f"Delivery reporting already running for {media_buy_id}")
-                return
-            stop_signal = threading.Event()
-            self._stop_signals[media_buy_id] = stop_signal
+        # Concurrent callers serialize on the reservation: the first gets the stop signal.
+        stop_signal = self._active_reports.reserve(media_buy_id)
+        if stop_signal is None:
+            logger.warning(f"Delivery reporting already running for {media_buy_id}")
+            return
 
         # Start reporting thread (registry has its own lock)
         thread = threading.Thread(
@@ -110,10 +93,8 @@ class GAMReportingManager:
         Args:
             media_buy_id: Media buy identifier
         """
-        with self._lock:
-            if media_buy_id in self._stop_signals:
-                self._stop_signals[media_buy_id].set()
-                logger.info(f"🛑 Stopping delivery reporting for {media_buy_id}")
+        if self._active_reports.stop(media_buy_id):
+            logger.info(f"🛑 Stopping delivery reporting for {media_buy_id}")
 
     def _run_reporting(
         self,
@@ -226,12 +207,8 @@ class GAMReportingManager:
         except Exception as e:
             logger.error(f"❌ Error in delivery reporting for {media_buy_id}: {e}", exc_info=True)
         finally:
-            # Thread-safe cleanup. Drop the registry entry first (its own
-            # lock); then drop the parallel _stop_signals entry under
-            # self._lock. Never nest the two locks.
+            # Drops the thread and its stop signal together.
             self._active_reports.remove(media_buy_id)
-            with self._lock:
-                self._stop_signals.pop(media_buy_id, None)
 
             # Reset webhook sequence number
             webhook_delivery_service.reset_sequence(media_buy_id)

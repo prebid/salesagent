@@ -79,36 +79,47 @@ def test_concurrent_add_does_not_lose_entries():
             _release(t, release)
 
 
-def test_reap_callback_invoked_with_reaped_key():
-    """add_reap_callback() callbacks fire with each reaped key (dual-dict sibling cleanup)."""
+def test_reaping_a_dead_thread_drops_its_stop_signal_and_keeps_a_live_ones():
+    """A reaped key loses its stop signal with its thread; a live key keeps both."""
     reg = ThreadRegistry()
-    reaped: list[str] = []
-    reg.add_reap_callback(reaped.append)
-
-    reg.add("dead1", _dead_thread())
-    reg.add("dead2", _dead_thread())
+    reg.add("dead", _dead_thread())
     t, release = _live_thread()
     try:
+        live_signal = reg.reserve("live")
         reg.add("live", t)
-        # Triggering any read reaps both dead entries.
-        active = reg.list_active()
-        assert active == ["live"]
-        assert sorted(reaped) == ["dead1", "dead2"]
+
+        reg.reap_dead()
+
+        assert reg.list_active() == ["live"]
+        assert reg.stop_signal("dead") is None
+        assert reg.stop_signal("live") is live_signal
     finally:
         _release(t, release)
 
 
-def test_public_reap_dead_runs_callbacks_and_locks_internally():
-    """reap_dead() is a public method that reaps + fires callbacks, locking internally."""
+def test_remove_drops_the_stop_signal():
+    """remove() drops the key's stop signal with its thread, so a finished worker leaves nothing behind."""
     reg = ThreadRegistry()
-    reaped: list[str] = []
-    reg.add_reap_callback(reaped.append)
-    reg.add("gone", _dead_thread())
+    t, release = _live_thread()
+    try:
+        reg.reserve("k")
+        reg.add("k", t)
+        reg.remove("k")
+        assert reg.stop_signal("k") is None
+        assert reg.stop("k") is False
+    finally:
+        _release(t, release)
 
-    reg.reap_dead()
 
-    assert reg.list_active() == []
-    assert reaped == ["gone"]
+def test_reserve_refuses_a_held_key_and_stop_sets_the_reserved_signal():
+    """Only the first reservation of a key gets a signal, and stop() sets it before the thread starts."""
+    reg = ThreadRegistry()
+    signal = reg.reserve("k")
+    assert signal is not None
+    assert reg.reserve("k") is None
+
+    assert reg.stop("k") is True
+    assert signal.is_set()
 
 
 def test_get_returns_thread_or_none_and_reaps():

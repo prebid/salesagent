@@ -189,8 +189,8 @@ def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_con
     # above the thread is provably dead, so that call reaps the entry itself and returns
     # False on every path — including the path where nothing was ever registered.
     # Registry membership is graded where it CAN fail, by
-    # tests/unit/test_order_approval_service.py::test_approval_thread_tracks_in_registry,
-    # which asserts it TRUE while the worker is blocked on an Event. Do not re-add it.
+    # test_a_cancelled_approval_asks_the_ad_server_no_more below, which asserts it TRUE
+    # while the worker waits between asks. Do not re-add it.
 
 
 def test_start_approval_persists_running_row_with_webhook_url_before_worker_runs(approval_env):
@@ -279,3 +279,58 @@ def test_two_tenants_that_share_an_order_id_each_start_an_approval(approval_env)
     approval_env.session.rollback()
     jobs = approval_env.session.scalars(select(SyncJob).where(SyncJob.sync_id.in_([first, second]))).all()
     assert {job.tenant_id for job in jobs} == {approval_env.tenant_id, other.tenant_id}
+
+
+def test_a_cancelled_approval_asks_the_ad_server_no_more(approval_env):
+    """Cancelling an approval waiting between asks ends it: no further ask, no approval, no webhook.
+
+    The real worker runs, with an ad server that answers NOT_YET and a wait between asks
+    longer than the join budget, so only the stop signal can end the wait in time. Once it
+    ends, the job is failed, nothing is delivered to the buyer's webhook, and the
+    registry holds neither the thread nor its stop signal.
+    """
+    from src.adapters.base import ApprovalAttempt
+    from src.services import order_approval_service
+    from src.services.order_approval_service import (
+        cancel_order_approval,
+        get_approval_stop_signal,
+        is_approval_running,
+    )
+
+    asked = threading.Event()
+    asks: list[str] = []
+
+    class _NotYetAdServer:
+        def approve_order(self, order_id: str) -> ApprovalAttempt:
+            asks.append(order_id)
+            asked.set()
+            return ApprovalAttempt.NOT_YET
+
+    with (
+        patch.object(order_approval_service, "_approving_adapter", return_value=_NotYetAdServer()),
+        patch.object(order_approval_service, "BACKGROUND_APPROVAL_INTERVAL_SECONDS", int(_JOIN_TIMEOUT_SECONDS) * 4),
+        patch.object(order_approval_service, "deliver_webhook") as delivered,
+    ):
+        approval_id = start_order_approval_background(
+            order_id="12345",
+            media_buy_id="mb_123",
+            identity=PrincipalFactory.make_identity(tenant_id=approval_env.tenant_id, principal_id="principal_1"),
+            product_id=approval_env.product_id,
+            adapter_id="google_ad_manager",
+            webhook_url=_GATED_WEBHOOK_URL,
+        )
+        assert asked.wait(timeout=_GATE_TIMEOUT_SECONDS), "the worker never asked the ad server"
+        assert is_approval_running(approval_id)
+
+        assert cancel_order_approval(approval_id)
+        # The stop ends the wait at once, so the worker may be gone before the join looks.
+        _join_worker(approval_id, require_found=False)
+
+        assert asks == ["12345"], f"the ad server was asked {len(asks)} times; a cancelled approval asks once"
+        assert delivered.call_count == 0, "a cancelled approval told the buyer something"
+
+    assert get_approval_stop_signal(approval_id) is None, "the stop signal outlived the approval"
+    status = get_approval_status(approval_id)
+    assert status is not None
+    assert status["status"] == "failed"
+    assert status["error_message"] == "The order approval was stopped before it finished."

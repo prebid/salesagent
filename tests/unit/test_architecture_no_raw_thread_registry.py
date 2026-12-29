@@ -30,7 +30,11 @@ EXPECTED_VIOLATION_COUNT = len(ALLOWLIST)
 
 
 def _is_thread_dict_annotation(node: ast.AST) -> bool:
-    """True if the annotation is dict[str, threading.Thread] / Dict[str, Thread]."""
+    """True if the annotation is dict[str, threading.Thread] / Dict[str, Thread], or the same of Event.
+
+    A dict of per-thread stop signals is half a thread registry: ThreadRegistry holds each
+    thread's signal beside it and drops the two together.
+    """
     if not isinstance(node, ast.Subscript):
         return False
     base = node.value
@@ -41,11 +45,11 @@ def _is_thread_dict_annotation(node: ast.AST) -> bool:
     if not isinstance(sl, ast.Tuple) or len(sl.elts) != 2:
         return False
     value_type = sl.elts[1]
-    # threading.Thread (Attribute) or Thread (Name)
+    # threading.Thread / threading.Event (Attribute) or Thread / Event (Name)
     if isinstance(value_type, ast.Attribute):
-        return value_type.attr == "Thread"
+        return value_type.attr in ("Thread", "Event")
     if isinstance(value_type, ast.Name):
-        return value_type.id == "Thread"
+        return value_type.id in ("Thread", "Event")
     return False
 
 

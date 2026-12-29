@@ -1,13 +1,11 @@
 """Regression tests for dead-thread reaping in GAMReportingManager.
 
-GAMReportingManager carries a ThreadRegistry (``_active_reports``) plus a
-parallel ``_stop_signals`` Event dict. wired the registry's
-reap callback (``_on_report_reaped``) so a dead reporting thread, when reaped
-on any registry read, also drops its matching ``_stop_signals`` entry —
-dual-dict atomic cleanup. Lower volume than the simulator (one entry per
-active media-buy report, long-lived) but subject to the same
+GAMReportingManager carries a ThreadRegistry (``_active_reports``) that holds each
+reporting thread and its stop signal. Lower volume than the simulator (one entry
+per active media-buy report, long-lived) but subject to the same
 KeyboardInterrupt / SystemExit failure modes that bypass the ``finally``
-block (PR #1264 deferred fix).
+block (PR #1264 deferred fix). That a reaped thread's stop signal goes with it
+is the registry's own rule, graded in ``tests/unit/test_thread_registry.py``.
 
 Mirrors ``tests/unit/test_delivery_simulator_reaper.py``.
 """
@@ -28,9 +26,9 @@ def _manager() -> GAMReportingManager:
 
 
 def _poison(mgr: GAMReportingManager, key: str, thread: threading.Thread) -> threading.Event:
-    """Inject a registry entry + a parallel _stop_signals entry, as production does."""
-    signal = threading.Event()
-    mgr._stop_signals[key] = signal
+    """Register a thread with its stop signal, as production does."""
+    signal = mgr._active_reports.reserve(key)
+    assert signal is not None
     mgr._active_reports.add(key, thread)
     return signal
 
@@ -71,45 +69,3 @@ def test_mixed_state_only_dead_reaped():
     finally:
         release(live1, ev1)
         release(live2, ev2)
-
-
-def test_dual_dict_invariant_dead_entry_drops_stop_signal():
-    """Reaping a dead _active_reports entry also drops its _stop_signals entry."""
-    mgr = _manager()
-    signal = _poison(mgr, "buy_zombie", dead_thread())
-    assert "buy_zombie" in mgr._stop_signals  # precondition
-    assert signal is mgr._stop_signals["buy_zombie"]
-
-    # Any registry read reaps the dead entry and fires _on_report_reaped.
-    assert mgr._active_reports.contains("buy_zombie") is False
-
-    # Dual-dict cleanup: the parallel _stop_signals entry is gone too.
-    assert "buy_zombie" not in mgr._stop_signals
-
-
-def test_dual_dict_invariant_live_entry_keeps_stop_signal():
-    """A live entry keeps BOTH its registry slot and its _stop_signals entry."""
-    mgr = _manager()
-    t, ev = live_thread()
-    try:
-        signal = _poison(mgr, "buy_alive", t)
-        mgr._active_reports.list_active()  # triggers a reap pass
-        assert mgr._active_reports.contains("buy_alive") is True
-        assert mgr._stop_signals.get("buy_alive") is signal
-    finally:
-        release(t, ev)
-
-
-def test_reap_callback_only_drops_reaped_keys():
-    """Reaping one dead entry must not disturb a co-resident live entry's signal."""
-    mgr = _manager()
-    live, ev = live_thread()
-    try:
-        live_signal = _poison(mgr, "keep", live)
-        _poison(mgr, "drop", dead_thread())
-
-        assert mgr._active_reports.list_active() == ["keep"]
-        assert "drop" not in mgr._stop_signals
-        assert mgr._stop_signals.get("keep") is live_signal
-    finally:
-        release(live, ev)

@@ -22,11 +22,10 @@ background_sync_service       get_active_syncs      is_sync_running
 order_approval_service        get_active_approvals  is_approval_running
 ============================  ====================  =====================
 
-The dual-dict sites (``delivery_simulator``, ``gam/reporting``) carry a
-parallel ``_stop_signals`` dict and a reap callback; their dual-dict
-invariant is pinned in their own dedicated files
-(``test_delivery_simulator_reaper.py``, ``test_gam_reporting_reaper.py``)
-and is intentionally out of scope here.
+The instance-level sites (``delivery_simulator``, ``gam/reporting``) are
+reaped in their own dedicated files (``test_delivery_simulator_reaper.py``,
+``test_gam_reporting_reaper.py``). That a reaped thread's stop signal goes
+with it is the registry's rule, graded in ``test_thread_registry.py``.
 
 Helpers come from the single shared module ``_thread_registry_helpers`` —
 no helper or scenario body is duplicated anywhere (CLAUDE.md DRY invariant,

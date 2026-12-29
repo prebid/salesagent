@@ -50,28 +50,12 @@ class DeliverySimulator:
 
     def __init__(self):
         """Initialize the delivery simulator."""
-        # ThreadRegistry reaps dead simulation threads on every read. When a
-        # dead thread is reaped, the registered callback drops the parallel
-        # _stop_signals entry in lockstep (dual-dict cleanup). The callback is
-        # lock-free (dict.pop is atomic under the GIL) so it cannot deadlock
-        # against self._lock — see ThreadRegistry.add_reap_callback docstring.
+        # ThreadRegistry reaps dead simulation threads on every read, and drops
+        # each one's stop signal with it.
         self._active_simulations = ThreadRegistry()
-        self._stop_signals: dict[str, threading.Event] = {}
-        self._lock = threading.Lock()  # Protect _stop_signals iteration
-        self._active_simulations.add_reap_callback(self._on_simulation_reaped)
 
         # Register graceful shutdown
         atexit.register(self._shutdown)
-
-    def _on_simulation_reaped(self, media_buy_id: str) -> None:
-        """Drop the parallel _stop_signals entry when a dead sim is reaped.
-
-        Lock-free: ``dict.pop`` is atomic under the GIL. MUST NOT acquire
-        ``self._lock`` — the reap path is registry-lock → here, while
-        accessors take self._lock → registry; acquiring self._lock here
-        would risk an ABBA deadlock.
-        """
-        self._stop_signals.pop(media_buy_id, None)
 
     def restart_active_simulations(self):
         """Restart delivery simulations for active media buys.
@@ -205,18 +189,12 @@ class DeliverySimulator:
             time_acceleration: How many real seconds = 1 simulated second (default: 3600 = 1 sec = 1 hour)
             update_interval_seconds: How often to fire webhooks in real time (default: 1 second)
         """
-        # Atomically reserve the slot via _stop_signals under self._lock.
-        # Concurrent callers for the same media_buy_id serialize here: the
-        # first inserts the stop signal, the second sees it and returns. We
-        # never call into the registry while holding self._lock — the
-        # registry has its own lock and the reap callback re-enters
-        # _stop_signals (ABBA avoidance).
-        with self._lock:
-            if media_buy_id in self._stop_signals:
-                logger.warning(f"Delivery simulation already running for {media_buy_id}")
-                return
-            stop_signal = threading.Event()
-            self._stop_signals[media_buy_id] = stop_signal
+        # Concurrent callers for the same media_buy_id serialize on the
+        # reservation: the first gets the stop signal, the second returns.
+        stop_signal = self._active_simulations.reserve(media_buy_id)
+        if stop_signal is None:
+            logger.warning(f"Delivery simulation already running for {media_buy_id}")
+            return
 
         # Start simulation thread (registry has its own lock)
         thread = threading.Thread(
@@ -250,10 +228,8 @@ class DeliverySimulator:
         Args:
             media_buy_id: Media buy identifier
         """
-        with self._lock:
-            if media_buy_id in self._stop_signals:
-                self._stop_signals[media_buy_id].set()
-                logger.info(f"🛑 Stopping delivery simulation for {media_buy_id}")
+        if self._active_simulations.stop(media_buy_id):
+            logger.info(f"🛑 Stopping delivery simulation for {media_buy_id}")
 
     def _run_simulation(
         self,
@@ -375,12 +351,8 @@ class DeliverySimulator:
         except Exception as e:
             logger.error(f"❌ Error in delivery simulation for {media_buy_id}: {e}", exc_info=True)
         finally:
-            # Thread-safe cleanup. Drop the registry entry first (its own
-            # lock); then drop the parallel _stop_signals entry under
-            # self._lock. Never nest the two locks.
+            # Drops the thread and its stop signal together.
             self._active_simulations.remove(media_buy_id)
-            with self._lock:
-                self._stop_signals.pop(media_buy_id, None)
 
             # Reset webhook sequence number
             webhook_delivery_service.reset_sequence(media_buy_id)
@@ -388,15 +360,13 @@ class DeliverySimulator:
     def _shutdown(self):
         """Graceful shutdown handler."""
         try:
-            with self._lock:
-                # Signal all active simulations to stop
-                for _media_buy_id, stop_signal in self._stop_signals.items():
-                    stop_signal.set()
+            # Signal all active simulations to stop
+            self._active_simulations.stop_all()
 
-                # Wait briefly for threads to finish
-                import time
+            # Wait briefly for threads to finish
+            import time
 
-                time.sleep(0.5)
+            time.sleep(0.5)
         except (ValueError, OSError):
             # Logging stream may be closed during interpreter shutdown
             pass

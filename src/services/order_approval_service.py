@@ -32,58 +32,35 @@ from src.services.sync_jobs import record_sync_failure
 
 logger = logging.getLogger(__name__)
 
-# Global registry of running approval threads. ThreadRegistry reaps dead
-# threads on every read — same defensive cleanup as the sync registry
-# (production memory-leak triage #5).
+# Global registry of running approval threads and their stop signals. ThreadRegistry
+# reaps dead threads on every read — same defensive cleanup as the sync registry
+# (production memory-leak triage #5). The stop signal is what lets a started approval
+# end: the worker waits on it between asks, and the webhook retries check it. Without
+# one a started approval outlived the request that began it by tens of seconds.
+# Measured (#2056): a thread from one unit test called sleep(1) and sleep(2) inside two
+# OTHER tests ~1500 tests later, landing in their mocks because
+# src/core/webhook_delivery.py imports `time` and patching
+# src.core.webhook_delivery.time.sleep replaces it process-wide.
 _active_approvals = ThreadRegistry()
 
-# The parallel stop-signal dict, the same dual-dict shape delivery_simulator.py
-# and gam/managers/reporting.py already use and that ThreadRegistry's own
-# docstring sanctions. Without it the registry could observe a thread but never
-# stop one: the retry path below sleeps 2**attempt behind HTTP POSTs that time
-# out after 10 s, so a started approval outlived the request that began it by
-# tens of seconds. Measured (#2056): a thread from one unit test called sleep(1)
-# and sleep(2) inside two OTHER tests ~1500 tests later, landing in their mocks
-# because src/core/webhook_delivery.py imports `time` and patching
-# src.core.webhook_delivery.time.sleep replaces it process-wide.
-_stop_signals: dict[str, threading.Event] = {}
-_stop_signals_lock = threading.Lock()  # Protects _stop_signals iteration
 
-
-def _on_approval_reaped(approval_id: str) -> None:
-    """Drop the parallel _stop_signals entry when a dead approval is reaped.
-
-    Lock-free by design, exactly as delivery_simulator._on_simulation_reaped is:
-    ``dict.pop`` is atomic under the GIL, and the reap path runs
-    registry-lock -> here while the accessors take _stop_signals_lock ->
-    registry. Taking the lock here would invert that order and risk an ABBA
-    deadlock.
-    """
-    _stop_signals.pop(approval_id, None)
-
-
-_active_approvals.add_reap_callback(_on_approval_reaped)
+class ApprovalStopped(Exception):
+    """The background approval was stopped (:func:`cancel_order_approval`) before it finished."""
 
 
 def get_approval_stop_signal(approval_id: str) -> threading.Event | None:
     """The stop signal for a running approval, or None if it is not running."""
-    with _stop_signals_lock:
-        return _stop_signals.get(approval_id)
+    return _active_approvals.stop_signal(approval_id)
 
 
 def cancel_order_approval(approval_id: str) -> bool:
     """Ask a running approval thread to stop; True if one was signalled.
 
-    Cooperative: it sets the Event the worker's interruptible sleep waits on, so
-    the thread stops at its next sleep boundary rather than being killed. Join
-    it with ``_active_approvals.get(approval_id)`` when the caller needs the
-    thread actually finished.
+    Cooperative: the worker waits on the signal between asks, so it asks the ad server no
+    more and records the approval as failed, without a webhook. Join it with
+    ``_active_approvals.get(approval_id)`` when the caller needs the thread actually finished.
     """
-    signal = get_approval_stop_signal(approval_id)
-    if signal is None:
-        return False
-    signal.set()
-    return True
+    return _active_approvals.stop(approval_id)
 
 
 #: How many times, and how far apart, the background approval asks an ad server that could not
@@ -104,29 +81,37 @@ def approve_until_ready(
     max_attempts: int,
     poll_interval_seconds: int,
     on_attempt: Callable[[int], None] = lambda attempt: None,
+    stop: threading.Event | None = None,
 ) -> tuple[ApprovalAttempt, int]:
     """Ask *adapter* to approve *order_id*, again while it answers NOT_YET.
 
     At most *max_attempts* times, *poll_interval_seconds* apart. The one approval rule: an
     adapter's ``approve_order`` asks its ad server once and says whether it approved, cannot
     yet, or refused; NOT_YET is asked again, and APPROVED or REFUSED ends it. *on_attempt* is
-    called with each attempt's number before it is made.
+    called with each attempt's number before it is made. With a *stop* signal the wait between
+    asks ends when it is set, and the ad server is not asked again.
 
     Returns:
         The last attempt's answer and its number: APPROVED, REFUSED, or NOT_YET when the
         *max_attempts* ran out.
 
     Raises:
+        ApprovalStopped: *stop* was set before the next ask.
         Whatever the adapter's ``approve_order`` raises, at once: it is not asked again.
     """
     attempt = 1
     while True:
+        if stop is not None and stop.is_set():
+            raise ApprovalStopped(order_id)
         on_attempt(attempt)
         answer = adapter.approve_order(order_id)
         if answer is not ApprovalAttempt.NOT_YET or attempt == max_attempts:
             return answer, attempt
         logger.info(f"Order {order_id} cannot be approved yet, asking again in {poll_interval_seconds}s")
-        time.sleep(poll_interval_seconds)
+        if stop is None:
+            time.sleep(poll_interval_seconds)
+        elif stop.wait(poll_interval_seconds):
+            raise ApprovalStopped(order_id)
         attempt += 1
 
 
@@ -245,12 +230,9 @@ def start_order_approval_background(
     )
 
     # Reserve the stop signal BEFORE starting the thread, so a cancel racing the
-    # start still lands: the worker reads the signal, and a caller that cancels
-    # between add() and the worker's first sleep finds an Event already there.
-    # Never call into the registry while holding this lock — the registry has its
-    # own, and the reap callback re-enters _stop_signals (ABBA avoidance).
-    with _stop_signals_lock:
-        _stop_signals[approval_id] = threading.Event()
+    # start still lands: the worker waits on the signal it was handed.
+    stop = _active_approvals.reserve(approval_id)
+    assert stop is not None, "a job id is new"
 
     # Start background thread
     thread = threading.Thread(
@@ -264,6 +246,7 @@ def start_order_approval_background(
             webhook_url,
             max_attempts,
             poll_interval_seconds,
+            stop,
         ),
         daemon=True,
         name=f"approval-{approval_id}",
@@ -340,12 +323,13 @@ def _run_approval_thread(
     webhook_url: str | None,
     max_attempts: int,
     poll_interval_seconds: int,
+    stop: threading.Event,
 ):
     """Run the actual approval polling in a background thread.
 
     Runs in a separate thread and asks the order's adapter to approve it, *max_attempts* times
-    *poll_interval_seconds* apart while it cannot yet (:func:`approve_until_ready`). Updates the
-    SyncJob record as it progresses.
+    *poll_interval_seconds* apart while it cannot yet (:func:`approve_until_ready`), until *stop*
+    is set. Updates the SyncJob record as it progresses.
     """
     tenant_id, principal_id = identity.tenant_id, identity.principal_id
     try:
@@ -371,7 +355,19 @@ def _run_approval_thread(
                 max_attempts=max_attempts,
                 poll_interval_seconds=poll_interval_seconds,
                 on_attempt=record_attempt,
+                stop=stop,
             )
+        except ApprovalStopped:
+            # The stop signal is set, so the failure is recorded and no webhook goes out.
+            _mark_approval_failed(
+                approval_id,
+                "The order approval was stopped before it finished.",
+                webhook_url,
+                tenant_id,
+                principal_id,
+                media_buy_id,
+            )
+            return
         except Exception as e:
             # The stored message and the buyer's webhook carry fixed text and a log reference,
             # never the ad server's text.
@@ -429,7 +425,7 @@ def _run_approval_thread(
         )
 
     finally:
-        # Remove from active approvals
+        # Remove from active approvals, with its stop signal
         _active_approvals.remove(approval_id)
 
 

@@ -27,7 +27,7 @@ class TestDeliverySimulator:
     def test_simulator_initialization(self, simulator):
         """Test simulator initializes correctly."""
         assert simulator._active_simulations.list_active() == []
-        assert simulator._stop_signals == {}
+        assert simulator._active_simulations.stop_signal("any") is None
 
     def test_start_simulation_creates_thread(self, simulator, mock_webhook_service):
         """Test that starting simulation creates a background thread."""
@@ -48,7 +48,7 @@ class TestDeliverySimulator:
 
         # Check thread was created
         assert simulator._active_simulations.contains(media_buy_id)
-        assert media_buy_id in simulator._stop_signals
+        assert simulator._active_simulations.stop_signal(media_buy_id) is not None
         assert simulator._active_simulations.get(media_buy_id).is_alive()
 
         # Cleanup - stop and wait for thread to finish
@@ -72,14 +72,16 @@ class TestDeliverySimulator:
             update_interval_seconds=0.1,
         )
 
-        # Capture thread reference before stopping
+        # Capture thread and stop signal before stopping: the worker drops both on exit
         thread = simulator._active_simulations.get(media_buy_id)
+        stop_signal = simulator._active_simulations.stop_signal(media_buy_id)
+        assert stop_signal is not None
 
         # Stop simulation
         simulator.stop_simulation(media_buy_id)
 
         # Check stop signal was set
-        assert simulator._stop_signals[media_buy_id].is_set()
+        assert stop_signal.is_set()
 
         # Wait for thread to finish cleanup
         thread.join(timeout=5)
@@ -268,4 +270,4 @@ class TestDeliverySimulator:
 
         # Should have cleaned up
         assert not simulator._active_simulations.contains(media_buy_id)
-        assert media_buy_id not in simulator._stop_signals
+        assert simulator._active_simulations.stop_signal(media_buy_id) is None
