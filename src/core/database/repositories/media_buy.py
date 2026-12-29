@@ -299,11 +299,14 @@ class MediaBuyRepository(SessionEffectsMixin):
         """Every package of the buy as an adapter reads it (``stored_package_of``)."""
         return [stored_package_of(package) for package in self.get_packages(media_buy_id)]
 
-    def buy_packages_of_creative(self, creative_id: str, principal_id: str) -> list[tuple[MediaBuy, MediaPackage]]:
+    def buy_packages_of_creative(
+        self, creative_id: str, principal_id: str, *, account_id: str | None = None
+    ) -> list[tuple[MediaBuy, MediaPackage]]:
         """Each package of the principal's own buys that the principal's creative is assigned to, with its buy.
 
         Reads the buys the creative is assigned on, with their packages, and takes each assigned
-        package off ``buy.packages``, the buy's one package collection.
+        package off ``buy.packages``, the buy's one package collection. Only the buys a request naming
+        *account_id* reaches (:func:`_on_account`).
         """
         rows = self._session.execute(
             select(MediaBuy, CreativeAssignment.package_id)
@@ -319,6 +322,7 @@ class MediaBuyRepository(SessionEffectsMixin):
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
                 CreativeAssignment.creative_id == creative_id,
+                _on_account(account_id),
             )
             .options(selectinload(MediaBuy.packages))
         ).all()

@@ -62,7 +62,7 @@ from ._assets import (
 if TYPE_CHECKING:
     from src.core.database.repositories.creative import CreativeRepository
     from src.core.database.repositories.media_buy import MediaBuyRepository
-    from src.core.resolved_identity import ResolvedIdentity
+    from src.core.resolved_identity import AccountIdentity
     from src.core.schemas import Format
 
 logger = logging.getLogger(__name__)
@@ -731,7 +731,7 @@ def _refuse_change_in_active_delivery(media_buys: MediaBuyRepository, creative_i
 
 
 def _hold_at_ad_server_after_commit(
-    creative_repo: CreativeRepository, identity: ResolvedIdentity, creative_id: str, ad_server_creative_id: str
+    creative_repo: CreativeRepository, identity: AccountIdentity, creative_id: str, ad_server_creative_id: str
 ) -> None:
     """Queue the ad server hold of a creative under review for when this sync commits (a dry_run never does)."""
 
@@ -752,7 +752,7 @@ def _update_existing_creative(
     creative_repo: CreativeRepository,
     media_buys: MediaBuyRepository,
     format_value: Any,
-    identity: ResolvedIdentity,
+    identity: AccountIdentity,
     webhook_url: str | None,
     all_formats: list[Any],
     registry: Any,
