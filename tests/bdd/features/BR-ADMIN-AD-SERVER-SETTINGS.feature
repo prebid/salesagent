@@ -179,7 +179,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
   # (AdapterSettings.axe_keys() answers None for one that carries none). A seller running the mock
   # has nothing to set, so it sees no AXE task; it saw one at 0/3 that no page could complete. A
   # seller running Google Ad Manager with no keys set still sees the task, incomplete.
-  @T-ADMIN-ADSETTINGS-044
+  @T-ADMIN-ADSETTINGS-048
   Scenario Outline: The setup checklist asks for AXE keys only of an ad server that carries them - <ad_server>
     Given the seller runs the "<ad_server>" ad server
     When the operator opens the seller's setup checklist
