@@ -7699,7 +7699,12 @@ def installed_controller(monkeypatch):
 
     from src.core import main
     from src.core.tools import registry
+    from tests.harness import client
+    from tests.harness.address_table import AddressTable
 
+    # Another scenario may have resolved a tool before this temporary registration.
+    # Derive addresses from the live registries and discard the snapshot on teardown.
+    monkeypatch.setattr(client, "ADDRESS_TABLE", AddressTable())
     name = "comply_test_controller"
     if name in registry.TOOLS:
         yield

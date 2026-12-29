@@ -1,0 +1,20 @@
+diff --git a/node_modules/@adcp/sdk/dist/lib/testing/storyboard/runner.js b/node_modules/@adcp/sdk/dist/lib/testing/storyboard/runner.js
+--- a/node_modules/@adcp/sdk/dist/lib/testing/storyboard/runner.js
++++ b/node_modules/@adcp/sdk/dist/lib/testing/storyboard/runner.js
+@@ -826,6 +826,16 @@
+   return Object.keys(out).length > 0 ? out : void 0;
+ }
+ async function runStoryboard(agentUrlOrUrls, storyboard, options = {}) {
++  // Let the parent test harness reset its sandbox catalogue before each storyboard.
++  if (process.env.STORYBOARD_RESET_FD) {
++    const fs = require("node:fs");
++    const fd = Number(process.env.STORYBOARD_RESET_FD);
++    const ack = Buffer.alloc(1);
++    fs.writeSync(fd, "R");
++    if (fs.readSync(fd, ack, 0, 1, null) !== 1 || ack.toString() !== "K") {
++      throw new Error("Storyboard catalogue reset failed");
++    }
++  }
+   (0, import_prepared_fixtures.assertNoPreparationAuthorizer)(options);
+   options = {
+     ...applyReusableProfileOptions(options),
