@@ -43,14 +43,12 @@ from src.core.format_satisfaction import accepts_legacy_reference
 from src.core.helpers import enum_value
 from src.core.helpers.channel_helpers import effective_channel_names
 from src.core.logging_config import log_safe
-from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
-from src.core.sandbox_directives import SANDBOX_DIRECTIVES
+from src.core.resolved_identity import PublicIdentity
 from src.core.schemas import (
     Error,
     FormatOptionIdentity,
     GetProductsRequest,  # OURS, extending the SDK's — the accepted shape
     GetProductsResponse,
-    GetProductsResult,
     LibraryErrorSource,
     Product,  # Extends library Product
 )
@@ -220,23 +218,7 @@ def _format_declaration_findings(products: list[Product]) -> Iterator[tuple[int,
                 yield index, collision
 
 
-async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) -> GetProductsResult:
-    """get_products: product discovery, or what a sandbox account's controller directive asks for.
-
-    THE SANDBOX SEAM. :meth:`SandboxDirectives.take_get_products` answers ``None`` for every
-    caller whose account is not sandbox, after one attribute read, so a live or anonymous
-    caller always reaches :func:`_discover_products`. A sandbox account that
-    ``comply_test_controller`` forced gets the submitted or rejected arm, or a stale-cache
-    answer (:mod:`src.core.sandbox_directives`).
-    """
-    directive = SANDBOX_DIRECTIVES.take_get_products(req, identity)
-    if directive is None:
-        return await _discover_products(req, identity)
-    assert isinstance(identity, ResolvedIdentity)  # a directive is only ever taken for a sandbox account
-    return await directive.answer(req, identity, _discover_products)
-
-
-async def _discover_products(req: GetProductsRequest, identity: PublicIdentity) -> GetProductsResponse:
+async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) -> GetProductsResponse:
     """Shared implementation for get_products.
 
     Contains all business logic for product discovery including policy checks,
@@ -433,7 +415,7 @@ async def _discover_products(req: GetProductsRequest, identity: PublicIdentity) 
 
         # Convert the offered database Product models to AdCP Product schema
         products = []
-        for offered in uow.list_offered():
+        for offered in uow.list_offered(sandbox_principal_id=identity.sandbox_principal_id):
             product_obj = offered.product
             try:
                 validated_product = convert_product_model_to_schema(
@@ -962,7 +944,7 @@ async def _discover_products(req: GetProductsRequest, identity: PublicIdentity) 
     return resp
 
 
-def get_product_catalog(tenant_id: str) -> list[Product]:
+def get_product_catalog(tenant_id: str, *, sandbox_principal_id: str | None = None) -> list[Product]:
     """Get products for a tenant.
 
     Returns:
@@ -974,5 +956,5 @@ def get_product_catalog(tenant_id: str) -> list[Product]:
     with ProductUoW(tenant_id) as uow:
         return [
             convert_product_model_to_schema(offered.product, publisher_properties=offered.publisher_properties)
-            for offered in uow.list_offered()
+            for offered in uow.list_offered(sandbox_principal_id=sandbox_principal_id)
         ]

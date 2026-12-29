@@ -1268,18 +1268,12 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 
 
 @pytest.fixture
-def fresh_controller_state(monkeypatch: pytest.MonkeyPatch):
-    """Each test starts with no seeded formats and no storyboard scope: both live in the process."""
-    from src.compliance_testing import seeding
-    from src.compliance_testing.scenarios import _base, directives
-    from src.compliance_testing.scenarios import creative_formats as format_scenarios
-    from src.core import sandbox_directives
-    from src.core.tools import creative_formats, products
+def _fresh_state(monkeypatch: pytest.MonkeyPatch):
+    from src.compliance_testing import sandbox_directives
+    from src.compliance_testing.scenarios import creative_formats
+    from src.compliance_testing.scenarios import directives as directive_scenarios
 
-    scopes = seeding.SeedScopes()
-    monkeypatch.setattr(seeding, "SEED_SCOPES", scopes)
-    monkeypatch.setattr(_base, "SEED_SCOPES", scopes)
     store = sandbox_directives.SandboxDirectives()
-    for module in (sandbox_directives, creative_formats, format_scenarios, products, directives):
+    for module in (sandbox_directives, directive_scenarios, creative_formats):
         monkeypatch.setattr(module, "SANDBOX_DIRECTIVES", store)
     return store

@@ -30,3 +30,8 @@ from src.compliance_testing.schemas import ComplyTestControllerRequest
 TOOL_NAME = "comply_test_controller"
 
 __all__ = ["SCENARIOS", "TOOL_NAME", "ComplyTestControllerRequest", "_comply_test_controller_impl"]
+
+from src.compliance_testing.sandbox_directives import controller_get_products_impl as controller_get_products_impl
+from src.compliance_testing.scenarios.creative_formats import (
+    controller_list_formats_impl as controller_list_formats_impl,
+)

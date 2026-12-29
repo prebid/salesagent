@@ -1,12 +1,6 @@
 """ComplyTestControllerEnv -- integration environment for the sandbox-only ``comply_test_controller``.
 
-The controller is wired only on a deployment that opts in (``src/compliance_testing``,
-``src/core/tools/registry.py::_install_compliance_testing``), so it has no registry row in
-the test process and no transport can reach it here. This env therefore drives the
-implementation directly (``call_impl``) against a real database, and reads the seeded state
-back through the SAME reads production serves: ``ProductUoW.list_offered`` plus the wire
-conversion ``get_products`` uses, and the access-scoped account lookup.
-
+The opt-in fixture installs the production registry row for wire tests.
 Nothing external is patched: the controller writes only this seller's own tables.
 """
 
@@ -18,7 +12,7 @@ from typing import Any
 from tests.harness._base import IntegrationEnv
 
 
-class ControllerSetupMixin(IntegrationEnv):
+class ControllerCallerMixin:
     #: The natural key of the account :meth:`setup_caller` grants, which :meth:`call_impl` targets.
     CALLER_BRAND = "caller.example"
     CALLER_OPERATOR = "caller-agency.example"
@@ -53,7 +47,7 @@ class ControllerSetupMixin(IntegrationEnv):
         params: dict[str, Any] | None = None,
         *,
         account: dict[str, Any] | None = None,
-        storyboard: str | None = "storyboard_a",
+        storyboard: str = "storyboard_a",
     ) -> Any:
         """Run *scenario* as the runner does: the caller's sandbox account, and a storyboard correlation id."""
         from src.compliance_testing import ComplyTestControllerRequest, _comply_test_controller_impl
@@ -63,9 +57,8 @@ class ControllerSetupMixin(IntegrationEnv):
             "scenario": scenario,
             "account": account
             or {"brand": {"domain": self.CALLER_BRAND}, "operator": self.CALLER_OPERATOR, "sandbox": True},
+            "context": {"correlation_id": f"{storyboard}--{scenario}"},
         }
-        if storyboard is not None:
-            payload["context"] = {"correlation_id": f"{storyboard}--{scenario}"}
         if params is not None:
             payload["params"] = params
         return asyncio.run(
@@ -75,9 +68,11 @@ class ControllerSetupMixin(IntegrationEnv):
         )
 
 
-class ComplyTestControllerEnv(ControllerSetupMixin):
+class ComplyTestControllerEnv(ControllerCallerMixin, IntegrationEnv):
     """A mock-adapter tenant that declares sandbox accounts, and its principal."""
 
+    MCP_TOOL = A2A_SKILL = "comply_test_controller"
+    RESPONSE_MODEL = dict
     EXTERNAL_PATCHES: dict[str, str] = {}
 
     def __init__(self, **kwargs: Any) -> None:
@@ -87,14 +82,14 @@ class ComplyTestControllerEnv(ControllerSetupMixin):
         kwargs.setdefault("account_sandbox", True)
         super().__init__(**kwargs)
 
-    call_impl = ControllerSetupMixin.call_controller
+    call_impl = ControllerCallerMixin.call_controller
 
     def is_offered(self, product_id: str) -> bool:
         """Whether ``get_products`` would offer *product_id*, without converting it (an unpriced row cannot be)."""
         from src.core.database.repositories.uow import ProductUoW
 
         with ProductUoW(self._tenant_id) as uow:
-            return bool(uow.list_offered([product_id]))
+            return bool(uow.list_offered([product_id], sandbox_principal_id=self._principal_id))
 
     def offered_product(self, product_id: str) -> Any:
         """The product as ``get_products`` would serve it, or ``None`` when buyers are not offered it."""
@@ -102,7 +97,7 @@ class ComplyTestControllerEnv(ControllerSetupMixin):
         from src.core.product_conversion import convert_product_model_to_schema
 
         with ProductUoW(self._tenant_id) as uow:
-            offered = uow.list_offered([product_id])
+            offered = uow.list_offered([product_id], sandbox_principal_id=self._principal_id)
             if not offered:
                 return None
             return convert_product_model_to_schema(

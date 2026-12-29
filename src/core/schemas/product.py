@@ -300,7 +300,7 @@ class GetProductsResult(SalesAgentAdcpResponse):
     A completed search is :class:`GetProductsResponse`. ``media-buy/get-products-rejected.json``
     and ``media-buy/get-products-async-response-submitted.json`` are the two others the pin
     defines; this seller returns them only to a sandbox account whose controller directive
-    asks for them (:mod:`src.core.sandbox_directives`).
+    asks for them (:mod:`src.compliance_testing.sandbox_directives`).
     """
 
 

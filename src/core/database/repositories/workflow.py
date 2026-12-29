@@ -22,9 +22,9 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from typing import cast as type_cast
 
-from sqlalchemy import ColumnElement, Select, SQLColumnExpression, case, func, literal, or_, select, update
+from sqlalchemy import ColumnElement, Select, SQLColumnExpression, case, func, literal, select, update
 from sqlalchemy.engine import CursorResult
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager
 
 from src.core.database.jsonb_append import jsonb_list_append
 from src.core.database.models import Context as DBContext
@@ -39,6 +39,8 @@ def build_context(
     *,
     tenant_id: str,
     principal_id: str,
+    account_id: str | None = None,
+    task_id: str | None = None,
     initial_conversation: list[dict[str, Any]] | None = None,
 ) -> DBContext:
     """Construct a :class:`Context` row and add it to ``session``.
@@ -53,6 +55,8 @@ def build_context(
         context_id=f"ctx_{uuid.uuid4().hex[:12]}",
         tenant_id=tenant_id,
         principal_id=principal_id,
+        account_id=account_id,
+        task_id=task_id,
         conversation_history=initial_conversation or [],
         last_activity_at=datetime.now(UTC),
     )
@@ -76,7 +80,6 @@ def build_workflow_step(
     object_mappings: list[dict[str, str]] | None = None,
     initial_comment: str | None = None,
     request_metadata: dict[str, Any] | None = None,
-    step_id: str | None = None,
 ) -> WorkflowStep:
     """Construct a :class:`WorkflowStep` (+ any mappings) and add to ``session``.
 
@@ -85,11 +88,9 @@ def build_workflow_step(
     seeding and the ``completed_at`` rule all live here so that
     ``ContextManager`` and the repository cannot drift apart.
 
-    ``step_id`` is generated here unless the caller names it, and returned on the
-    instance, so a caller can pass it to :meth:`WorkflowRepository.add_mapping` with
-    no read-back (a read-back would force a flush the caller may not want yet). A
-    named id is a task handle the buyer was already told (a sandbox account's forced
-    ``get_products`` task, :mod:`src.core.sandbox_directives`).
+    ``step_id`` is generated here and returned on the instance, so a caller
+    can pass it to :meth:`WorkflowRepository.add_mapping` with no read-back
+    (a read-back would force a flush the caller may not want yet).
 
     Does NOT commit.
 
@@ -108,7 +109,7 @@ def build_workflow_step(
         comments.append({"user": "system", "timestamp": datetime.now(UTC).isoformat(), "text": initial_comment})
 
     step = WorkflowStep(
-        step_id=step_id or f"step_{uuid.uuid4().hex[:12]}",
+        step_id=f"step_{uuid.uuid4().hex[:12]}",
         context_id=context_id,
         step_type=step_type,
         owner=owner,
@@ -278,8 +279,25 @@ class WorkflowRepository(Repository):
             conditions.append(DBContext.principal_id == principal_id)
         return self._session.scalars(select(WorkflowStep).join(DBContext).where(*conditions)).first()
 
+    def _scoped_steps(self, principal_id: str | None, account_id: str | None) -> Select[tuple[WorkflowStep]]:
+        """Scope all buyer reads before counting, pagination or id lookup.
+
+        Accountless tasks remain accessible only without an account.
+        """
+        stmt = select(WorkflowStep).join(DBContext).where(DBContext.tenant_id == self._tenant_id)
+        if principal_id is None:
+            return stmt
+        owned = DBContext.account_id == account_id
+        return stmt.options(contains_eager(WorkflowStep.context)).where(DBContext.principal_id == principal_id, owned)
+
+    def buyer_task(self, task_id: str, *, principal_id: str, account_id: str | None) -> WorkflowStep | None:
+        stmt = self._scoped_steps(principal_id, account_id)
+        return self._session.scalars(
+            stmt.where(func.coalesce(DBContext.task_id, WorkflowStep.step_id) == task_id)
+        ).one_or_none()
+
     def get_by_step_id_or_raise(
-        self, step_id: str, principal_id: str | None = None, *, sandbox_account_id: str | None = None
+        self, step_id: str, principal_id: str | None = None, *, account_id: str | None = None
     ) -> WorkflowStep:
         """Get a workflow step by ID or raise ``AdCPTaskNotFoundError``.
 
@@ -294,9 +312,12 @@ class WorkflowRepository(Repository):
         someone else, which is what "MUST NOT reveal whether the task exists under another
         account or principal" requires.
         """
-        step = self.get_by_step_id(step_id, principal_id=principal_id)
-        owner = (step.request_data or {}).get("sandbox_account_id") if step is not None else None
-        if step is None or (owner is not None and owner != sandbox_account_id):
+        step = (
+            self.buyer_task(step_id, principal_id=principal_id, account_id=account_id)
+            if principal_id is not None
+            else self.get_by_step_id(step_id)
+        )
+        if step is None:
             from src.core.exceptions import AdCPTaskNotFoundError
 
             raise AdCPTaskNotFoundError(details=EntityRefDetails(step_id=step_id))
@@ -307,13 +328,14 @@ class WorkflowRepository(Repository):
         *,
         statuses: Collection[str] | None = None,
         tool_names: Collection[str] | None = None,
+        account_id: str | None = None,
+        has_webhook: bool | None = None,
         step_ids: Collection[str] | None = None,
         object_type: str | None = None,
         object_id: str | None = None,
         offset: int = 0,
         limit: int = 20,
         principal_id: str | None = None,
-        sandbox_account_id: str | None = None,
         order: StepOrder = _NEWEST_FIRST,
     ) -> list[WorkflowStep]:
         """List workflow steps for the tenant, with optional filters.
@@ -337,10 +359,11 @@ class WorkflowRepository(Repository):
             statuses=statuses,
             tool_names=tool_names,
             step_ids=step_ids,
+            account_id=account_id,
+            has_webhook=has_webhook,
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
-            sandbox_account_id=sandbox_account_id,
         )
         stmt = stmt.order_by(*order.clauses()).offset(offset).limit(limit)
         return list(self._session.scalars(stmt).all())
@@ -350,11 +373,12 @@ class WorkflowRepository(Repository):
         *,
         statuses: Collection[str] | None = None,
         tool_names: Collection[str] | None = None,
+        account_id: str | None = None,
+        has_webhook: bool | None = None,
         step_ids: Collection[str] | None = None,
         object_type: str | None = None,
         object_id: str | None = None,
         principal_id: str | None = None,
-        sandbox_account_id: str | None = None,
     ) -> int:
         """Count workflow steps matching the given filters.
 
@@ -367,10 +391,11 @@ class WorkflowRepository(Repository):
             statuses=statuses,
             tool_names=tool_names,
             step_ids=step_ids,
+            account_id=account_id,
+            has_webhook=has_webhook,
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
-            sandbox_account_id=sandbox_account_id,
         )
         result = self._session.scalar(select(func.count()).select_from(stmt.subquery()))
         return result or 0
@@ -380,27 +405,25 @@ class WorkflowRepository(Repository):
         *,
         statuses: Collection[str] | None,
         tool_names: Collection[str] | None,
+        account_id: str | None = None,
+        has_webhook: bool | None = None,
         step_ids: Collection[str] | None,
         object_type: str | None,
         object_id: str | None,
         principal_id: str | None,
-        sandbox_account_id: str | None,
     ) -> Select[tuple[WorkflowStep]]:
         """The tenant-scoped step selection both :meth:`list_by_tenant` and :meth:`count_by_tenant` read."""
-        stmt = select(WorkflowStep).join(DBContext).where(DBContext.tenant_id == self._tenant_id)
-
-        if principal_id is not None:
-            stmt = stmt.where(DBContext.principal_id == principal_id)
-            # Forced sandbox steps are private to the resolved account. Ordinary
-            # steps have no marker and keep their existing principal visibility.
-            owner = WorkflowStep.request_data["sandbox_account_id"].as_string()
-            stmt = stmt.where(or_(owner.is_(None), owner == sandbox_account_id))
+        stmt = self._scoped_steps(principal_id, account_id)
+        if has_webhook is not None:
+            stmt = stmt.where(
+                WorkflowStep.request_data["push_notification_config"].as_string().is_not(None) == has_webhook
+            )
         if statuses is not None:
             stmt = stmt.where(WorkflowStep.status.in_(list(statuses)))
         if tool_names is not None:
             stmt = stmt.where(WorkflowStep.tool_name.in_(list(tool_names)))
         if step_ids is not None:
-            stmt = stmt.where(WorkflowStep.step_id.in_(list(step_ids)))
+            stmt = stmt.where(func.coalesce(DBContext.task_id, WorkflowStep.step_id).in_(list(step_ids)))
 
         if object_type and object_id:
             stmt = stmt.join(ObjectWorkflowMapping).where(
@@ -520,6 +543,8 @@ class WorkflowRepository(Repository):
         self,
         *,
         principal_id: str,
+        account_id: str | None = None,
+        task_id: str | None = None,
         initial_conversation: list[dict[str, Any]] | None = None,
     ) -> DBContext:
         """Create a Context row inside the caller's transaction.
@@ -533,8 +558,20 @@ class WorkflowRepository(Repository):
             self._session,
             tenant_id=self._tenant_id,
             principal_id=principal_id,
+            account_id=account_id,
+            task_id=task_id,
             initial_conversation=initial_conversation,
         )
+
+    def new_task_context(self, *, principal_id: str, account_id: str, task_id: str, tool_name: str) -> DBContext:
+        """Replace only the caller's own previous single-step task, on consumption."""
+        previous = self.buyer_task(task_id, principal_id=principal_id, account_id=account_id)
+        if previous is not None:
+            if previous.context.task_id != task_id or previous.tool_name != tool_name:
+                raise ValueError("The account already has another task with this id")
+            self._session.delete(previous.context)
+            self._session.flush()
+        return self.create_context(principal_id=principal_id, account_id=account_id, task_id=task_id)
 
     def create_step(
         self,
@@ -574,29 +611,6 @@ class WorkflowRepository(Repository):
                 f"not {self._tenant_id} — refusing to attach a workflow step across tenants"
             )
         return build_workflow_step(self._session, context_id=persistent_context.context_id, **fields)
-
-    def step_id_in_use(self, step_id: str) -> bool:
-        """Whether any tenant holds a step *step_id*. A yes/no answer, and nothing about the step.
-
-        Deliberately NOT tenant-scoped: ``step_id`` is a primary key across tenants, so a
-        caller about to create a step under an id it did not mint (a sandbox account's forced
-        ``get_products`` task) must know whether the insert can succeed. It returns no row
-        and no column of one, so it discloses only that the id is taken.
-        """
-        stmt = select(WorkflowStep.step_id).where(WorkflowStep.step_id == step_id).limit(1)
-        return self._session.scalars(stmt).first() is not None
-
-    def delete_step(self, step_id: str, *, principal_id: str) -> bool:
-        """Delete *principal_id*'s step *step_id* in this tenant; False when it holds none.
-
-        Scoped like the buyer-facing read (:meth:`get_by_step_id` with a principal), so a
-        caller can only remove a task the same principal could poll. Does NOT commit.
-        """
-        step = self.get_by_step_id(step_id, principal_id=principal_id)
-        if step is None:
-            return False
-        self._session.delete(step)
-        return True
 
     # ------------------------------------------------------------------
     # ObjectWorkflowMapping writes

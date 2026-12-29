@@ -39,6 +39,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from adcp.types.domains.error_details.stale_response import StaleResponseDetails as LibraryStaleDetails
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.core.config import get_pydantic_extra_mode
@@ -321,25 +322,8 @@ class FormatDeclarationDivergenceDetails(ErrorDetails):
     divergence_reason: Literal["v1_format_ref_not_narrowed"] = "v1_format_ref_not_narrowed"
 
 
-class StaleUpstream(BaseModel):
-    """``error-details/stale-response.json``'s ``upstream``: the dependency that failed, by name."""
-
-    model_config = ConfigDict(extra=get_pydantic_extra_mode())
-
-    name: str
-
-
-class StaleResponseDetails(ErrorDetails):
-    """``STALE_RESPONSE``'s details: the payload came from cache, and how old that cache is.
-
-    ``error-details/stale-response.json``: ``served_from_cache`` is required and always true,
-    ``cache_age_seconds`` is required (an integer, at least 0), and ``upstream`` optionally
-    names the dependency whose failure sent the seller to its cache.
-    """
-
-    served_from_cache: Literal[True] = True
-    cache_age_seconds: int = Field(ge=0)
-    upstream: StaleUpstream | None = None
+class StaleResponseDetails(ErrorDetails, LibraryStaleDetails):
+    """SDK-defined stale response fields on the seller's error envelope."""
 
 
 class SelectorRouteSummary(BaseModel):

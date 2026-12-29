@@ -15,32 +15,34 @@ from __future__ import annotations
 
 import pytest
 
+from tests.harness.comply_test_controller import ControllerCallerMixin
 from tests.harness.creative_formats import CreativeFormatsEnv
 
-pytestmark = [pytest.mark.requires_db, pytest.mark.usefixtures("fresh_controller_state")]
-
-_SANDBOX = CreativeFormatsEnv.caller_account_id(True)
-_LIVE = CreativeFormatsEnv.caller_account_id(False)
+pytestmark = [pytest.mark.requires_db, pytest.mark.usefixtures("_fresh_state")]
+_SANDBOX = ControllerCallerMixin.caller_account_id(True)
+_LIVE = ControllerCallerMixin.caller_account_id(False)
 _FORMAT_A = {"name": "Pagination Integrity Format A", "type": "display"}
 _FORMAT_B = {"name": "Pagination Integrity Format B", "type": "display"}
 
 
-def _env() -> CreativeFormatsEnv:
-    return CreativeFormatsEnv(ad_server="mock", account_sandbox=True)
+class FormatControllerEnv(ControllerCallerMixin, CreativeFormatsEnv):
+    pass
 
 
-def _setup(env: CreativeFormatsEnv) -> None:
-    """The env's tenant and principal, holding one sandbox and one live account."""
-    from tests.factories.account import seed_default_account
+def _env():
+    return FormatControllerEnv(ad_server="mock", account_sandbox=True)
 
+
+def _setup(env):
     env.setup_caller()
-    seed_default_account(
-        env.identity.tenant_id,
-        env.identity.principal_id,
-        account_id=_LIVE,
-        natural_key=(env.CALLER_BRAND, env.CALLER_OPERATOR, False),
-    )
+    env.setup_caller(sandbox=False)
     env.declare_reference_formats("video_vast", "display_300x250_image")
+
+
+def _seed(env, format_id, fixture, *, account=None, storyboard="pagination_integrity_creative_formats"):
+    return env.call_controller(
+        "seed_creative_format", {"format_id": format_id, "fixture": fixture}, account=account, storyboard=storyboard
+    )
 
 
 def _listed(env: CreativeFormatsEnv, account_id: str | None, **filters) -> object:
@@ -52,15 +54,17 @@ def _listed(env: CreativeFormatsEnv, account_id: str | None, **filters) -> objec
     identity = (
         env.identity if account_id is None else with_account(env.identity, AccountReferenceById(account_id=account_id))
     )
-    return env.call_impl(req=ListCreativeFormatsRequest(**filters), identity=identity)
+    from src.compliance_testing import controller_list_formats_impl
+
+    return controller_list_formats_impl(req=ListCreativeFormatsRequest(**filters), identity=identity)
 
 
 def test_seeded_formats_page_through_the_sandbox_accounts_list(integration_db) -> None:
     """The storyboard's walk: two seeded formats, max_results=1, a continuation page then a terminal one."""
     with _env() as env:
         _setup(env)
-        first_seed = env.seed_format("pagination_integrity_format_1", _FORMAT_A)
-        second_seed = env.seed_format("pagination_integrity_format_2", _FORMAT_B)
+        first_seed = _seed(env, "pagination_integrity_format_1", _FORMAT_A)
+        second_seed = _seed(env, "pagination_integrity_format_2", _FORMAT_B)
         first = _listed(env, _SANDBOX, name_search="Pagination Integrity Format", pagination={"max_results": 1})
         last = _listed(
             env,
@@ -79,7 +83,7 @@ def test_seeded_formats_page_through_the_sandbox_accounts_list(integration_db) -
 def test_a_live_account_and_an_account_less_caller_never_list_a_seeded_format(integration_db) -> None:
     with _env() as env:
         _setup(env)
-        env.seed_format("pagination_integrity_format_1", _FORMAT_A)
+        _seed(env, "pagination_integrity_format_1", _FORMAT_A)
         live = _listed(env, _LIVE, name_search="Pagination Integrity Format")
         no_account = _listed(env, None, name_search="Pagination Integrity Format")
     assert live.formats == []
@@ -96,12 +100,10 @@ def test_nothing_seeded_leaves_the_list_unchanged(integration_db) -> None:
     assert [f.format_id for f in sandbox.formats] == [f.format_id for f in no_account.formats]
 
 
-def test_a_seed_naming_a_live_account_stores_nothing(integration_db, fresh_controller_state) -> None:
+def test_a_seed_naming_a_live_account_stores_nothing(integration_db, _fresh_state) -> None:
     with _env() as env:
         _setup(env)
-        result = env.seed_format(
-            "pagination_integrity_format_1", _FORMAT_A, account={"account_id": _LIVE, "sandbox": True}
-        )
+        result = _seed(env, "pagination_integrity_format_1", _FORMAT_A, account={"account_id": _LIVE, "sandbox": True})
         sandbox = _listed(env, _SANDBOX, name_search="Pagination Integrity Format")
     assert (result.success, result.error) == (False, "FORBIDDEN")
     assert sandbox.formats == []
@@ -110,7 +112,7 @@ def test_a_seed_naming_a_live_account_stores_nothing(integration_db, fresh_contr
 def test_a_bare_assertion_stores_nothing(integration_db) -> None:
     with _env() as env:
         _setup(env)
-        result = env.seed_format("pagination_integrity_format_1", _FORMAT_A, account={"sandbox": True})
+        result = _seed(env, "pagination_integrity_format_1", _FORMAT_A, account={"sandbox": True})
         sandbox = _listed(env, _SANDBOX, name_search="Pagination Integrity Format")
     assert (result.success, result.error) == (False, "FORBIDDEN")
     assert sandbox.formats == []
@@ -119,9 +121,9 @@ def test_a_bare_assertion_stores_nothing(integration_db) -> None:
 def test_an_equivalent_reseed_succeeds_and_a_diverging_one_is_refused(integration_db) -> None:
     with _env() as env:
         _setup(env)
-        env.seed_format("pagination_integrity_format_1", _FORMAT_A)
-        again = env.seed_format("pagination_integrity_format_1", {**_FORMAT_A, "type": "ignored"})
-        diverged = env.seed_format("pagination_integrity_format_1", {**_FORMAT_A, "name": "Renamed"})
+        _seed(env, "pagination_integrity_format_1", _FORMAT_A)
+        again = _seed(env, "pagination_integrity_format_1", _FORMAT_A)
+        diverged = _seed(env, "pagination_integrity_format_1", {**_FORMAT_A, "name": "Renamed"})
         listed = _listed(env, _SANDBOX, name_search="Pagination Integrity Format")
     assert again.success is True
     assert (diverged.success, diverged.error) == (False, "INVALID_PARAMS")
@@ -129,10 +131,10 @@ def test_an_equivalent_reseed_succeeds_and_a_diverging_one_is_refused(integratio
     assert [f.name for f in listed.formats] == ["Pagination Integrity Format A"]
 
 
-def test_a_fixture_that_is_not_a_format_is_refused(integration_db, fresh_controller_state) -> None:
+def test_a_fixture_that_is_not_a_format_is_refused(integration_db, _fresh_state) -> None:
     with _env() as env:
         _setup(env)
-        result = env.seed_format("pagination_integrity_format_1", {"type": "display"})
+        result = _seed(env, "pagination_integrity_format_1", {"type": "display"})
         sandbox = _listed(env, _SANDBOX, name_search="Pagination Integrity Format")
     assert (result.success, result.error) == (False, "INVALID_PARAMS")
     assert sandbox.formats == []
@@ -142,7 +144,10 @@ def test_a_seed_naming_a_catalogue_format_does_not_list_it_twice(integration_db)
     """The products already list display_300x250_image; a seed under the same identity is not a second entry."""
     with _env() as env:
         _setup(env)
-        collision = env.seed_format("display_300x250_image", {"name": "A different definition"})
+        env.declare_reference_formats("video_vast")
+        assert _seed(env, "display_300x250_image", {"name": "A different definition"}).success
+        env.declare_reference_formats("video_vast", "display_300x250_image")
+        collision = _seed(env, "display_300x250_image", {"name": "A different definition"})
         assert (collision.success, collision.error) == (False, "INVALID_PARAMS")
         listed = _listed(env, _SANDBOX)
     ids = [f.format_id.id for f in listed.formats]
@@ -150,33 +155,14 @@ def test_a_seed_naming_a_catalogue_format_does_not_list_it_twice(integration_db)
     assert "A different definition" not in [f.name for f in listed.formats]
 
 
-def test_new_story_can_reuse_a_format_without_inheriting_other_formats(integration_db):
+def test_correlation_is_opaque_and_only_normalized_fields_define_equivalence(integration_db):
     with _env() as env:
         _setup(env)
-        assert env.seed_format("fixture_1", _FORMAT_A).success
-        assert env.seed_format("fixture_2", _FORMAT_B).success
-        assert env.seed_format("fixture_1", _FORMAT_B, storyboard="next").success
+        assert _seed(env, "fixture_1", _FORMAT_A).success
+        assert _seed(env, "fixture_1", {**_FORMAT_A, "type": "ignored"}, storyboard="second").success
+        assert _seed(env, "fixture_1", _FORMAT_B, storyboard="third").error == "INVALID_PARAMS"
         listed = _listed(env, _SANDBOX, name_search="Pagination Integrity Format")
-    assert [(f.format_id.id, f.name) for f in listed.formats] == [("fixture_1", _FORMAT_B["name"])]
-    assert listed.pagination.total_count == 1
-
-
-def test_first_named_step_keeps_unnamed_format(integration_db):
-    with _env() as env:
-        _setup(env)
-        assert env.seed_format("fixture_a", _FORMAT_A, storyboard=None).success
-        assert env.seed_format("fixture_b", _FORMAT_B, storyboard="first").success
-        assert _listed(env, _SANDBOX, name_search="Pagination Integrity Format").pagination.total_count == 2
-
-
-def test_later_catalogue_declaration_wins(integration_db):
-    with _env() as env:
-        _setup(env)
-        assert env.seed_format("display_728x90_image", _FORMAT_A).success
-        env.declare_reference_formats("display_728x90_image")
-        listed = _listed(env, _SANDBOX)
-        assert [f.format_id.id for f in listed.formats].count("display_728x90_image") == 1
-        assert _FORMAT_A["name"] not in [f.name for f in listed.formats]
+    assert [f.name for f in listed.formats] == [_FORMAT_A["name"]]
 
 
 def test_pagination_sandbox_accounts_come_from_bundle():

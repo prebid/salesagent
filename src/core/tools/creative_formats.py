@@ -4,13 +4,11 @@ This module contains tool implementations following the MCP/A2A shared
 implementation pattern from CLAUDE.md.
 """
 
-from __future__ import annotations
-
 import asyncio
 import concurrent.futures
 import logging
 import time
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from adcp.types import CreativeAgentCapability
 from adcp.types.legacy import LegacyFormat as AdcpFormat
@@ -70,12 +68,10 @@ from adcp import ErrorCode
 from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import AppErrorCode
 from src.core.resolved_identity import PublicIdentity
-from src.core.sandbox_directives import SANDBOX_DIRECTIVES
 from src.core.schemas import Error as AdCPResponseError
 
 if TYPE_CHECKING:
-    from src.core.creative_agent_registry import CreativeAgentRegistry, FormatFetchResult
-    from src.core.schemas import Format
+    from src.core.creative_agent_registry import FormatFetchResult
 from src.core.schemas import (
     ListCreativeFormatsRequest,
     ListCreativeFormatsResponse,
@@ -84,21 +80,27 @@ from src.core.schemas import (
 )
 
 
+def catalogue_lists_format(registry: Any, declared: dict[str, set[str]], candidate: AdcpFormat) -> bool:
+    """Resolve declared agent aliases identically at registration and list time."""
+    key = candidate.format_id.id
+    return any(registry.lists_format(candidate, url, key) for url in declared.get(key, ()))
+
+
 def _list_creative_formats_impl(
-    req: ListCreativeFormatsRequest | None, identity: PublicIdentity
+    req: ListCreativeFormatsRequest | None, identity: PublicIdentity, *, extra_formats: tuple[AdcpFormat, ...] = ()
 ) -> ListCreativeFormatsResponse:
     """The deprecated 3.x compatibility list: the named formats this seller's products declare.
 
     A PROJECTION OF THE PRODUCTS, never a catalogue of its own, with one sandbox-only
     exception: a sandbox account's formats seeded by ``comply_test_controller``
-    (:meth:`src.core.sandbox_directives.SandboxDirectives.seeded_creative_formats`). media-buy/specification.mdx
+    (:meth:`src.compliance_testing.sandbox_directives.SandboxDirectives.seeded_creative_formats`). media-buy/specification.mdx
     § Canonical creative-format discovery: "Compatibility `list_creative_formats` responses
     MAY be projected from canonical declarations for older 3.x peers, but MUST NOT be
     independently authored", and creative/sales-agent-creative-capabilities.mdx §
     Compatibility: "The projection must be derived; it must not become a second authored
     catalog." So a format is listed when some product's served contract names it -- the
     ``format_ids`` projection a canonical product's declarations assert through
-    ``v1_format_ref``, or the arm a legacy-only product authored (:func:`_declared_formats`)
+    ``v1_format_ref``, or the arm a legacy-only product authored (:func:`declared_formats`)
     -- and the entry is that format's definition as its creative agent (or the adapter that
     serves it in process) publishes it. A format an agent publishes that no product declares
     is not this seller's to list, and a declared reference no agent defines has no
@@ -124,7 +126,7 @@ def _list_creative_formats_impl(
     tenant = identity.tenant
 
     # Get formats from all registered creative agents via registry
-    from src.core.creative_agent_registry import get_creative_agent_registry
+    from src.core.creative_agent_registry import FormatFetchResult, get_creative_agent_registry
 
     try:
         registry = get_creative_agent_registry()
@@ -157,20 +159,14 @@ def _list_creative_formats_impl(
     # them are LISTED is the products' answer alone (see the docstring), matched by the
     # registry's own rule for whether an entry is the format a reference names, so a format
     # ``get_format`` resolves for a declaration is the format this lists for it.
-    declared = _declared_formats(tenant.tenant_id)
+    declared = declared_formats(tenant.tenant_id)
     formats = [
         f
         for f in [*fetch_result.formats, *adapter_served_creative_formats(tenant.tenant_id)]
-        if declares_format(registry, f, declared)
+        if catalogue_lists_format(registry, declared, f)
     ]
-    # THE SANDBOX SEAM: formats comply_test_controller seeded for the sandbox account the
-    # request names. Empty, after one attribute read, for every other caller, so for them
-    # the list stays the products' projection alone. A seeded format whose identity the
-    # projection already lists is left out (the catalogue's definition wins), so one
-    # (agent_url, id) is never listed twice. The rest pass every filter, the sort and the
-    # pagination below like any other format.
-    if seeded := SANDBOX_DIRECTIVES.seeded_creative_formats(identity):
-        formats.extend(f for f in seeded if not declares_format(registry, f, declared))
+    # A catalogue declaration may have appeared since registration.
+    formats.extend(f for f in extra_formats if not catalogue_lists_format(registry, declared, f))
     agent_errors = _route_agent_failures(fetch_result, req)
 
     # Apply filters from request
@@ -470,14 +466,7 @@ def _list_creative_formats_impl(
     return response
 
 
-def declares_format(registry: CreativeAgentRegistry, candidate: Format, declared: dict[str, set[str]] | str) -> bool:
-    """Use the registry's alias rules for both catalogue projection and seed collisions."""
-    references = _declared_formats(declared) if isinstance(declared, str) else declared
-    format_id = candidate.format_id.id
-    return any(registry.lists_format(candidate, url, format_id) for url in references.get(format_id, ()))
-
-
-def _declared_formats(tenant_id: str) -> dict[str, set[str]]:
+def declared_formats(tenant_id: str) -> dict[str, set[str]]:
     """The named formats the tenant's products declare: each id, to the canonical agent URLs declaring it.
 
     Each product's served contract (``Product.format_contract``), so the set is exactly the
@@ -508,7 +497,7 @@ def _declared_formats(tenant_id: str) -> dict[str, set[str]]:
 
 
 def _route_agent_failures(
-    fetch_result: FormatFetchResult,
+    fetch_result: "FormatFetchResult",
     req: ListCreativeFormatsRequest,
 ) -> list[AdCPResponseError]:
     """Split creative-agent fetch failures by whether the REQUEST referenced them.

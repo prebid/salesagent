@@ -99,6 +99,11 @@ class PublicIdentity(BaseModel):
         return self.principal.principal_id if self.principal is not None else None
 
     @property
+    def sandbox_principal_id(self) -> str | None:
+        """The catalog owner for a verified sandbox request. Live and public reads see no seeds."""
+        return self.principal_id if self.in_sandbox else None
+
+    @property
     def tenant_id(self) -> str:
         return self.tenant.tenant_id
 
