@@ -5,12 +5,14 @@ issues caused by multiple overlapping data models. It uses ONLY the audit_logs
 table for activity data, eliminating dependencies on workflow_steps, tasks, etc.
 """
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from src.adapters import gam
 from src.admin.services.business_activity_service import get_business_activities
 from src.admin.services.media_buy_readiness_service import MediaBuyReadinessService
+from src.admin.utils.helpers import get_tenant_config_from_db
 from src.core.adapter_factory import route_answers
 from src.core.database.database_session import get_db_session
 from src.core.database.models import PersistedMediaBuyStatus, Tenant
@@ -55,6 +57,39 @@ class DashboardService:
         self.get_tenant()
         # Asked after get_tenant's session closes: the factory opens its own (#1644).
         return self._uses_gam and route_answers(self.tenant_id)
+
+    def page_context(self) -> dict[str, Any]:
+        """What ``tenant_dashboard.html`` reads, for every page that renders it.
+
+        The dashboard and the advertisers page both render that template, and each adds only
+        what is its own. One builder, so a variable the template reads reaches both pages.
+        Call it once :meth:`get_tenant` has found the tenant.
+        """
+        tenant = self.get_tenant()
+        assert tenant is not None, f"page_context() for tenant {self.tenant_id}, which does not exist"
+        metrics = self.get_dashboard_metrics()
+        recent_buys = self.get_recent_media_buys(limit=10)
+        chart_data = self.get_chart_data()
+        return {
+            "tenant": tenant,
+            "tenant_id": self.tenant_id,
+            "adapter_type": tenant.adapter_type,
+            # Legacy template variables (calculated by the service)
+            "active_campaigns": metrics["live_buys"],
+            "total_spend": metrics["total_revenue"],
+            "principals_count": metrics["total_advertisers"],
+            "products_count": metrics["products_count"],
+            "recent_buys": recent_buys,
+            "recent_media_buys": recent_buys,  # Same data, different name for the template
+            "features": get_tenant_config_from_db(self.tenant_id).get("features", {}),
+            # Chart data
+            "revenue_data": json.dumps(metrics["revenue_data"]),
+            "chart_labels": chart_data["labels"],
+            "chart_data": chart_data["data"],
+            # Metrics object (single source of truth)
+            "metrics": metrics,
+            "reporting_available": self.reporting_available(),
+        }
 
     def get_dashboard_metrics(self) -> dict[str, Any]:
         """Get all dashboard metrics using single data source pattern.

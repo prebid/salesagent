@@ -44,12 +44,12 @@ principals_bp = Blueprint("principals", __name__)
 @require_tenant_access()
 def list_principals(tenant_id):
     """List all principals (advertisers) for a tenant."""
-    with get_db_session() as db_session:
-        tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-        if not tenant:
-            flash("Tenant not found", "error")
-            return redirect(url_for("core.index"))
+    dashboard_service = DashboardService(tenant_id)
+    if dashboard_service.get_tenant() is None:
+        flash("Tenant not found", "error")
+        return redirect(url_for("core.index"))
 
+    with get_db_session() as db_session:
         principals = PrincipalRepository(db_session, tenant_id).list_all()
 
         # Convert to dict format for template
@@ -80,47 +80,15 @@ def list_principals(tenant_id):
             }
             principals_list.append(principal_dict)
 
-        # Get dashboard metrics that the template expects
-        dashboard_service = DashboardService(tenant_id)
-        metrics = dashboard_service.get_dashboard_metrics()
-
-        # Get recent media buys that the template expects
-        recent_media_buys = dashboard_service.get_recent_media_buys(limit=10)
-
-        # Get chart data that the template expects
-        chart_data_dict = dashboard_service.get_chart_data()
-
-        # Get tenant config for features
-        from src.admin.utils import get_tenant_config_from_db
-
-        # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
-        config = get_tenant_config_from_db(tenant_id)
-        features = config.get("features", {})
-
-        # The template expects this to be under the 'advertisers' key
-        # since principals are advertisers in the UI
-        return render_template(
-            "tenant_dashboard.html",
-            tenant=tenant,
-            tenant_id=tenant_id,
-            advertisers=principals_list,
-            # Template variables to match main dashboard
-            active_campaigns=metrics.get("live_buys", 0),
-            total_spend=metrics.get("total_revenue", 0),
-            principals_count=metrics.get("total_advertisers", 0),
-            products_count=metrics.get("products_count", 0),
-            recent_buys=recent_media_buys,
-            recent_media_buys=recent_media_buys,
-            features=features,
-            # Chart data
-            revenue_data=json.dumps(metrics["revenue_data"]),
-            chart_labels=chart_data_dict["labels"],
-            chart_data=chart_data_dict["data"],
-            # Metrics object
-            metrics=metrics,
-            show_advertisers_tab=True,
-            reporting_available=dashboard_service.reporting_available(),
-        )
+    # The dashboard's context, built after this route's session closes: its reads open their
+    # own sessions (#1644). The template expects the principals under the 'advertisers' key,
+    # since principals are advertisers in the UI.
+    return render_template(
+        "tenant_dashboard.html",
+        **dashboard_service.page_context(),
+        advertisers=principals_list,
+        show_advertisers_tab=True,
+    )
 
 
 # Leave room for the mock advertiser prefix in the narrowest derived-ID column.

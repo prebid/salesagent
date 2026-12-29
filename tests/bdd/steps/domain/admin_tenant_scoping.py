@@ -269,6 +269,15 @@ def then_page_has_no_link_to(ctx: dict, page: str) -> None:
     assert not _links_to(ctx, page), f"the page links to the {page} of the target tenant"
 
 
+@then(parsers.parse('the page header names the ad server "{name}"'))
+def then_page_header_names_ad_server(ctx: dict, name: str) -> None:
+    """The ad server the dashboard template's header names, read off the page the When loaded."""
+    label = BeautifulSoup(_require_admin_page(ctx).data, "html.parser").find(id="dashboard-ad-server")
+    assert label is not None, "the page has no ad server in its header"
+    shown = label.get_text(strip=True)
+    assert shown == name, f"Expected the header to name {name!r}, got {shown!r}"
+
+
 @then(parsers.parse("the {page} of the target tenant answers the caller with status {code:d}"))
 def then_linked_page_answers(ctx: dict, page: str, code: int) -> None:
     """The page a link opens, loaded by the same caller: the link and the page agree."""

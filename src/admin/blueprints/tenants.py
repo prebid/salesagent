@@ -6,7 +6,6 @@
 - DO NOT confuse with src/admin/blueprints/settings.py which handles superadmin settings
 """
 
-import json
 import logging
 import os
 from datetime import UTC, datetime
@@ -18,7 +17,7 @@ from sqlalchemy import func, select
 from src.adapters import gam
 from src.admin.form_validation import sanitize_form_data, validate_form_data
 from src.admin.services import DashboardService
-from src.admin.utils import get_tenant_config_from_db, require_tenant_access
+from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.adapter_factory import seller_ad_servers
 from src.core.config import get_settings
@@ -72,18 +71,7 @@ def dashboard(tenant_id):
         flash("Tenant not found", "error")
         return redirect(url_for("core.index"))
 
-    # Get all metrics from centralized service
-    metrics = dashboard_service.get_dashboard_metrics()
-
-    # Get recent media buys
-    recent_buys = dashboard_service.get_recent_media_buys(limit=10)
-
-    # Get chart data
-    chart_data_dict = dashboard_service.get_chart_data()
-
-    # Get tenant config for features
-    config = get_tenant_config_from_db(tenant_id)
-    features = config.get("features", {})
+    context = dashboard_service.page_context()
 
     # Get setup checklist status
     # Show widget always (users can access recommended tasks even after critical complete). A
@@ -91,29 +79,7 @@ def dashboard(tenant_id):
     # which links to the ad-server settings (owner ruling 2026-12-20).
     setup_status = SetupChecklistService(tenant_id).get_setup_status()
 
-    return render_template(
-        "tenant_dashboard.html",
-        tenant=tenant,
-        tenant_id=tenant_id,
-        adapter_type=tenant.adapter_type,
-        # Legacy template variables (calculated by service)
-        active_campaigns=metrics["live_buys"],
-        total_spend=metrics["total_revenue"],
-        principals_count=metrics["total_advertisers"],
-        products_count=metrics["products_count"],
-        recent_buys=recent_buys,
-        recent_media_buys=recent_buys,  # Same data, different name for template
-        features=features,
-        # Chart data
-        revenue_data=json.dumps(metrics["revenue_data"]),
-        chart_labels=chart_data_dict["labels"],
-        chart_data=chart_data_dict["data"],
-        # Metrics object (single source of truth)
-        metrics=metrics,
-        # Setup checklist
-        setup_status=setup_status,
-        reporting_available=dashboard_service.reporting_available(),
-    )
+    return render_template("tenant_dashboard.html", **context, setup_status=setup_status)
 
 
 @tenants_bp.route("/<tenant_id>/setup-checklist")
