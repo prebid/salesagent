@@ -246,10 +246,12 @@ def given_media_buy_with_status(ctx: dict, mb_id: str, owner: str, status: str) 
     _ensure_media_buy_in_db(ctx, mb_id, owner, status)
 
 
-@given(parsers.parse('the media buy "{mb_id}" is on a sandbox account of its buyer\'s'))
-def given_media_buy_on_sandbox_account(ctx: dict, mb_id: str) -> None:
-    """The buy is on a new sandbox account granted to its principal, as a sandbox create leaves it."""
-    ctx["env"].put_buy_on_account(mb_id, sandbox=True)
+@given(
+    parsers.re(r'the media buy "(?P<mb_id>[^"]+)" is on (?P<account>a sandbox|another active) account of its buyer\'s$')
+)
+def given_media_buy_on_own_account(ctx: dict, mb_id: str, account: str) -> None:
+    """The buy is on a new account granted to its principal: a sandbox one, as a sandbox create leaves it, else live."""
+    ctx["env"].put_buy_on_account(mb_id, sandbox=account == "a sandbox")
 
 
 @given(
@@ -1901,11 +1903,8 @@ def then_includes_delivery_data_both(ctx: dict, mb_id1: str, mb_id2: str) -> Non
 
 @then(parsers.re(r'the response should include delivery data for "(?P<mb_id>[^"]+)"$'))
 def then_includes_delivery_data(ctx: dict, mb_id: str) -> None:
-    """Assert response includes delivery data for the given media buy."""
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
-    mb_ids = [d.media_buy_id for d in deliveries]
-    assert mb_id in mb_ids, f"Expected delivery data for '{mb_id}', got: {mb_ids}"
+    """The response's ``media_buy_deliveries`` carries one entry for *mb_id*, read on the wire."""
+    wire_entry(ctx, "media_buy_deliveries", media_buy_id=mb_id)
 
 
 @then(parsers.parse('the response should include delivery data for "{mb_id}" only'))

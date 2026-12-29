@@ -1325,6 +1325,30 @@ def then_gam_was_asked_nothing(ctx: dict) -> None:
     assert requests == [], f"expected the seller to ask GAM nothing; it asked {requests}"
 
 
+@then(
+    parsers.parse(
+        "Google Ad Manager was asked to run {count:d} delivery reports, "
+        'each for the buyer\'s advertiser "{advertiser_id}"'
+    )
+)
+def then_gam_ran_delivery_reports(ctx: dict, count: int, advertiser_id: str) -> None:
+    """GAM's report service ran exactly *count* report jobs, each filtered to the buyer's *advertiser_id*.
+
+    The seller reads one buy's delivery from GAM with one report job for the buyer's advertiser
+    (``GAMReportingService.get_reporting_data``), so the jobs count the buys whose read reached GAM.
+    """
+    filters = [
+        job["reportQuery"]["statement"]["values"]
+        for (job,) in ctx["env"].gam_actions_performed("ReportService", "runReportJob")
+    ]
+    advertisers = [
+        [bound["value"]["value"] for bound in values if bound["key"] == "advertiserId"] for values in filters
+    ]
+    assert advertisers == [[advertiser_id]] * count, (
+        f"expected GAM to run {count} report jobs for advertiser {advertiser_id}; it ran them for {advertisers}"
+    )
+
+
 @then("Google Ad Manager created no creative")
 def then_gam_created_no_creative(ctx: dict) -> None:
     """Nothing reached GAM's CreativeService."""
