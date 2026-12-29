@@ -10,9 +10,10 @@ Provides tenant management API endpoints for:
 import json
 import logging
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal, get_args
 
 from flask import Blueprint, Response, jsonify, request
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import func, select
 
 from src.adapters.base import AdapterSettings
@@ -41,8 +42,12 @@ SYNC_API_CONFIG_KEY = "api_key"
 #: The ``sync_type`` values the trigger route runs.
 SYNC_TYPES = ("full", "inventory", "targeting", "selective")
 
-#: The inventory kinds a selective sync reads (``InventorySync.selective``).
-SELECTIVE_KINDS = ("ad_units", "placements", "labels", "custom_targeting", "audience_segments")
+#: An inventory kind a selective sync reads (``InventorySync.selective``).
+SelectiveKind = Literal["ad_units", "placements", "labels", "custom_targeting", "audience_segments"]
+SELECTIVE_KINDS: tuple[SelectiveKind, ...] = get_args(SelectiveKind)
+
+#: The shape of ``sync_types``: a list whose every element is one of the kinds, whatever it was sent as.
+_SYNC_TYPES = TypeAdapter(list[SelectiveKind])
 
 require_sync_api_key = require_api_key_auth(
     setting="sync_api_key",
@@ -57,7 +62,7 @@ def _network_id_answer(settings: AdapterSettings) -> dict[str, str | None]:
     return {} if name is None else {name: settings.connection_summary().network_id}
 
 
-def _sync_request(data: dict[str, Any], sync_type: str) -> tuple[bool, list[str], int, int | None]:
+def _sync_request(data: dict[str, Any], sync_type: str) -> tuple[bool, list[SelectiveKind], int, int | None]:
     """``force``, the kinds and the two limits *data* sends, each checked against its type before the ad
     server is asked: a kind list sent as text would be read letter by letter, a limit sent as text
     would fail after the ad server's calls, and the text "false" would count as forcing.
@@ -68,13 +73,14 @@ def _sync_request(data: dict[str, Any], sync_type: str) -> tuple[bool, list[str]
     force = data.get("force", False)
     if not isinstance(force, bool):
         raise InvalidFormInput(FormIssue("force", "force must be true or false"))
-    sync_types = data.get("sync_types", [])
-    if sync_type == "selective" and not sync_types:
+    if sync_type == "selective" and not data.get("sync_types"):
         raise InvalidFormInput(FormIssue("sync_types", "sync_types is required for a selective sync"))
-    if not isinstance(sync_types, list) or not set(sync_types) <= set(SELECTIVE_KINDS):
+    try:
+        sync_types = _SYNC_TYPES.validate_python(data.get("sync_types", []))
+    except ValidationError:
         raise InvalidFormInput(
             FormIssue("sync_types", f"sync_types must be a list drawn from {', '.join(SELECTIVE_KINDS)}")
-        )
+        ) from None
     custom_targeting_limit = form_number(
         int, "custom_targeting_limit", data.get("custom_targeting_limit", 1000), min_val=1
     )

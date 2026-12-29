@@ -495,8 +495,8 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | inventory | audience_segment_limit |
 
   # The sync API checks what it is sent before it asks the ad server: a kind list that is a string
-  # would be read letter by letter, a limit in text would fail after the calls were made, and the
-  # string "false" would count as forcing the sync.
+  # would be read letter by letter, a list holding an object is no kind at all, a limit in text
+  # would fail after the calls were made, and the string "false" would count as forcing the sync.
   @T-ADMIN-ADSETTINGS-029 @json @sync-api @gam
   Scenario Outline: The sync API refuses a value that is not of its field's type - <field>
     Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
@@ -512,6 +512,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | field                  | body                                                                                            | text                                                                                               |
       | sync_types             | {"sync_type": "selective", "sync_types": "ad_units"}                                            | sync_types must be a list drawn from ad_units, placements, labels, custom_targeting, audience_segments |
       | sync_types             | {"sync_type": "selective", "sync_types": ["ad_unit"]}                                           | sync_types must be a list drawn from ad_units, placements, labels, custom_targeting, audience_segments |
+      | sync_types             | {"sync_type": "selective", "sync_types": [{}]}                                                  | sync_types must be a list drawn from ad_units, placements, labels, custom_targeting, audience_segments |
       | custom_targeting_limit | {"sync_type": "selective", "sync_types": ["custom_targeting"], "custom_targeting_limit": "many"} | custom_targeting_limit must be a number                                                            |
       | custom_targeting_limit | {"sync_type": "selective", "sync_types": ["custom_targeting"], "custom_targeting_limit": 0}      | custom_targeting_limit must be at least 1                                                          |
       | audience_segment_limit | {"sync_type": "selective", "sync_types": ["audience_segments"], "audience_segment_limit": -5}   | audience_segment_limit must be at least 1                                                          |
