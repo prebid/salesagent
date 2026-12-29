@@ -851,6 +851,10 @@ def ad_server_stand_in(adapter: Any = None) -> Iterator[MagicMock]:
         yield patcher.stand_in_builder
 
 
+#: A stored settings document no adapter's ``Settings`` accept: a setting none declares.
+UNREADABLE_SETTINGS = {"no_such_setting": True}
+
+
 class AdServerRecordMixin:
     """An env whose scenario sets the tenant's ``adapter_config`` record: the ad server the factory reads.
 
@@ -874,6 +878,17 @@ class AdServerRecordMixin:
         what it holds, or starts the adapter's defaults when it named another adapter.
         """
         self._store_ad_server_record(adapter_type, settings)
+
+    def store_unreadable_settings(self) -> None:
+        """The tenant runs GAM, with a stored settings document GAM's ``Settings`` refuse.
+
+        It holds a setting GAM doesn't declare (:data:`UNREADABLE_SETTINGS`), the state a record
+        left by a newer or older build would be in. Written past the settings store, which only
+        stores settings that validate.
+        """
+        from src.adapters import gam
+
+        self._store_ad_server_record(gam.ID, UNREADABLE_SETTINGS)
 
     def remove_ad_server_record(self) -> None:
         """The tenant has no record, for this scenario: its operator chose no ad server."""

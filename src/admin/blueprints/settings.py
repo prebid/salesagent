@@ -27,6 +27,7 @@ from src.core.adapter_factory import (
     adapter_id_of,
     edited_settings,
     registered_named_settings,
+    registered_names_of,
     registered_posted_names,
     stored_connection,
 )
@@ -327,6 +328,8 @@ def update_general(tenant_id):
 #: The ad-server settings this page posts, by the names it posts them under: every name a registered
 #: adapter declares, under another name (``POSTED_NAMES``) or its own (``POSTED_AS_NAMED``).
 _POSTED_BY_THE_PAGE = (*registered_posted_names(), *registered_named_settings())
+#: Every name a registered adapter takes its approval setting under: the box's names and its own.
+_APPROVAL_NAMES = registered_names_of("manual_approval_required")
 
 
 def _posted_adapter_settings(source: Mapping[str, object], *, form: bool) -> dict[str, object]:
@@ -336,13 +339,17 @@ def _posted_adapter_settings(source: Mapping[str, object], *, form: bool) -> dic
     exception: an unticked one is absent, and turns approval off. The page's script sends JSON
     naming only what the operator changed, so there an absent approval setting keeps its value.
     """
-    posted: dict[str, object] = {"manual_approval_required": False} if form else {}
+    posted: dict[str, object] = {}
     for name in _POSTED_BY_THE_PAGE:
         value = source.get(name)
         if isinstance(value, str):
             value = value.strip()
         if value not in (None, "", []):
             posted[name] = value
+    if form and posted.keys().isdisjoint(_APPROVAL_NAMES):
+        # Posted under the setting's own name, and only when no box name was posted: two names for
+        # one setting are refused.
+        posted["manual_approval_required"] = False
     return posted
 
 
@@ -368,6 +375,9 @@ def update_adapter(tenant_id):
             # Clears what the adapter clears to set its connection up again, so the page shows its
             # configuration wizard; the credential is kept.
             reconfigure=source.get("action") == "edit_config",
+            # Starts the adapter's settings afresh without reading the stored ones: the operator's
+            # way to repair a stored document that does not validate.
+            replace=source.get("action") == "reset_settings",
         )
         adapter_id = adapter_id_of(settings)
 

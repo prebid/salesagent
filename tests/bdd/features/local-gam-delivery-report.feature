@@ -100,3 +100,47 @@ Feature: get_media_buy_delivery reports a Google Ad Manager buy while GAM has no
     When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001"]
     Then the response should not include an error for "mb-001"
     And Google Ad Manager was asked nothing after the seller sold through it
+
+  # A read naming no account over a buyer's buys on two live accounts and one sandbox account.
+  # get_media_buy_delivery.mdx (AdCP 3.2.7) :58: "When omitted, returns data across all
+  # accessible accounts", and each buy's own account decides where it is read. sandbox.mdx :11
+  # "Sandbox is account-level, not per-request" and :232 "MUST NOT make real ad platform API
+  # calls": the buy on the sandbox account is read from the simulator, beside the two live buys
+  # GAM reports. The simulator's figures for it are its own, which no ad server holds, and the
+  # Thens read the wire, so this scenario runs on every transport.
+  @T-UC-004-local-gam-mixed-accounts-read-naming-no-account @extension
+  Scenario: A delivery read naming no account returns buys on two live accounts and one sandbox account, the sandbox buy with the simulator's figures
+    Given the seller reports delivery from Google Ad Manager for the buyer's advertiser "3000001"
+    And a media buy "mb-001" owned by "buyer-001" with status "active"
+    And a media buy "mb-002" owned by "buyer-001" with status "active"
+    And the media buy "mb-002" is on another active account of its buyer's
+    And a media buy "mb-003" owned by "buyer-001" with status "active"
+    And the media buy "mb-003" is on a sandbox account of its buyer's
+    And the seller's simulator has delivered 640 impressions and 2.56 spend for media buy "mb-003"
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001", "mb-002", "mb-003"]
+    Then the response should include delivery data for "mb-001"
+    And the response should include delivery data for "mb-002"
+    And the response should include "mb-003" with 640 impressions and 2.56 spend
+    And the response should not include an error for "mb-001"
+    And the response should not include an error for "mb-002"
+    And the response should not include an error for "mb-003"
+
+  # The same read, graded on what GAM was asked. GAM has reported figures for the buyer's
+  # advertiser, and the seller reads each buy GAM reports with one report job for that
+  # advertiser, so the jobs count the buys whose read reached GAM: the two live buys, and not
+  # the sandbox one. The jobs name the advertiser, not the buy, and GAM keeps no record of the
+  # requests it served, so this runs in-process, as the other "GAM was asked" scenarios do.
+  @T-UC-004-local-gam-mixed-accounts-gam-asked-for-live-buys-only @extension
+  Scenario: A delivery read naming no account asks Google Ad Manager about the buys on live accounts only
+    Given the seller reports delivery from Google Ad Manager, which has reported 1200 impressions and 4.80 spend so far for the buyer's advertiser "3000001"
+    And a media buy "mb-001" owned by "buyer-001" with status "active"
+    And a media buy "mb-002" owned by "buyer-001" with status "active"
+    And the media buy "mb-002" is on another active account of its buyer's
+    And a media buy "mb-003" owned by "buyer-001" with status "active"
+    And the media buy "mb-003" is on a sandbox account of its buyer's
+    And the seller's simulator has delivered 640 impressions and 2.56 spend for media buy "mb-003"
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001", "mb-002", "mb-003"]
+    Then the response should include "mb-001" with 1200 impressions and 4.8 spend
+    And the response should include "mb-002" with 1200 impressions and 4.8 spend
+    And the response should include "mb-003" with 640 impressions and 2.56 spend
+    And Google Ad Manager was asked to run 2 delivery reports, each for the buyer's advertiser "3000001"
