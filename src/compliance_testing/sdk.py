@@ -39,7 +39,7 @@ async def dispatch(store: TestControllerStore, req: ComplyTestControllerRequest,
     ``None``, so the SDK's weaker admissions never apply: the wire's ``account.sandbox`` /
     ``context.sandbox`` flags and the ``ADCP_SANDBOX`` environment variable, which it
     consults only when no account resolved, and its ``PERMISSION_DENIED`` refusal (outside
-    the pinned ControllerError ``error`` enum, adcontextprotocol/adcp-client-python#2196),
+    the ControllerError ``error`` enum in our 9.3.0 pin, fixed upstream in adcontextprotocol/adcp-client-python#2198),
     which it returns only when the resolver raises. This seller's own gate answers
     ``FORBIDDEN`` for those cases before the SDK is reached.
 
