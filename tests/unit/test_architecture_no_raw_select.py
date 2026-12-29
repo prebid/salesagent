@@ -228,7 +228,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/auth_config_service.py", "get_oidc_config_for_auth"),
     ("src/services/auth_config_service.py", "get_or_create_auth_config"),
     ("src/services/auth_config_service.py", "get_tenant_auth_config"),
-    ("src/services/auth_config_service.py", "is_oidc_config_valid"),
     ("src/services/auth_config_service.py", "mark_oidc_verified"),
     ("src/services/auth_config_service.py", "save_oidc_config"),
     # _run_approval_polling_thread removed — uses AdapterConfigRepository

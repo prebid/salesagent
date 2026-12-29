@@ -290,12 +290,12 @@ def tenant_login(tenant_id):
         # No test-credential form — see the note in ``login``.
         test_mode = False
 
-        # Check if tenant-specific OIDC is configured and enabled
-        from src.services.auth_config_service import get_oidc_config_for_auth
+    # Check if tenant-specific OIDC is configured and enabled, after this route's session closes:
+    # the lookup opens its own (#1644).
+    from src.services.auth_config_service import get_oidc_config_for_auth
 
-        # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
-        oidc_config = get_oidc_config_for_auth(tenant_id)
-        oidc_enabled = bool(oidc_config)
+    oidc_config = get_oidc_config_for_auth(tenant_id)
+    oidc_enabled = bool(oidc_config)
 
     # If OIDC is enabled and not in test mode and not just logged out, redirect directly to OIDC
     if oidc_enabled and not test_mode and not just_logged_out:

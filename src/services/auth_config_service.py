@@ -11,6 +11,7 @@ from sqlalchemy import select
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Tenant, TenantAuthConfig
+from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.operator_errors import OperatorRefusal
 
 logger = logging.getLogger(__name__)
@@ -256,13 +257,12 @@ def get_tenant_redirect_uri(tenant: Tenant) -> str:
 
 
 def _config_is_verified_for(config: TenantAuthConfig | None, tenant: Tenant | None, tenant_id: str) -> bool:
-    """Whether *config* is verified for *tenant*'s CURRENT redirect URI.
+    """Whether *config* is valid: verified by a successful test OAuth flow, for *tenant*'s CURRENT redirect URI.
 
     A predicate over rows the caller already has, so a caller inside a session asks it
-    without opening a second one. Asking the session-opening :func:`is_oidc_config_valid`
-    from inside a session instead loses the write silently: the inner context's exit
-    removes the scoped session, which detaches the outer one, so a ``commit()`` after it
-    writes NOTHING and ``oidc_enabled`` stays false while the service logs success.
+    without opening a second one. A second session opened inside the caller's loses the
+    write silently: ``get_db_session()`` hands out the thread's scoped session, and the inner
+    exit closes it, so a ``commit()`` after it writes NOTHING (#1644).
     """
     if not config or not tenant:
         return False
@@ -279,25 +279,6 @@ def _config_is_verified_for(config: TenantAuthConfig | None, tenant: Tenant | No
         )
         return False
     return True
-
-
-def is_oidc_config_valid(tenant_id: str) -> bool:
-    """Check if OIDC configuration is valid and verified.
-
-    A config is valid if:
-    1. It has been verified (successful test OAuth flow)
-    2. The verified redirect URI matches the current redirect URI
-
-    Args:
-        tenant_id: The tenant ID
-
-    Returns:
-        True if config is valid
-    """
-    with get_db_session() as session:
-        config = session.scalars(select(TenantAuthConfig).filter_by(tenant_id=tenant_id)).first()
-        tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-        return _config_is_verified_for(config, tenant, tenant_id)
 
 
 def get_oidc_config_for_auth(tenant_id: str) -> dict | None:
@@ -317,8 +298,8 @@ def get_oidc_config_for_auth(tenant_id: str) -> dict | None:
         if not config or not config.oidc_enabled:
             return None
 
-        # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
-        if not is_oidc_config_valid(tenant_id):
+        tenant = TenantLookupRepository(session).find_by_id(tenant_id)
+        if not _config_is_verified_for(config, tenant, tenant_id):
             logger.warning(f"OIDC config invalid for tenant {tenant_id}")
             return None
 
@@ -384,8 +365,7 @@ def get_auth_config_summary(tenant_id: str) -> dict:
             "oidc_provider": config.oidc_provider,
             "oidc_verified": config.oidc_verified_at is not None,
             "oidc_verified_at": config.oidc_verified_at.isoformat() if config.oidc_verified_at else None,
-            # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
-            "oidc_valid": is_oidc_config_valid(tenant_id),
+            "oidc_valid": _config_is_verified_for(config, tenant, tenant_id),
             "redirect_uri": current_redirect_uri,
             "redirect_uri_changed": (
                 config.oidc_verified_redirect_uri is not None
