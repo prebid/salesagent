@@ -30,7 +30,7 @@ from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
 # FIXME(#2941): GAM feature code outside the GAM module; it moves behind the GAM adapter module.
 # ast-grep-ignore: no-adapter-submodule-import
-from src.adapters.gam.settings import OAuth, ServiceAccount, usable_client_email
+from src.adapters.gam.settings import OAuth, ServiceAccount, service_account_key_issue
 from src.admin.form_validation import json_object_body
 from src.admin.gam_utils import GAMOAuthNotConfigured, InvalidGAMRefreshToken
 from src.admin.utils import require_tenant_access
@@ -97,29 +97,6 @@ def validate_gam_network_response(network) -> tuple[bool, str | None]:
     return True, None
 
 
-def _service_account_key_issue(key_data: object) -> str | None:
-    """What is wrong with a parsed service-account key document, or ``None`` when it can be stored.
-
-    Its ``client_email`` is stored with the key (``ServiceAccount.for_key``) and shown to the
-    operator, who adds it to the network, so an empty or null one is refused rather than stored.
-    """
-    if not isinstance(key_data, dict):
-        return "Service account JSON must be a JSON object"
-    required_fields = ["type", "project_id", "private_key_id", "private_key", "client_email"]
-    missing_fields = [field for field in required_fields if field not in key_data]
-    if missing_fields:
-        return f"Service account JSON missing required fields: {', '.join(missing_fields)}"
-    if key_data.get("type") != "service_account":
-        return "Service account JSON must be of type 'service_account'"
-    client_email = usable_client_email(key_data)
-    if not client_email:
-        return "Service account JSON client_email must not be empty"
-    if len(client_email) > 255:
-        # No email address is longer than 254 characters (RFC 5321); refuse with a 400.
-        return "Service account JSON client_email is too long"
-    return None
-
-
 def validate_gam_config(data: dict) -> None:
     """Refuse GAM configuration data with one :class:`FormIssue` per field that cannot be saved."""
     errors: list[FormIssue] = []
@@ -148,16 +125,9 @@ def validate_gam_config(data: dict) -> None:
         # Note: service_account_json is only required on initial setup
         # For network code updates, it's optional (already stored in DB)
         service_account_json = data.get("service_account_json", "").strip()
-        if service_account_json:
-            # Validate JSON structure only if provided
-            try:
-                import json
-
-                key_data = json.loads(service_account_json)
-                if issue := _service_account_key_issue(key_data):
-                    errors.append(FormIssue("service_account_json", issue))
-            except json.JSONDecodeError:
-                errors.append(FormIssue("service_account_json", "Invalid JSON format in service account JSON"))
+        if service_account_json and (issue := service_account_key_issue(service_account_json)):
+            # Checked only if provided, by the rule ServiceAccount.for_key applies.
+            errors.append(FormIssue("service_account_json", issue))
 
     # Trafficker ID validation
     trafficker_id = data.get("trafficker_id")
