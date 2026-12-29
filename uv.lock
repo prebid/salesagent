@@ -46,7 +46,7 @@ wheels = [
 
 [[package]]
 name = "adcp"
-version = "9.3.0"
+version = "9.7.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "a2a-sdk" },
@@ -67,9 +67,9 @@ dependencies = [
     { name = "tldextract" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/15/24/c2e26825a0912ea48ccaf302163afce518e6e2c5cf10eed9ed59a31b7bc1/adcp-9.3.0.tar.gz", hash = "sha256:39d4d16e55b39227531c8271857782de4ea2531cf5873b620226a82c7e34c03c", size = 48251502, upload-time = "2026-10-27T11:18:02.224Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/84/b0/725da4edfb0977cb32495304798b321ecc819456fd3b4aa15a9273e53598/adcp-9.7.1.tar.gz", hash = "sha256:b7fe430764290870f8e32aa4829d92c37e258d019ac7060cde95a9059cf88d25", size = 48375980, upload-time = "2026-11-22T18:11:17.352Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/01/56/634922b06bdaa3ccaa6dfa7441f0ec278d3e4436a1267c8bb4b35fecebe0/adcp-9.3.0-py3-none-any.whl", hash = "sha256:6b3d73b5c3c8755eb831cb0882aee2ca4c60a9e3ee3da88fc1a0e8ce020db4ff", size = 51322409, upload-time = "2026-10-27T11:17:56.419Z" },
+    { url = "https://files.pythonhosted.org/packages/34/58/9574ecb2e50de926979da02db044061edf45d170b1d69975d43ed5838021/adcp-9.7.1-py3-none-any.whl", hash = "sha256:37218e0b4887e75cf6714413f52fd7ad8ad6ac70b8e4ec7a28449761db661553", size = 51390106, upload-time = "2026-11-22T18:11:13.638Z" },
 ]
 
 [[package]]
@@ -168,7 +168,7 @@ dev = [
 requires-dist = [
     { name = "a2a-sdk", extras = ["http-server"], specifier = ">=1.0.1" },
     { name = "a2wsgi", specifier = ">=1.10.0" },
-    { name = "adcp", specifier = "==9.3.0" },
+    { name = "adcp", specifier = "==9.7.1" },
     { name = "alembic", specifier = ">=1.13.0" },
     { name = "allure-pytest", marker = "extra == 'ui-tests'", specifier = "==2.16.2" },
     { name = "authlib", specifier = ">=1.9.1" },
