@@ -478,6 +478,8 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
     # empty directory surviving in git.
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.unlink(missing_ok=True)
+    # Only a live run needs the bundle's signing keys and shared replay store.
+    _drain_grading_replay_rows()
     result = subprocess.run(  # noqa: S603
         cmd,
         cwd=_RUNNER_DIR,
@@ -724,7 +726,6 @@ def _collect_checks(protocol: str) -> list[dict[str, Any]]:
     passing check has no ledger identity to track; only failures and skips
     are gradeable per-check here.
     """
-    _drain_grading_replay_rows()
     summary = _run_storyboard_runner(protocol)
     _publish_summary(protocol, summary)
     print(_scoreboard(protocol, summary))
