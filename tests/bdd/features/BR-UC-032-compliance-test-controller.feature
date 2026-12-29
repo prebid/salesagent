@@ -186,6 +186,12 @@ Feature: BR-UC-032 Compliance Test Controller (Sandbox-Only)
     # POST-S7: Fixture seeded with stable ID
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/compliance/comply-test-controller-request.json
 
+  @T-UC-032-seeded-package-context
+  Scenario: A changed package context cannot replace a committed media buy
+    Given the Runner targets a sandbox-flagged account
+    When the Runner seeds an active buy and tries to change its package context
+    Then the changed seed is refused and the original package context is still visible to the buyer
+
   @T-UC-032-seed-creative @main-flow @seed-creative @post-s7
   Scenario: seed_creative pre-populates an approved creative fixture
     Given the Runner targets a sandbox-flagged account

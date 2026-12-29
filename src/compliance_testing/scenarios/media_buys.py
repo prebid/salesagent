@@ -29,6 +29,7 @@ class MediaBuyScenarios(ScenarioBase):
         account: dict[str, Any] | None = None,
         context: ToolContext | None = None,
     ) -> dict[str, Any]:
-        identity = self._caller
-        assert identity is not None
+        # An authenticated caller can target a buy by id without naming its account.
+        # With no caller the same sandbox gate as a seed must refuse before any lookup.
+        identity = self._caller or self._writable("force_media_buy_purge")
         return purge_media_buy(identity, required(media_buy_id, "media_buy_id"))

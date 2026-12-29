@@ -185,6 +185,30 @@ def test_correlation_changes_neither_ownership_nor_visibility(integration_db) ->
             assert not uow.list_offered(["p_first"])
 
 
+def test_revoking_the_seed_account_hides_its_products_even_with_another_sandbox_grant(integration_db):
+    from src.core.database.repositories.uow import AccountUoW
+    from tests.factories.account import seed_default_account
+
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        seed_default_account(
+            env.identity.tenant_id,
+            env.identity.principal_id,
+            account_id="other_sandbox",
+            natural_key=("other.example", env.CALLER_OPERATOR, True),
+        )
+        assert env.call_impl("seed_product", {"product_id": "revoked", "fixture": _PRODUCT}).success
+        assert env.call_impl(
+            "seed_pricing_option", {"product_id": "revoked", "pricing_option_id": "cpm", "fixture": _PRICING}
+        ).success
+        assert env.is_offered("revoked")
+        with AccountUoW(env.identity.tenant_id) as uow:
+            assert uow.accounts is not None
+            assert uow.accounts.revoke_access(env.identity.principal_id, env.caller_account_id(True))
+        assert "other_sandbox" in env.accessible_account_ids()
+        assert not env.is_offered("revoked")
+
+
 @pytest.mark.parametrize("key,value", [("collections", ["another"]), ("collection_targeting_allowed", True)])
 def test_seed_compares_even_fields_without_columns(integration_db, key, value) -> None:
     with ComplyTestControllerEnv() as env:
