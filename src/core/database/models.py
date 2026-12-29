@@ -2530,6 +2530,8 @@ class Context(Base):
     )
     principal_id: Mapped[str] = mapped_column(String(50), nullable=False)
 
+    account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+
     # Simple conversation tracking
     conversation_history: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -2552,6 +2554,12 @@ class Context(Base):
         ForeignKeyConstraint(
             ["tenant_id", "principal_id"],
             ["principals.tenant_id", "principals.principal_id"],
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "account_id"],
+            ["accounts.tenant_id", "accounts.account_id"],
+            name="fk_contexts_account",
             ondelete="CASCADE",
         ),
         Index("idx_contexts_tenant", "tenant_id"),

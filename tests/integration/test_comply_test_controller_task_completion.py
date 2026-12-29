@@ -100,16 +100,12 @@ def test_another_principals_task_is_not_found_and_untouched(integration_db) -> N
 
 
 def test_a_task_opened_for_another_account_is_not_found_and_untouched(integration_db) -> None:
-    """The step records only the principal: the account comes from the request that opened it.
-
-    The caller holds a sandbox and a live account; a task its live account opened, and one
-    whose request names no account, are not the targeted sandbox account's to complete.
-    """
+    """Neither another account's task nor an unscoped task belongs to this sandbox."""
     with ComplyTestControllerEnv() as env:
         env.setup_caller(sandbox=True)
         env.setup_caller(sandbox=False)
-        live_id = env.open_task(request_data={"account": {"account_id": env.caller_account_id(False)}})
-        unowned_id = env.open_task(request_data={})
+        live_id = env.open_task(account_id=env.caller_account_id(False))
+        unowned_id = env.open_task(account_id=None, request_data={})
         live = _complete(env, live_id)
         unowned = _complete(env, unowned_id)
         live_stored = env.task_row(live_id)
@@ -154,11 +150,17 @@ def test_a_refused_request_leaves_the_task_open(integration_db) -> None:
 def test_resolved_discovery_account_owns_a_forced_task_without_a_body_account(integration_db):
     with ComplyTestControllerEnv() as env:
         env.setup_caller()
-        owner = env.caller_account_id(True)
-        task_id = env.open_task(tool_name="get_products", request_data={"sandbox_account_id": owner})
-        other = env.open_task(
-            tool_name="get_products", request_data={"sandbox_account_id": "other", "account": {"account_id": owner}}
-        )
-        assert _complete(env, task_id, {"products": []}).success
-        assert _complete(env, other, {"products": []}).error == "NOT_FOUND"
-        assert env.task_row(other)[0] == "pending"
+        task_id = env.open_task(tool_name="get_products", request_data={})
+        payload = {"status": "completed", "products": [], "cache_scope": "account"}
+        assert _complete(env, task_id, payload).success
+        assert env.task_row(task_id) == ("completed", payload)
+
+
+@pytest.mark.parametrize("invalid", [{"products": []}, {"foo": 1}, _MEDIA_BUY_RESULT])
+def test_discovery_rejects_incomplete_or_unrelated_results(integration_db, invalid):
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller()
+        task_id = env.open_task(tool_name="get_products")
+        response = _complete(env, task_id, invalid)
+        assert (response.success, response.error) == (False, "INVALID_PARAMS")
+        assert env.task_row(task_id) == ("pending", None)

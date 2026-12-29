@@ -126,9 +126,13 @@ class ComplyTestControllerEnv(IntegrationEnv):
         owner_id = step.pop("principal_id", None)
         if owner_id is not None:
             principal = PrincipalFactory(tenant=tenant, principal_id=owner_id)
+        account_id = step.pop("account_id", self.caller_account_id(True))
         step.setdefault("request_data", {"account": {"account_id": self.caller_account_id(True)}})
         task = WorkflowStepFactory(
-            context=ContextFactory(principal=principal), status=status, tool_name=tool_name, **step
+            context=ContextFactory(principal=principal, account_id=account_id),
+            status=status,
+            tool_name=tool_name,
+            **step,
         )
         self._commit_factory_data()
         return task.step_id
@@ -149,7 +153,12 @@ class ComplyTestControllerEnv(IntegrationEnv):
         from src.core.tools.task_management import _get_task_status_impl
 
         req = GetTaskStatusRequest(task_id=task_id, include_result=True)
-        return asyncio.run(_get_task_status_impl(req, self.identity))
+        from adcp.types import AccountReferenceById
+
+        from src.core.resolved_identity import with_account
+
+        identity = with_account(self.identity, AccountReferenceById(account_id=self.caller_account_id(True)))
+        return asyncio.run(_get_task_status_impl(req, identity))
 
     def publisher_selectors(self, product_id: str) -> list[dict[str, Any]]:
         """The ``core/publisher-property-selector.json`` documents the stored product sells."""

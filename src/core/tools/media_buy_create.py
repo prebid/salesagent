@@ -2382,7 +2382,9 @@ async def _create_media_buy_impl(
 
     # Context management and workflow step creation - create workflow step FIRST
     ctx_manager = get_context_manager()
-    persistent_ctx = ctx_manager.create_context(tenant_id=tenant.tenant_id, principal_id=principal_id)
+    persistent_ctx = ctx_manager.create_context(
+        tenant_id=tenant.tenant_id, principal_id=principal_id, account_id=identity.account.account_id
+    )
 
     # Create workflow step for tracking this operation
     # Pass model directly — ContextManager serializes at the DB boundary

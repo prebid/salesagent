@@ -14,18 +14,16 @@ from dataclasses import dataclass
 from typing import Any
 
 from adcp.server import TestControllerError
-from adcp.types import AccountReference
-from adcp.types.domains.compliance.get_creative_features_completion import GetCreativeFeaturesComplianceCompletion
 from adcp.types.domains.media_buy.create_media_buy_response import CreateMediaBuyResponse1
 from adcp.types.domains.media_buy.get_products_response import GetProductsResponse as LibraryGetProductsResponse
-from adcp.types.domains.signals.get_signals_response import GetSignalsResponse as LibraryGetSignalsResponse
-from pydantic import BaseModel, TypeAdapter, ValidationError
+from adcp.validation import validate_response
+from pydantic import BaseModel, ValidationError
 
 from src.core.context_manager import get_context_manager
 from src.core.database.repositories.uow import WorkflowUoW
-from src.core.exceptions import AdCPSalesAgentError, AdCPValidationError
-from src.core.resolved_identity import AccountIdentity, with_account
-from src.core.tools.task_management import _spec_task_status, _spec_task_type
+from src.core.exceptions import AdCPValidationError
+from src.core.resolved_identity import AccountIdentity
+from src.core.tools.task_management import _spec_task_status, _spec_task_type, task_is_open
 
 #: compliance/task-completion-data.json: the completion branch for each task type the
 #: scenario supports. A result for a task of another type has no branch to match. The
@@ -34,15 +32,8 @@ from src.core.tools.task_management import _spec_task_status, _spec_task_type
 #: acceptance is decided here.
 _COMPLETION_BRANCH: dict[str, type[BaseModel]] = {
     "get_products": LibraryGetProductsResponse,
-    "get_signals": LibraryGetSignalsResponse,
     "create_media_buy": CreateMediaBuyResponse1,
-    "get_creative_features": GetCreativeFeaturesComplianceCompletion,
 }
-
-_ACCOUNT_REFERENCE: TypeAdapter[AccountReference] = TypeAdapter(AccountReference)
-
-#: "Source state MUST be submitted, working, or input-required".
-_OPEN_STATES = frozenset({"submitted", "working", "input-required"})
 
 
 @dataclass(frozen=True)
@@ -69,6 +60,10 @@ def _validated_result(task_type: str, result: dict[str, Any]) -> None:
             "INVALID_PARAMS",
             f"force_task_completion completes {', '.join(sorted(_COMPLETION_BRANCH))} tasks; this task is {task_type}",
         )
+    if task_type == "get_products" and (
+        "products" not in result or "cache_scope" not in result or not validate_response(task_type, result).valid
+    ):
+        raise TestControllerError("INVALID_PARAMS", "result must be a completed get_products response")
     try:
         branch.model_validate(result)
     except ValidationError as exc:
@@ -77,24 +72,6 @@ def _validated_result(task_type: str, result: dict[str, Any]) -> None:
         raise TestControllerError(
             "INVALID_PARAMS", f"result does not match the {task_type} completion: {where}: {error['msg']}"
         ) from exc
-
-
-def _requested_for(identity: AccountIdentity, request: dict[str, Any] | None) -> bool:
-    """Whether the request that opened a task named *identity*'s account.
-
-    The workflow step records the principal, not the account, so the account comes from the
-    stored request's ``account`` reference, resolved through the same lookup the controller's
-    gate uses. A request that names no account, or one this principal cannot resolve, owns
-    no account the controller can act for.
-    """
-    reference = (request or {}).get("account")
-    if not isinstance(reference, dict):
-        return False
-    try:
-        owner = with_account(identity, _ACCOUNT_REFERENCE.validate_python(reference))
-    except (ValidationError, AdCPSalesAgentError):
-        return False
-    return owner.account.account_id == identity.account.account_id
 
 
 def complete_task(identity: AccountIdentity, task_id: str, result: dict[str, Any]) -> TaskTransition:
@@ -109,10 +86,11 @@ def complete_task(identity: AccountIdentity, task_id: str, result: dict[str, Any
     tenant_id = identity.tenant_id
     with WorkflowUoW(tenant_id) as uow:
         assert uow.workflows is not None
-        step = uow.workflows.get_by_step_id(task_id, principal_id=identity.principal.principal_id)
+        step = uow.workflows.get_by_step_id(
+            task_id, principal_id=identity.principal.principal_id, account_id=identity.account.account_id
+        )
         if step is None:
             raise TestControllerError("NOT_FOUND", f"no task {task_id} for this account")
-        request = step.request_data
         state = _spec_task_status(step)
         stored = step.response_data
         try:
@@ -120,22 +98,13 @@ def complete_task(identity: AccountIdentity, task_id: str, result: dict[str, Any
         except AdCPValidationError:
             task_type = None
 
-    # Forced discovery can run against an already resolved account without the
-    # brief repeating it. Only the get_products directive writes this ownership
-    # metadata. Never fall back to a conflicting buyer-supplied account.
-    forced_owner = (request or {}).get("sandbox_account_id") if task_type == "get_products" else None
-    owns_task = (
-        forced_owner == identity.account.account_id if forced_owner is not None else _requested_for(identity, request)
-    )
-    if not owns_task:
-        raise TestControllerError("NOT_FOUND", f"no task {task_id} for this account")
     if task_type is None:
         raise TestControllerError(
             "INVALID_PARAMS", f"task {task_id} is not an AdCP task force_task_completion can complete"
         )
     if state == "completed" and stored == result:
         return TaskTransition(task_id, previous_state="completed")
-    if state not in _OPEN_STATES:
+    if not task_is_open(state):
         raise TestControllerError(
             "INVALID_TRANSITION", f"task {task_id} is {state}; only an open task can be completed", current_state=state
         )

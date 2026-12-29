@@ -12,8 +12,6 @@ if TYPE_CHECKING:
 
 
 class TaskScenarios(ScenarioBase):
-    _submitted_result: dict[str, Any] | None = None
-
     async def force_task_completion(
         self,
         task_id: str,
@@ -23,6 +21,4 @@ class TaskScenarios(ScenarioBase):
         context: ToolContext | None = None,
     ) -> dict[str, Any]:
         identity = self._writable("force_task_completion")
-        return complete_task(
-            identity, task_id, self._submitted_result if self._submitted_result is not None else result
-        ).body()
+        return complete_task(identity, task_id, result).body()

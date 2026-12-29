@@ -39,6 +39,7 @@ def build_context(
     *,
     tenant_id: str,
     principal_id: str,
+    account_id: str | None = None,
     initial_conversation: list[dict[str, Any]] | None = None,
 ) -> DBContext:
     """Construct a :class:`Context` row and add it to ``session``.
@@ -53,6 +54,7 @@ def build_context(
         context_id=f"ctx_{uuid.uuid4().hex[:12]}",
         tenant_id=tenant_id,
         principal_id=principal_id,
+        account_id=account_id,
         conversation_history=initial_conversation or [],
         last_activity_at=datetime.now(UTC),
     )
@@ -249,7 +251,9 @@ class WorkflowRepository(Repository):
         """
         return append_step_comment(self._session, step_id, user=user, text=text, tenant_id=self._tenant_id)
 
-    def get_by_step_id(self, step_id: str, principal_id: str | None = None) -> WorkflowStep | None:
+    def get_by_step_id(
+        self, step_id: str, principal_id: str | None = None, *, account_id: str | None = None
+    ) -> WorkflowStep | None:
         """Get a workflow step by its ID within the tenant, optionally within a principal.
 
         ``principal_id`` narrows the lookup to the tasks that principal owns. It is OPTIONAL
@@ -267,15 +271,12 @@ class WorkflowRepository(Repository):
         authenticated principal read another principal's task in the same tenant, including
         its request_data and response_data (salesagent-prkv.85).
         """
-        conditions = [
-            WorkflowStep.step_id == step_id,
-            DBContext.tenant_id == self._tenant_id,
-        ]
-        if principal_id is not None:
-            conditions.append(DBContext.principal_id == principal_id)
-        return self._session.scalars(select(WorkflowStep).join(DBContext).where(*conditions)).first()
+        stmt = self._filtered_steps(step_ids=[step_id], principal_id=principal_id, account_id=account_id)
+        return self._session.scalars(stmt).first()
 
-    def get_by_step_id_or_raise(self, step_id: str, principal_id: str | None = None) -> WorkflowStep:
+    def get_by_step_id_or_raise(
+        self, step_id: str, principal_id: str | None = None, *, account_id: str | None = None
+    ) -> WorkflowStep:
         """Get a workflow step by ID or raise ``AdCPTaskNotFoundError``.
 
         Collapses the task fetch-and-raise guard shared by get_task_status/complete_task.
@@ -289,7 +290,7 @@ class WorkflowRepository(Repository):
         someone else, which is what "MUST NOT reveal whether the task exists under another
         account or principal" requires.
         """
-        step = self.get_by_step_id(step_id, principal_id=principal_id)
+        step = self.get_by_step_id(step_id, principal_id=principal_id, account_id=account_id)
         if step is None:
             from src.core.exceptions import AdCPTaskNotFoundError
 
@@ -307,6 +308,7 @@ class WorkflowRepository(Repository):
         offset: int = 0,
         limit: int = 20,
         principal_id: str | None = None,
+        account_id: str | None = None,
         order: StepOrder = _NEWEST_FIRST,
     ) -> list[WorkflowStep]:
         """List workflow steps for the tenant, with optional filters.
@@ -333,6 +335,7 @@ class WorkflowRepository(Repository):
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
+            account_id=account_id,
         )
         stmt = stmt.order_by(*order.clauses()).offset(offset).limit(limit)
         return list(self._session.scalars(stmt).all())
@@ -346,6 +349,7 @@ class WorkflowRepository(Repository):
         object_type: str | None = None,
         object_id: str | None = None,
         principal_id: str | None = None,
+        account_id: str | None = None,
     ) -> int:
         """Count workflow steps matching the given filters.
 
@@ -361,6 +365,7 @@ class WorkflowRepository(Repository):
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
+            account_id=account_id,
         )
         result = self._session.scalar(select(func.count()).select_from(stmt.subquery()))
         return result or 0
@@ -368,18 +373,19 @@ class WorkflowRepository(Repository):
     def _filtered_steps(
         self,
         *,
-        statuses: Collection[str] | None,
-        tool_names: Collection[str] | None,
-        step_ids: Collection[str] | None,
-        object_type: str | None,
-        object_id: str | None,
-        principal_id: str | None,
+        statuses: Collection[str] | None = None,
+        tool_names: Collection[str] | None = None,
+        step_ids: Collection[str] | None = None,
+        object_type: str | None = None,
+        object_id: str | None = None,
+        principal_id: str | None = None,
+        account_id: str | None = None,
     ) -> Select[tuple[WorkflowStep]]:
         """The tenant-scoped step selection both :meth:`list_by_tenant` and :meth:`count_by_tenant` read."""
         stmt = select(WorkflowStep).join(DBContext).where(DBContext.tenant_id == self._tenant_id)
 
         if principal_id is not None:
-            stmt = stmt.where(DBContext.principal_id == principal_id)
+            stmt = stmt.where(DBContext.principal_id == principal_id, DBContext.account_id == account_id)
         if statuses is not None:
             stmt = stmt.where(WorkflowStep.status.in_(list(statuses)))
         if tool_names is not None:
@@ -505,6 +511,7 @@ class WorkflowRepository(Repository):
         self,
         *,
         principal_id: str,
+        account_id: str | None = None,
         initial_conversation: list[dict[str, Any]] | None = None,
     ) -> DBContext:
         """Create a Context row inside the caller's transaction.
@@ -518,6 +525,7 @@ class WorkflowRepository(Repository):
             self._session,
             tenant_id=self._tenant_id,
             principal_id=principal_id,
+            account_id=account_id,
             initial_conversation=initial_conversation,
         )
 

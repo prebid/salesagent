@@ -186,6 +186,11 @@ def _spec_task_status(step: Any) -> str:
     return _WORKFLOW_STATUS_TO_SPEC_STATUS.get(getattr(step, "status", "") or "", "unknown")
 
 
+def task_is_open(state: str) -> bool:
+    """Spec states from which a task may be completed."""
+    return state in {"submitted", "working", "input-required"}
+
+
 def _task_timestamps(step: Any) -> tuple[Any, Any, Any]:
     """``(created_at, updated_at, completed_at)`` for a step.
 
@@ -287,6 +292,7 @@ async def _list_tasks_impl(
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
+            account_id=identity.account.account_id if identity.account else None,
         )
 
         tasks = uow.workflows.list_by_tenant(
@@ -298,6 +304,7 @@ async def _list_tasks_impl(
             offset=offset,
             limit=limit,
             principal_id=principal_id,
+            account_id=identity.account.account_id if identity.account else None,
             order=order,
         )
 
@@ -343,13 +350,9 @@ async def _get_task_status_impl(
     with WorkflowUoW(tenant.tenant_id) as uow:
         assert uow.workflows is not None
 
-        # SCOPED TO THE CALLER'S PRINCIPAL, which is what req.account's obligation amounts
-        # to here: "Sellers MUST return REFERENCE_NOT_FOUND for a task_id that exists only
-        # under a different account or principal" (get-task-status-status-request.json @ 3.1.1).
-        # The lookup was tenant-scoped only, so any authenticated principal could read
-        # another's task by id -- the opening request and response_data included. The raised
-        # error is identical to the absent case, so it does not reveal that the task exists.
-        task = uow.workflows.get_by_step_id_or_raise(req.task_id, principal_id=principal_id)
+        task = uow.workflows.get_by_step_id_or_raise(
+            req.task_id, principal_id=principal_id, account_id=identity.account.account_id if identity.account else None
+        )
 
         # No mapping read. The object mappings fed a non-spec ``associated_objects`` field
         # this response no longer declares (see the class docstring), so fetching them was
@@ -472,9 +475,11 @@ async def _complete_task_impl(
 
         # SCOPED, like the read. The same unscoped lookup made this a cross-principal
         # WRITE: principal A could complete principal B's task (#1808).
-        task = uow.workflows.get_by_step_id_or_raise(task_id, principal_id=principal_id)
+        task = uow.workflows.get_by_step_id_or_raise(
+            task_id, principal_id=principal_id, account_id=identity.account.account_id if identity.account else None
+        )
 
-        if task.status not in ["pending", "in_progress", "requires_approval"]:
+        if not task_is_open(_spec_task_status(task)):
             # `resource_id` is conflict.json's own name; `task_id` was a local synonym.
             # FIXME(#2099): `status` is not in the pinned shape -- the pin models a
             # conflict as expected_version vs current_version, not a status string.
