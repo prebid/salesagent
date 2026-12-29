@@ -12,32 +12,18 @@ from typing import Any
 
 import pytest
 
-from src.core.resolved_identity import AccountIdentity, PublicIdentity
-from src.core.sandbox_directives import DIRECTIVE_TTL_SECONDS, SandboxDirectives, SeededFormat
-from src.core.schemas import Account, Format
+from src.core.resolved_identity import PublicIdentity
+from src.core.sandbox_directives import DIRECTIVE_TTL_SECONDS, SandboxDirectives
+from src.core.schemas import Format
 from tests.factories.principal import PrincipalFactory
+from tests.helpers.sandbox_directives import _caller, _Clock, _UntouchableLock
 
 
-def _caller(*, sandbox: bool, account_id: str = "acct_1") -> AccountIdentity:
-    return PrincipalFactory.make_account_identity(
-        PrincipalFactory.make_identity(principal_id="runner", tenant_id="t1"),
-        Account(account_id=account_id, name="Formats", status="active", sandbox=sandbox),
-    )
-
-
-def _seeded(format_id: str = "pagination_integrity_format_1", name: str = "Format A") -> SeededFormat:
+def _seeded(format_id: str = "pagination_integrity_format_1", name: str = "Format A") -> Format:
     fmt = Format.model_validate(
         {"format_id": {"agent_url": "https://creative.adcontextprotocol.org", "id": format_id}, "name": name}
     )
-    return SeededFormat(format=fmt, fixture={"name": name})
-
-
-class _Clock:
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
+    return fmt
 
 
 def test_a_format_under_a_live_accounts_key_is_never_listed() -> None:
@@ -53,14 +39,6 @@ def test_a_format_under_a_live_accounts_key_is_never_listed() -> None:
 def test_a_live_account_cannot_be_given_a_format() -> None:
     with pytest.raises(ValueError, match="sandbox account"):
         SandboxDirectives().seed_creative_format(_caller(sandbox=False), _seeded())
-
-
-class _UntouchableLock:
-    def __enter__(self) -> None:
-        raise AssertionError("the read took the directive lock")
-
-    def __exit__(self, *exc: object) -> None:
-        return None
 
 
 @pytest.mark.parametrize(
@@ -100,7 +78,7 @@ def test_an_equivalent_reseed_is_kept_and_a_diverging_one_is_not_stored() -> Non
     assert store.seed_creative_format(_caller(sandbox=True), _seeded()) is None
     assert store.seed_creative_format(_caller(sandbox=True), _seeded()) == _seeded()
     previous = store.seed_creative_format(_caller(sandbox=True), _seeded(name="Renamed"))
-    assert previous is not None and previous.fixture == {"name": "Format A"}
+    assert previous is not None and previous.name == "Format A"
     assert [f.name for f in store.seeded_creative_formats(_caller(sandbox=True))] == ["Format A"]
 
 

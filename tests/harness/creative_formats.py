@@ -36,12 +36,12 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from src.core.schemas import ListCreativeFormatsResponse
-from tests.harness._base import IntegrationEnv
+from tests.harness.comply_test_controller import ControllerSetupMixin
 from tests.harness.peer_agent import PeerCreativeAgentMixin
 from tests.helpers.peer_creative_agent import new_peer_key
 
 
-class CreativeFormatsEnv(PeerCreativeAgentMixin, IntegrationEnv):
+class CreativeFormatsEnv(PeerCreativeAgentMixin, ControllerSetupMixin):
     """Integration test environment for _list_creative_formats_impl.
 
     Runs production's testing-mode registry against real ``creative_agents`` rows and a
@@ -115,6 +115,18 @@ class CreativeFormatsEnv(PeerCreativeAgentMixin, IntegrationEnv):
         else:
             self._declaring_product.format_ids = references
         self._commit_factory_data()
+
+    def seed_format(
+        self,
+        format_id: str,
+        fixture: dict[str, Any],
+        *,
+        account: dict[str, Any] | None = None,
+        storyboard: str | None = "formats",
+    ) -> Any:
+        return self.call_controller(
+            "seed_creative_format", {"format_id": format_id, "fixture": fixture}, account=account, storyboard=storyboard
+        )
 
     def declare_reference_formats(self, *format_ids: str) -> None:
         """The tenant's product declares the reference creative agent's formats named *format_ids*.

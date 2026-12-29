@@ -18,18 +18,7 @@ from typing import Any
 from tests.harness._base import IntegrationEnv
 
 
-class ComplyTestControllerEnv(IntegrationEnv):
-    """A mock-adapter tenant that declares sandbox accounts, and its principal."""
-
-    EXTERNAL_PATCHES: dict[str, str] = {}
-
-    def __init__(self, **kwargs: Any) -> None:
-        kwargs.setdefault("tenant_id", "ctc_tenant")
-        kwargs.setdefault("principal_id", "ctc_runner")
-        kwargs.setdefault("ad_server", "mock")
-        kwargs.setdefault("account_sandbox", True)
-        super().__init__(**kwargs)
-
+class ControllerSetupMixin(IntegrationEnv):
     #: The natural key of the account :meth:`setup_caller` grants, which :meth:`call_impl` targets.
     CALLER_BRAND = "caller.example"
     CALLER_OPERATOR = "caller-agency.example"
@@ -58,13 +47,13 @@ class ComplyTestControllerEnv(IntegrationEnv):
     def caller_account_id(sandbox: bool) -> str:
         return f"acct_caller_{'sandbox' if sandbox else 'live'}"
 
-    def call_impl(
+    def call_controller(
         self,
         scenario: str,
         params: dict[str, Any] | None = None,
         *,
         account: dict[str, Any] | None = None,
-        storyboard: str = "storyboard_a",
+        storyboard: str | None = "storyboard_a",
     ) -> Any:
         """Run *scenario* as the runner does: the caller's sandbox account, and a storyboard correlation id."""
         from src.compliance_testing import ComplyTestControllerRequest, _comply_test_controller_impl
@@ -74,8 +63,9 @@ class ComplyTestControllerEnv(IntegrationEnv):
             "scenario": scenario,
             "account": account
             or {"brand": {"domain": self.CALLER_BRAND}, "operator": self.CALLER_OPERATOR, "sandbox": True},
-            "context": {"correlation_id": f"{storyboard}--{scenario}"},
         }
+        if storyboard is not None:
+            payload["context"] = {"correlation_id": f"{storyboard}--{scenario}"}
         if params is not None:
             payload["params"] = params
         return asyncio.run(
@@ -83,6 +73,21 @@ class ComplyTestControllerEnv(IntegrationEnv):
                 req=ComplyTestControllerRequest.model_validate(payload), identity=self.identity
             )
         )
+
+
+class ComplyTestControllerEnv(ControllerSetupMixin):
+    """A mock-adapter tenant that declares sandbox accounts, and its principal."""
+
+    EXTERNAL_PATCHES: dict[str, str] = {}
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("tenant_id", "ctc_tenant")
+        kwargs.setdefault("principal_id", "ctc_runner")
+        kwargs.setdefault("ad_server", "mock")
+        kwargs.setdefault("account_sandbox", True)
+        super().__init__(**kwargs)
+
+    call_impl = ControllerSetupMixin.call_controller
 
     def is_offered(self, product_id: str) -> bool:
         """Whether ``get_products`` would offer *product_id*, without converting it (an unpriced row cannot be)."""

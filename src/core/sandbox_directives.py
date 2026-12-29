@@ -42,9 +42,8 @@ from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
 
 from adcp.types import BuyingMode
 
@@ -148,15 +147,6 @@ class UpstreamOutage:
         return response
 
 
-@dataclass(frozen=True)
-class SeededFormat:
-    """``seed_creative_format``: the format ``list_creative_formats`` lists, and the fixture it came from."""
-
-    format: Format
-    fixture: Mapping[str, Any]
-    storyboard: str | None = None
-
-
 class TaskIdReserved(ValueError):
     """Another sandbox account's pending submitted arm already names this ``task_id``."""
 
@@ -192,7 +182,7 @@ class SandboxDirectives:
         self._lock = threading.Lock()
         self._arms: dict[_AccountKey, tuple[GetProductsArm, float]] = {}
         self._outages: dict[tuple[_AccountKey, str], tuple[UpstreamOutage, float]] = {}
-        self._formats: dict[_AccountKey, dict[str, tuple[SeededFormat, float]]] = {}
+        self._formats: dict[_AccountKey, dict[str, tuple[Format, float]]] = {}
         self._caller_outages: dict[tuple[_CallerKey, str], tuple[UpstreamOutage, float]] = {}
 
     def force_get_products_arm(self, account: ResolvedIdentity, arm: GetProductsArm) -> None:
@@ -233,15 +223,14 @@ class SandboxDirectives:
         with self._lock:
             self._caller_outages[(_caller_key(caller), tool)] = (outage, self._clock() + DIRECTIVE_TTL_SECONDS)
 
-    def enter_format_scope(self, account: ResolvedIdentity, storyboard: str | None) -> None:
-        """Retire only this account's formats on its next named storyboard."""
-        if storyboard is None:
-            return
-        key = _sandbox_key(account)
+    def drop_seeded_formats(self, tenant_id: str) -> None:
+        """Discard only the retiring tenant's format fixtures."""
         with self._lock:
-            self._live_formats(key, self._clock(), storyboard)
+            for key in list(self._formats):
+                if key[0] == tenant_id:
+                    del self._formats[key]
 
-    def seed_creative_format(self, account: ResolvedIdentity, seeded: SeededFormat) -> SeededFormat | None:
+    def seed_creative_format(self, account: ResolvedIdentity, seeded: Format) -> Format | None:
         """Hold *seeded* for *account*'s ``list_creative_formats``, unless a different fixture holds its id.
 
         Returns the unexpired format already held under the same ``format_id``, or None. When
@@ -251,17 +240,13 @@ class SandboxDirectives:
         seeded format is listed until it expires; a read does not consume it.
         """
         key = _sandbox_key(account)
-        format_id = seeded.format.format_id.id
+        format_id = seeded.format_id.id
         now = self._clock()
         with self._lock:
-            # Scope selection and the divergence check share the same lock.
-            held = self._live_formats(key, now, seeded.storyboard)
+            held = self._live_formats(key, now)
             entry = held.get(format_id)
             previous = entry[0] if entry is not None else None
-            if previous is None or previous.fixture == seeded.fixture:
-                if seeded.storyboard is None and held:
-                    # A step with no correlation id stays in the current scope.
-                    seeded = SeededFormat(seeded.format, seeded.fixture, next(iter(held.values()))[0].storyboard)
+            if previous is None or previous == seeded:
                 held[format_id] = (seeded, now + DIRECTIVE_TTL_SECONDS)
                 self._formats[key] = held
         return previous
@@ -278,21 +263,15 @@ class SandboxDirectives:
         key = _account_key(identity)
         now = self._clock()
         with self._lock:
-            return [seeded.format for seeded, _ in self._live_formats(key, now).values()]
+            return [seeded for seeded, _ in self._live_formats(key, now).values()]
 
-    def _live_formats(
-        self, key: _AccountKey, now: float, storyboard: str | None = None
-    ) -> dict[str, tuple[SeededFormat, float]]:
+    def _live_formats(self, key: _AccountKey, now: float) -> dict[str, tuple[Format, float]]:
         """*key*'s unexpired seeded formats, after dropping the expired ones (and an emptied account) from the store.
 
         Called with the lock held. Pruning on every access is what bounds the store to what the
         TTL lets live, however many distinct formats a long-running sandbox server is sent.
         """
-        held = {
-            format_id: entry
-            for format_id, entry in self._formats.get(key, {}).items()
-            if entry[1] >= now and (storyboard is None or entry[0].storyboard == storyboard)
-        }
+        held = {format_id: entry for format_id, entry in self._formats.get(key, {}).items() if entry[1] >= now}
         if held:
             self._formats[key] = held
         else:

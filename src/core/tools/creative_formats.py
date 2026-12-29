@@ -4,6 +4,8 @@ This module contains tool implementations following the MCP/A2A shared
 implementation pattern from CLAUDE.md.
 """
 
+from __future__ import annotations
+
 import asyncio
 import concurrent.futures
 import logging
@@ -72,7 +74,8 @@ from src.core.sandbox_directives import SANDBOX_DIRECTIVES
 from src.core.schemas import Error as AdCPResponseError
 
 if TYPE_CHECKING:
-    from src.core.creative_agent_registry import FormatFetchResult
+    from src.core.creative_agent_registry import CreativeAgentRegistry, FormatFetchResult
+    from src.core.schemas import Format
 from src.core.schemas import (
     ListCreativeFormatsRequest,
     ListCreativeFormatsResponse,
@@ -121,7 +124,7 @@ def _list_creative_formats_impl(
     tenant = identity.tenant
 
     # Get formats from all registered creative agents via registry
-    from src.core.creative_agent_registry import FormatFetchResult, get_creative_agent_registry
+    from src.core.creative_agent_registry import get_creative_agent_registry
 
     try:
         registry = get_creative_agent_registry()
@@ -158,7 +161,7 @@ def _list_creative_formats_impl(
     formats = [
         f
         for f in [*fetch_result.formats, *adapter_served_creative_formats(tenant.tenant_id)]
-        if any(registry.lists_format(f, agent_url, f.format_id.id) for agent_url in declared.get(f.format_id.id, ()))
+        if declares_format(registry, f, declared)
     ]
     # THE SANDBOX SEAM: formats comply_test_controller seeded for the sandbox account the
     # request names. Empty, after one attribute read, for every other caller, so for them
@@ -167,8 +170,7 @@ def _list_creative_formats_impl(
     # (agent_url, id) is never listed twice. The rest pass every filter, the sort and the
     # pagination below like any other format.
     if seeded := SANDBOX_DIRECTIVES.seeded_creative_formats(identity):
-        listed = {format_id_identity(f.format_id) for f in formats}
-        formats.extend(f for f in seeded if format_id_identity(f.format_id) not in listed)
+        formats.extend(f for f in seeded if not declares_format(registry, f, declared))
     agent_errors = _route_agent_failures(fetch_result, req)
 
     # Apply filters from request
@@ -468,6 +470,13 @@ def _list_creative_formats_impl(
     return response
 
 
+def declares_format(registry: CreativeAgentRegistry, candidate: Format, declared: dict[str, set[str]] | str) -> bool:
+    """Use the registry's alias rules for both catalogue projection and seed collisions."""
+    references = _declared_formats(declared) if isinstance(declared, str) else declared
+    format_id = candidate.format_id.id
+    return any(registry.lists_format(candidate, url, format_id) for url in references.get(format_id, ()))
+
+
 def _declared_formats(tenant_id: str) -> dict[str, set[str]]:
     """The named formats the tenant's products declare: each id, to the canonical agent URLs declaring it.
 
@@ -499,7 +508,7 @@ def _declared_formats(tenant_id: str) -> dict[str, set[str]]:
 
 
 def _route_agent_failures(
-    fetch_result: "FormatFetchResult",
+    fetch_result: FormatFetchResult,
     req: ListCreativeFormatsRequest,
 ) -> list[AdCPResponseError]:
     """Split creative-agent fetch failures by whether the REQUEST referenced them.

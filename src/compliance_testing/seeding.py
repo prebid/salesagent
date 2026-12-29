@@ -78,6 +78,12 @@ class SeedOutcome:
     message: str
 
 
+def invalid_fixture(label: str, exc: ValidationError) -> TestControllerError:
+    """Name invalid fields without echoing buyer-provided values."""
+    fields = sorted({".".join(str(part) for part in error["loc"]) for error in exc.errors()})
+    return TestControllerError("INVALID_PARAMS", f"{label}: {exc.errors()[0]['msg']} (fields: {', '.join(fields)})")
+
+
 def diverging(stored: Mapping[str, Any], wanted: Mapping[str, Any]) -> list[str]:
     return sorted(field for field, value in wanted.items() if stored.get(field) != value)
 
@@ -129,9 +135,15 @@ class SeedScopes:
             scope = self._by_tenant.setdefault(tenant_id, _Scope())
             if name is None or name == scope.name:
                 return
+            if scope.name is None:
+                scope.name = name
+                return
+            from src.core.sandbox_directives import SANDBOX_DIRECTIVES
+
             with ProductUoW(tenant_id) as uow:
                 assert uow.products is not None
                 uow.products.delete_by_ids(scope.product_ids)
+            SANDBOX_DIRECTIVES.drop_seeded_formats(tenant_id)
             self._by_tenant[tenant_id] = _Scope(name=name)
 
     def owns_product(self, tenant_id: str, product_id: str) -> bool:
@@ -181,9 +193,7 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
     try:
         _PRICING_OPTION.validate_python({**fixture, "pricing_option_id": pricing_option_id})
     except ValidationError as exc:
-        raise TestControllerError(
-            "INVALID_PARAMS", f"pricing option {pricing_option_id!r}: {exc.errors()[0]['msg']}"
-        ) from exc
+        raise invalid_fixture(f"pricing option {pricing_option_id!r}", exc) from exc
     pricing_model = str(fixture["pricing_model"]).lower()
     fixed = fixture.get("fixed_price")
     floor = fixture.get("floor_price")
@@ -322,9 +332,7 @@ def _reporting_capabilities(product_id: str, value: Any) -> LibraryReportingCapa
             {**{name: getattr(default, name) for name in default.model_fields_set}, **dict(value)}
         )
     except ValidationError as exc:
-        raise TestControllerError(
-            "INVALID_PARAMS", f"product {product_id!r} reporting_capabilities: {exc.errors()[0]['msg']}"
-        ) from exc
+        raise invalid_fixture(f"product {product_id!r} reporting_capabilities", exc) from exc
 
 
 # AdCP 3.2.7 provenance_truth_of_claim and provenance_audit_observation use the
@@ -356,9 +364,7 @@ def _build_product(
     try:
         format_options = _FORMAT_OPTIONS.validate_python(_declarations(fixture))
     except ValidationError as exc:
-        raise TestControllerError(
-            "INVALID_PARAMS", f"product {product_id!r} format_options: {exc.errors()[0]['msg']}"
-        ) from exc
+        raise invalid_fixture(f"product {product_id!r} format_options", exc) from exc
     pricing = [
         _pricing_row(str(option.get("pricing_option_id") or ""), option)
         for option in fixture.get("pricing_options") or []

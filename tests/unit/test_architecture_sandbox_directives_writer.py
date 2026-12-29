@@ -25,7 +25,7 @@ from src.core.sandbox_directives import SANDBOX_DIRECTIVES
 
 SANDBOX_DIRECTIVES.force_get_products_arm(identity, arm)
 SANDBOX_DIRECTIVES.force_upstream_unavailable(identity, "get_products", outage)
-SANDBOX_DIRECTIVES.enter_format_scope(identity, "story")
+SANDBOX_DIRECTIVES.drop_seeded_formats("tenant")
 SANDBOX_DIRECTIVES.seed_creative_format(identity, seeded)
 """
 

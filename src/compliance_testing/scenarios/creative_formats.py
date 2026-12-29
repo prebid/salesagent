@@ -16,9 +16,9 @@ from adcp.server import TestControllerError
 from pydantic import ValidationError
 
 from src.compliance_testing.scenarios._base import ScenarioBase, required
-from src.compliance_testing.seeding import diverging, refuse_divergence
+from src.compliance_testing.seeding import invalid_fixture, refuse_divergence
 from src.core.creative_agent_registry import get_creative_agent_registry
-from src.core.sandbox_directives import SANDBOX_DIRECTIVES, SeededFormat
+from src.core.sandbox_directives import SANDBOX_DIRECTIVES
 from src.core.schemas import Format
 
 if TYPE_CHECKING:
@@ -37,10 +37,7 @@ def _seeded_format(format_id: str, fixture: Mapping[str, Any]) -> Format:
     try:
         return Format.model_validate({**declared, "format_id": {"agent_url": agent_url, "id": format_id}})
     except ValidationError as exc:
-        fields = sorted({".".join(str(part) for part in error["loc"]) for error in exc.errors()})
-        raise TestControllerError(
-            "INVALID_PARAMS", f"seed_creative_format fixture is not a creative format (fields: {', '.join(fields)})"
-        ) from exc
+        raise invalid_fixture("seed_creative_format fixture is not a creative format", exc) from exc
 
 
 class CreativeFormatScenarios(ScenarioBase):
@@ -54,23 +51,20 @@ class CreativeFormatScenarios(ScenarioBase):
         identity = self._writable("seed_creative_format")
         seeded_id = required(format_id, "format_id")
         wanted = dict(fixture or {})
-        from src.core.tools.creative_formats import _declared_formats
+        from src.core.tools.creative_formats import declares_format
 
         candidate = _seeded_format(seeded_id, wanted)
         registry = get_creative_agent_registry()
         # A declared identity belongs to the catalogue. The listing gives it
         # precedence, so a controller fixture could never override its definition.
-        declared = _declared_formats(identity.tenant_id)
-        if any(registry.lists_format(candidate, url, seeded_id) for url in declared.get(seeded_id, ())):
+        if declares_format(registry, candidate, identity.tenant_id):
             raise TestControllerError("INVALID_PARAMS", f"format {seeded_id!r} is reserved by the seller catalogue")
-        previous = SANDBOX_DIRECTIVES.seed_creative_format(
-            identity, SeededFormat(format=candidate, fixture=wanted, storyboard=self._seed_scope)
-        )
+        previous = SANDBOX_DIRECTIVES.seed_creative_format(identity, candidate)
         if previous is None:
             return {"message": f"creative format {seeded_id!r} seeded"}
         refuse_divergence(
             "creative format",
             seeded_id,
-            sorted(set(diverging(previous.fixture, wanted)) | set(diverging(wanted, previous.fixture))),
+            sorted(field for field in Format.model_fields if getattr(previous, field) != getattr(candidate, field)),
         )
         return {"message": f"creative format {seeded_id!r} already seeded"}

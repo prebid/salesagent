@@ -19,28 +19,10 @@ import pytest
 
 from tests.harness.comply_test_controller import ComplyTestControllerEnv
 
-pytestmark = pytest.mark.requires_db
+pytestmark = [pytest.mark.requires_db, pytest.mark.usefixtures("fresh_controller_state")]
 
 _REASON = "The requested budget is below the minimum for this inventory."
 _TASK_ID = "task_async_products_acme_q3"
-
-
-@pytest.fixture(autouse=True)
-def _fresh_state(monkeypatch: pytest.MonkeyPatch):
-    """Each test starts with no directives and no storyboard scope: both live in the process."""
-    from src.compliance_testing import seeding
-    from src.compliance_testing.scenarios import _base
-    from src.compliance_testing.scenarios import directives as directive_scenarios
-    from src.core import sandbox_directives
-    from src.core.tools import products
-
-    scopes = seeding.SeedScopes()
-    monkeypatch.setattr(seeding, "SEED_SCOPES", scopes)
-    monkeypatch.setattr(_base, "SEED_SCOPES", scopes)
-    store = sandbox_directives.SandboxDirectives()
-    for module in (sandbox_directives, products, directive_scenarios):
-        monkeypatch.setattr(module, "SANDBOX_DIRECTIVES", store)
-    return store
 
 
 def _account(env: ComplyTestControllerEnv, *, sandbox: bool = True):
@@ -75,7 +57,7 @@ _FORCES = {
 
 
 @pytest.mark.parametrize("scenario", sorted(_FORCES))
-def test_a_force_naming_a_live_account_registers_nothing(integration_db, _fresh_state, scenario: str) -> None:
+def test_a_force_naming_a_live_account_registers_nothing(integration_db, fresh_controller_state, scenario: str) -> None:
     """The caller holds a sandbox account and a live one and names the live one: FORBIDDEN, no directive."""
     with ComplyTestControllerEnv() as env:
         env.setup_caller(sandbox=True)
@@ -83,22 +65,24 @@ def test_a_force_naming_a_live_account_registers_nothing(integration_db, _fresh_
         result = env.call_impl(
             scenario, _FORCES[scenario], account={"account_id": env.caller_account_id(False), "sandbox": True}
         )
-        nothing = _nothing_pending(_fresh_state, env)
+        nothing = _nothing_pending(fresh_controller_state, env)
     assert (result.success, result.error) == (False, "FORBIDDEN")
     assert nothing is True
 
 
-def test_a_bare_assertion_cannot_force_an_arm(integration_db, _fresh_state) -> None:
+def test_a_bare_assertion_cannot_force_an_arm(integration_db, fresh_controller_state) -> None:
     """force_get_products_arm takes an account, so ``{sandbox: true}`` alone writes nothing (slice 1's rule)."""
     with ComplyTestControllerEnv() as env:
         env.setup_caller()
         result = env.call_impl("force_get_products_arm", _FORCES["force_get_products_arm"], account={"sandbox": True})
-        nothing = _nothing_pending(_fresh_state, env)
+        nothing = _nothing_pending(fresh_controller_state, env)
     assert (result.success, result.error) == (False, "FORBIDDEN")
     assert nothing is True
 
 
-def test_a_bare_assertion_outage_reaches_only_the_callers_sandbox_account(integration_db, _fresh_state) -> None:
+def test_a_bare_assertion_outage_reaches_only_the_callers_sandbox_account(
+    integration_db, fresh_controller_state
+) -> None:
     """force_upstream_unavailable has no account in its signature: a bare assertion registers it for the principal.
 
     The caller holds a sandbox account and a live one. Neither the live account nor an
@@ -114,25 +98,27 @@ def test_a_bare_assertion_outage_reaches_only_the_callers_sandbox_account(integr
             {"tool": "get_products", "upstream_name": "inventory-service", "cache_age_seconds": 60},
             account={"sandbox": True},
         )
-        on_live = _fresh_state.take_get_products(_brief(), _account(env, sandbox=False))
-        account_less = _fresh_state.take_get_products(_brief(), env.identity)
-        on_sandbox = _fresh_state.take_get_products(_brief(), _account(env))
+        on_live = fresh_controller_state.take_get_products(_brief(), _account(env, sandbox=False))
+        account_less = fresh_controller_state.take_get_products(_brief(), env.identity)
+        on_sandbox = fresh_controller_state.take_get_products(_brief(), _account(env))
     assert result.success is True
     assert (on_live, account_less) == (None, None)
     assert on_sandbox == UpstreamOutage(upstream_name="inventory-service", cache_age_seconds=60)
 
 
-def test_a_bare_assertion_outage_from_a_caller_with_no_sandbox_account_is_refused(integration_db, _fresh_state) -> None:
+def test_a_bare_assertion_outage_from_a_caller_with_no_sandbox_account_is_refused(
+    integration_db, fresh_controller_state
+) -> None:
     with ComplyTestControllerEnv() as env:
         env.setup_caller(sandbox=False)
         result = env.call_impl(
             "force_upstream_unavailable", _FORCES["force_upstream_unavailable"], account={"sandbox": True}
         )
     assert (result.success, result.error) == (False, "FORBIDDEN")
-    assert _fresh_state._caller_outages == {}
+    assert fresh_controller_state._caller_outages == {}
 
 
-def test_the_rejected_arm_shapes_the_next_brief_once(integration_db, _fresh_state) -> None:
+def test_the_rejected_arm_shapes_the_next_brief_once(integration_db, fresh_controller_state) -> None:
     from src.core.schemas import GetProductsRejected
 
     suggestions = ["Increase the campaign budget."]
@@ -142,7 +128,7 @@ def test_the_rejected_arm_shapes_the_next_brief_once(integration_db, _fresh_stat
             "force_get_products_arm", {"arm": "rejected", "reason": _REASON, "suggestions": suggestions}
         )
         answered = _get_products(_account(env))
-        nothing = _nothing_pending(_fresh_state, env)
+        nothing = _nothing_pending(fresh_controller_state, env)
     assert forced.success is True
     assert (forced.forced.arm.value, forced.forced.reason) == ("rejected", _REASON)
     assert isinstance(answered, GetProductsRejected)
@@ -150,7 +136,7 @@ def test_the_rejected_arm_shapes_the_next_brief_once(integration_db, _fresh_stat
     assert nothing is True
 
 
-def test_the_submitted_arm_opens_a_task_the_task_tools_report(integration_db, _fresh_state) -> None:
+def test_the_submitted_arm_opens_a_task_the_task_tools_report(integration_db, fresh_controller_state) -> None:
     from src.core.schemas import GetProductsSubmitted, GetTaskStatusRequest, ListTasksRequest
     from src.core.tools.task_management import _get_task_status_impl, _list_tasks_impl
 
@@ -172,7 +158,7 @@ def test_the_submitted_arm_opens_a_task_the_task_tools_report(integration_db, _f
     assert [task.task_id for task in listed.tasks] == [_TASK_ID]
 
 
-def test_a_rerun_reuses_its_own_task_id(integration_db, _fresh_state) -> None:
+def test_a_rerun_reuses_its_own_task_id(integration_db, fresh_controller_state) -> None:
     """The runner forces the same id once per protocol: the caller's previous get_products task gives way."""
     from src.core.schemas import GetProductsSubmitted
 
@@ -186,7 +172,7 @@ def test_a_rerun_reuses_its_own_task_id(integration_db, _fresh_state) -> None:
     assert isinstance(answered, GetProductsSubmitted)
 
 
-def test_a_task_id_another_task_holds_is_refused(integration_db, _fresh_state) -> None:
+def test_a_task_id_another_task_holds_is_refused(integration_db, fresh_controller_state) -> None:
     from tests.factories import ContextFactory, WorkflowStepFactory
 
     with ComplyTestControllerEnv() as env:
@@ -194,12 +180,12 @@ def test_a_task_id_another_task_holds_is_refused(integration_db, _fresh_state) -
         _, other = env.setup_party(tenant.tenant_id, "someone_else")
         WorkflowStepFactory(step_id=_TASK_ID, context=ContextFactory(principal=other), tool_name="get_products")
         result = env.call_impl("force_get_products_arm", {"arm": "submitted", "task_id": _TASK_ID})
-        nothing = _nothing_pending(_fresh_state, env)
+        nothing = _nothing_pending(fresh_controller_state, env)
     assert (result.success, result.error) == (False, "INVALID_PARAMS")
     assert nothing is True
 
 
-def test_an_upstream_outage_is_registered_for_get_products(integration_db, _fresh_state) -> None:
+def test_an_upstream_outage_is_registered_for_get_products(integration_db, fresh_controller_state) -> None:
     from src.core.sandbox_directives import UpstreamOutage
 
     with ComplyTestControllerEnv() as env:
@@ -208,21 +194,21 @@ def test_an_upstream_outage_is_registered_for_get_products(integration_db, _fres
             "force_upstream_unavailable",
             {"tool": "get_products", "upstream_name": "inventory-service", "cache_age_seconds": 60},
         )
-        pending = _fresh_state.take_get_products(_brief(), _account(env))
+        pending = fresh_controller_state.take_get_products(_brief(), _account(env))
     assert result.success is True
     assert pending == UpstreamOutage(upstream_name="inventory-service", cache_age_seconds=60)
 
 
-def test_an_outage_for_another_tool_is_refused(integration_db, _fresh_state) -> None:
+def test_an_outage_for_another_tool_is_refused(integration_db, fresh_controller_state) -> None:
     with ComplyTestControllerEnv() as env:
         env.setup_caller()
         result = env.call_impl("force_upstream_unavailable", {"tool": "build_creative"})
-        nothing = _nothing_pending(_fresh_state, env)
+        nothing = _nothing_pending(fresh_controller_state, env)
     assert (result.success, result.error) == (False, "INVALID_PARAMS")
     assert nothing is True
 
 
-def test_a_forced_task_records_the_request_account_for_completion(integration_db, _fresh_state) -> None:
+def test_a_forced_task_records_the_request_account_for_completion(integration_db, fresh_controller_state) -> None:
     """force_task_completion resolves the task's account from ``request_data["account"]``, as a real dump carries it."""
     from src.core.database.repositories.uow import WorkflowUoW
     from src.core.schemas import GetProductsRequest
@@ -245,7 +231,7 @@ def test_a_forced_task_records_the_request_account_for_completion(integration_db
     assert stored["sandbox_account_id"] == env.caller_account_id(True)
 
 
-def test_another_sandbox_accounts_task_is_not_reused(integration_db, _fresh_state) -> None:
+def test_another_sandbox_accounts_task_is_not_reused(integration_db, fresh_controller_state) -> None:
     """The same principal's get_products task under another sandbox account keeps its id."""
     from tests.factories.account import seed_default_account
 
@@ -267,7 +253,7 @@ def test_another_sandbox_accounts_task_is_not_reused(integration_db, _fresh_stat
     assert (result.success, result.error) == (False, "INVALID_PARAMS")
 
 
-def test_a_task_id_another_tenant_holds_is_refused(integration_db, _fresh_state) -> None:
+def test_a_task_id_another_tenant_holds_is_refused(integration_db, fresh_controller_state) -> None:
     """Step ids are unique across tenants, so the force is refused rather than failing get_products later."""
     from tests.factories import ContextFactory, WorkflowStepFactory
 
@@ -276,12 +262,12 @@ def test_a_task_id_another_tenant_holds_is_refused(integration_db, _fresh_state)
         _, elsewhere = env.setup_party("other_tenant", "other_runner")
         WorkflowStepFactory(step_id=_TASK_ID, context=ContextFactory(principal=elsewhere), tool_name="get_products")
         result = env.call_impl("force_get_products_arm", {"arm": "submitted", "task_id": _TASK_ID})
-        nothing = _nothing_pending(_fresh_state, env)
+        nothing = _nothing_pending(fresh_controller_state, env)
     assert (result.success, result.error) == (False, "INVALID_PARAMS")
     assert nothing is True
 
 
-def test_a_live_sibling_cannot_count_list_or_poll_sandbox_tasks(integration_db, _fresh_state):
+def test_a_live_sibling_cannot_count_list_or_poll_sandbox_tasks(integration_db, fresh_controller_state):
     from src.core.exceptions import AdCPTaskNotFoundError
     from src.core.schemas import GetTaskStatusRequest, ListTasksRequest
     from src.core.tools.task_management import _get_task_status_impl, _list_tasks_impl

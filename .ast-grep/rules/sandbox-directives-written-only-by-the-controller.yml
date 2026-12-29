@@ -32,4 +32,4 @@ rule:
     - pattern: $RECEIVER.force_upstream_unavailable($$$)
     - pattern: $RECEIVER.seed_creative_format($$$)
     - pattern: $RECEIVER.force_upstream_unavailable_for_caller($$$)
-    - pattern: $RECEIVER.enter_format_scope($$$)
+    - pattern: $RECEIVER.drop_seeded_formats($$$)
