@@ -30,7 +30,12 @@ from typing import ClassVar, NamedTuple
 from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
-from src.core.errors.issues import ErrorIssue, issue_from_pydantic_error, pointer_for_pydantic_error
+from src.core.errors.issues import (
+    ErrorIssue,
+    JsonSchemaKeyword,
+    issue_from_pydantic_error,
+    pointer_for_pydantic_error,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -272,6 +277,11 @@ class FormIssue(NamedTuple):
     def no_ad_server(cls, field: str, location: str | None = None) -> "FormIssue":
         """*field*, or the place in it at *location*, names an ad server id no adapter of this seller runs."""
         return cls(field, f"{location or field}: names no ad server this seller runs")
+
+    @classmethod
+    def refused_by(cls, field: str, location: str, keyword: JsonSchemaKeyword) -> "FormIssue":
+        """The value at *location*, submitted in *field*, refused by the JSON Schema *keyword*: its sentence."""
+        return cls(field, f"{location}: {ErrorIssue.of(pointer=f'/{location}', keyword=keyword).message}")
 
     @classmethod
     def invalid_json(cls, field: str, error: json.JSONDecodeError) -> "FormIssue":

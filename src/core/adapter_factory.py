@@ -138,7 +138,10 @@ class AdServerConnection:
     """One ad-server connection of the seller: what a tenant's record is, once the gate accepts it.
 
     ``adapter_class`` answers the class-level facts (capabilities, creative formats, default
-    channels and delivery measurement); :meth:`adapter` builds the adapter for a caller.
+    channels and delivery measurement); :meth:`adapter` builds the adapter for a caller. The gate
+    resolves the class from the record's id alone, so the class-level facts answer for a seller
+    whose stored settings do not validate, as for one whose settings are incomplete: readiness
+    refuses it where its settings are needed (:attr:`settings`, :attr:`configured`).
     """
 
     key: ConnectionKey
@@ -347,6 +350,23 @@ def registered_named_settings() -> tuple[str, ...]:
     :func:`registered_posted_names`; the tenant's own ``Settings`` refuse a setting of another ad server.
     """
     return tuple(dict.fromkeys(name for module in ADAPTERS.values() for name in module.Settings.POSTED_AS_NAMED))
+
+
+def registered_names_of(setting: str) -> frozenset[str]:
+    """Every name a registered adapter takes *setting* under: its own, and each ``POSTED_NAMES`` name for it.
+
+    For a page that must know whether a request posted *setting* under any name, such as a form
+    whose unticked box is absent.
+    """
+    return frozenset(
+        {setting}
+        | {
+            name
+            for module in ADAPTERS.values()
+            for name, posted_setting in module.Settings.POSTED_NAMES.items()
+            if posted_setting == setting
+        }
+    )
 
 
 def seller_refusal(error: TenantNotConfiguredError | OperatorRefusal) -> OperatorRefusal:
@@ -807,15 +827,21 @@ def store_settings(adapter_configs: AdapterConfigRepository, settings: AdapterSe
 
 
 @overload
-def settings_for_edit(adapter_configs: AdapterConfigRepository) -> AdapterSettings: ...
+def settings_for_edit(adapter_configs: AdapterConfigRepository, *, replace: bool = False) -> AdapterSettings: ...
 @overload
 def settings_for_edit[SettingsT: AdapterSettings](
-    adapter_configs: AdapterConfigRepository, module: AdapterModule[SettingsT]
+    adapter_configs: AdapterConfigRepository, module: AdapterModule[SettingsT], *, replace: bool = False
 ) -> SettingsT: ...
 @overload
-def settings_for_edit(adapter_configs: AdapterConfigRepository, *, chosen: str) -> AdapterSettings: ...
 def settings_for_edit(
-    adapter_configs: AdapterConfigRepository, module: AdapterModule[Any] | None = None, *, chosen: str | None = None
+    adapter_configs: AdapterConfigRepository, *, chosen: str, replace: bool = False
+) -> AdapterSettings: ...
+def settings_for_edit(
+    adapter_configs: AdapterConfigRepository,
+    module: AdapterModule[Any] | None = None,
+    *,
+    chosen: str | None = None,
+    replace: bool = False,
 ) -> AdapterSettings:
     """The tenant's settings, to change and give back to :func:`store_settings`.
 
@@ -829,6 +855,9 @@ def settings_for_edit(
     * With *chosen*, the id of the ad server an operator chose: the tenant's settings when it
       already runs that one, and its defaults otherwise. Settings belong to the adapter that
       declares them, so a tenant that changes its ad server starts afresh.
+    * With *replace*, the defaults of the ad server the case names, whatever the record holds: an
+      operator's deliberate replacement of stored settings, the one way to repair a document that
+      does not validate (``UnreadableSettingsError``).
 
     Raises:
         TenantNotConfiguredError: The tenant has no record, and neither *module* nor *chosen* is given.
@@ -841,8 +870,9 @@ def settings_for_edit(
         module = _module_named(tenant_id, chosen)
     record = adapter_configs.find_for_update()
     if module is None:
-        return AdServerConnection._of(tenant_id, record).settings
-    if record is None or (chosen is not None and not _names(record, module)):
+        connection = AdServerConnection._of(tenant_id, record)
+        return _module(connection._config).Settings() if replace else connection.settings
+    if record is None or replace or (chosen is not None and not _names(record, module)):
         return module.Settings()
     return _settings_of(module, record)
 

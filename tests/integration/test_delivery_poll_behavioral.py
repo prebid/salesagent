@@ -2075,12 +2075,12 @@ class TestPartialFailureTolerance:
             assert "mb_ok" in returned_ids, f"Expected mb_ok in deliveries, got: {returned_ids}"
             # buy_2 should be absent from deliveries (skipped due to outer exception)
             assert "mb_fail" not in returned_ids, f"Expected mb_fail to be absent from deliveries, got: {returned_ids}"
-            # ...but it must NOT vanish silently — an advisory surfaces it (#1545 K2).
-            # The advisory carries SERVICE_UNAVAILABLE, not the internal-only
-            # INTERNAL_ERROR: hand-built errors[] entries serialize verbatim, so
-            # the code must already be wire-compliant (normalized through
-            # emitted as declared at response assembly).
+            # ...but it must NOT vanish silently — one advisory surfaces it (#1545 K2).
+            # The advisory is INTERNAL_ERROR: the failure is in our own per-buy processing,
+            # which no retry fixes, so the transient SERVICE_UNAVAILABLE of the adapter
+            # handler is not borrowed (salesagent-tay20). Which buy failed travels in details.
             assert response.errors is not None
+            assert [(e.code, e.details) for e in response.errors] == [("INTERNAL_ERROR", {"media_buy_id": "mb_fail"})]
 
 
 # ---------------------------------------------------------------------------

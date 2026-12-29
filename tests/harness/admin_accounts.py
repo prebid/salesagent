@@ -28,7 +28,7 @@ from src.core.adapter_factory import edited_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, MediaBuy, Product, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
-from tests.harness._mixins import AdServerRecordMixin
+from tests.harness._mixins import UNREADABLE_SETTINGS, AdServerRecordMixin
 from tests.harness._realize import e2e_unsupported, realize_e2e
 from tests.harness.admin_client import AdminClient, AdminResponse, delete_product_as_seller
 from tests.helpers.admin_session import admin_session_payload, member_session_payload
@@ -1047,19 +1047,17 @@ class AdminAccountEnv(AdServerRecordMixin):
     def store_unreadable_settings(self, tenant_id: str | None = None) -> None:
         """*tenant_id* (this env's tenant by default) runs GAM, with a stored settings document GAM's ``Settings`` refuse.
 
-        It holds a setting GAM doesn't declare, the state a record left by a newer or older build
-        would be in. Written past the settings store, which only stores settings that validate.
-        Another tenant is one this env seeded for the scenario, so nothing restores its record.
+        As :meth:`AdServerRecordMixin.store_unreadable_settings`. Another tenant is one this env
+        seeded for the scenario, so nothing restores its record.
         """
         from src.adapters import gam
         from tests.factories import AdapterConfigFactory
 
-        unreadable = {"no_such_setting": True}
         if tenant_id is None:
-            self._store_ad_server_record(gam.ID, unreadable)
+            super().store_unreadable_settings()
             return
         with self._seeding(tenant_id) as (_session, tenant):
-            AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID, settings=unreadable)
+            AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID, settings=UNREADABLE_SETTINGS)
 
     @contextmanager
     def _record_seeding(self) -> Iterator[tuple[Session, Tenant]]:

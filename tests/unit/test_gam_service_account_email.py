@@ -2,8 +2,8 @@
 
 The settings page shows the email the publisher adds to its network, so every writer of a
 key (the admin paste path and GCP auto-provisioning) stores it through
-``ServiceAccount.for_key``, which reads the email from the key, and ``validate_gam_config``
-refuses a key whose ``client_email`` could not fill it.
+``ServiceAccount.for_key``, which reads the email from the key and refuses a key whose
+``client_email`` could not fill it, by the rule ``validate_gam_config`` shows the operator.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ from cryptography.fernet import Fernet
 
 from src.adapters.gam.settings import ServiceAccount
 from src.admin.blueprints.gam import validate_gam_config
+from src.core.exceptions import AdCPConfigurationError
 from src.core.operator_errors import InvalidFormInput
 from tests.helpers.gam_credentials import service_account_key
 
@@ -38,14 +39,13 @@ def test_storing_a_key_stores_its_client_email():
 
 
 @pytest.mark.parametrize(
-    "stored",
+    "key",
     ['{"type": "service_account"}', '{"client_email": ""}', '{"client_email": "   "}', "[1]", "not json"],
 )
-def test_a_key_without_a_usable_client_email_stores_no_email(stored):
-    credential = ServiceAccount.for_key(stored)
-
-    assert credential.key_json.reveal() == stored
-    assert credential.client_email is None
+def test_a_key_the_seller_cannot_sign_in_with_is_not_stored(key):
+    # The one constructor of a stored key applies the form's rule (service_account_key_issue).
+    with pytest.raises(AdCPConfigurationError):
+        ServiceAccount.for_key(key)
 
 
 def _service_account_form(document) -> dict:
