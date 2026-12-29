@@ -130,21 +130,30 @@ def approve_until_ready(
         attempt += 1
 
 
-def approve_on_booking(adapter: Adapter, order_id: str, *, product_id: str | None, webhook_url: str | None) -> None:
+def approve_on_booking(
+    adapter: Adapter,
+    order_id: str,
+    *,
+    product_id: str | None,
+    webhook_url: str | None,
+    refuse_buy: Callable[[], object],
+) -> None:
     """Ask *adapter* once to approve the order it just booked, and in the background while it cannot yet.
 
-    Called by ``create_media_buy`` after an adapter that approves orders (``supports_order_approval``)
-    booked *order_id* for the buyer it acts for. The background approval starts only when the ad
-    server answers NOT_YET. A refusal is not asked again: it is recorded as a failed approval job and
-    the buyer is told by webhook, through the one writer of a failed approval
-    (:func:`_mark_approval_failed`), as the background approval does when it gives up. Not approving
-    the order does not fail the booking: the order and its line items exist, and the buy keeps its status.
+    Called by ``create_media_buy`` once the buy is stored, after an adapter that approves orders
+    (``supports_order_approval``) booked *order_id* for the buyer it acts for. The background
+    approval starts only when the ad server answers NOT_YET. A refusal is not asked again:
+    *refuse_buy* records it on the stored buy first, so a buyer who reads the buy sees it with or
+    without a webhook. Then it is recorded as a failed approval job and the buyer is told by
+    webhook, through the one writer of a failed approval (:func:`_mark_approval_failed`), as the
+    background approval does when it gives up.
 
     Args:
         adapter: The adapter that booked the order, acting for the buyer
         order_id: The order it booked, which is also the media buy id it answered
         product_id: The product of the buy's first package, whose adapter approves it in the background
         webhook_url: Where the buyer is told how the background approval ended, if anywhere
+        refuse_buy: Records on the stored buy that the ad server refused its order
     """
     logger.info(f"Attempting to approve order {order_id} once on booking")
     try:
@@ -156,6 +165,7 @@ def approve_on_booking(adapter: Adapter, order_id: str, *, product_id: str | Non
         identity = adapter.identity
         if answer is ApprovalAttempt.REFUSED:
             logger.error(f"The ad server refused to approve order {order_id}; recording the failed approval")
+            refuse_buy()
             approval_id = _record_approval_job(
                 order_id,
                 order_id,  # The adapter answers the order id as the media buy id

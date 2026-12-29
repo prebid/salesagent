@@ -861,9 +861,12 @@ def _mark_approval_failed(
 
     Lives beside the single writer rather than in a route: the failure branch is a
     state transition like any other, and leaving it to callers is how one route
-    came to write FAILED and two did not. Because nothing is written before the
-    adapter runs, ``confirmed_at`` is still NULL here — the buy failed without
-    ever carrying a seller commitment.
+    came to write FAILED and two did not. On the seller's approval nothing is
+    written before the adapter runs, so ``confirmed_at`` is still NULL there — the
+    buy failed without ever carrying a seller commitment. On the direct create the
+    booking's own approval runs once the buy is stored (:func:`_order_refused`):
+    the seller committed, then its ad server refused the order, and
+    ``confirmed_at`` keeps the commitment's time.
 
     ``uow`` JOINS the caller's transaction when it already has one open, rather
     than opening a second: ``get_db_session()`` hands back the thread-scoped
@@ -892,6 +895,19 @@ def _mark_approval_failed(
         # the adapter.
         logger.exception(log_safe(f"[APPROVAL] could not record FAILED for {media_buy_id}"))
     return ApprovalResult.failed(error)
+
+
+def _order_refused(tenant_id: str, media_buy_id: str) -> ApprovalResult:
+    """Record that the ad server did not approve the stored buy's order, and report it.
+
+    The one outcome of an order the ad server does not approve, for the seller's approval of a
+    held buy and for the booking's own approval on the direct create. The buy is FAILED, which
+    ``get_media_buys`` reads as ``rejected``: "Media buy was declined by the seller after
+    creation" (``enums/media-buy-status.json`` @ 3.2.7).
+    """
+    return _mark_approval_failed(
+        tenant_id, media_buy_id, AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id))
+    )
 
 
 def _stored_error(field: str | None, cause: BaseException | None = None, **entity: str) -> AdCPPersistedStateError:
@@ -1501,11 +1517,7 @@ def execute_approved_media_buy(
                     f"it will remain in DRAFT status. This may be due to missing creatives or "
                     f"the ad server still processing inventory forecasts."
                 )
-                return _mark_approval_failed(
-                    tenant_id,
-                    media_buy_id,
-                    AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id)),
-                )
+                return _order_refused(tenant_id, media_buy_id)
             logger.info(log_safe(f"[APPROVAL] Successfully approved order {order_id}"))
 
         # THE post-adapter write. One writer, one write, one revision bump.
@@ -3808,18 +3820,6 @@ async def _create_media_buy_impl(
         except Exception:
             raise
 
-        # The booked order is approved here, on the direct create only: once now, and in the
-        # background while the ad server cannot approve it yet. The seller's approval of a held
-        # buy approves its order itself (execute_approved_media_buy).
-        if adapter.capabilities.supports_order_approval:
-            push_config = adapter_request.push_notification_config
-            approve_on_booking(
-                adapter,
-                response.media_buy_id,
-                product_id=packages[0].product_id,
-                webhook_url=str(push_config.url) if push_config else None,
-            )
-
         # An adapter reports failure by RAISING an AdCPSalesAgentError, never by returning
         # one: a raise never reaches the save, so AdCP's "an error is never cached" holds
         # because the code cannot express caching one. The transports translate the raise
@@ -3920,6 +3920,7 @@ async def _create_media_buy_impl(
                 # their defaults precisely so this read is not optional).
                 persisted_confirmed_at = created_row.confirmed_at
                 persisted_revision = created_row.revision
+                stored_media_buy_id = created_row.media_buy_id
                 # UoW auto-commits on clean exit
         except IntegrityError as exc:  # structural-guard: integrity-narrowing - _resolve_idempotency_race_or_raise decides, and re-raises anything else
             return _resolve_idempotency_race_or_raise(
@@ -3930,6 +3931,21 @@ async def _create_media_buy_impl(
                 account_id=identity.account.account_id,
                 req=req,
                 media_buy_id=response.media_buy_id,
+            )
+
+        # The booked order is approved once the buy is stored, on the direct create only: once
+        # now, and in the background while the ad server cannot approve it yet. Whatever the
+        # approval reports -- a refused buy, the failed approval webhook -- is then about a buy
+        # the buyer can read. The seller's approval of a held buy approves its order itself
+        # (execute_approved_media_buy).
+        if adapter.capabilities.supports_order_approval:
+            push_config = adapter_request.push_notification_config
+            approve_on_booking(
+                adapter,
+                stored_media_buy_id,
+                product_id=packages[0].product_id,
+                webhook_url=str(push_config.url) if push_config else None,
+                refuse_buy=lambda: _order_refused(tenant.tenant_id, stored_media_buy_id),
             )
 
         # Handle creative_ids in packages if provided (immediate association)

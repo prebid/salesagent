@@ -151,15 +151,18 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     And Google Ad Manager was asked once to approve the order it created
     And the seller started no background approval of the order
 
-  # GAM refusing the booking's own approval of a buy the seller created at once is not asked again
-  # and does not undo the create: the buy keeps its status, the seller records the approval as a
-  # failed order_approval job, and the buyer is told by the failed approval webhook, as when the
-  # background approval gives up. GAM declines the order itself here
-  # (OrderActionError.CANNOT_APPROVE_COMPANY_CREDIT_STATUS_NOT_ACTIVE, Ad Manager API v202608).
-  # The approval webhook is this seller's own notification; the storyboard runner does not grade
-  # it. On e2e the configured network answers for itself.
+  # GAM refusing the booking's own approval of a buy the seller created at once is not asked again.
+  # The create still succeeds: the seller committed and the order exists. The approval runs once
+  # the buy is stored, and the refusal fails the stored buy, which get_media_buys reads as
+  # rejected: "Media buy was declined by the seller after creation" (enums/media-buy-status.json @
+  # 3.2.7). So a buyer with no webhook sees the refusal, and the failed approval webhook, sent after
+  # the buy is failed, names a buy the buyer can read. The seller also records the approval as a
+  # failed order_approval job, as when the background approval gives up. GAM declines the order
+  # itself here (OrderActionError.CANNOT_APPROVE_COMPANY_CREDIT_STATUS_NOT_ACTIVE, Ad Manager API
+  # v202608). The approval webhook is this seller's own notification; the storyboard runner does
+  # not grade it. On e2e the configured network answers for itself.
   @T-UC-002-local-gam-order-approval-refused-on-booking @extension
-  Scenario: A buy whose GAM order Google Ad Manager refuses to approve on booking stays created, and the buyer is told the approval failed
+  Scenario: A buy whose GAM order Google Ad Manager refuses to approve on booking reads as rejected, and the buyer is told after the buy is stored
     Given a valid create_media_buy request
     And the account exists and is active
     And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
@@ -170,6 +173,20 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     And Google Ad Manager was asked once to approve the order it created
     And the seller recorded the approval of the order it created as failed
     And the buyer was told by webhook that the approval of the order it created failed
+    And the seller held the media buy as failed when the webhook reached the buyer
+    And the buyer reads the media buy it created as "rejected" from get_media_buys
+
+  @T-UC-002-local-gam-order-approval-refused-on-booking-no-webhook @extension
+  Scenario: A buy whose GAM order Google Ad Manager refuses to approve on booking reads as rejected for a buyer that registered no webhook
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And Google Ad Manager refuses the first approval of an order with "OrderActionError.CANNOT_APPROVE_COMPANY_CREDIT_STATUS_NOT_ACTIVE"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    And Google Ad Manager was asked once to approve the order it created
+    And the seller recorded the approval of the order it created as failed
+    And the buyer reads the media buy it created as "rejected" from get_media_buys
 
   # A refusal GAM will not change by being asked again (any reason but one it may clear, such as
   # NO_FORECAST_YET) ends the seller's approval of a held buy at the first ask: the approval fails,

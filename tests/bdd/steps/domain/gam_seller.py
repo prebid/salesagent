@@ -1700,6 +1700,28 @@ def then_buyer_told_approval_failed(ctx: dict) -> None:
     assert told == [("failed", str(order["id"]))], f"expected one failed approval webhook; the buyer got {told}"
 
 
+@then("the seller held the media buy as failed when the webhook reached the buyer")
+def then_buy_failed_before_webhook(ctx: dict) -> None:
+    """The one delivery named a buy the seller had already stored and failed when it arrived."""
+    seen = ctx["env"].buy_statuses_at_webhooks()
+    assert seen == ["failed"], (
+        f"expected the delivery to name a stored, failed buy; the seller held {seen} (None: no such buy yet)"
+    )
+
+
+@then(parsers.parse('the buyer reads the media buy it created as "{status}" from get_media_buys'))
+def then_buyer_reads_created_buy_as(ctx: dict, status: str) -> None:
+    """get_media_buys, as the buyer, for the buy the create answered: its ``status`` on the wire is *status*."""
+    from src.core.schemas import GetMediaBuysRequest
+
+    media_buy_id = capture_created_media_buy(ctx)
+    dispatch_request(ctx, req=GetMediaBuysRequest(media_buy_ids=[media_buy_id]))
+    reported = wire_entry(ctx, "media_buys", media_buy_id=media_buy_id).get("status")
+    assert reported == status, (
+        f"get_media_buys reports the created buy {media_buy_id!r} as {reported!r}, not {status!r}"
+    )
+
+
 @then("Google Ad Manager associated that creative with both line items it created")
 def then_gam_associated_with_both_created_line_items(ctx: dict) -> None:
     """Two separately booked buys reuse one creative, each on its own newly created line item."""

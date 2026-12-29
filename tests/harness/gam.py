@@ -1075,7 +1075,36 @@ class GamSellerMixin:
         hatch.start()
         self._guard("buyer_webhook_hatch", hatch.stop)
         self.__dict__["_buyer_webhook_origin"] = origin
+        self.__dict__["_buy_statuses_at_webhooks"] = []
+        origin.on_request = self._note_buy_status_at_webhook
         return f"{origin.base_url}/webhooks/order-approval"
+
+    def _note_buy_status_at_webhook(self) -> None:
+        """On the buyer endpoint's thread, as a delivery arrives: the stored status of the buy it names.
+
+        ``None`` when the seller holds no such buy yet. Read through the media buy repository in
+        a unit of the endpoint's own thread, so it sees what the seller had committed when it sent.
+        """
+        import json
+
+        from src.core.database.repositories.uow import MediaBuyUoW
+
+        request = self.__dict__["_buyer_webhook_origin"].requests[-1]
+        try:
+            body = json.loads(request.body)
+        except ValueError:
+            return
+        media_buy_id = body.get("media_buy_id") if isinstance(body, dict) else None
+        if not media_buy_id:
+            return
+        with MediaBuyUoW(self._tenant_id) as uow:
+            assert uow.media_buys is not None
+            buy = uow.media_buys.get_by_id(media_buy_id)
+            self.__dict__["_buy_statuses_at_webhooks"].append(None if buy is None else str(buy.status))
+
+    def buy_statuses_at_webhooks(self) -> list[str | None]:
+        """The stored status of the buy each delivery named, as it reached the buyer's endpoint, in order."""
+        return list(self.__dict__["_buy_statuses_at_webhooks"])
 
     def buyer_webhooks(self) -> list[dict[str, Any]]:
         """The JSON body of every POST the buyer's endpoint received (:meth:`answer_buyer_webhooks`), in order.
