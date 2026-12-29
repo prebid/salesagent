@@ -121,3 +121,4 @@ Feature: A Google Ad Manager seller books the buyer's flight in the network's ti
       | fault                                           | code                |
       | AuthenticationError.NETWORK_API_ACCESS_DISABLED | CONFIGURATION_ERROR |
       | QuotaError.EXCEEDED_QUOTA                       | RATE_LIMITED        |
+      | CommonError.CONCURRENT_MODIFICATION             | CONFLICT            |

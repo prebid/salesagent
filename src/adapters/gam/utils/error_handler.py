@@ -107,7 +107,16 @@ EXCEEDED_QUOTA = "QuotaError.EXCEEDED_QUOTA"
 #:
 #: The other ``QuotaError`` reasons, such as ``REPORT_JOB_LIMIT``, are not cleared by a wait
 #: of seconds, so they are not here.
-WAIT_AND_RETRY_REASONS: tuple[str, ...] = (EXCEEDED_QUOTA, "CommonError.CONCURRENT_MODIFICATION")
+#:
+#: Each reason maps to the AdCP error the buyer reads once the waits run out
+#: (``enums/error-code.json``, AdCP 3.2.7): ``RATE_LIMITED``, "Request rate exceeded", and
+#: ``CONFLICT``, "Concurrent modification detected. ... Recovery: transient". A reason cannot be
+#: retried without the code it becomes.
+WAIT_AND_RETRY: dict[str, type[AdCPRateLimitError] | type[AdCPConflictError]] = {
+    EXCEEDED_QUOTA: AdCPRateLimitError,
+    "CommonError.CONCURRENT_MODIFICATION": AdCPConflictError,
+}
+WAIT_AND_RETRY_REASONS: tuple[str, ...] = tuple(WAIT_AND_RETRY)
 
 
 def wait_and_retry_reason(fault: Exception) -> str | None:
@@ -215,6 +224,12 @@ def map_gam_exception(exception: Exception) -> AdCPSalesAgentError:
     The fault travels in ``internal_detail``, which is non-wire by construction,
     and the buyer reads CODE_TABLE's sentence for the code.
     """
+    # A reason the client waits out reaches here only once its waits ran out, and becomes the
+    # code :data:`WAIT_AND_RETRY` names for it.
+    reason = wait_and_retry_reason(exception)
+    if reason is not None:
+        return WAIT_AND_RETRY[reason](internal_detail=exception)
+
     name = type(exception).__name__
     message = str(exception).lower()
 
@@ -252,6 +267,7 @@ def map_gam_exception(exception: Exception) -> AdCPSalesAgentError:
     if matches("PermissionError", "permission"):
         return AdCPAuthorizationError(internal_detail=exception)
     if matches("QuotaError", "quota"):
+        # The QuotaError reasons a wait does not clear, such as REPORT_JOB_LIMIT.
         return AdCPRateLimitError(internal_detail=exception)
     if matches("NotFoundError", "not found"):
         return AdCPAdapterResourceNotFoundError(internal_detail=exception)
