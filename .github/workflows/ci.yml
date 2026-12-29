@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, develop]
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'feature/**']
     # On a draft pull request the heavy suites (Integration, E2E, BDD
     # In-Network, Storyboard Conformance, Admin UI and the BDD shards, each
     # `if: github.event.pull_request.draft != true`) are skipped and the quick
