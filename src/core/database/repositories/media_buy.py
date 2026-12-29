@@ -17,10 +17,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol
 
-from sqlalchemy import ColumnElement, and_, select, true
+from sqlalchemy import ColumnElement, and_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.database.models import (
+    AgentAccountAccess,
     CreativeAssignment,
     MediaBuy,
     MediaPackage,
@@ -99,18 +100,26 @@ def stored_package_of(package: MediaPackage) -> StoredPackage:
     )
 
 
-def _on_account(account_id: str | None) -> ColumnElement[bool]:
+def _on_account(tenant_id: str, principal_id: str, account_id: str | None) -> ColumnElement[bool]:
     """THE account rule, as the clause every read on a buyer's behalf applies: the buys a request reaches.
 
     docs/building/by-layer/L1/security.mdx (v3.2.7): state "is scoped to the account that owns
-    it", and "Isolation requires both checks", the principal's and the account's. ``None`` is a
-    request that names no account, which reaches the principal's buys on every account
-    (get-media-buys-request.json and get-media-buy-delivery-request.json, ``account``: "When
-    omitted, returns data across all accessible accounts"). A request that names an account
-    reaches only the buys on it, so the reader answers a buy on another account as one that does
-    not exist.
+    it", and "Isolation requires both checks", the principal's and the account's. A request that
+    names an account reaches only the buys on it, so the reader answers a buy on another account
+    as one that does not exist; the boundary has already checked the principal's grant to that
+    account. ``None`` is a request that names no account, which reaches the principal's buys on
+    every account the principal holds a grant for (get-media-buys-request.json and
+    get-media-buy-delivery-request.json, ``account``: "When omitted, returns data across all
+    accessible accounts").
     """
-    return true() if account_id is None else MediaBuy.account_id == account_id
+    if account_id is not None:
+        return MediaBuy.account_id == account_id
+    return MediaBuy.account_id.in_(
+        select(AgentAccountAccess.account_id).where(
+            AgentAccountAccess.tenant_id == tenant_id,
+            AgentAccountAccess.principal_id == principal_id,
+        )
+    )
 
 
 class MediaBuyRepository(SessionEffectsMixin):
@@ -223,21 +232,10 @@ class MediaBuyRepository(SessionEffectsMixin):
             select(MediaBuy).where(
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
-                _on_account(account_id),
+                _on_account(self._tenant_id, principal_id, account_id),
                 MediaBuy.idempotency_key == idempotency_key,
             )
         ).first()
-
-    def get_by_id_or_idempotency_key(self, identifier: str, principal_id: str, *, account_id: str) -> MediaBuy | None:
-        """Get a media buy by ID first, then fall back to idempotency_key.
-
-        ``account_id`` scopes the idempotency-key fallback to the spec's
-        (agent, account, key) tuple.
-        """
-        result = self.get_by_id(identifier)
-        if result is None:
-            result = self.find_by_idempotency_key(identifier, principal_id, account_id=account_id)
-        return result
 
     # ------------------------------------------------------------------
     # List queries
@@ -261,7 +259,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         stmt = select(MediaBuy).where(
             MediaBuy.tenant_id == self._tenant_id,
             MediaBuy.principal_id == principal_id,
-            _on_account(account_id),
+            _on_account(self._tenant_id, principal_id, account_id),
         )
         if media_buy_ids is not None:
             stmt = stmt.where(MediaBuy.media_buy_id.in_(media_buy_ids))
@@ -381,7 +379,7 @@ class MediaBuyRepository(SessionEffectsMixin):
             .where(
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
-                _on_account(account_id),
+                _on_account(self._tenant_id, principal_id, account_id),
                 MediaBuy.packages.any(package_id=package_id),
             )
             .options(selectinload(MediaBuy.packages))
