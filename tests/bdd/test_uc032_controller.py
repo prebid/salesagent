@@ -85,10 +85,12 @@ def invoke(ctx, scenario, **params):
 
 
 @when(parsers.re(r'the Runner invokes comply_test_controller with scenario "(?P<name>[^"]+)"(?P<suffix>.*)'))
-def dispatch(ctx, name, suffix):
+def dispatch(ctx, name, suffix, _pytest_bdd_example):
     if "omits the account" in suffix:
         ctx["account"] = None
     if name == "force_task_completion":
+        if not suffix:
+            return complete_boundary(ctx, _pytest_bdd_example["boundary"])
         assert f'task_id "{ctx["task_id"]}"' in suffix
         invoke(ctx, name, task_id=ctx["task_id"], result=ctx["result"])
     elif name == "seed_product":
@@ -216,6 +218,9 @@ def received(ctx, url):
     (request,) = ctx["env"].delivered_requests
     assert request.path == urlsplit(url).path
     ctx["delivered"] = json.loads(request.body)["result"]
+    invoke(ctx, "force_task_completion", task_id=ctx["task_id"], result=ctx["result"])
+    assert ctx["response"]["success"], ctx["response"]
+    assert len(ctx["env"].delivered_requests) == 1
 
 
 @then("the delivered payload preserves all caller-supplied fields verbatim")
@@ -231,3 +236,70 @@ def unchanged_payload(ctx):
 def invalid_result_refused(ctx):
     assert "create_media_buy" in ctx["response"]["error_detail"]
     assert ctx["env"].task_row(ctx["step_id"]) == ("pending", None)
+
+
+@scenario(FEATURE, "BVA — params.result for force_task_completion (<boundary>)")
+def test_result_boundary():
+    pass
+
+
+@scenario(FEATURE, "BVA — force_task_completion_verbatim_delivery (<boundary>)")
+def test_delivery_boundary():
+    pass
+
+
+def complete_boundary(ctx, boundary):
+    """Send each example over the controller transport and keep a row for the refusal checks."""
+    env = ctx["env"]
+    pending_completion(ctx, "task_boundary")
+    sized = boundary.startswith("result payload size")
+    if sized:
+        # A2A represents numbers as doubles. Use a response without numeric fields
+        # so re-encoding it in the dispatcher cannot add bytes at the limit.
+        ctx["result"] = {"status": "completed", "products": [], "cache_scope": "account"}
+    params = {"task_id": ctx["task_id"], "result": ctx["result"]}
+    if boundary.startswith("force_task_completion succeeded") and "NOT registered" not in boundary:
+        register_receiver(ctx, "https://buyer.example/webhook")
+    else:
+        ctx["step_id"] = env.open_task(
+            task_id=ctx["task_id"], tool_name="get_products" if sized else "create_media_buy"
+        )
+    if sized:
+        # Match the pinned controller SDK’s JSON encoding, including separator spaces.
+        size = int(boundary.split()[4])
+        result = params["result"]
+        result["context"] = {"padding": ""}
+        result["context"]["padding"] = "x" * (size - len(json.dumps(result).encode()))
+        assert len(json.dumps(result).encode()) == size
+    elif boundary.startswith("params."):
+        del params[boundary.split()[0].removeprefix("params.")]
+    elif boundary.startswith("result shape mismatches"):
+        params["result"] = {"products": [], "cache_scope": "account", "status": "completed"}
+    elif boundary.startswith("task_id refers"):
+        params["task_id"] = "unknown"
+    invoke(ctx, "force_task_completion", **params)
+
+
+@then(parsers.parse('the params.result validation satisfies the boundary case "{boundary}"'))
+def result_boundary(ctx, boundary):
+    response = ctx["response"]
+    if boundary.startswith(("params.", "result shape", "task_id refers", "result payload size == 262145")):
+        expected = "NOT_FOUND" if boundary.startswith("task_id") else "INVALID_PARAMS"
+        assert response["error"] == expected, response
+        assert ctx["env"].task_row(ctx["step_id"]) == ("pending", None)
+    else:
+        assert response["success"], response
+        assert ctx["env"].task_row(ctx["step_id"]) == ("completed", ctx["result"])
+
+
+@then(parsers.parse('the verbatim-delivery contract satisfies the boundary case "{boundary}"'))
+def delivery_boundary(ctx, boundary):
+    assert ctx["response"]["success"], ctx["response"]
+    assert ctx["env"].task_row(ctx["step_id"]) == ("completed", ctx["result"])
+    if "NOT registered" in boundary:
+        assert not ctx["env"].delivered_requests
+        return
+    # Every registered case must preserve all original keys, including nested values,
+    # at the registered path. Extra seller keys are permitted only when disjoint.
+    received(ctx, ctx["registered_url"])
+    unchanged_payload(ctx)
