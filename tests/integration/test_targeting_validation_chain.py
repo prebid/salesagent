@@ -34,7 +34,7 @@ PRINCIPAL_ID = "test_adv"
 
 
 @pytest.fixture
-def targeting_identity(integration_db):
+def targeting_tenant(integration_db):
     """Create minimal tenant with one product — enough to reach targeting validation."""
     with get_db_session() as session:
         seed_targeting_test_tenant(
@@ -78,7 +78,7 @@ def targeting_identity(integration_db):
 
 
 @pytest.mark.requires_db
-async def test_geo_overlap_rejected_through_full_path(targeting_identity):
+async def test_geo_overlap_rejected_through_full_path(targeting_tenant):
     """Same country in include and exclude → validation error via real wiring."""
     start, end = future_iso_date_range()
     request = CreateMediaBuyRequest(
@@ -101,7 +101,7 @@ async def test_geo_overlap_rejected_through_full_path(targeting_identity):
     )
 
     with pytest.raises(AdCPInvalidRequestError) as excinfo:
-        await _create_media_buy_impl(req=request, identity=targeting_identity)
+        await _create_media_buy_impl(req=request, identity=targeting_tenant)
 
     assert excinfo.value.details.geo_overlaps == [
         {"include": "geo_countries", "exclude": "geo_countries_exclude", "values": ["US"]}
@@ -109,7 +109,7 @@ async def test_geo_overlap_rejected_through_full_path(targeting_identity):
 
 
 @pytest.mark.requires_db
-async def test_geo_metro_overlap_rejected_through_full_path(targeting_identity):
+async def test_geo_metro_overlap_rejected_through_full_path(targeting_tenant):
     """Same metro DMA in include and exclude → validation error via real wiring."""
     start, end = future_iso_date_range()
     request = CreateMediaBuyRequest(
@@ -132,7 +132,7 @@ async def test_geo_metro_overlap_rejected_through_full_path(targeting_identity):
     )
 
     with pytest.raises(AdCPInvalidRequestError) as excinfo:
-        await _create_media_buy_impl(req=request, identity=targeting_identity)
+        await _create_media_buy_impl(req=request, identity=targeting_tenant)
 
     assert excinfo.value.details.geo_overlaps == [
         {"include": "geo_metros", "exclude": "geo_metros_exclude", "system": "nielsen_dma", "values": ["501"]}
