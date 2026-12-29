@@ -108,6 +108,12 @@ FAST_RATCHETS = (
         lambda hook, root: hook.count_multi_code_assertions(root),
     ),
     RatchetCounter(
+        "adapter-blanket-except-no-regression",
+        "check_adapter_blanket_except_count",
+        ".adapter-blanket-except-baseline",
+        lambda hook, root: {SINGLE_KEY: hook.count_substitute_value_handlers(root / hook.ADAPTERS_DIR)},
+    ),
+    RatchetCounter(
         "ruff-complexity-no-regression",
         "check_ruff_complexity_count",
         ".ruff-complexity-baseline",

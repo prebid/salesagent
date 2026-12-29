@@ -30,6 +30,7 @@ RATCHET_HOOKS: dict[str, str] = {
     "check_fixme_citation_count": ".fixme-citation-baseline",
     "check_admin_raw_session_count": ".admin-raw-session-baseline",
     "check_multi_code_status_count": ".multi-code-status-baseline",
+    "check_adapter_blanket_except_count": ".adapter-blanket-except-baseline",
     "check_ad_server_id_branch_count": ".ad-server-id-branch-baseline",
 }
 
