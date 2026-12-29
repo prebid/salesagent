@@ -5,6 +5,7 @@ import json
 import logging
 import uuid
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -770,7 +771,7 @@ def _selectors_from_product_form(
     return selectors_or_refusal(field, id_selection(choices, authorized))
 
 
-def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None):
+def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None, *, session=None):
     """Helper to render add product form with optional preserved form data.
 
     Args:
@@ -779,6 +780,9 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
         adapter_type: Adapter type (e.g., "google_ad_manager")
         currencies: List of currency codes
         form_data: Optional dict of form data to preserve on validation errors
+        session: The caller's open session, which the form reads on; without one it opens
+            its own. ``get_db_session()`` hands out the thread's scoped session, so a session
+            opened here inside the caller's would close the caller's on exit (#1644).
 
     Returns:
         Rendered template response
@@ -790,7 +794,8 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
         SignalsAgent,
     )
 
-    with get_db_session() as db_session:
+    session_scope = get_db_session() if session is None else nullcontext(session)
+    with session_scope as db_session:
         # The properties the publishers authorize now; nothing else can be selected.
         catalog = _publisher_catalog(db_session, tenant_id)
         properties_list = catalog.refs
@@ -890,7 +895,6 @@ def add_product(tenant_id):
         # Validate required fields
         if not form_data.get("name"):
             flash("Product name is required", "error")
-            # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
             return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
 
         try:
@@ -921,7 +925,9 @@ def add_product(tenant_id):
                             "Invalid inventory profile - profile not found or does not belong to this tenant",
                             "error",
                         )
-                        return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                        return _render_add_product_form(
+                            tenant_id, tenant, adapter_type, currencies, form_data, session=db_session
+                        )
 
                 # Parse the CANONICAL arm the pin tells new products to author, and refuse
                 # only the state the anyOf actually refuses: neither arm -- read off the
@@ -957,7 +963,9 @@ def add_product(tenant_id):
                 # CRITICAL: Products MUST have at least one pricing option
                 if not pricing_options_data or len(pricing_options_data) == 0:
                     flash("Product must have at least one pricing option", "error")
-                    return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                    return _render_add_product_form(
+                        tenant_id, tenant, adapter_type, currencies, form_data, session=db_session
+                    )
 
                 # Derive delivery_type from first pricing option for implementation_config
                 delivery_type = "guaranteed"  # Default
@@ -1002,7 +1010,9 @@ def add_product(tenant_id):
                                 "error",
                             )
                             # Redirect to form instead of re-rendering to avoid missing context
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                            return _render_add_product_form(
+                                tenant_id, tenant, adapter_type, currencies, form_data, session=db_session
+                            )
 
                         # Validate ad unit IDs exist in inventory
                         from src.core.database.models import GAMInventory
@@ -1095,7 +1105,9 @@ def add_product(tenant_id):
                     if adapter_type == gam.ID:
                         read = _read_gam_custom_targeting(implementation_config["custom_targeting_keys"])
                         if read is None:
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                            return _render_add_product_form(
+                                tenant_id, tenant, adapter_type, currencies, form_data, session=db_session
+                            )
                         custom_targeting = read
                         implementation_config["custom_targeting_keys"] = custom_targeting.to_stored()
 
@@ -1199,7 +1211,9 @@ def add_product(tenant_id):
                         else:
                             # User selected "specific" but didn't choose any agents - error
                             flash("Please select at least one signals agent", "error")
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                            return _render_add_product_form(
+                                tenant_id, tenant, adapter_type, currencies, form_data, session=db_session
+                            )
                     else:
                         # "all" selected - set signals_agent_ids to None or empty list to indicate "use all"
                         product_kwargs["signals_agent_ids"] = None

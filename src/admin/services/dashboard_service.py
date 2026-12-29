@@ -102,11 +102,15 @@ class DashboardService:
         if not tenant:
             raise ValueError(f"Tenant {self.tenant_id} not found")
 
+        # The readiness summary (replaces simple status counts) and the recent BUSINESS
+        # activities (not raw audit logs) are read before this method's session opens: each
+        # opens a session of its own, and get_db_session() hands out the thread's scoped
+        # session, so its exit inside this method's block would close that block's (#1644).
+        readiness_summary = MediaBuyReadinessService.get_tenant_readiness_summary(self.tenant_id)
+        recent_activity = get_business_activities(self.tenant_id, limit=10)
+
         with get_db_session() as db_session:
             repo = MediaBuyRepository(db_session, self.tenant_id)
-
-            # Get readiness summary (replaces simple status counts)
-            readiness_summary = MediaBuyReadinessService.get_tenant_readiness_summary(self.tenant_id)
 
             # Core business metrics
             from src.core.database.repositories.creative import CreativeRepository
@@ -127,10 +131,6 @@ class DashboardService:
 
             # Calculate revenue change (last 7 vs previous 7 days)
             revenue_change = self._calculate_revenue_change(revenue_data)
-
-            # Get recent BUSINESS activities (not raw audit logs)
-            # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
-            recent_activity = get_business_activities(self.tenant_id, limit=10)
 
             # Count creatives pending review
             pending_creatives_count = CreativeRepository(db_session, self.tenant_id).admin_count_with_status(
