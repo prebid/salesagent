@@ -166,6 +166,48 @@ def priced(ctx, product_id):
         assert not uow.list_offered([product_id], sandbox_principal_id="other_buyer")
 
 
+@scenario(FEATURE, "A changed package context cannot replace a committed media buy")
+def test_committed_package_context():
+    pass
+
+
+@when("the Runner seeds an active buy and tries to change its package context")
+def seed_then_change(ctx):
+    for ref in ("original", "changed"):
+        invoke(
+            ctx,
+            "seed_media_buy",
+            media_buy_id="mb-context",
+            fixture={
+                "status": "active",
+                "currency": "USD",
+                "total_budget": 5000,
+                "packages": [{"package_id": "pkg", "budget": 5000, "context": {"buyer_ref": ref}}],
+            },
+        )
+        if ref == "original":
+            assert ctx["response"]["success"], ctx["response"]
+
+
+@then("the changed seed is refused and the original package context is still visible to the buyer")
+def read_package_context(ctx):
+    from tests.harness.transport import Transport
+
+    assert ctx["response"]["error"] == "INVALID_PARAMS", ctx["response"]
+    for transport in (ctx["transport"], Transport.REST):
+        result = ctx["client"].call(
+            "get_media_buys",
+            {"account": {"account_id": ctx["account"]["account_id"]}, "media_buy_ids": ["mb-context"]},
+            transport,
+        )
+        assert result.wire_response, result.error
+        (buy,) = result.wire_response["media_buys"]
+        assert buy["media_buy_id"] == "mb-context"
+        assert buy["confirmed_at"]
+        (package,) = buy["packages"]
+        assert package["context"] == {"buyer_ref": "original"}
+
+
 @scenario(FEATURE, "seed_creative pre-populates an approved creative fixture")
 def test_creative():
     pass
