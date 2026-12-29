@@ -201,3 +201,46 @@ def check_discovery(ctx):
         refused.assert_wire_error("REFERENCE_NOT_FOUND")
         replay = ctx["client"].call("get_products", body, transport)
         assert replay.wire_response["task_id"] == key and replay.wire_response["replayed"] is True, replay.wire_response
+
+
+@scenario(FEATURE, "An upstream outage marks only the next populated product response stale")
+def test_stale_catalog():
+    pass
+
+
+@when("the Runner forces an outage before reading the product catalog twice")
+def outage(ctx):
+    from tests.harness.transport import Transport
+
+    body = {
+        "account": {"account_id": ctx["env"].caller_account_id(True)},
+        "buying_mode": "wholesale",
+        "filters": {"channels": ["display"]},
+    }
+    ctx["account"] = {"sandbox": True}
+    ctx["pairs"] = []
+    for transport in (ctx["transport"], Transport.REST):
+        invoke(
+            ctx,
+            "force_upstream_unavailable",
+            tool="get_products",
+            upstream_name="inventory-service",
+            cache_age_seconds=60,
+        )
+        assert ctx["response"]["success"], ctx["response"]
+        ctx["pairs"].append([ctx["client"].call("get_products", body, transport) for _ in range(2)])
+
+
+@then("only the first populated catalog has a stale response advisory")
+def only_first_stale(ctx):
+    for stale, fresh in ctx["pairs"]:
+        for result in (stale, fresh):
+            assert result.wire_response, result.error
+            assert result.wire_response.get("products"), result.wire_response
+        (advisory,) = [error for error in stale.wire_response["errors"] if error["code"] == "STALE_RESPONSE"]
+        assert advisory["field"] == "products"
+        details = advisory["details"]
+        assert details["served_from_cache"] is True
+        assert details["cache_age_seconds"] == 60
+        assert details["upstream"]["name"] == "inventory-service"
+        assert all(error["code"] != "STALE_RESPONSE" for error in fresh.wire_response.get("errors") or [])

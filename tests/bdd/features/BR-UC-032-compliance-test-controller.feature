@@ -628,3 +628,11 @@ Feature: BR-UC-032 Compliance Test Controller (Sandbox-Only)
       | arm       |
       | rejected  |
       | submitted |
+
+  @T-UC-032-stale-discovery
+  Scenario: An upstream outage marks only the next populated product response stale
+    Given the Runner targets a sandbox-flagged account
+    When the Runner invokes comply_test_controller with scenario "seed_product"
+    Then the product "test-product" is available for reference by ID in subsequent storyboard steps
+    When the Runner forces an outage before reading the product catalog twice
+    Then only the first populated catalog has a stale response advisory
