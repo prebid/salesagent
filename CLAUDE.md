@@ -529,7 +529,7 @@ These are the points reviewers raise most often on merged PRs, by area. Each one
 
 **Ad-server adapters (GAM)**
 - Credentials are read and written through the model's property and setter; a value is derived once in the adapter's manager rather than per entry point.
-- Before merging a GAM behavior change, run its BDD scenarios on `e2e_rest` against [your own GAM test network](docs/development/ci-pipeline.md#gam-regression-d13-1477). They must pass. Record the result under Verification. A run that prints `GAM: not configured` provides no evidence.
+- For GAM behavior changes, the affected scenarios supported on `e2e_rest` must pass before merge. Run them on [your GAM test network](docs/development/ci-pipeline.md#gam-regression-d13-1477) or ask a maintainer to run them on an approved test network. Record the tested commit and results under Verification ([§ Review the change](docs/development/engineering-standards.md#review-the-change)). A run that prints `GAM: not configured` provides no evidence.
 - A PR that doesn't touch GAM is not held on live-GAM failures; those are tracked separately.
 
 **Admin UI**

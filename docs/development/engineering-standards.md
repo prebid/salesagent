@@ -122,7 +122,13 @@ there.
   not edit, including one that standard's own section calls a defect,
   unless it makes the changed code behave wrongly. Name it so it becomes
   an issue; it is never a merge blocker.
-- Before merging a GAM behavior change, run its BDD scenarios on `e2e_rest` against [your own GAM test network](ci-pipeline.md#gam-regression-d13-1477). They must pass. Record the result under Verification. A run that prints `GAM: not configured` provides no evidence.
+- Before merging a GAM behavior change, the affected BDD scenarios supported
+  on `e2e_rest` must pass against a live [GAM test network](ci-pipeline.md#gam-regression-d13-1477).
+  Contributors can run the reviewed commit on their own network or ask a
+  maintainer to run it on an approved test network. The maintainer keeps
+  control of the credentials. Record the tested commit and results under
+  Verification in the PR description. List any unsupported scenarios separately.
+  A run that prints `GAM: not configured` provides no evidence.
   Track live-GAM failures separately on changes unrelated to GAM.
 - **An unverified concern is a question**, not a finding.
 - **Raise each concern once.** Group related findings into one comment,
