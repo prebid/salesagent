@@ -1179,6 +1179,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | another tenant of this seller, signed in to Google Ad Manager with an OAuth token | {"gam_trafficker_id": [1]}             | gam_trafficker_id            | This field is the wrong type.    | google_ad_manager |
       | another tenant of this seller, signed in to Google Ad Manager with an OAuth token | {"gam_manual_approval_required": null} | gam_manual_approval_required | This field is the wrong type.    | google_ad_manager |
       | another tenant of this seller, signed in to Google Ad Manager with an OAuth token | {"mock_manual_approval": true}         | mock_manual_approval         | This field is not accepted here. | google_ad_manager |
+      | another tenant of this seller, signed in to Google Ad Manager with an OAuth token | {"gam_manual_approval_required": true, "gam_manual_approval": false} | gam_manual_approval | This field matches a shape the schema forbids. | google_ad_manager |
       | another tenant of this seller                                                   | {"gam_network_code": "12345678"}       | gam_network_code             | This field is not accepted here. | mock              |
       | another tenant of this seller                                                   | {"gam_refresh_token": ""}              | gam_refresh_token            | This field is not accepted here. | mock              |
 

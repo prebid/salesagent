@@ -167,28 +167,28 @@ def test_pasted_key_counts_as_existing_for_auto_provision(authenticated_admin_cl
 
 
 def _seed_gam_key(env, raw_json: str) -> None:
-    """Seed a stored GAM key the way a paste before this change left the row.
+    """Seed a stored GAM key with no email, the way the settings fold leaves a key stored before
+    ``ServiceAccount.for_key`` refused one with no usable ``client_email``.
 
-    The POST path now refuses a key with no usable ``client_email``, so the only way to reach the
-    state the PR exists for -- a stored key with no email -- is to store it through
-    ``ServiceAccount.for_key`` directly, which is what the paste path does after validation.
+    No writer stores such a key, so the row is seeded as the fold writes it: the key's ciphertext
+    and the stored email column, which was empty.
     """
     from src.core.database.models import Tenant
+    from src.core.utils.encryption import Secret
     from tests.factories import AdapterConfigFactory
 
     tenant = env.get_session().get(Tenant, TENANT_ID)
     AdapterConfigFactory(
         tenant=tenant,
         adapter_type="google_ad_manager",
-        settings=gam.Settings(auth=ServiceAccount.for_key(raw_json)),
+        settings=gam.Settings(auth=ServiceAccount(key_json=Secret.encrypt(raw_json))),
     )
 
 
 def test_seeded_whitespace_email_key_stores_no_email(authenticated_admin_client, gam_env):
-    """A stored key whose ``client_email`` is whitespace-only: NO email is stored with it.
+    """A key stored before the rule, whose ``client_email`` is whitespace-only: the page reports no email.
 
-    The credential and the validator share one rule, so the blank the validator refuses is the
-    blank the credential drops -- the settings carry the key with no email rather than ``"   "``.
+    ``ServiceAccount.for_key`` refuses such a key now, so only a folded row holds one.
     """
     _seed_gam_key(gam_env, json.dumps(service_account_key(client_email="   ")))
 
@@ -199,7 +199,7 @@ def test_seeded_whitespace_email_key_stores_no_email(authenticated_admin_client,
 
 
 def test_seeded_unparseable_key_stores_no_email(authenticated_admin_client, gam_env):
-    """A stored key that is not valid JSON: it is stored with NO email, and no 500."""
+    """A key stored before the rule that is not valid JSON: the page reports no email, and no 500."""
     _seed_gam_key(gam_env, "not-json{")
 
     service_account = stored_service_account(gam_env)

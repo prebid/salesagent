@@ -14,22 +14,54 @@ from typing import Annotated, ClassVar, Literal, Self
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
 from src.adapters.base import AdapterSettings, ConnectionSummary
+from src.core.exceptions import AdCPConfigurationError
 from src.core.utils.encryption import Secret
 
 
 def usable_client_email(key_data: object) -> str | None:
     """The key document's ``client_email`` if it is a usable address, stripped; else ``None``.
 
-    The one rule :meth:`ServiceAccount.for_key` and the admin-UI validator
-    (``_service_account_key_issue``) apply, so the email stored with a key and the one the
-    validator accepts cannot disagree: a non-blank string, stripped. Anything else -- absent,
-    blank, null, non-string, or a document that is not a JSON object -- is ``None``.
+    A non-blank string, stripped. Anything else -- absent, blank, null, non-string, or a document
+    that is not a JSON object -- is ``None``.
     """
     if not isinstance(key_data, dict):
         return None
     client_email = key_data.get("client_email")
     if isinstance(client_email, str) and client_email.strip():
         return client_email.strip()
+    return None
+
+
+#: The fields a service-account key document holds that signing in reads.
+_KEY_FIELDS = ("type", "project_id", "private_key_id", "private_key", "client_email")
+
+#: No email address is longer than 254 characters (RFC 5321).
+_MAX_CLIENT_EMAIL = 255
+
+
+def service_account_key_issue(key_json: str) -> str | None:
+    """What is wrong with the service-account key document *key_json*, or ``None`` when it can be stored.
+
+    The one rule for a key: :meth:`ServiceAccount.for_key` refuses a key it names, and the admin
+    form shows its text for the field the key was pasted in. Its ``client_email`` is stored with
+    the key and shown to the operator, who adds it to the network, so an empty or null one is
+    refused rather than stored.
+    """
+    try:
+        key_data = json.loads(key_json)
+    except json.JSONDecodeError:
+        return "Invalid JSON format in service account JSON"
+    if not isinstance(key_data, dict):
+        return "Service account JSON must be a JSON object"
+    if missing := [field for field in _KEY_FIELDS if field not in key_data]:
+        return f"Service account JSON missing required fields: {', '.join(missing)}"
+    if key_data.get("type") != "service_account":
+        return "Service account JSON must be of type 'service_account'"
+    client_email = usable_client_email(key_data)
+    if not client_email:
+        return "Service account JSON client_email must not be empty"
+    if len(client_email) > _MAX_CLIENT_EMAIL:
+        return "Service account JSON client_email is too long"
     return None
 
 
@@ -62,12 +94,16 @@ class ServiceAccount(BaseModel):
 
     @classmethod
     def for_key(cls, key_json: str) -> ServiceAccount:
-        """The credential for the key document *key_json*, encrypted, with its ``client_email``."""
-        try:
-            key_data = json.loads(key_json)
-        except json.JSONDecodeError:
-            key_data = None
-        return cls(key_json=Secret.encrypt(key_json), client_email=usable_client_email(key_data))
+        """The credential for the key document *key_json*, encrypted, with its ``client_email``.
+
+        The one constructor of a stored key, so no writer stores a key the seller can't sign in with.
+
+        Raises:
+            AdCPConfigurationError: :func:`service_account_key_issue` names what is wrong with the key.
+        """
+        if service_account_key_issue(key_json) is not None:
+            raise AdCPConfigurationError(field="auth")
+        return cls(key_json=Secret.encrypt(key_json), client_email=usable_client_email(json.loads(key_json)))
 
 
 def _auth_value(value: object) -> object:
