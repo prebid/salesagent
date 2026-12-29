@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, Self, TypeVa
 
 if TYPE_CHECKING:
     from src.core.audit_logger import AuditLogger
+    from src.core.format_slots import ProductFormats
     from src.core.resolved_identity import PublicIdentity
     from src.core.schemas import Snapshot, Targeting
 
@@ -912,25 +913,17 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
     # ------------------------------------------------------------------
 
     @classmethod
-    def default_product_config(
-        cls,
-        delivery_type: str,
-        formats: Sequence[object] | None = None,
-        *,
-        format_options: Iterable[object] | None = None,
-    ) -> dict[str, Any] | None:
+    def default_product_config(cls, delivery_type: str, formats: ProductFormats) -> dict[str, Any] | None:
         """The ``implementation_config`` a product with none of its own starts with on this ad server.
 
-        *delivery_type* is ``"guaranteed"`` or ``"non_guaranteed"``; *formats* and
-        *format_options* are the product's two format arms. ``None``: this ad server needs none.
+        *delivery_type* is ``"guaranteed"`` or ``"non_guaranteed"``; *formats* is the product's
+        formats, both lists. ``None``: this ad server needs none.
         """
         return None
 
     @classmethod
-    def creative_slot_sizes(
-        cls, formats: Iterable[object] | None, format_options: Iterable[object] | None
-    ) -> list[tuple[int, int]]:
-        """The distinct creative slots, as ``(width, height)``, a product's two format arms take on this ad server.
+    def creative_slot_sizes(cls, formats: ProductFormats) -> list[tuple[int, int]]:
+        """The distinct creative slots, as ``(width, height)``, a product's formats take on this ad server.
 
         The sizes its delivery reporting names a product's creatives by (``format_delivery``),
         which the dynamic pricing matches its metrics on. By default the fixed sizes the
@@ -939,7 +932,7 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         """
         from src.core.format_slots import product_slot_sizes
 
-        return product_slot_sizes(formats, format_options)
+        return product_slot_sizes(formats.format_ids, formats.format_options)
 
     @classmethod
     def validate_product_config(cls, config: dict[str, Any]) -> tuple[bool, str | None]:

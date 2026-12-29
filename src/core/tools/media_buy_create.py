@@ -3416,9 +3416,7 @@ async def _create_media_buy_impl(
                 # from the id only when it carries none, so ``display_image`` sized 970x250 seeds
                 # 970x250 rather than the 300x250 fallback (salesagent-rlirf).
                 defaults = adapter.default_product_config(
-                    enum_value(schema_product.delivery_type) or "non_guaranteed",
-                    schema_product.format_ids,
-                    format_options=schema_product.format_options,
+                    enum_value(schema_product.delivery_type) or "non_guaranteed", schema_product
                 )
                 if defaults is not None:
                     logger.info(

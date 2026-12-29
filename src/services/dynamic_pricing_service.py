@@ -111,10 +111,7 @@ class DynamicPricingService:
         # legacy arm to scan (salesagent-lyh1i's measurement; salesagent-ol033.8, A6). It also
         # over-matched: any part with an "x" qualified, so "display_flex_300x250" yielded
         # "flex".
-        creative_sizes = [
-            f"{width}x{height}"
-            for width, height in adapter_class.creative_slot_sizes(product.format_ids, product.format_options)
-        ]
+        creative_sizes = [f"{width}x{height}" for width, height in adapter_class.creative_slot_sizes(product)]
 
         if not creative_sizes:
             logger.warning(
