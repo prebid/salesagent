@@ -40,6 +40,7 @@ from src.core.errors.details import EntityRefDetails
 from tests.factories.creative import stamp_format_identity
 from tests.harness._base import BaseTestEnv
 from tests.helpers.media_buy_row_stubs import stub_package_row
+from tests.helpers.unit_identity import fabricated_account_identity
 
 _MODULE = "src.core.tools.media_buy_update"
 _DB_MODULE = "src.core.database.database_session"
@@ -106,6 +107,10 @@ class MediaBuyUpdateEnv(BaseTestEnv):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
+        # Direct impl calls receive the same account the boundary resolves for the request.
+        self._identity = fabricated_account_identity(
+            principal_id=self._principal_id, tenant_id=self._tenant_id, account_id="acct_test", **self._tenant_overrides
+        )
         self._uow_instance: MagicMock | None = None
         self.clock = _SimpleClock()
 

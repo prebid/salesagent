@@ -38,6 +38,7 @@ from src.core.creative_agent_registry import PUBLIC_DEFAULT_AGENT_URL
 from src.core.database.models import PricingOption, Product
 from src.core.database.repositories.uow import ProductUoW
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection
+from src.core.json_validators import validate_json_schema
 from src.core.product_conversion import convert_product_model_to_schema, default_reporting_capabilities
 from src.core.resolved_identity import AccountIdentity
 from src.services.tenant_provisioning import build_seed_product, whole_publisher_selectors
@@ -251,22 +252,21 @@ def _declarations(fixture: Mapping[str, Any]) -> list[Any]:
     return [_DEFAULT_DECLARATIONS[bool(_VIDEO_CHANNELS & set(fixture.get("channels") or ()))]]
 
 
-def _reporting_capabilities(product_id: str, value: Any) -> LibraryReportingCapabilities | None:
+def _reporting_capabilities(product_id: str, value: Any) -> dict[str, Any] | None:
     """The fixture's ``reporting_capabilities`` over the seller's defaults, or None when it states none.
 
     ``core/product.json`` requires several of its fields, and fixtures commonly state only the
     ones a storyboard grades (``vendor_metrics``, say); the rest take the values a product
     with no stored capabilities is served with ("Sellers MAY fill in defaults for omitted
-    fields"). A row read back from the column is a document; both forms compare as the model.
+    fields"). Store the validated document in the same shape the JSON column returns.
     """
     if value is None:
         return None
-    if isinstance(value, LibraryReportingCapabilities):
-        return value
     default = default_reporting_capabilities()
     with validate_fixture(f"product {product_id!r} reporting_capabilities"):
-        return LibraryReportingCapabilities.model_validate(
-            {**{name: getattr(default, name) for name in default.model_fields_set}, **dict(value)}
+        return validate_json_schema(
+            {**{name: getattr(default, name) for name in default.model_fields_set}, **dict(value)},
+            LibraryReportingCapabilities,
         )
 
 

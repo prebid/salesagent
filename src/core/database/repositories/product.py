@@ -12,7 +12,7 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.database.models import (
@@ -192,7 +192,7 @@ class ProductRepository(Repository):
             .where(Product.tenant_id == self._tenant_id)
             .order_by(Product.product_id)
         )
-        visible = Product.seed_principal_id.is_(None)
+        visible: ColumnElement[bool] = Product.seed_principal_id.is_(None)
         if sandbox_principal_id is not None:
             # Reads may use another sandbox account held by this principal. A revoked
             # grant on the original account must still withdraw its seeded products.

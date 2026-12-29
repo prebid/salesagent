@@ -33,6 +33,13 @@ from src.core.database.repositories.base import Repository
 from src.core.errors.details import EntityRefDetails
 from src.core.operator_errors import WorkflowStepNotFound
 
+_WEBHOOK_KEY = "push_notification_config"
+
+
+def has_stored_webhook(request_data: dict[str, Any] | None) -> bool:
+    """Mirror the has_webhook query on a stored step without exposing the registration."""
+    return isinstance(request_data, dict) and request_data.get(_WEBHOOK_KEY) is not None
+
 
 def build_context(
     session: Session,
@@ -415,9 +422,7 @@ class WorkflowRepository(Repository):
         """The tenant-scoped step selection both :meth:`list_by_tenant` and :meth:`count_by_tenant` read."""
         stmt = self._scoped_steps(principal_id, account_id)
         if has_webhook is not None:
-            stmt = stmt.where(
-                WorkflowStep.request_data["push_notification_config"].as_string().is_not(None) == has_webhook
-            )
+            stmt = stmt.where(WorkflowStep.request_data[_WEBHOOK_KEY].as_string().is_not(None) == has_webhook)
         if statuses is not None:
             stmt = stmt.where(WorkflowStep.status.in_(list(statuses)))
         if tool_names is not None:

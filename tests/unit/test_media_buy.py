@@ -1382,7 +1382,7 @@ class TestUpdateMediaBuyMainFlow:
             media_buy_id="mb_resolved",
             packages=[AdCPPackageUpdate(package_id="pkg_1", budget=3000.0)],
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         mock_buy = _mock_media_buy(media_buy_id="mb_resolved")
         mock_buy.principal_id = "test_principal"
@@ -1494,7 +1494,7 @@ class TestUpdateMediaBuyPauseResume:
         req = UpdateMediaBuyRequest(
             account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_1", paused=True
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         # The adapter contract (see the note on the first of these), not a wire model.
         adapter_result = AdapterUpdateResult(media_buy_id="mb_1", affected_packages=[])
@@ -1562,7 +1562,7 @@ class TestUpdateMediaBuyPauseResume:
         req = UpdateMediaBuyRequest(
             account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_1", paused=False
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         # The adapter contract (see the note on the first of these), not a wire model.
         adapter_result = AdapterUpdateResult(media_buy_id="mb_1", affected_packages=[])
@@ -1629,7 +1629,7 @@ class TestUpdateMediaBuyPauseResume:
         req = UpdateMediaBuyRequest(
             account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_1", paused=True
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         # The adapter contract (see the note on the first of these), not a wire model.
         adapter_result = AdapterUpdateResult(media_buy_id="mb_1", affected_packages=[])
@@ -1717,7 +1717,7 @@ class TestUpdateMediaBuyTiming:
             start_time="2026-04-15T00:00:00+00:00",
             end_time="2026-04-01T00:00:00+00:00",  # end before start
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         mock_buy = _mock_media_buy(media_buy_id="mb_1")
         mock_buy.principal_id = "test_principal"
@@ -1789,7 +1789,7 @@ class TestUpdateMediaBuyTiming:
             end_time="2026-03-03T00:00:00+00:00",  # much shorter than original
             packages=[AdCPPackageUpdate(package_id="pkg_1", budget=5000.0)],
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         mock_buy = _mock_media_buy(media_buy_id="mb_1")
         mock_buy.principal_id = "test_principal"
@@ -1863,7 +1863,7 @@ class TestUpdateMediaBuyCreativeIds:
             media_buy_id="mb_1",
             packages=[AdCPPackageUpdate(package_id="pkg_1", creative_ids=["c_new1", "c_new2"])],
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         # Mock DB creative objects
         mock_c1 = MagicMock()
@@ -1969,7 +1969,7 @@ class TestUpdateMediaBuyCreativeIds:
             media_buy_id="mb_1",
             packages=[AdCPPackageUpdate(package_id="pkg_1", creative_ids=["c_nonexistent"])],
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         mock_buy = MagicMock()
         mock_buy.media_buy_id = "mb_1"
@@ -2037,7 +2037,7 @@ class TestUpdateMediaBuyCreativeIds:
             media_buy_id="mb_1",
             packages=[AdCPPackageUpdate(package_id="pkg_1", creative_ids=["c_err"])],
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         mock_creative = MagicMock()
         mock_creative.creative_id = "c_err"
@@ -2125,7 +2125,7 @@ class TestUpdateMediaBuyCreativeIds:
             media_buy_id="mb_1",
             packages=[AdCPPackageUpdate(package_id="pkg_1", creative_ids=["c2", "c4"])],
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         # New creatives
         mock_c2 = MagicMock()
@@ -2276,7 +2276,7 @@ class TestUpdateMediaBuyIdentification:
             media_buy_id="mb_nonexistent",
             packages=[{"package_id": "pkg_1"}],
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         with (
             patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
@@ -2340,7 +2340,7 @@ class TestUpdateMediaBuyOwnership:
             media_buy_id="mb_1",
             packages=[{"package_id": "pkg_1"}],
         )
-        identity = _make_identity(principal_id="different_principal")
+        identity = fabricated_account_identity(account_id="acct_test", principal_id="different_principal")
 
         with (
             patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
@@ -2397,7 +2397,7 @@ class TestUpdateMediaBuyManualApproval:
             media_buy_id="mb_1",
             packages=[AdCPPackageUpdate(package_id="pkg_1", budget=3000.0)],
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         with (
             patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
@@ -2469,7 +2469,7 @@ class TestUpdateMediaBuyManualApproval:
             media_buy_id="mb_1",
             packages=[AdCPPackageUpdate(package_id="pkg_1", budget=3000.0)],
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         with (
             patch("src.core.tools.media_buy_update.get_context_manager") as mock_ctx_mgr,
@@ -2597,7 +2597,7 @@ class TestUpdateMediaBuyAdapterFailure:
         req = UpdateMediaBuyRequest(
             account={"account_id": "acct_test"}, idempotency_key="test-idem-key-0001", media_buy_id="mb_1", paused=True
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         adapter_error = AdCPAdapterError()
 
@@ -2664,7 +2664,7 @@ class TestUpdateMediaBuyAdapterFailure:
             media_buy_id="mb_1",
             packages=[AdCPPackageUpdate(package_id="pkg_1", budget=3000.0)],
         )
-        identity = _make_identity()
+        identity = fabricated_account_identity(account_id="acct_test")
 
         mock_buy = _mock_media_buy(media_buy_id="mb_1")
         mock_buy.principal_id = "test_principal"
