@@ -38,7 +38,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import date
-from typing import Any
+from typing import Any, cast
 
 from adcp.server.helpers import valid_actions_for_status
 
@@ -61,14 +61,43 @@ from src.core.database.models import PersistedMediaBuyStatus
 UNSUPPORTED_ACTIONS: Mapping[str, str] = {"add_packages": "new_packages"}
 
 
+#: Actions this seller accepts in a status and the SDK's reference table leaves out of it.
+#: docs/media-buy/specification.mdx @ v3.2.7 (the ``valid_actions`` table, line 762) lists
+#: ``update_packages`` for ``paused``: "`paused` | `resume`, `cancel`, `update_budget`,
+#: `update_dates`, `update_packages`, `add_packages`, `sync_creatives`". The SDK's row for
+#: ``paused`` stops at ``update_dates``. ``add_packages`` stays out through
+#: :data:`UNSUPPORTED_ACTIONS`. ``sync_creatives`` is not added: this seller advertises it
+#: for no status, ``active`` included, and that is a separate question.
+SPEC_ACTIONS_THE_SDK_OMITS: Mapping[str, tuple[str, ...]] = {"paused": ("update_packages",)}
+
+
 def seller_valid_actions(status: str) -> list[str]:
     """The ``valid_actions[]`` this seller advertises for a media buy in *status*.
 
-    The SDK's state machine for the status, less :data:`UNSUPPORTED_ACTIONS`. Every surface
-    that emits ``valid_actions`` (create, update and get_media_buys) reads it here, so the
-    three cannot advertise different sets for one buy.
+    The SDK's state machine for the status, plus :data:`SPEC_ACTIONS_THE_SDK_OMITS`, less
+    :data:`UNSUPPORTED_ACTIONS`. Every surface that emits ``valid_actions`` (create, update
+    and get_media_buys) reads it here, and ``update_media_buy`` accepts exactly this set, so
+    the surfaces cannot advertise or accept different sets for one buy.
     """
-    return [action for action in valid_actions_for_status(status) if action not in UNSUPPORTED_ACTIONS]
+    actions = [*valid_actions_for_status(status), *SPEC_ACTIONS_THE_SDK_OMITS.get(status, ())]
+    return [action for action in actions if action not in UNSUPPORTED_ACTIONS]
+
+
+def paused_overlay(status: str, *, is_paused: bool) -> str:
+    """*status* as the buyer reads it once the buy-level pause is applied.
+
+    A buy-level pause sets ``is_paused`` and leaves the stored status as it was. A stored
+    status that maps to the serving state (``active``, ``approved``, ``ready``,
+    ``scheduled``) then reads ``paused``. Every other status is returned unchanged.
+    :func:`resolve_canonical_status` and the state check of ``update_media_buy`` both read
+    the overlay here, so get_media_buys and update_media_buy cannot disagree about a
+    paused buy: get_media_buys.mdx @ v3.2.7, line 17, "Any media buy returned by
+    get_media_buys MUST be reachable by every task in its valid_actions".
+    """
+    canonical = cast(Mapping[str, str], PERSISTED_STATUS_TO_CANONICAL).get(status, status)
+    if is_paused and canonical == CANONICAL_SERVING:
+        return "paused"
+    return status
 
 
 # Keyed by the vocabulary TYPE rather than by bare strings, so a member with no
@@ -204,6 +233,7 @@ def resolve_canonical_status(buy: Any, reference_date: date) -> str:
         else CANONICAL_SERVING
     )
 
+    canonical = paused_overlay(canonical, is_paused=bool(getattr(buy, "is_paused", False)))
     if canonical != CANONICAL_SERVING:
         return canonical
 
@@ -214,8 +244,6 @@ def resolve_canonical_status(buy: Any, reference_date: date) -> str:
     start_compare = start_time.date() if start_time else buy.start_date
     end_compare = end_time.date() if end_time else buy.end_date
 
-    if getattr(buy, "is_paused", False):
-        return "paused"
     # Defensive: a serving-state buy with no resolvable flight edge cannot be
     # date-refined. This is schema-impossible on the happy path (MediaBuy
     # start_date/end_date are NOT NULL) and has no AdCP spec meaning (the media-buy

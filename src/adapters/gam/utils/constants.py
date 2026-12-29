@@ -10,7 +10,7 @@ This module centralizes all GAM-specific constants including:
 - Configuration defaults
 """
 
-from enum import Enum
+from enum import Enum, StrEnum
 
 
 class GAMCreativeType(Enum):
@@ -37,14 +37,30 @@ class GAMOrderStatus(Enum):
     ARCHIVED = "ARCHIVED"
 
 
-class GAMLineItemStatus(Enum):
-    """GAM Line Item status values."""
+# The GAM line item statuses of a line item that serves, or will serve when its flight starts.
+# A line item that is not paused is not always one of these: INACTIVE, DRAFT,
+# PENDING_APPROVAL, COMPLETED and ARCHIVED are not paused and do not serve.
+RUNNING_LINE_ITEM_STATUSES = frozenset({"READY", "DELIVERING", "DELIVERY_EXTENDED"})
 
-    DRAFT = "DRAFT"
-    PENDING_APPROVAL = "PENDING_APPROVAL"
-    APPROVED = "APPROVED"
-    DISAPPROVED = "DISAPPROVED"
-    ARCHIVED = "ARCHIVED"
+# The two GAM line item statuses that mean "paused". The second is a paused line item whose
+# reserved inventory GAM has released.
+PAUSED_LINE_ITEM_STATUSES = frozenset({"PAUSED", "PAUSED_INVENTORY_RELEASED"})
+
+
+class LineItemAction(StrEnum):
+    """The line item actions this adapter performs with ``LineItemService.performLineItemAction``.
+
+    ``LineItem.status`` is read-only in GAM ("This attribute is readonly"), so a status
+    changes through an action, never through ``updateLineItems``.
+    """
+
+    PAUSE = "PauseLineItems"
+    RESUME = "ResumeLineItems"
+
+    @property
+    def applied_statuses(self) -> frozenset[str]:
+        """The statuses a line item holds once this action has been applied."""
+        return PAUSED_LINE_ITEM_STATUSES if self is LineItemAction.PAUSE else RUNNING_LINE_ITEM_STATUSES
 
 
 class GAMLineItemType(Enum):

@@ -66,6 +66,7 @@ def _make_mock_media_buy(media_buy_id="mb_test", currency="USD", status="active"
     mb = MagicMock()
     mb.media_buy_id = media_buy_id
     mb.name = None
+    mb.is_paused = False
     mb.currency = currency
     mb.status = status
     mb.start_time = datetime(2025, 1, 1, tzinfo=UTC)

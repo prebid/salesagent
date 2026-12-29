@@ -12,6 +12,7 @@ from typing import Any
 from pytest_bdd import parsers, then
 
 from tests.bdd.steps._outcome_helpers import wire_dict, wire_entry_position, wire_field
+from tests.bdd.steps.generic._table import bracket_list
 
 
 def _resolve_media_buy_id(ctx: dict, label: str) -> str:
@@ -47,6 +48,15 @@ def then_media_buy_revision_equals(ctx: dict, mb_id: str, expected: int) -> None
     assert buy.get("revision") == expected, (
         f"Expected media buy '{mb_id}' revision {expected} on the wire, got {buy.get('revision')!r}"
     )
+
+
+@then(parsers.parse('the media buy "{mb_id}" valid_actions set should equal {expected_actions}'))
+def then_media_buy_valid_actions_set_equal(ctx: dict, mb_id: str, expected_actions: str) -> None:
+    """Compare the buyer-visible valid_actions set with the scenario's expected values."""
+    expected = bracket_list(expected_actions)
+    actual = _wire_media_buy(ctx, mb_id).get("valid_actions")
+    assert isinstance(actual, list), f"Expected valid_actions array on the wire, got {actual!r}"
+    assert sorted(actual) == sorted(expected), f"valid_actions for {mb_id!r}: {actual!r} != {expected!r}"
 
 
 def _is_wire_integer(value: Any) -> bool:

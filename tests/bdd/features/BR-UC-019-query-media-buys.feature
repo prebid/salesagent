@@ -869,7 +869,9 @@ Feature: BR-UC-019 Query Media Buys
       | pending_creatives_actions  | pending_creatives | [cancel, update_budget, update_dates, update_packages, sync_creatives]                    |
       | pending_start_actions      | pending_start     | [cancel, update_budget, update_dates, update_packages]                                    |
       | active_actions             | active            | [pause, cancel, update_budget, update_dates, update_packages]                             |
-      | paused_actions             | paused            | [resume, cancel, update_budget, update_dates]                                             |
+      # The paused row was corrected locally: docs/media-buy/specification.mdx @ v3.2.7, line 762,
+      # lists `update_packages` for `paused`.
+      | paused_actions             | paused            | [resume, cancel, update_budget, update_dates, update_packages]                            |
       | terminal_empty             | completed         | []                                                                                        |
 
   @T-UC-019-boundary-valid-actions @boundary @valid_actions @schema-v3.1
@@ -909,15 +911,18 @@ Feature: BR-UC-019 Query Media Buys
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buys-response.json
 
   @T-UC-019-inv-290-4 @invariant @BR-RULE-290 @schema-v3.1
-  Scenario: INV-4 holds - paused status includes resume and excludes pause/update_packages/add_packages
+  Scenario: INV-4 holds - paused status includes resume and update_packages and excludes pause/add_packages
     Given the principal "buyer-001" owns media buy "mb-001" with returned wire status "paused"
     When the Buyer Agent sends a get_media_buys request for media_buy_ids ["mb-001"]
     Then the response is compliant with the get_media_buys spec
     And the media buy "mb-001" valid_actions should include "resume"
     And the media buy "mb-001" valid_actions should not include "pause"
-    And the media buy "mb-001" valid_actions should not include "update_packages"
+    And the media buy "mb-001" valid_actions should include "update_packages"
     And the media buy "mb-001" valid_actions should not include "add_packages"
-    # BR-RULE-290 INV-4: paused -> resume yes; pause/update_packages/add_packages no
+    # BR-RULE-290 INV-4: paused -> resume and update_packages yes; pause/add_packages no.
+    # Corrected locally: docs/media-buy/specification.mdx @ v3.2.7, line 762, lists
+    # `update_packages` for `paused`. `add_packages` stays out because this seller does not
+    # add packages to a live buy ("Sellers MAY omit actions based on business rules").
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buys-response.json
 
   @T-UC-019-inv-290-5 @invariant @BR-RULE-290 @schema-v3.1

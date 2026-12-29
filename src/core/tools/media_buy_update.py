@@ -19,7 +19,7 @@ from adcp.server.helpers import MEDIA_BUY_STATE_MACHINE, is_terminal_status
 from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from adcp.types import MediaBuyStatus
 
-from src.core.tools._media_buy_status import UNSUPPORTED_ACTIONS, seller_valid_actions
+from src.core.tools._media_buy_status import UNSUPPORTED_ACTIONS, paused_overlay, seller_valid_actions
 from src.core.tools._media_buy_transitions import advance_past_pending_creatives
 from src.core.tools.media_buy_list import _compute_status
 
@@ -1033,6 +1033,12 @@ def _update_media_buy_impl(
                     details=InvalidStateDetails(current_status=_current_status),
                     field="media_buy_id",
                 )
+
+            # The buyer's status, with the buy-level pause applied the way get_media_buys
+            # applies it (``paused_overlay``). The flight dates are not applied here: a buy
+            # outside its flight is checked against its stored status, as before.
+            if _current_mb is not None:
+                _current_status = paused_overlay(_current_status, is_paused=bool(_current_mb.is_paused))
 
             # After the terminal refusal, which keeps its own answer for a re-cancel, and before
             # any adapter call.

@@ -28,6 +28,7 @@ from src.adapters.base import (
     AdapterCreateResult,
     AdapterUpdateResult,
     AdServerAdapter,
+    OrderApproval,
     TargetingCapabilities,
 )
 
@@ -50,6 +51,7 @@ from src.adapters.gam.managers.orders import (
     read_product_settings,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
+from src.adapters.gam.utils.constants import RUNNING_LINE_ITEM_STATUSES, LineItemAction
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import CustomTargeting
@@ -729,7 +731,7 @@ class GoogleAdManager(AdServerAdapter):
 
         # Create line items for each package
         try:
-            line_item_ids = self.orders_manager.create_line_items(
+            platform_line_item_ids = self.orders_manager.create_line_items(
                 order_id=order_id,
                 packages=packages,
                 start_time=start_time,
@@ -744,55 +746,51 @@ class GoogleAdManager(AdServerAdapter):
                 line_item_name_template=self._line_item_name_template,
                 creatives_by_package=creatives_by_package,
             )
-            self.log(f"✓ Created {len(line_item_ids)} line items")
+            self.log(f"✓ Created {len(platform_line_item_ids)} line items")
 
             # NOTE: platform_line_item_id persistence is handled by media_buy_create.py
             # from AdapterCreateResult.platform_line_item_ids.
 
+            # The line items of the packages the buyer created paused. The approval below
+            # pauses them: media-buy/package-request.json @ v3.2.7, ``/properties/paused``,
+            # "Paused packages do not deliver impressions", and GAM takes a pause only once
+            # the order is approved.
+            hold_line_item_ids = [platform_line_item_ids[package.package_id] for package in packages if package.paused]
+
             # Approve the order now that it has line items
             # GAM requires line items to exist before an order can be APPROVED
-            # Try once - if forecasting not ready, start background task
+            # Try once - if forecasting is not ready, the order goes to the background job
             self.log(f"[cyan]Attempting to approve GAM Order {order_id} (max_retries=1)[/cyan]")
+            approval_success = False
+            needs_background_approval = False
             try:
-                approval_success = self.orders_manager.approve_order(order_id, max_retries=1)
+                approval_success = self.orders_manager.approve_order(
+                    order_id, hold_line_item_ids=hold_line_item_ids, max_retries=1
+                )
                 if approval_success:
                     self.log(f"✓ Approved GAM Order {order_id}")
                 else:
-                    # Approval failed (likely NO_FORECAST_YET) - start background polling
+                    # Approval failed (likely NO_FORECAST_YET). Core starts the background
+                    # approval job once it has stored the buy, so the job's outcome is
+                    # recorded on a row that exists.
                     self.log(
-                        f"[yellow]Order {order_id} forecasting not ready - starting background approval task[/yellow]"
+                        f"[yellow]Order {order_id} forecasting not ready - handing it to background approval[/yellow]"
                     )
-
-                    # Get webhook URL from push notification config — a declared field on
-                    # AdapterCreateRequest, so the getattr this replaces (which silently
-                    # returned None for a typo) is gone.
-                    webhook_url = None
-                    push_config = request.push_notification_config
-                    if push_config:
-                        webhook_url = str(push_config.url)
-
-                    # Get principal_id from adapter's principal object
-                    principal_id = self.principal.principal_id if hasattr(self.principal, "principal_id") else "unknown"
-
-                    # Start background approval polling task
-                    from src.services.order_approval_service import start_order_approval_background
-
-                    try:
-                        approval_id = start_order_approval_background(
-                            order_id=order_id,
-                            media_buy_id=order_id,  # In automatic mode, media_buy_id = order_id
-                            tenant_id=self.tenant_id,
-                            principal_id=principal_id,
-                            webhook_url=webhook_url,
-                            max_attempts=12,  # 2 minutes with 10 second intervals
-                            poll_interval_seconds=10,
-                        )
-                        self.log(f"✓ Started background approval polling (job: {approval_id})")
-                    except ValueError as e:
-                        self.log(f"[red]Failed to start background approval: {e}[/red]")
+                    needs_background_approval = True
+            except AdCPSalesAgentError:
+                # GAM approved the order and did not pause a line item of a package created
+                # paused. The order is archived, and the create fails with GAM's own code.
+                raise
             except Exception as approval_error:
                 # Non-fatal error - order and line items were created successfully
                 self.log(f"[yellow]Warning: Could not approve order {order_id}: {approval_error}[/yellow]")
+
+            if hold_line_item_ids and not approval_success and not needs_background_approval:
+                # No path is left that would pause these line items once the order is approved.
+                self.log(
+                    f"[red]Error: order {order_id} is not approved and no job will pause its held line items[/red]"
+                )
+                raise AdCPLineItemError()
 
         except AdCPSalesAgentError:
             raise
@@ -805,11 +803,16 @@ class GoogleAdManager(AdServerAdapter):
             # Per AdCP spec: errors present → media_buy_id must be None
             raise AdCPLineItemError()
 
+        # One approval per order: a caller approves the order only when this create did not
+        # approve it and did not hand it to the background job.
+        if approval_success:
+            order_approval = OrderApproval.APPROVED
+        elif needs_background_approval:
+            order_approval = OrderApproval.BACKGROUND_JOB
+        else:
+            order_approval = OrderApproval.NOT_APPROVED
+
         # Check if activation approval is needed (guaranteed line items require human approval)
-        # package_id -> line item id, from the parallel packages / line_item_ids arrays
-        platform_line_item_ids = {
-            package.package_id: line_item_id for package, line_item_id in zip(packages, line_item_ids, strict=False)
-        }
         self.log(f"[DEBUG] Created platform_line_item_ids mapping: {platform_line_item_ids}")
 
         has_guaranteed, item_types = self._check_order_has_guaranteed_items(order_id)
@@ -818,20 +821,14 @@ class GoogleAdManager(AdServerAdapter):
 
             step_id = self.workflow_manager.create_activation_workflow_step(order_id, packages)
 
-            # media_buy_create.py persists platform_line_item_ids onto the MediaPackage rows
-            return self._build_create_success(
-                order_id,
-                packages,
-                creative_deadline_days=None,
-                platform_line_item_ids=platform_line_item_ids,
-            )
-
         # media_buy_create.py persists platform_line_item_ids onto the MediaPackage rows
         return self._build_create_success(
             order_id,
             packages,
             creative_deadline_days=None,
             platform_line_item_ids=platform_line_item_ids,
+            order_approval=order_approval,
+            hold_line_item_ids=hold_line_item_ids if needs_background_approval else (),
         )
 
     def archive_order(self, order_id: str) -> bool:
@@ -1234,7 +1231,7 @@ class GoogleAdManager(AdServerAdapter):
 
                 # Delivery status from GAM line item status
                 gam_status = (li.status or "").upper()
-                if gam_status in ("DELIVERING", "READY"):
+                if gam_status in RUNNING_LINE_ITEM_STATUSES:
                     if impressions == 0 and staleness_seconds > 900:
                         delivery_status = DeliveryStatus.not_delivering
                     else:
@@ -1369,8 +1366,8 @@ class GoogleAdManager(AdServerAdapter):
         if action in ["pause_package", "resume_package", "pause_media_buy", "resume_media_buy"]:
             # Determine if we're pausing or resuming
             is_pause = action.startswith("pause_")
-            new_status = "PAUSED" if is_pause else "READY"
             action_verb = "Pausing" if is_pause else "Resuming"
+            line_item_action = LineItemAction.PAUSE if is_pause else LineItemAction.RESUME
 
             # Package-level actions
             if action in ["pause_package", "resume_package"]:
@@ -1388,15 +1385,7 @@ class GoogleAdManager(AdServerAdapter):
 
                 # Update status in GAM
                 self.log(f"[GAM] {action_verb} line item {platform_line_item_id}")
-                if is_pause:
-                    success = self.orders_manager.pause_line_item(platform_line_item_id)
-                else:
-                    success = self.orders_manager.resume_line_item(platform_line_item_id)
-
-                if not success:
-                    raise AdCPGamUpdateError(
-                        details=AdapterFailureDetails(package_id=package_id, line_item_id=platform_line_item_id),
-                    )
+                self.orders_manager.perform_line_item_action(line_item_action, platform_line_item_id)
 
                 self.log(f"✓ {action_verb} package {package_id} in GAM")
 
@@ -1419,42 +1408,34 @@ class GoogleAdManager(AdServerAdapter):
                     )
 
                 # Pause/resume each package's line item
-                failed_items = []
+                # Each failed package carries the code of its own typed error, so the buyer
+                # reads why THAT package was refused (INVALID_STATE for a line item GAM will
+                # not resume, for example). The GAM line item id is internal and stays in the log.
+                problems: list[ErrorProblem] = []
                 for pkg in packages:
                     platform_line_item_id = pkg.platform_line_item_id
                     if not platform_line_item_id:
-                        failed_items.append({"id": pkg.package_id, "reason": "No GAM line item ID"})
+                        problems.append(
+                            ErrorProblem(
+                                code=AppErrorCode.AD_SERVER_UPDATE_FAILED,
+                                subject_type="package",
+                                subject_id=pkg.package_id,
+                            )
+                        )
                         continue
 
                     self.log(f"[GAM] {action_verb} line item {platform_line_item_id} (package {pkg.package_id})")
-                    if is_pause:
-                        success = self.orders_manager.pause_line_item(platform_line_item_id)
-                    else:
-                        success = self.orders_manager.resume_line_item(platform_line_item_id)
-
-                    if not success:
-                        failed_items.append(
-                            {"id": pkg.package_id, "reason": f"GAM line item {platform_line_item_id} update failed"}
+                    try:
+                        self.orders_manager.perform_line_item_action(line_item_action, platform_line_item_id)
+                    except AdCPSalesAgentError as error:
+                        logger.error("%s failed for package %s", line_item_action.value, pkg.package_id, exc_info=True)
+                        problems.append(
+                            ErrorProblem(code=error.error_code, subject_type="package", subject_id=pkg.package_id)
                         )
 
-                if failed_items:
-                    # The GAM line-item id the replaced prose named is an internal
-                    # platform id, so it rides internal_detail via the log above
-                    # rather than the buyer's envelope. What the buyer needs is which
-                    # of THEIR packages failed, and that the failure was an ad-server
-                    # update -- both of which the code and subject carry.
+                if problems:
                     raise AdCPBulkUpdateError(
-                        details=AdapterFailureDetails(
-                            media_buy_id=media_buy_id,
-                            problems=[
-                                ErrorProblem(
-                                    code=AppErrorCode.AD_SERVER_UPDATE_FAILED,
-                                    subject_type="package",
-                                    subject_id=str(item["id"]),
-                                )
-                                for item in failed_items
-                            ],
-                        ),
+                        details=AdapterFailureDetails(media_buy_id=media_buy_id, problems=problems),
                     )
 
                 self.log(f"✓ {action_verb} all {len(packages)} packages in media buy {media_buy_id}")
