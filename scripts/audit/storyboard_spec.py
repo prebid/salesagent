@@ -1108,6 +1108,22 @@ class SourceFooter:
     step: str | None = None
 
 
+def _source_tokens(rest: str) -> tuple[list[tuple[str, str]], str | None]:
+    """Keep duplicate keys for strict validation and stop at the first annotation."""
+    pairs: list[tuple[str, str]] = []
+    for token in rest.split():
+        match = _KV_TOKEN_RE.match(token)
+        if match is None:
+            return pairs, token
+        key, value = match.group(1), match.group(2)
+        pairs.append((key, value.partition("#")[0] if key == "path" else value))
+    return pairs, None
+
+
+def cites_schema(path: str) -> bool:
+    return "schemas" in path
+
+
 def parse_source_footer(block: str) -> SourceFooter | None:
     """Parse an ``@source repo=... ref=... [commit=...] [phase=...] [step=...] path=...`` footer.
 
@@ -1129,23 +1145,22 @@ def parse_source_footer(block: str) -> SourceFooter | None:
         return None
     line = match.group(0)
     values: dict[str, str] = {}
-    for token in match.group("rest").split():
-        kv = _KV_TOKEN_RE.match(token)
-        if kv is None:
-            raise SourceFooterError(f"non key=value token {token!r} in @source footer: {line!r}")
-        key, value = kv.group(1), kv.group(2)
+    pairs, leftover = _source_tokens(match.group("rest"))
+    for key, value in pairs:
         if key not in _SOURCE_FOOTER_KEYS:
             raise SourceFooterError(f"unknown key {key!r} in @source footer: {line!r}")
         if key in values:
             raise SourceFooterError(f"repeated key {key!r} in @source footer: {line!r}")
         values[key] = value
+    if leftover is not None:
+        raise SourceFooterError(f"non key=value token {leftover!r} in @source footer: {line!r}")
     missing = _REQUIRED_SOURCE_FOOTER_KEYS - values.keys()
     if missing:
         raise SourceFooterError(f"missing required key(s) {sorted(missing)} in @source footer: {line!r}")
     return SourceFooter(
         repo=values["repo"],
         ref=values["ref"],
-        path=values["path"].split("#", 1)[0],
+        path=values["path"],
         commit=values.get("commit"),
         phase=values.get("phase"),
         step=values.get("step"),
@@ -1181,13 +1196,11 @@ def storyboard_citations(block: str) -> list[StoryboardCitation]:
     found: list[StoryboardCitation] = []
     for match in _SOURCE_LINE_RE.finditer(block):
         values: dict[str, str] = {}
-        for token in match.group("rest").split():
-            kv = _KV_TOKEN_RE.match(token)
-            if kv is None:
-                break
-            values.setdefault(kv.group(1), kv.group(2))
-        path = values.get("path", "").split("#", 1)[0]
-        if not path or "schemas" in path:
+        pairs, _ = _source_tokens(match.group("rest"))
+        for key, value in pairs:
+            values.setdefault(key, value)
+        path = values.get("path", "")
+        if not path or cites_schema(path):
             continue
         phase, step = values.get("phase"), values.get("step")
         pointer = _POINTER_STEP_RE.match(values.get("pointer", ""))

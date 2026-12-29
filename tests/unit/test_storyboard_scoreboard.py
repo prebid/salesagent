@@ -53,10 +53,11 @@ selection_result:
 """
 
 
-def _summary(passed: int, skipped_by_reason: dict[str, int]) -> dict[str, Any]:
+def _summary(passed: int, skipped_by_reason: dict[str, int], failures: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "passed": passed,
-        "failed": 1,
+        "failed": len(failures),
+        "failures": failures,
         "skipped": sum(skipped_by_reason.values()),
         "storyboards_executed": ["capability_discovery", "media_buy_seller"],
         "skipped_by_reason": skipped_by_reason,
@@ -230,9 +231,22 @@ def _write_run(root: Path, record: dict[str, Any]) -> None:
         "mcp": {"missing_test_controller": 5, "not_applicable": 2},
         "a2a": {"missing_test_controller": 4, "capability_profile_mismatch": 1},
     }
+    failures = [
+        {
+            "storyboard_id": scenario["scenario"].rsplit("/", 1)[0],
+            "track": track["track"],
+            "step_id": step.get("step_id", step["step"]),
+            "reason": step.get("error"),
+            "reason_kind": "assertion",
+        }
+        for track in record["tracks"]
+        for scenario in track["scenarios"]
+        for step in scenario["steps"]
+        if not step["passed"] and not step.get("skipped")
+    ]
     for protocol, by_reason in reasons.items():
         (run / "storyboard" / f"summary_{protocol}.json").write_text(
-            json.dumps(_summary(10, by_reason)), encoding="utf-8"
+            json.dumps(_summary(10, by_reason, failures if protocol == "mcp" else [])), encoding="utf-8"
         )
     (run / "storyboard" / "storyboard_run_mcp.json").write_text(json.dumps(record), encoding="utf-8")
 
@@ -329,7 +343,7 @@ def test_areas_group_step_dispositions_by_track_and_storyboard(repo: Path) -> No
 def test_an_unknown_disposition_kind_is_refused() -> None:
     step = storyboard_run_diff.StepRecord("t", "T", None, "s/p", "x", "s", kind="graded_later")
     with pytest.raises(ValueError, match="graded_later"):
-        board_mod._count(board_mod._empty_counts(), step)
+        board_mod._count(storyboard_run_diff.StepCounts(), step)
 
 
 def test_status_comes_from_the_run_and_the_ledger_is_published_beside_it(repo: Path) -> None:
@@ -366,7 +380,7 @@ def test_status_comes_from_the_run_and_the_ledger_is_published_beside_it(repo: P
     ) == (board_mod.STATUS_NOT_RUN, None, {"missing_test_controller": 1}, None)
     assert items["universal/untracked.yaml"]["run_failed"] is None  # not run
     graded = items["media-buy/invalid-transitions.yaml"]
-    assert graded["measured_by"] == "steps"
+    assert graded["measured_by"] == "summary"
     # No step in the record, but the runner's one-storyboard bundle says passing.
     security = items["universal/security.yaml"]
     assert (security["status"], security["measured_by"], security["run_failed"], security["ledger_disagrees"]) == (
@@ -587,3 +601,29 @@ def test_the_board_ranks_the_runs_outcomes_over_the_real_roadmap(
     items = {i["storyboard_id"]: i for i in live["roadmap"]["items"]}
     assert items["capability_discovery"]["coverage"] == storyboard_coverage_map.COVERAGE_LIVE
     assert "capability_discovery" not in {g["storyboard_id"] for g in live["bdd_gaps"]}
+
+
+def test_summary_failure_without_track_steps_ranks_first(repo: Path) -> None:
+    run = next((repo / "test-results").glob("*/storyboard"))
+    record = _record()
+    record["bundle_results"][0]["status"] = "failing"
+    (run / "storyboard_run_mcp.json").write_text(json.dumps(record), encoding="utf-8")
+    path = run / "summary_mcp.json"
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    summary["failures"] += [
+        {
+            "storyboard_id": "security_baseline",
+            "step_id": "assertion",
+            "track": "security",
+            "reason": "security assertion failed",
+            "reason_kind": "assertion",
+        }
+    ]
+    summary["failed"] = len(summary["failures"])
+    path.write_text(json.dumps(summary), encoding="utf-8")
+    board = _build(repo)
+    first = board["build_next"][0]
+    assert first["storyboard_id"] == "security_baseline"
+    assert first["message"] == "security assertion failed"
+    assert first["run_failed"] == 1
+    assert board["roadmap"]["totals"]["failing"] == 3

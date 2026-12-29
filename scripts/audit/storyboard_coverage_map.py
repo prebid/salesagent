@@ -328,7 +328,7 @@ def covered_storyboards(repo: Path) -> dict[str, list[str]]:
             footer = storyboard_spec.parse_source_footer(scenario.block)
         except storyboard_spec.SourceFooterError:
             continue  # malformed footer -- reported by the make quality guard, not this map
-        if footer and "schemas" not in footer.path:
+        if footer and not storyboard_spec.cites_schema(footer.path):
             claim(footer.path, scenario.identifier)
     for scenario in storyboard_spec.tagged_scenarios(features, tag="@"):
         if scenario.identifier is None:

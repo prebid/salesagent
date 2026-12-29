@@ -38,7 +38,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -98,6 +98,25 @@ class StepRecord:
         return f"{self.kind}:{self.reason}" if self.kind in (SKIP, NOT_SELECTED) else self.kind
 
 
+@dataclass
+class StepCounts:
+    passed: int = 0
+    failed: int = 0
+    skipped: int = 0
+    not_selected: int = 0
+    skipped_by_reason: dict[str, int] = field(default_factory=dict)
+
+
+@dataclass
+class StoryboardOutcome:
+    """Evidence for one storyboard across all protocols in the run."""
+
+    counts: StepCounts = field(default_factory=StepCounts)
+    failures: list[str] = field(default_factory=list)
+    bundle_status: dict[str, str] = field(default_factory=dict)
+    message: str | None = None
+
+
 def _kind(scenario: dict[str, Any], step: dict[str, Any]) -> tuple[str, str | None]:
     if step.get("skipped"):
         return SKIP, step.get("skip_reason") or "unspecified"
@@ -127,11 +146,6 @@ def _message(step: dict[str, Any]) -> str | None:
 
 def _load(record: Path) -> dict[str, Any]:
     return json.loads(record.read_text(encoding="utf-8"))
-
-
-def steps(record: Path) -> list[StepRecord]:
-    """Every step in *record*, in the record's order, one :class:`StepRecord` each."""
-    return _steps_of(_load(record))
 
 
 def _steps_of(data: dict[str, Any]) -> list[StepRecord]:
@@ -235,15 +249,6 @@ def _steps(record: Path) -> dict[str, bool]:
     return _walk(_load(record))[0]
 
 
-def dispositions(record: Path) -> list[StepRecord]:
-    """One :class:`StepRecord` per step identity in *record*: the one :func:`_walk` keeps.
-
-    For readers outside this module (the published storyboard scoreboard groups them by
-    track and storyboard). Same walk, so a step this tool calls skipped is skipped there too.
-    """
-    return read(record)[0]
-
-
 def _bundle_verdicts(data: dict[str, Any]) -> dict[str, str]:
     """storyboard_id -> the runner's ``bundle_results`` status, for one-storyboard bundles.
 
@@ -259,7 +264,7 @@ def _bundle_verdicts(data: dict[str, Any]) -> dict[str, str]:
 
 
 def read(record: Path) -> tuple[list[StepRecord], dict[str, str]]:
-    """One parse of *record*: :func:`dispositions` and the one-storyboard bundle verdicts.
+    """One parse of *record*: step dispositions and the one-storyboard bundle verdicts.
 
     The verdicts are for a storyboard the runner ran but whose steps the record does
     not carry. At 3.2.7 ``security_baseline`` is one: its ``security`` track is not in
@@ -278,7 +283,7 @@ def runner_score(record: Path) -> dict[str, Any]:
     last one needed and none of them reproduces ``steps_passed``. So this tool reports the
     runner's number and compares step IDENTITIES; it never offers a score of its own.
     """
-    summary = json.loads(record.read_text(encoding="utf-8")).get("summary") or {}
+    summary = _load(record).get("summary") or {}
     return {k: summary.get(f"steps_{k}") for k in ("passed", "failed", "skipped", "not_selected")}
 
 

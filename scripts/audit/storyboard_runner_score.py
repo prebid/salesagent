@@ -34,13 +34,14 @@ from scripts.audit import run_identity, storyboard_spec  # noqa: E402
 RESULTS_GLOB = "test-results/*/storyboard/summary_*.json"
 
 
-def _score(path: Path) -> dict[str, Any]:
+def _score(path: Path, *, include_failures: bool = False) -> dict[str, Any]:
     """One protocol's score. ``storyboards`` counts what the runner actually executed."""
     data = json.loads(path.read_text(encoding="utf-8"))
     executed = data.get("storyboardsExecuted") or data.get("storyboards_executed") or []
     return {
         "protocol": path.name[len("summary_") : -len(".json")],
         "run": path.parent.parent.name,
+        **({"failures": data.get("failures") or []} if include_failures else {}),
         "passed": data.get("passed"),
         "failed": data.get("failed"),
         "skipped": data.get("skipped"),
@@ -52,7 +53,7 @@ def _score(path: Path) -> dict[str, Any]:
     }
 
 
-def build(repo: Path, adcp: Path) -> dict[str, Any]:
+def build(repo: Path, adcp: Path, *, include_failures: bool = False) -> dict[str, Any]:
     """Every per-protocol score under the newest run directory that has one.
 
     ``adcp`` is unused: the subject is what a run MEASURED, not what the pin
@@ -70,7 +71,7 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
     chosen = [p for p in summaries if newest is not None and p.parent.parent == newest]
     return {
         "run": newest.name if newest else None,
-        "scores": sorted((_score(p) for p in chosen), key=lambda s: s["protocol"]),
+        "scores": sorted((_score(p, include_failures=include_failures) for p in chosen), key=lambda s: s["protocol"]),
         "runs_available": sorted({p.parent.parent.name for p in summaries}),
     }
 

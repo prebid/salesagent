@@ -6,7 +6,7 @@ already exist, combined rather than re-derived:
 
 * what a CI run MEASURED: the AdCP storyboard runner's own per-protocol score
   (``storyboard_runner_score.build``), every step's disposition in the runner's full
-  record (``storyboard_run_diff.dispositions``), and, with ``--bdd-artifacts``, the same
+  record (``storyboard_run_diff.read``), and, with ``--bdd-artifacts``, the same
   run's BDD liveness (``coverage_scoreboard.read_liveness``);
 * what the pinned spec grades and who tracks each gap: ``storyboard_roadmap.build``,
   which joins the pinned compliance tree, this repo's ``.feature`` files, the ledger and
@@ -48,16 +48,16 @@ Output, under ``--out``:
                     skip_reasons is {reason: skipped steps} across protocols, message
                     the runner's text from the first failed step, else from the first
                     other step that is not a pass. status comes from THIS run: failing
-                    (a failed step) or no_failures when it graded steps of the
+                    (a summary or step failure) or no_failures when it graded steps of the
                     storyboard; ungradable only when the run has no record of it and
                     ``storyboard_spec.requires_controller`` holds (its ``requires:``
                     gate names ``controller`` or a step calls comply_test_controller);
                     else not_measured (no runner record), no_failures by bundle, or
-                    not_run (absent, or only skipped). measured_by is ``steps`` when
+                    not_run (absent, or only skipped). measured_by is ``summary`` for listed failures, ``steps`` when
                     the run graded steps of it, ``bundle`` when the record carries none
                     but the runner's one-storyboard bundle_results says ``passing``,
-                    else null. run_failed is the run's failed steps, null unless
-                    measured_by is ``steps``. The roadmap adds checks, ledger, BDD
+                    else null. run_failed is the failure count, null unless
+                    measured_by is ``steps`` or ``summary``. The roadmap adds checks, ledger, BDD
                     coverage, issues and notes: ledgered_failures is the ledger's
                     count; ledger_disagrees is true when the ledger and the run differ
                     on whether the storyboard fails, null when measured_by is null or
@@ -98,6 +98,7 @@ from __future__ import annotations
 import argparse
 import collections
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -105,12 +106,14 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(_REPO_ROOT))
 
 from scripts.audit import (  # noqa: E402
+    ledger,
     run_identity,
     storyboard_roadmap,
     storyboard_run_diff,
     storyboard_runner_score,
     storyboard_spec,
 )
+from scripts.audit.storyboard_run_diff import StepCounts, StoryboardOutcome  # noqa: E402
 
 SCHEMA_VERSION = 2
 
@@ -140,24 +143,20 @@ Bundles = dict[str, dict[str, str]]
 _BUNDLE_PASSING = "passing"
 
 
-def _empty_counts() -> dict[str, Any]:
-    return {"passed": 0, "failed": 0, "skipped": 0, "not_selected": 0, "skipped_by_reason": {}}
-
-
-def _count(counts: dict[str, Any], step: storyboard_run_diff.StepRecord) -> None:
+def _count(counts: StepCounts, step: storyboard_run_diff.StepRecord) -> None:
     """Add one step's disposition to *counts*. Every kind is matched; a new one raises."""
     match step.kind:
         case storyboard_run_diff.PASSED:
-            counts["passed"] += 1
+            counts.passed += 1
         case storyboard_run_diff.FAILED:
-            counts["failed"] += 1
+            counts.failed += 1
         case storyboard_run_diff.NOT_SELECTED:
-            counts["not_selected"] += 1
+            counts.not_selected += 1
         case storyboard_run_diff.SKIP | storyboard_run_diff.SKIP_MARKER:
             # A skip marker is the runner declining the whole storyboard: a skip, never a pass.
-            counts["skipped"] += 1
+            counts.skipped += 1
             reason = step.reason or "unspecified"
-            counts["skipped_by_reason"][reason] = counts["skipped_by_reason"].get(reason, 0) + 1
+            counts.skipped_by_reason[reason] = counts.skipped_by_reason.get(reason, 0) + 1
         case _:
             raise ValueError(f"unknown step disposition kind {step.kind!r} in {step.key}")
 
@@ -184,40 +183,43 @@ def build_areas(steps: Steps) -> list[dict[str, Any]]:
             area = areas.setdefault(
                 step.track, {"track": step.track, "label": step.track_label, "protocols": {}, "storyboards": {}}
             )
-            _count(area["protocols"].setdefault(protocol, {"status": step.track_status, **_empty_counts()}), step)
+            _, counts = area["protocols"].setdefault(protocol, (step.track_status, StepCounts()))
+            _count(counts, step)
             storyboard = area["storyboards"].setdefault(
                 step.storyboard_id, {"storyboard_id": step.storyboard_id, "protocols": {}}
             )
-            _count(storyboard["protocols"].setdefault(protocol, _empty_counts()), step)
-    return [
-        {**area, "storyboards": sorted(area["storyboards"].values(), key=lambda s: s["storyboard_id"])}
-        for area in sorted(areas.values(), key=lambda a: a["track"])
-    ]
+            _count(storyboard["protocols"].setdefault(protocol, StepCounts()), step)
+    for area in areas.values():
+        area["protocols"] = {
+            p: {"status": status, **asdict(counts)} for p, (status, counts) in area["protocols"].items()
+        }
+        for story in area["storyboards"].values():
+            story["protocols"] = {p: asdict(c) for p, c in story["protocols"].items()}
+        area["storyboards"] = sorted(area["storyboards"].values(), key=lambda story: story["storyboard_id"])
+    return sorted(areas.values(), key=lambda area: area["track"])
 
 
-def run_outcomes(steps: Steps) -> dict[str, dict[str, Any]] | None:
-    """storyboard_id -> what this run did with it, across protocols; None when nothing was measured.
-
-    One entry for every storyboard the runner's record has a step of, on the roadmap's
-    path or not: its step counts (``_count``) and ``message``, the runner's text from its
-    first failed step, else from its first other step that is not a pass, else None.
-    """
-    if not steps:
-        return None
-    counts: dict[str, dict[str, Any]] = {}
-    messages: dict[str, str] = {}
-    failure_messages: dict[str, str] = {}
+def run_outcomes(steps: Steps, bundles: Bundles, scores: list[dict[str, Any]]) -> dict[str, StoryboardOutcome] | None:
+    """Join summaries even when the runner omits a track or a scenario has no steps."""
+    outcomes: dict[str, StoryboardOutcome] = {}
+    for score in scores:
+        for failure in score["failures"]:
+            key = ledger.join_id(None, failure["storyboard_id"])
+            outcome = outcomes.setdefault(key, StoryboardOutcome())
+            outcome.failures.append(score["protocol"])
+            outcome.message = outcome.message or failure.get("reason")
+    for protocol, verdicts in bundles.items():
+        for key, status in verdicts.items():
+            outcomes.setdefault(key, StoryboardOutcome()).bundle_status[protocol] = status
     for records in steps.values():
         for step in records:
-            _count(counts.setdefault(step.storyboard_id, _empty_counts()), step)
-            if step.message and step.kind != storyboard_run_diff.PASSED:
-                messages.setdefault(step.storyboard_id, step.message)
-                if step.kind == storyboard_run_diff.FAILED:
-                    failure_messages.setdefault(step.storyboard_id, step.message)
-    return {
-        storyboard_id: {**c, "message": failure_messages.get(storyboard_id) or messages.get(storyboard_id)}
-        for storyboard_id, c in counts.items()
-    }
+            outcome = outcomes.setdefault(step.storyboard_id, StoryboardOutcome())
+            if step.kind == storyboard_run_diff.FAILED and not outcome.counts.failed and not outcome.failures:
+                outcome.message = step.message
+            elif step.kind != storyboard_run_diff.PASSED and not outcome.message:
+                outcome.message = step.message
+            _count(outcome.counts, step)
+    return outcomes if steps or outcomes else None
 
 
 def build_skip_reasons(scores: list[dict[str, Any]], contract: dict[str, str]) -> list[dict[str, Any]]:
@@ -237,38 +239,23 @@ def build_skip_reasons(scores: list[dict[str, Any]], contract: dict[str, str]) -
     return sorted(rows, key=lambda r: (-r["total"], r["reason"]))
 
 
-def _bundle_passing(storyboard_id: str, bundles: Bundles) -> bool:
-    """Every protocol whose record has a one-storyboard bundle for it reports ``passing``."""
-    verdicts = [b[storyboard_id] for b in bundles.values() if storyboard_id in b]
-    return bool(verdicts) and all(v == _BUNDLE_PASSING for v in verdicts)
-
-
 def _verdict(
-    storyboard_id: str,
-    row: dict[str, Any] | None,
-    outcome: dict[str, Any] | None,
-    bundles: Bundles,
-    *,
-    measured: bool,
+    row: dict[str, Any] | None, outcome: StoryboardOutcome | None, *, measured: bool
 ) -> tuple[str, int | None, str | None]:
-    """This run's (status, run_failed, measured_by) for one storyboard.
-
-    The run decides: failing or no_failures when it graded steps of the storyboard
-    (``measured_by`` ``steps``). Only when the run has no record of the storyboard does
-    the roadmap's ``requires_controller`` make it ungradable. Otherwise it is
-    not_measured (no runner record at all), no_failures when the runner's one-storyboard
-    ``bundle_results`` says ``passing`` (``measured_by`` ``bundle``), or not_run.
-    """
-    if outcome is not None and outcome["passed"] + outcome["failed"]:
-        failed = outcome["failed"]
-        status = storyboard_roadmap.STATUS_FAILING if failed else storyboard_roadmap.STATUS_NO_FAILURES
-        return status, failed, "steps"
-    if outcome is None and row is not None and row["requires_controller"]:
+    """Summary failures take precedence over step counts and passing bundles."""
+    if outcome is not None:
+        if outcome.failures:
+            return storyboard_roadmap.STATUS_FAILING, len(outcome.failures), "summary"
+        if outcome.counts.failed:
+            return storyboard_roadmap.STATUS_FAILING, outcome.counts.failed, "steps"
+        if outcome.counts.passed:
+            return storyboard_roadmap.STATUS_NO_FAILURES, 0, "steps"
+        if outcome.bundle_status and all(v == _BUNDLE_PASSING for v in outcome.bundle_status.values()):
+            return storyboard_roadmap.STATUS_NO_FAILURES, None, "bundle"
+    elif row is not None and row["requires_controller"]:
         return storyboard_roadmap.STATUS_UNGRADABLE, None, None
     if not measured:
         return STATUS_NOT_MEASURED, None, None
-    if _bundle_passing(storyboard_id, bundles):
-        return storyboard_roadmap.STATUS_NO_FAILURES, None, "bundle"
     return STATUS_NOT_RUN, None, None
 
 
@@ -281,6 +268,7 @@ def _roadmap_fields(row: dict[str, Any] | None) -> dict[str, Any]:
         return {
             "storyboard": None,
             "on_path": False,
+            "requires_controller": None,
             "checks": None,
             "ledgered_failures": None,
             "gap": None,
@@ -294,6 +282,7 @@ def _roadmap_fields(row: dict[str, Any] | None) -> dict[str, Any]:
     return {
         "storyboard": row["storyboard"],
         "on_path": True,
+        "requires_controller": row["requires_controller"],
         "checks": sum(row["checks"].values()),
         "ledgered_failures": len(row["ledgered_failures"]),
         "gap": storyboard_roadmap.gap(row),
@@ -309,17 +298,16 @@ def _roadmap_fields(row: dict[str, Any] | None) -> dict[str, Any]:
 def _item(
     storyboard_id: str,
     row: dict[str, Any] | None,
-    outcome: dict[str, Any] | None,
-    bundles: Bundles,
+    outcome: StoryboardOutcome | None,
     *,
     measured: bool,
 ) -> dict[str, Any]:
-    status, run_failed, measured_by = _verdict(storyboard_id, row, outcome, bundles, measured=measured)
+    status, run_failed, measured_by = _verdict(row, outcome, measured=measured)
     roadmap = _roadmap_fields(row)
     ledgered = roadmap["ledgered_failures"]
     if ledgered is None or measured_by is None:
         disagrees: bool | None = None
-    elif measured_by == "steps":
+    elif measured_by in ("steps", "summary"):
         disagrees = bool(ledgered) != bool(run_failed)
     else:
         disagrees = bool(ledgered)  # the runner's bundle says passing
@@ -329,21 +317,19 @@ def _item(
         "status": status,
         "measured_by": measured_by,
         "run_failed": run_failed,
-        "skip_reasons": outcome["skipped_by_reason"] if outcome else {},
-        "message": outcome["message"] if outcome else None,
+        "skip_reasons": outcome.counts.skipped_by_reason if outcome else {},
+        "message": outcome.message if outcome else None,
         "ledger_disagrees": disagrees,
         **roadmap,
     }
 
 
-def build_items(
-    rows: list[dict[str, Any]], outcomes: dict[str, dict[str, Any]] | None, bundles: Bundles
-) -> list[dict[str, Any]]:
+def build_items(rows: list[dict[str, Any]], outcomes: dict[str, StoryboardOutcome] | None) -> list[dict[str, Any]]:
     """One item per storyboard: every roadmap row, then every other storyboard the run has a record of."""
     by_id = {row["storyboard_id"]: row for row in rows}
     run = outcomes or {}
     ids = [*by_id, *sorted(set(run) - set(by_id))]
-    return [_item(i, by_id.get(i), run.get(i), bundles, measured=outcomes is not None) for i in ids]
+    return [_item(i, by_id.get(i), run.get(i), measured=outcomes is not None) for i in ids]
 
 
 def _totals(roadmap: dict[str, Any], items: list[dict[str, Any]], *, measured: bool) -> dict[str, Any]:
@@ -386,13 +372,13 @@ def bdd_gaps(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "storyboard": row["storyboard"],
             "storyboard_id": row["storyboard_id"],
             "gap": kind,
-            "checks": sum(row["checks"].values()),
+            "checks": row["checks"],
             "requires_controller": row["requires_controller"],
             "tracking_issues": row["tracking_issues"],
         }
         for kind in _GAP_ORDER
         for row in rows
-        if storyboard_roadmap.gap(row) == kind
+        if row["gap"] == kind
     ]
 
 
@@ -419,14 +405,16 @@ def build(
     now: Any = None,
 ) -> dict[str, Any]:
     """The whole board as one JSON-serializable dict."""
-    score = storyboard_runner_score.build(repo, adcp)
+    score = storyboard_runner_score.build(repo, adcp, include_failures=True)
     roadmap = storyboard_roadmap.build(repo, adcp, liveness=liveness)
     contract = storyboard_spec.skip_reasons(storyboard_spec.dist_root(adcp, roadmap["pinned_version"]))
     protocols = [s["protocol"] for s in score["scores"]]
     steps, bundles = read_run(repo / "test-results" / score["run"] if score["run"] else None, protocols)
-    outcomes = run_outcomes(steps)
+    outcomes = run_outcomes(steps, bundles, score["scores"])
+    for protocol_score in score["scores"]:
+        del protocol_score["failures"]
     measured = outcomes is not None
-    items = build_items(roadmap["rows"], outcomes, bundles)
+    items = build_items(roadmap["rows"], outcomes)
     return {
         "schema_version": SCHEMA_VERSION,
         **run_identity.provenance(commit=commit, run_id=run_id, repository=repository, now=now),
@@ -440,7 +428,7 @@ def build(
         "roadmap": {"totals": _totals(roadmap, items, measured=measured), "items": items},
         "ledger_disagreements": [i["storyboard"] for i in items if i["ledger_disagrees"]],
         "build_next": build_next(items),
-        "bdd_gaps": bdd_gaps(roadmap["rows"]),
+        "bdd_gaps": bdd_gaps(items),
     }
 
 
