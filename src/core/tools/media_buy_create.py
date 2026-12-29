@@ -52,6 +52,7 @@ from src.core.exceptions import (
     AdCPInvalidPricingOptionError,
     AdCPInvalidRequestError,
     AdCPMediaBuyNotFoundError,
+    AdCPMediaBuyRejectedError,
     AdCPPersistedStateError,
     AdCPProductNotFoundError,
     AdCPProposalNotFoundError,
@@ -1476,23 +1477,26 @@ def execute_approved_media_buy(
             logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} on the ad server"))
             try:
                 # Asked again while the ad server cannot approve it yet; a refusal fails at once.
-                answer, _attempts = approve_until_ready(
+                answer, attempts = approve_until_ready(
                     adapter,
                     order_id,
                     max_attempts=order_approval_service.SELLER_APPROVAL_ATTEMPTS,
                     poll_interval_seconds=order_approval_service.SELLER_APPROVAL_INTERVAL_SECONDS,
                 )
-                approved = answer is ApprovalAttempt.APPROVED
             except Exception as approval_error:
                 # Approval exception - return failure
                 logger.error(f"[APPROVAL] Failed to approve order {order_id}: {approval_error}", exc_info=True)
                 return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(approval_error))
-            if not approved:
-                # Approval failed - return failure so status can be updated
+            if answer is ApprovalAttempt.REFUSED:
+                # The ad server declined the order, and asking again won't change that: MEDIA_BUY_REJECTED,
+                # terminal, the code the mock adapter answers when its ad server declines a buy.
+                logger.warning(f"[APPROVAL] The ad server refused to approve order {order_id}; the buy fails")
+                return _mark_approval_failed(tenant_id, media_buy_id, AdCPMediaBuyRejectedError())
+            if answer is ApprovalAttempt.NOT_YET:
+                # The ad server could not approve it within the budget, and may later: transient.
                 logger.warning(
-                    f"[APPROVAL] Failed to approve order {order_id}, "
-                    f"it will remain in DRAFT status. This may be due to missing creatives or "
-                    f"the ad server still processing inventory forecasts."
+                    f"[APPROVAL] The ad server could not approve order {order_id} yet after {attempts} attempts; "
+                    f"the buy fails, and approving it again may succeed"
                 )
                 return _mark_approval_failed(
                     tenant_id,

@@ -988,10 +988,11 @@ class GamSellerMixin:
     def refuse_first_gam_order_approvals(self, reason: str, times: int) -> None:
         """The stand-in GAM network refuses its next *times* order approvals with *reason*.
 
-        The background approval asks again without waiting: its interval
-        (``order_approval_service.BACKGROUND_APPROVAL_INTERVAL_SECONDS``) is 0 for this env, a
-        determinism control like a patched ``time.sleep``. A background approval the seller
-        starts is joined before the env releases its patches, whatever the scenario does.
+        The seller asks again without waiting: the intervals of the background approval and of the
+        seller's approval (``order_approval_service.BACKGROUND_APPROVAL_INTERVAL_SECONDS``,
+        ``SELLER_APPROVAL_INTERVAL_SECONDS``) are 0 for this env, a determinism control like a
+        patched ``time.sleep``. A background approval the seller starts is joined before the env
+        releases its patches, whatever the scenario does.
         """
         self._fail_gam_order_approvals([reason] * times)
 
