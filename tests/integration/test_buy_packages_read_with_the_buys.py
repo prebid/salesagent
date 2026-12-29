@@ -17,7 +17,8 @@ from sqlalchemy import event
 
 from src.core.database.database_session import get_engine
 from src.core.database.repositories.uow import MediaBuyUoW
-from tests.factories import MediaBuyFactory
+from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
+from tests.factories.media_buy import request_package
 from tests.harness._base import IntegrationEnv
 
 pytestmark = pytest.mark.requires_db
@@ -51,13 +52,17 @@ def _read_the_buys(buy_count: int, *, one_held_first: bool = False) -> tuple[lis
         env._commit_factory_data()
         with MediaBuyUoW(tenant.tenant_id) as uow:
             assert uow.media_buys is not None
+            held = None
             if one_held_first:
-                # The unit already holds this buy, its packages not loaded.
-                uow.media_buys.get_by_id(buys[0].media_buy_id)
+                # The unit already holds this buy, its packages not loaded. The reference keeps
+                # it held: the session's identity map holds a clean row only weakly.
+                held = uow.media_buys.get_by_id(buys[0].media_buy_id)
             with _statements() as sent:
                 rows = uow.media_buys.get_by_principal(principal.principal_id, account_id=None)
                 uow.media_buys.load_packages(rows)
                 packages = {row.media_buy_id: [package.package_id for package in row.packages] for row in rows}
+            if held is not None:
+                assert any(row is held for row in rows), "the read returned another object than the row the unit held"
     return sent, packages
 
 
@@ -81,3 +86,23 @@ def test_a_buy_the_unit_already_holds_gets_its_packages_from_the_same_read(integ
 
     assert len(_package_reads(sent)) == 1, _package_reads(sent)
     assert all(len(package_ids) == 1 for package_ids in packages.values()), packages
+
+
+def test_each_buy_gets_exactly_its_own_packages_and_another_tenants_buy_is_left_out(integration_db: Any) -> None:
+    with IntegrationEnv() as env:
+        tenant, principal = env.setup_default_data()
+        empty = MediaBuyFactory(tenant=tenant, principal=principal, raw_request={})
+        two = MediaBuyFactory(
+            tenant=tenant,
+            principal=principal,
+            raw_request={"packages": [request_package(0), request_package(1)]},
+        )
+        other_tenant = TenantFactory()
+        foreign = MediaBuyFactory(tenant=other_tenant, principal=PrincipalFactory(tenant=other_tenant))
+        env._commit_factory_data()
+        with MediaBuyUoW(tenant.tenant_id) as uow:
+            assert uow.media_buys is not None
+            rows = uow.media_buys.get_by_ids([empty.media_buy_id, two.media_buy_id, foreign.media_buy_id])
+            packages = {row.media_buy_id: sorted(package.package_id for package in row.packages) for row in rows}
+
+    assert packages == {empty.media_buy_id: [], two.media_buy_id: ["pkg_001", "pkg_002"]}, packages
