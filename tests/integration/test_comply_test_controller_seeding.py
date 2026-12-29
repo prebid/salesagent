@@ -379,6 +379,7 @@ def test_seed_media_buy_stores_the_buy_under_the_targeted_sandbox_account(integr
             "seed_media_buy", {"media_buy_id": "mb_seeded", "fixture": {**fixture, "status": "paused"}}
         )
         stored = env.media_buy("mb_seeded")
+        assert env.media_buy_state("mb_seeded")[1] is not None
     assert (first.success, again.success) == (True, True)
     assert (diverged.success, diverged.error) == (False, "INVALID_PARAMS")
     assert "status" in diverged.error_detail
@@ -387,7 +388,17 @@ def test_seed_media_buy_stores_the_buy_under_the_targeted_sandbox_account(integr
 
 @pytest.mark.parametrize(
     "changed",
-    [{"bid_price": 5}, {"paused": True}, {"start_time": "2026-09-01T00:00:00Z"}, {"end_time": "2026-09-30T00:00:00Z"}],
+    [
+        {"context": {"buyer_ref": "new"}},
+        {"impressions": 123},
+        {"catalogs": ["diff"]},
+        {"targeting_overlay": {"geo": {"countries": ["US"]}}},
+        {"format_ids": [{"id": "video"}]},
+        {"bid_price": 5},
+        {"paused": True},
+        {"start_time": "2026-09-01T00:00:00Z"},
+        {"end_time": "2026-09-30T00:00:00Z"},
+    ],
 )
 def test_seeded_package_replays_only_with_the_same_terms(integration_db, changed):
     from src.core.database.repositories.uow import MediaBuyUoW
@@ -538,7 +549,7 @@ def test_force_media_buy_purge_removes_the_buy_and_repeats_cleanly(integration_d
     with ComplyTestControllerEnv() as env:
         _authorized_tenant(env)
         env.call_impl("seed_media_buy", {"media_buy_id": "mb_purge", "fixture": _MEDIA_BUY})
-        purged = env.call_impl("force_media_buy_purge", {"media_buy_id": "mb_purge"})
+        purged = env.call_impl("force_media_buy_purge", {"media_buy_id": "mb_purge"}, account={"sandbox": True})
         repeated = env.call_impl("force_media_buy_purge", {"media_buy_id": "mb_purge"})
         stored = env.media_buy("mb_purge")
     assert (purged.success, purged.previous_state, purged.current_state) == (True, "active", "purged")
@@ -778,4 +789,29 @@ def test_multi_package_simulation_rejects_single_package_metrics(integration_db,
         env.call_impl("seed_media_buy", {"media_buy_id": "mb_multi", "fixture": fixture})
         result = env.call_impl("simulate_delivery", {"media_buy_id": "mb_multi", field: value})
         assert env.reported_delivery("mb_multi") is None
+        assert (result.success, result.error) == (False, "INVALID_PARAMS")
+
+
+@pytest.mark.parametrize(
+    "assignment", ["bad", {"creative_id": "c", "weight": None}, {"creative_id": "c", "weight": "bad"}]
+)
+def test_invalid_assignment_never_creates_a_buy(integration_db, assignment):
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        fixture = {**_MEDIA_BUY, "packages": [{"creative_assignments": [assignment]}]}
+        result = env.call_impl("seed_media_buy", {"media_buy_id": "mb_bad_assignment", "fixture": fixture})
+        assert (result.success, result.error) == (False, "INVALID_PARAMS")
+        assert env.media_buy("mb_bad_assignment") is None
+
+
+def test_non_default_creative_needs_its_own_assets(integration_db):
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        result = env.call_impl(
+            "seed_creative",
+            {
+                "creative_id": "video_without_assets",
+                "fixture": {"format_id": {"id": "video_30s", "agent_url": "https://example.org"}},
+            },
+        )
         assert (result.success, result.error) == (False, "INVALID_PARAMS")

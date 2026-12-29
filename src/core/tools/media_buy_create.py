@@ -130,7 +130,7 @@ from src.core.helpers.adapter_helpers import get_adapter
 from src.core.helpers.creative_helpers import (
     process_and_upload_package_creatives,
 )
-from src.core.helpers.pricing_helpers import package_volume, pricing_info_for
+from src.core.helpers.pricing_helpers import package_volume, pricing_info_for, select_pricing_option
 from src.core.logging_config import log_safe
 from src.core.resolved_identity import AccountIdentity, ResolvedIdentity, identity_of
 from src.core.schemas import (
@@ -2012,25 +2012,11 @@ def _validate_pricing_model_selection(
     # member. A row has no ``root`` attribute, so the ``getattr(opt, "root", opt)`` helper
     # this replaced returned its own argument at every one of its five call sites.
 
-    # Not specified: use the product's first pricing option
-    if not pricing_option_id:
-        first_option = product.pricing_options[0]
-        # The option's own terms, plus the one field it cannot supply: a currency-less
-        # option falls back to the campaign's, which is a property of this request.
-        return pricing_info_for(first_option, bid_price=float(package.bid_price) if package.bid_price else None) | {
-            "currency": first_option.currency or campaign_currency or "USD"
+    selected_option = select_pricing_option(product.pricing_options, pricing_option_id)
+    if not pricing_option_id and selected_option is not None:
+        return pricing_info_for(selected_option, bid_price=float(package.bid_price) if package.bid_price else None) | {
+            "currency": selected_option.currency or campaign_currency or "USD"
         }
-
-    # Find matching pricing option
-    selected_option = None
-    for option in product.pricing_options:
-        # The stored id -- the same one get_products announced and the buyer sent back.
-        option_id = option.pricing_option_id
-
-        # Match by pricing_option_id, the id get_products announced
-        if pricing_option_id.lower() == option_id.lower():
-            selected_option = option
-            break
 
     if not selected_option:
         # Show available options in same format as matching logic expects

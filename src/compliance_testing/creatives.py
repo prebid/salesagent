@@ -67,10 +67,13 @@ def _upload(creative_id: str, fixture: Mapping[str, Any]) -> dict[str, Any]:
     """The ``sync_creatives`` creative item for *fixture*, with the default manifest when it carries none."""
     item: dict[str, Any] = {k: v for k, v in fixture.items() if k not in _SEED_ONLY}
     if not item.get("assets"):
-        if item.get("format_kind", "image") != "image":
+        if (
+            item.get("format_kind", "image") != "image"
+            or item.get("format_id", _DEFAULT_IMAGE["format_id"]) != _DEFAULT_IMAGE["format_id"]
+        ):
             raise TestControllerError(
                 "INVALID_PARAMS",
-                f"creative {creative_id!r}: a {item['format_kind']!r} fixture needs assets; "
+                f"creative {creative_id!r}: a {item.get('format_id') or item.get('format_kind')!r} fixture needs assets; "
                 "only an image fixture gets a default manifest",
             )
         item.pop("format_kind", None)
