@@ -1316,6 +1316,24 @@ def then_task_history_holds_request(ctx: dict, package_id: str, budget: int) -> 
     assert held == [(_resolve_package_id(ctx, package_id), budget)], f"the task's stored request holds {held}"
 
 
+@then(parsers.parse('the task the update returned is recorded as an update of media buy "{media_buy_id}"'))
+def then_task_recorded_as_update(ctx: dict, media_buy_id: str) -> None:
+    """The held task's workflow step maps to the buy as an update: the link the seller's approval follows.
+
+    get-task-status-response.json carries no such field, so the mapping is read where the approval
+    route reads it, the step's ``ObjectWorkflowMapping`` rows. Applying the update on approval is #1041.
+    """
+    from sqlalchemy import select
+
+    from src.core.database.models import ObjectWorkflowMapping
+
+    buy = _existing_media_buy(ctx, media_buy_id)
+    with db_session(ctx) as session:
+        mappings = session.scalars(select(ObjectWorkflowMapping).filter_by(step_id=wire_field(ctx, "task_id"))).all()
+        recorded = [(mapping.object_type, mapping.object_id, mapping.action) for mapping in mappings]
+    assert recorded == [("media_buy", buy.media_buy_id, "update")], f"the task's step is recorded as {recorded}"
+
+
 @then(parsers.parse('list_tasks reports the Buyer Agent\'s one update_media_buy task as "{status}"'))
 def then_update_task_listed(ctx: dict, status: str) -> None:
     """The buyer lists its update_media_buy tasks; exactly one exists, in *status* (#1041: never stuck in working)."""
