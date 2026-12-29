@@ -276,13 +276,12 @@ def guarded_admin_client(
     return client
 
 
-def delete_product_as_seller(client: AdminClient, tenant_id: str, product_id: str) -> None:
-    """The seller deletes *product_id* of *tenant_id* through the Admin UI's product delete route, on *client*.
+def request_product_deletion(client: AdminClient, tenant_id: str, product_id: str) -> AdminResponse:
+    """The seller asks the Admin UI's product delete route to delete *product_id* of *tenant_id*, on *client*.
 
-    The route must accept: a refusal means the seller cannot reach this state.
+    Returns the route's answer: a product a media buy books is refused (``ProductBooked``).
     """
-    response = client.request("DELETE", f"/tenant/{tenant_id}/products/{product_id}/delete")
-    assert response.status_code == 200, f"deleting product {product_id} answered {response.status_code}"
+    return client.request("DELETE", f"/tenant/{tenant_id}/products/{product_id}/delete")
 
 
 class AdminOperatorMixin:
@@ -362,7 +361,7 @@ class AdminOperatorMixin:
             method, f"/tenant/{tenant_id}/{path}", data=data, json=json, headers=headers
         )
 
-    def delete_product_as_seller(self, product_id: str) -> None:
-        """The seller deletes *product_id* through the Admin UI's product delete route (:func:`delete_product_as_seller`)."""
+    def request_product_deletion(self, product_id: str) -> AdminResponse:
+        """The seller asks the Admin UI's product delete route to delete *product_id* (:func:`request_product_deletion`)."""
         tenant_id = self.tenant_id  # type: ignore[attr-defined]
-        delete_product_as_seller(self.admin_client(tenant_id), tenant_id, product_id)
+        return request_product_deletion(self.admin_client(tenant_id), tenant_id, product_id)

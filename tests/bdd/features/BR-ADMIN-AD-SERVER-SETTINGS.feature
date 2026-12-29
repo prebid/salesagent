@@ -361,6 +361,19 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | order_name_template | BDD {campaign_name} |
       | axe_include_key     | bdd_axe_include     |
 
+  # The tenant management API's hard delete removes a tenant with every row it holds. A package
+  # names its buy by (media_buy_id, tenant_id) and books its product by a key that refuses
+  # deleting a booked product (fk_media_packages_product, #2964), so the delete removes the
+  # packages before the buys and the products. A tenant holding a booked buy is the case that key
+  # changes.
+  @T-ADMIN-ADSETTINGS-044 @json
+  Scenario: The tenant management API hard-deletes a tenant that holds a booked media buy
+    Given another tenant of this seller
+    And that tenant holds a media buy whose package books one of its products
+    When the tenant management API hard-deletes that tenant
+    Then the page returns status 200
+    And that tenant, its products, its media buys and their packages are gone
+
   # The GAM page stores its settings under the same rule: a service-account save with no key keeps
   # a service account's key, which can't be read back from the seller to be entered again, and
   # removes an OAuth token, which is not a service account's credential.

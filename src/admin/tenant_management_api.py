@@ -18,7 +18,9 @@ from src.core.database.integrity import resolve_or_write
 from src.core.database.models import (
     AdapterConfig,
     AuditLog,
+    CreativeAssignment,
     MediaBuy,
+    MediaPackage,
     Product,
     Tenant,
     User,
@@ -428,11 +430,16 @@ def delete_tenant(tenant_id):
         hard_delete = data.get("hard_delete", False)
 
         if hard_delete:
-            # Delete related records first due to foreign key constraints
+            # Children before their parents. A buy's assignments and packages go before the buys,
+            # and the buys before the principals that own them and the products their packages
+            # book: neither key cascades, and fk_media_packages_product refuses deleting a booked
+            # product.
+            db_session.execute(delete(CreativeAssignment).where(CreativeAssignment.tenant_id == tenant_id))
+            db_session.execute(delete(MediaPackage).where(MediaPackage.tenant_id == tenant_id))
+            db_session.execute(delete(MediaBuy).where(MediaBuy.tenant_id == tenant_id))
             db_session.execute(delete(AdapterConfig).where(AdapterConfig.tenant_id == tenant_id))
             PrincipalRepository(db_session, tenant_id).delete_all()
             db_session.execute(delete(Product).where(Product.tenant_id == tenant_id))
-            db_session.execute(delete(MediaBuy).where(MediaBuy.tenant_id == tenant_id))
             db_session.execute(delete(AuditLog).where(AuditLog.tenant_id == tenant_id))
             db_session.execute(delete(User).where(User.tenant_id == tenant_id))
 

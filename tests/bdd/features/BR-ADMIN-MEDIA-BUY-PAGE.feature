@@ -34,17 +34,16 @@ Feature: BR-ADMIN-MEDIA-BUY-PAGE The operator's media buy page shows what the se
     When the operator opens the page of the buy "mb_live"
     Then the page shows delivery of "1,200" impressions and "USD 34.50" spend
 
-  # A buy whose product the seller deleted reaches no ad server until #2483 archives products
-  # instead. The page shows what the delivery read reports for it, as the daily delivery report
-  # does: zero figures and the advisory for seller-owned stored state (docs/design/
-  # ad-server-boundary.md, "Products under a live buy").
+  # The seller cannot delete a product a buy books (#2964), so the buy keeps reaching its ad
+  # server and the page shows the figures it reports. Retiring a product without deleting it is
+  # #2483's archival.
   @T-ADMIN-MBPAGE-003
-  Scenario: The page shows a buy whose product was deleted with zero figures and the delivery read's advisory
+  Scenario: The page shows the delivery figures of a buy whose product the seller asked to delete, which the seller refused
     Given the buy "mb_live" is active, and its ad server reports 1200 impressions and 34.50 spend
-    And the seller deleted the product of the buy "mb_live"
+    And the seller asked to delete the product of the buy "mb_live"
     When the operator opens the page of the buy "mb_live"
-    Then the page shows delivery of "0" impressions and "USD 0.00" spend
-    And the delivery figures carry the advisory X_PREBID_PERSISTED_VALUE_UNRENDERABLE
+    Then the page shows delivery of "1,200" impressions and "USD 34.50" spend
+    And the seller's deletion of the product is refused, naming the media buy that books it
 
   # A seller whose record names an ad server this deployment doesn't run: the page names the
   # factory's refusal by its operator face, as the tenant index and the settings page do.

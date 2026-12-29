@@ -57,10 +57,11 @@ def given_approved_buy_starting_next_week(ctx: dict, label: str, impressions: in
     _env(ctx).seed_approved_buy_starting_next_week(_buy_id(ctx, label), impressions=impressions, spend=spend)
 
 
-@given(parsers.parse('the seller deleted the product of the buy "{label}"'))
-def given_seller_deleted_buy_product(ctx: dict, label: str) -> None:
-    """The seller deletes the product the buy books, through the Admin UI's delete route."""
-    _env(ctx).delete_product_of_buy(_buy_id(ctx, label))
+@given(parsers.parse('the seller asked to delete the product of the buy "{label}"'))
+def given_seller_asked_to_delete_buy_product(ctx: dict, label: str) -> None:
+    """The seller asks the Admin UI's delete route to delete the product the buy books; the answer is kept for the Then."""
+    ctx["product_deletion_buy_id"] = _buy_id(ctx, label)
+    ctx["product_deletion"] = _env(ctx).request_deletion_of_buy_product(ctx["product_deletion_buy_id"])
 
 
 @given(parsers.parse('the account of the buy "{label}" is {status}'))
@@ -122,13 +123,6 @@ def _codes(card: Any, class_: str) -> list[str]:
 
 def _figures(card: Any) -> list[str]:
     return [row.get_text(strip=True) for row in card.find_all(class_="detail-row")]
-
-
-@then(parsers.parse("the delivery figures carry the advisory {code}"))
-def then_delivery_carries_advisory(ctx: dict, code: str) -> None:
-    """The Delivery Metrics card names the delivery read's advisories (``errors[]``): exactly *code*."""
-    advisories = _codes(_delivery_card(ctx), "delivery-advisory")
-    assert advisories == [code], f"the card names advisories {advisories}"
 
 
 @then(parsers.parse("the page shows no delivery figures, and names the advisory {code}"))

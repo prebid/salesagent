@@ -3,7 +3,6 @@
 MIGRATED: Uses factory-based setup via IntegrationEnv session binding.
 """
 
-from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
 
@@ -14,10 +13,9 @@ from src.admin.app import create_app
 
 app = create_app()
 from src.core.database.database_session import get_db_session
-from src.core.database.models import MediaBuy, Product, TenantManagementConfig
+from src.core.database.models import Product, TenantManagementConfig
 from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, TenantFactory
 from tests.harness._base import IntegrationEnv
-from tests.utils.database_helpers import seed_buyer_account
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -139,107 +137,6 @@ class TestProductDeletion:
         assert "error" in data
         assert "not found" in data["error"].lower()
 
-    def test_delete_product_with_active_media_buy(
-        self, client, test_tenant_and_products, authenticated_session, setup_super_admin_config
-    ):
-        """Test deletion of product that has active media buys."""
-        tenant_id = "test_delete"
-        product_id = "test_product_1"
-
-        # Create an active media buy that references this product
-        with get_db_session() as session:
-            media_buy = MediaBuy(
-                tenant_id=tenant_id,
-                account_id=seed_buyer_account(session, tenant_id),
-                media_buy_id="test_buy_1",
-                principal_id="test_principal",
-                order_name="Test Order",
-                advertiser_name="Test Advertiser",
-                status="active",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
-                raw_request={"product_ids": [product_id]},
-                budget=1000.0,
-            )
-            session.add(media_buy)
-            session.commit()
-
-        response = client.delete(f"/tenant/{tenant_id}/products/{product_id}/delete")
-
-        assert response.status_code == 400
-        data = response.get_json()
-        assert "error" in data
-        assert "active media buy" in data["error"].lower()
-        assert "test_buy_1" in data["error"]
-
-        # Verify product still exists
-        with get_db_session() as session:
-            product = session.scalars(select(Product).filter_by(tenant_id=tenant_id, product_id=product_id)).first()
-            assert product is not None
-
-    def test_delete_product_with_pending_media_buy(
-        self, client, test_tenant_and_products, authenticated_session, setup_super_admin_config
-    ):
-        """Test deletion of product that has pending media buys."""
-        tenant_id = "test_delete"
-        product_id = "test_product_2"
-
-        # Create a pending media buy that references this product
-        with get_db_session() as session:
-            media_buy = MediaBuy(
-                tenant_id=tenant_id,
-                account_id=seed_buyer_account(session, tenant_id),
-                media_buy_id="test_buy_pending",
-                principal_id="test_principal",
-                order_name="Test Pending Order",
-                advertiser_name="Test Advertiser",
-                status="pending",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
-                raw_request={"product_ids": [product_id]},
-                budget=500.0,
-            )
-            session.add(media_buy)
-            session.commit()
-
-        response = client.delete(f"/tenant/{tenant_id}/products/{product_id}/delete")
-
-        assert response.status_code == 400
-        data = response.get_json()
-        assert "error" in data
-        assert "active media buy" in data["error"].lower()
-
-    def test_delete_product_with_completed_media_buy_allowed(
-        self, client, test_tenant_and_products, authenticated_session, setup_super_admin_config
-    ):
-        """Test deletion of product with completed media buys is allowed."""
-        tenant_id = "test_delete"
-        product_id = "test_product_2"
-
-        # Create a completed media buy that references this product
-        with get_db_session() as session:
-            media_buy = MediaBuy(
-                tenant_id=tenant_id,
-                account_id=seed_buyer_account(session, tenant_id),
-                media_buy_id="test_buy_completed",
-                principal_id="test_principal",
-                order_name="Test Completed Order",
-                advertiser_name="Test Advertiser",
-                status="completed",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
-                raw_request={"product_ids": [product_id]},
-                budget=500.0,
-            )
-            session.add(media_buy)
-            session.commit()
-
-        response = client.delete(f"/tenant/{tenant_id}/products/{product_id}/delete")
-
-        assert response.status_code == 200
-        data = response.get_json()
-        assert data["success"] is True
-
     def test_delete_product_unauthorized(self, client, test_tenant_and_products):
         """Test product deletion without authentication."""
         tenant_id = "test_delete"
@@ -324,40 +221,6 @@ class TestProductDeletion:
             assert data["success"] is False
             assert data["error"].startswith("An unexpected error occurred")
             assert "Database connection failed" not in data["error"]
-
-    def test_delete_multiple_products_different_statuses(
-        self, client, test_tenant_and_products, authenticated_session, setup_super_admin_config
-    ):
-        """Test deleting multiple products with different media buy statuses."""
-        tenant_id = "test_delete"
-
-        # Create media buys with different statuses
-        with get_db_session() as session:
-            # Product 1: No media buys (should delete)
-            # Product 2: Active media buy (should not delete)
-            active_buy = MediaBuy(
-                tenant_id=tenant_id,
-                account_id=seed_buyer_account(session, tenant_id),
-                media_buy_id="active_buy",
-                principal_id="test_principal",
-                order_name="Test Active Order",
-                advertiser_name="Test Advertiser",
-                status="active",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
-                raw_request={"product_ids": ["test_product_2"]},
-                budget=1000.0,
-            )
-            session.add(active_buy)
-            session.commit()
-
-        # Try to delete product with no media buys
-        response1 = client.delete(f"/tenant/{tenant_id}/products/test_product_1/delete")
-        assert response1.status_code == 200
-
-        # Try to delete product with active media buy
-        response2 = client.delete(f"/tenant/{tenant_id}/products/test_product_2/delete")
-        assert response2.status_code == 400
 
 
 @pytest.mark.requires_db

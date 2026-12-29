@@ -187,6 +187,24 @@ def given_another_tenant_signed_in_to_gam(ctx: dict, credential: str) -> None:
     )
 
 
+@given("that tenant holds a media buy whose package books one of its products")
+def given_other_tenant_holds_booked_buy(ctx: dict) -> None:
+    """An active buy of the other tenant; its package books a product the tenant holds (fk_media_packages_product)."""
+    _env(ctx).seed_booked_buy(ctx["admin_other_tenant_id"])
+
+
+@when("the tenant management API hard-deletes that tenant")
+def when_management_api_hard_deletes_tenant(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).hard_delete_management_api_tenant(ctx["admin_other_tenant_id"])
+
+
+@then("that tenant, its products, its media buys and their packages are gone")
+def then_other_tenant_rows_gone(ctx: dict) -> None:
+    """No row of the deleted tenant is left in the tenant, product, media buy or package tables."""
+    rows = _env(ctx).tenant_rows(ctx["admin_other_tenant_id"])
+    assert set(rows.values()) == {0}, f"the deleted tenant still holds rows: {rows}"
+
+
 @when(parsers.parse("the tenant management API updates that tenant's ad server with {posted}"))
 def when_management_api_updates_ad_server(ctx: dict, posted: str) -> None:
     ctx["admin_page"] = _env(ctx).put_management_api_tenant(

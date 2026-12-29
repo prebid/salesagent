@@ -30,7 +30,7 @@ from src.core.database.models import Account, MediaBuy, Product, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from tests.harness._mixins import AdServerRecordMixin
 from tests.harness._realize import e2e_unsupported, realize_e2e
-from tests.harness.admin_client import AdminClient, AdminResponse, delete_product_as_seller
+from tests.harness.admin_client import AdminClient, AdminResponse, request_product_deletion
 from tests.helpers.admin_session import admin_session_payload, member_session_payload
 from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
 from tests.utils.tenant_setup import seed_ad_server_record
@@ -507,6 +507,37 @@ class AdminAccountEnv(AdServerRecordMixin):
             headers={"X-Tenant-Management-API-Key": self._stored_api_key("tenant_management_api_key")},
         )
 
+    def hard_delete_management_api_tenant(self, tenant_id: str) -> AdminResponse:
+        """DELETE *tenant_id* through the tenant management API with ``hard_delete``, with a key it accepts."""
+        return self.client.request(
+            "delete",
+            f"/api/v1/tenant-management/tenants/{tenant_id}",
+            json={"hard_delete": True},
+            headers={"X-Tenant-Management-API-Key": self._stored_api_key("tenant_management_api_key")},
+        )
+
+    def seed_booked_buy(self, tenant_id: str) -> str:
+        """An active media buy of *tenant_id*, whose package books a product the tenant holds; returns its id."""
+        from tests.factories import MediaBuyFactory
+
+        with self._seeding(tenant_id) as (_session, tenant):
+            return MediaBuyFactory(tenant=tenant, status="active").media_buy_id
+
+    def tenant_rows(self, tenant_id: str) -> dict[str, int]:
+        """How many rows *tenant_id* holds in the tenant, product, media buy and package tables."""
+        from sqlalchemy import func, select
+
+        from src.core.database.models import MediaPackage
+
+        with get_db_session() as session:
+            return {
+                model.__tablename__: session.scalar(
+                    select(func.count()).select_from(model).where(model.tenant_id == tenant_id)
+                )
+                or 0
+                for model in (Tenant, Product, MediaBuy, MediaPackage)
+            }
+
     # ── The routes that create a tenant ──
     #
     # Each asks for a tenant named *name* and reads JSON, so a refusal answers alike on all three.
@@ -906,14 +937,14 @@ class AdminAccountEnv(AdServerRecordMixin):
                 },
             )
 
-    def delete_product_of_buy(self, media_buy_id: str) -> None:
-        """The seller deletes the product the buy's package books, through the Admin UI's product delete route."""
+    def request_deletion_of_buy_product(self, media_buy_id: str) -> AdminResponse:
+        """The seller asks the Admin UI's product delete route to delete the product the buy's package books."""
         with self._seeding() as (session, _):
             buy = session.get(MediaBuy, media_buy_id)
             assert buy is not None, f"no buy {media_buy_id!r}"
             (package,) = buy.packages
-            product_id = package.package_config["product_id"]
-        delete_product_as_seller(self.client, self._tenant_id, product_id)
+            product_id = package.product_id
+        return request_product_deletion(self.client, self._tenant_id, product_id)
 
     def put_buy_on_account(self, media_buy_id: str, *, status: str) -> None:
         """The buy *media_buy_id* is on a new account of its principal's, in *status*."""

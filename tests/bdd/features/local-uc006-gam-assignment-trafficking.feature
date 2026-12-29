@@ -244,22 +244,21 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
       | paused package | active        | paused |
 
   # A changed creative under review stops serving at the ad server, on every line item it serves
-  # on, whatever happened to the product of one of its buys: "The prior revision is not kept
-  # serving during review" (sync_creatives.mdx v3.2.7). The buy whose product the seller removed
-  # reaches no ad server, and the hold skips it without stopping: it holds the creative through
-  # the other buy, and GAM holds a creative on every line item it is associated with. A hold that
-  # stopped at the unreached buy would leave both line items serving.
-  @T-UC-006-local-gam-change-under-review-held-beside-removed-product
-  Scenario: A changed creative under review stops serving at GAM when one of its buys lost its product
+  # on: "The prior revision is not kept serving during review" (sync_creatives.mdx v3.2.7). The
+  # seller cannot delete the product of one of its buys (#2964), so both buys reach the ad server
+  # and GAM holds the creative on every line item it is associated with.
+  @T-UC-006-local-gam-change-under-review-held-beside-refused-product-deletion
+  Scenario: A changed creative under review stops serving at GAM on both its buys after the seller's deletion of one buy's product is refused
     Given the buyer holds a buy booked in Google Ad Manager as order "6000016" in status "pending_start" whose package "pkg-kept" is line item "5000016" accepting 300x250
-    And the buyer holds a buy booked in Google Ad Manager as order "6000017" in status "pending_start" whose package "pkg-gone" is line item "5000017" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
-    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to packages "pkg-kept, pkg-gone"
-    And the seller deletes the product of package "pkg-gone"
+    And the buyer holds a buy booked in Google Ad Manager as order "6000017" in status "pending_start" whose package "pkg-other" is line item "5000017" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to packages "pkg-kept, pkg-other"
+    And the seller asks to delete the product of package "pkg-other"
     And the tenant has approval_mode "require-human"
     And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png" assigned to package "pkg-kept"
     When the Buyer Agent syncs the creative with assignments
     Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
     And Google Ad Manager holds that creative on line items "5000016, 5000017" as not serving
+    And the seller's deletion of the product is refused, naming the media buy that books it
 
   # The same obligation when the account of one of its buys is suspended. The hold acts for the
   # buyer that sent the change, on the seller's ad server, so the state of a buy the creative is
@@ -276,26 +275,25 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
     And Google Ad Manager holds that creative on line items "5000018, 5000019" as not serving
 
-  # The same obligation when the creative's only buy reaches no ad server, or it has no buy left.
-  # GAM keeps a creative's associations until it is told otherwise, so in both states below the
-  # prior revision goes on serving. "The prior revision is not kept serving during review"
-  # (sync_creatives.mdx v3.2.7 :275) names no state that ends the obligation. The hold reaches the
-  # ad server through the creative's buys and their products, so both reach nothing until the
-  # defect named above each is fixed; both are strict expected failures against that issue
-  # (tests/bdd/conftest.py _XFAIL_TAGS). The buyer sends the change alone and assigns it nowhere.
+  # The same obligation for the creative's only buy, and for a creative that has no buy left.
+  # GAM keeps a creative's associations until it is told otherwise, so a hold that reached no ad
+  # server would leave the prior revision serving. "The prior revision is not kept serving during
+  # review" (sync_creatives.mdx v3.2.7 :275) names no state that ends the obligation. The buyer
+  # sends the change alone and assigns it nowhere.
 
-  # The buy's product was deleted, so the buy reaches no adapter. #2483 archives products instead
-  # of deleting them, and the buy keeps reaching its adapter.
-  @T-UC-006-local-gam-change-under-review-held-product-deleted
-  Scenario: A changed creative under review stops serving at GAM when its only buy's product was deleted
+  # The seller cannot delete the product of the creative's only buy (#2964), so the buy keeps
+  # reaching its ad server and the hold reaches the line item.
+  @T-UC-006-local-gam-change-under-review-held-product-deletion-refused
+  Scenario: A changed creative under review stops serving at GAM on its only buy after the seller's deletion of that buy's product is refused
     Given the buyer holds a buy booked in Google Ad Manager as order "6000031" in status "pending_start" whose package "pkg-only" is line item "5000031" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
     And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-only"
-    And the seller deletes the product of package "pkg-only"
+    And the seller asks to delete the product of package "pkg-only"
     And the tenant has approval_mode "require-human"
     And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
     When the Buyer Agent syncs the creative with assignments
     Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
     And Google Ad Manager holds that creative on line items "5000031" as not serving
+    And the seller's deletion of the product is refused, naming the media buy that books it
 
   # The buyer removed the creative from its last package, so the creative has no buy. #2944 stops
   # the creative on that line item at the ad server when the assignment is removed.
@@ -326,29 +324,6 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     When the Buyer Agent syncs the creative with assignments
     Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
     And Google Ad Manager holds that creative on line items "5000041" as serving
-
-  # The push of a creative assigned to a buy that reaches no ad server, because the buy's product
-  # was deleted. The push is refused and the ad server is asked nothing. The assignment committed
-  # before the push, so the request does not fail: sync-creatives-response.json (v3.2.7) :140-146,
-  # "Assignment errors by package ID", reports the package. A deleted product is the seller's
-  # configuration, CONFIGURATION_ERROR, which reaches no entry (see
-  # @T-UC-006-local-gam-refused-assignment-resent), so the package's assignment_errors message is
-  # the whole report. Interim, as on main for every push failure (#2381): the assignment row is
-  # written before the push and kept, so list_creatives reads it back; the refusal moves ahead of
-  # the write when the run re-checks the buy per task (#2903, #2904). Every Then reads the wire
-  # or the GAM network, so it runs on every transport; the -no-request sibling below grades that
-  # the push was not made at all.
-  @T-UC-006-local-gam-push-to-unreached-buy-refused
-  Scenario: A creative assigned to a buy whose product was deleted is reported in assignment_errors, and GAM creates no creative
-    Given the buyer holds a buy booked in Google Ad Manager as order "6000020" in status "pending_start" whose package "pkg-unreached" is line item "5000020" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}, {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_html"}]}'
-    And the seller deletes the product of package "pkg-unreached"
-    And the buyer holds an approved 300x250 HTML creative "cr-html" with markup "<div>Example ad</div>", recorded with the creative agent's preview link "https://preview.example.com/cr-html" as its URL
-    When the Buyer Agent references library creative "cr-html", without resending it, assigned to package "pkg-unreached"
-    Then creative "cr-html" reports package "pkg-unreached" in assignment_errors and not in assigned_to
-    And the creatives entry for "cr-html" has action "unchanged"
-    And the creatives entry for "cr-html" omits the "errors" field
-    And Google Ad Manager created no creative
-    And list_creatives reports creative "cr-html" assigned to package "pkg-unreached" of the buy it booked
 
   # A request reaches only the buys of the account it names. docs/building/by-layer/L1/security.mdx
   # (v3.2.7) :280: "Every piece of state — media buys, creatives, idempotency cache entries,
@@ -381,14 +356,11 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
       | a suspended account   | the account of the buyer's buy with package "pkg-elsewhere" is suspended              | PACKAGE_NOT_FOUND   | correctable |
       | a sandbox account     | the account of the buyer's buy with package "pkg-elsewhere" is active, and a sandbox  | PACKAGE_NOT_FOUND   | correctable |
 
-  # The push that is not made. The scenarios above show the refusal on the wire. For the account
-  # rows the request is refused (PACKAGE_NOT_FOUND) and no assignment is stored, and a push
-  # follows only a stored assignment. For the deleted product the sync reports the package in
-  # assignment_errors with the entry unchanged, and a push GAM took would have assigned it; a GAM
-  # refusal the seller classifies CONFIGURATION_ERROR reads the same on the wire, as both causes
-  # share one wording. This sibling counts the requests the seller made of the in-process
-  # stand-in network, which only the in-process transports can read (a real GAM network keeps no
-  # record of the requests it served).
+  # The push that is not made. The scenarios above show the refusal on the wire: the request is
+  # refused (PACKAGE_NOT_FOUND) and no assignment is stored, and a push follows only a stored
+  # assignment. This sibling counts the requests the seller made of the in-process stand-in
+  # network, which only the in-process transports can read (a real GAM network keeps no record of
+  # the requests it served).
   @T-UC-006-local-gam-push-to-unreached-buy-refused-no-request
   Scenario Outline: A creative assigned to a buy the request does not reach asks GAM nothing - <cause>
     Given the buyer holds a buy booked in Google Ad Manager as order "6000020" in status "pending_start" whose package "pkg-unreached" is line item "5000020" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}, {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_html"}]}'
@@ -399,7 +371,6 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
 
     Examples:
       | cause             | what happened to the buy                                                             |
-      | product deleted   | the seller deletes the product of package "pkg-unreached"                            |
       | another account   | the account of the buyer's buy with package "pkg-unreached" is active                |
       | account suspended | the account of the buyer's buy with package "pkg-unreached" is suspended             |
       | sandbox account   | the account of the buyer's buy with package "pkg-unreached" is active, and a sandbox |
@@ -663,14 +634,13 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And Google Ad Manager associated that creative with line items "5000005, 5000001"
 
   # The push after the seller approves a creative acts as the buy's owner on the buy's account,
-  # through an ad server the buy reaches. A buy whose account is suspended, or whose product the
-  # seller deleted, gives it neither, so the seller refuses the push before GAM is asked
-  # (docs/design/ad-server-boundary.md, Work outside a request). The approval itself stands, and
-  # the assignment stays for a later push. The seller's answer names the creative, the buy and
-  # the refusal's code, from enums/error-code.json (AdCP 3.2.7): ACCOUNT_SUSPENDED, "Account has
-  # been suspended", and CONFIGURATION_ERROR, the seller's own configuration (a product gone from
-  # under a live buy). Every Then reads the seller's answer, the GAM network or the seller's
-  # stored creative, so it runs on every transport.
+  # through an ad server the buy reaches. A buy whose account is suspended gives it no owner, so
+  # the seller refuses the push before GAM is asked (docs/design/ad-server-boundary.md, Work
+  # outside a request). The approval itself stands, and the assignment stays for a later push.
+  # The seller's answer names the creative, the buy and the refusal's code, from
+  # enums/error-code.json (AdCP 3.2.7): ACCOUNT_SUSPENDED, "Account has been suspended". Every
+  # Then reads the seller's answer, the GAM network or the seller's stored creative, so it runs
+  # on every transport.
   @T-UC-006-local-gam-approval-push-refused
   Scenario Outline: Approving a creative held back from a live buy that reaches no ad server tells the seller it was not pushed, and GAM creates nothing - <cause>
     Given the tenant has approval_mode "require-human"
@@ -685,7 +655,6 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Examples:
       | cause             | what happened to the buy                                            | code                |
       | account suspended | the account of the buyer's buy with package "pkg-live" is suspended | ACCOUNT_SUSPENDED   |
-      | product deleted   | the seller deletes the product of package "pkg-live"                | CONFIGURATION_ERROR |
 
   # The buyer re-sends the creative it already synced, with the same assignment. GAM is asked
   # and already holds the creative on that line item, so no creative and no association is
