@@ -183,7 +183,7 @@ def generate_variants_from_signals(
             # Check if variant already exists. The repository scopes to its own
             # tenant, which is the tenant the templates were selected for, so this
             # is the same row the explicit tenant_id filter used to reach.
-            existing = products.get_by_id(variant_id)
+            existing = products.get_by_id_with_pricing(variant_id)
 
             if existing:
                 # Update existing variant
@@ -195,7 +195,7 @@ def generate_variants_from_signals(
                     existing.expires_at = new_expiration
                 # Variants made before #2291 have no pricing options and may carry
                 # no ACL of a restricted template; repair both on the existing row.
-                repair_variant_from_template(existing, template)
+                existing = repair_variant_from_template(existing, template, products)
                 variants.append(existing)
                 logger.debug(f"Updated existing variant {variant_id}")
                 continue
@@ -293,7 +293,7 @@ def generate_variant_id(template_id: str, activation_key: dict) -> str:
     return f"{template_id}__variant_{hash_suffix}"
 
 
-def repair_variant_from_template(variant: Product, template: Product) -> None:
+def repair_variant_from_template(variant: Product, template: Product, products: ProductRepository) -> Product:
     """Fill in the template data a legacy variant was stored without (#2291).
 
     Variants made before #2291 have no pricing rows, so catalogue conversion
@@ -301,11 +301,26 @@ def repair_variant_from_template(variant: Product, template: Product) -> None:
     was stored with no ``allowed_principal_ids``, so the access filter treated
     it as public. Only missing values are filled: a variant that already holds
     its own pricing or its own ACL keeps it.
+
+    Calls that find something to fill re-read the variant under a row lock
+    (``ProductRepository.lock_for_pricing_repair``) before writing, so two app
+    instances repairing the same legacy variant cannot both insert the same
+    pricing rows and trip ``uq_pricing_options_option_id``. The variant must be
+    read with ``pricing_options`` loaded (``get_by_id_with_pricing`` or
+    ``list_for_offer``); the returned row is the one carrying the repair.
     """
-    if not variant.allowed_principal_ids and template.allowed_principal_ids:
-        variant.allowed_principal_ids = list(template.allowed_principal_ids)
-    if not variant.pricing_options:
-        variant.pricing_options = _pricing_options_from_template(template, variant.product_id)
+    template_acl = template.allowed_principal_ids or []
+    needs_acl = not variant.allowed_principal_ids and bool(template_acl)
+    if not needs_acl and variant.pricing_options:
+        return variant
+    locked = products.lock_for_pricing_repair(variant.product_id)
+    if locked is None:
+        return variant
+    if needs_acl and not locked.allowed_principal_ids:
+        locked.allowed_principal_ids = list(template_acl)
+    if not locked.pricing_options:
+        locked.pricing_options = _pricing_options_from_template(template, locked.product_id)
+    return locked
 
 
 def _pricing_options_from_template(template: Product, variant_id: str) -> list[PricingOption]:

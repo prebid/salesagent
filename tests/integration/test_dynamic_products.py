@@ -798,3 +798,124 @@ class TestDynamicVariantPricingAndResponse:
         served = next((product for product in response.products if product.product_id == variant_id), None)
         assert served is not None
         assert served.pricing_options and served.pricing_options[0].pricing_option_id == "cpm_usd_fixed"
+
+    def test_real_registry_session_close_keeps_profile_and_publisher_template_graph(self, factory_session):
+        """The real registry closes the scoped session before variants are built (#2291).
+
+        A template linked to a profile whose canonical declaration comes from a publisher's
+        catalog needs ``inventory_profile`` and ``tenant.publishers[].format_options`` loaded
+        before that close, or ``template.format_contract`` raises DetachedInstanceError.
+        """
+        from src.core.database.repositories.uow import ProductUoW
+        from src.core.signals_agent_registry import SignalsAgentRegistry
+        from tests.factories import (
+            InventoryProfileFactory,
+            PricingOptionFactory,
+            ProductFactory,
+            SignalsAgentFactory,
+            TenantFactory,
+        )
+        from tests.factories.publisher import declare_format_options
+
+        tenant_id = "dyn-2291-real-registry"
+        domain = "news.psatest.com"
+        tenant = TenantFactory(tenant_id=tenant_id, subdomain="dyn-2291-real-registry")
+        declare_format_options(
+            tenant,
+            domain,
+            [{"format_option_id": "news_leaderboard", "format_kind": "image", "params": {"width": 728, "height": 90}}],
+        )
+        selector = [{"publisher_domain": domain, "selection_type": "all"}]
+        profile = InventoryProfileFactory(
+            tenant=tenant,
+            format_ids=None,
+            format_options=[{"publisher_domain": domain, "format_option_id": "news_leaderboard"}],
+            publisher_properties=selector,
+        )
+        template = ProductFactory(
+            tenant=tenant,
+            product_id="tmpl_2291_profile_pub",
+            is_dynamic=True,
+            is_dynamic_variant=False,
+            signals_agent_ids=["sig_agent_1"],
+            max_signals=5,
+            inventory_profile_id=profile.id,
+            format_ids=None,
+            format_options=None,
+            properties=selector,
+        )
+        PricingOptionFactory(product=template)
+        SignalsAgentFactory(tenant=tenant, agent_url="https://signals.example.com/mcp", enabled=True)
+        signal = _make_signal(
+            segment_id="seg_2291_profile_pub",
+            name="Profile Publisher",
+            value="pub_2291",
+            agent_url=tenant.agent_url,
+        )
+        real_registry = SignalsAgentRegistry()
+        with (
+            patch.object(SignalsAgentRegistry, "_fetch_signals_operator", AsyncMock(return_value=[signal])),
+            patch("src.services.dynamic_products.get_signals_agent_registry", return_value=real_registry),
+        ):
+            result = asyncio.run(generate_variants_for_brief(tenant_id, "targeting brief", tenant.agent_url))
+
+        assert len(result) == 1
+        with ProductUoW(tenant_id) as uow:
+            variant = uow.products.get_by_id_with_pricing(result[0])
+            assert variant is not None
+            assert variant.format_options == [{"publisher_domain": domain, "format_option_id": "news_leaderboard"}]
+
+    def test_concurrent_pricing_backfill_creates_one_option_per_template_option(self, factory_session):
+        """Two app instances repairing the same legacy variant must not both insert pricing rows."""
+        import threading
+
+        from src.core.database.repositories.uow import ProductUoW
+        from src.services.dynamic_products import repair_variant_from_template
+        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+
+        tenant_id = "dyn-2291-concurrent"
+        template_id = "tmpl_2291_concurrent"
+        variant_id = "tmpl_2291_concurrent__variant_legacy"
+        tenant = TenantFactory(tenant_id=tenant_id)
+        template = ProductFactory(
+            tenant=tenant,
+            product_id=template_id,
+            is_dynamic=True,
+            is_dynamic_variant=False,
+            signals_agent_ids=["sig_agent_1"],
+            max_signals=5,
+        )
+        PricingOptionFactory(product=template)
+        ProductFactory(
+            tenant=tenant,
+            product_id=variant_id,
+            is_dynamic=False,
+            is_dynamic_variant=True,
+            parent_product_id=template_id,
+            allowed_principal_ids=None,
+        )
+        barrier = threading.Barrier(2)
+        errors: list[BaseException] = []
+
+        def repair() -> None:
+            try:
+                with ProductUoW(tenant_id) as uow:
+                    variant = uow.products.get_by_id_with_pricing(variant_id)
+                    tmpl = uow.products.get_by_id_with_pricing(template_id)
+                    assert variant is not None and tmpl is not None
+                    barrier.wait(timeout=30)
+                    repair_variant_from_template(variant, tmpl, uow.products)
+            except BaseException as exc:  # noqa: BLE001 - the thread assertion reports it
+                errors.append(exc)
+
+        threads = [threading.Thread(target=repair) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert errors == []
+        with ProductUoW(tenant_id) as uow:
+            repaired = uow.products.get_by_id_with_pricing(variant_id)
+            assert repaired is not None
+            assert [option.pricing_option_id for option in repaired.pricing_options] == ["cpm_usd_fixed"]

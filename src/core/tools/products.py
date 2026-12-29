@@ -462,7 +462,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                     if template is None:
                         template = uow.products.get_by_id_with_pricing(product_obj.parent_product_id)
                     if template is not None:
-                        repair_variant_from_template(product_obj, template)
+                        product_obj = repair_variant_from_template(product_obj, template, uow.products)
             try:
                 validated_product = convert_product_model_to_schema(
                     product_obj, adapter_type=tenant_adapter_type, publisher_properties=offered.publisher_properties
