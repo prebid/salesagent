@@ -87,13 +87,13 @@
         <span id="sync-message">Loading targeting data...</span>
     </div>
 
-    <!-- Hidden inputs for AXE configuration -->
+    <!-- Hidden inputs for AXE configuration; empty for an ad server that carries no AXE keys (axe_keys None) -->
     <input type="hidden" id="axe_include_key"
-           value="{{ axe_keys.include or '' }}">
+           value="{{ (axe_keys.include if axe_keys) or '' }}">
     <input type="hidden" id="axe_exclude_key"
-           value="{{ axe_keys.exclude or '' }}">
+           value="{{ (axe_keys.exclude if axe_keys) or '' }}">
     <input type="hidden" id="axe_macro_key"
-           value="{{ axe_keys.macro or '' }}">
+           value="{{ (axe_keys.macro if axe_keys) or '' }}">
 
     <!-- Tabs for different targeting types -->
     <ul class="nav nav-tabs mb-4" role="tablist">

@@ -302,6 +302,7 @@ _AD_SERVER_PAGES = {
     "product edit form": "/products/{product_id}/edit",
     "GAM reporting page": "/reporting",
     "targeting browser": "/targeting",
+    "setup checklist": "/setup-checklist",
 }
 
 
@@ -318,6 +319,32 @@ def then_targeting_browser_shows_axe_keys(ctx: dict, datatable: list) -> None:
     shown = {field["id"]: field.get("value") for field in soup.select('input[type="hidden"][id^="axe_"]')}
     expected = {f"axe_{key}_key": value for key, value in _named_rows(datatable).items()}
     assert shown == expected, f"the targeting browser shows the AXE keys {shown}"
+
+
+def _checklist_tasks(ctx: dict) -> dict[str, Any]:
+    """The setup checklist page's tasks, by the name each shows, as rendered (``.task-item``)."""
+    soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+    return {
+        " ".join(name.get_text().split()): item
+        for item in soup.select(".task-item")
+        if (name := item.select_one(".task-name")) is not None
+    }
+
+
+@then(parsers.re(r'the setup checklist\'s "(?P<task>[^"]+)" task is (?:absent|incomplete, reading "(?P<details>.*)")$'))
+def then_setup_checklist_task(ctx: dict, task: str, details: str | None) -> None:
+    """*task* is not on the checklist at all, or it is there, incomplete, with *details* as its details line."""
+    tasks = _checklist_tasks(ctx)
+    assert tasks, "the setup checklist page shows no tasks at all"
+    item = tasks.get(task)
+    if details is None:
+        assert item is None, f"the setup checklist shows the {task!r} task"
+    else:
+        assert item is not None, f"the setup checklist has no {task!r} task"
+        assert "incomplete" in item.get("class", []), f"the {task!r} task is marked {item.get('class')}"
+        shown = item.select_one(".task-details")
+        assert shown is not None, f"the {task!r} task renders no details"
+        assert " ".join(shown.get_text().split()) == details, f"the {task!r} task reads {shown.get_text()!r}"
 
 
 @when(parsers.parse('the operator submits the add product form for "{selection}" with:'))

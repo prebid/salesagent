@@ -48,13 +48,18 @@ def _axe_key_lines(axe: AxeKeys) -> list[str]:
     return [f"{label}: {key}" for label, key in keys.items() if key]
 
 
-def _axe_keys_task(tenant_id: str, connections: tuple[AdServerConnection, ...]) -> "SetupTask":
-    """The AXE segment keys task: complete when each of the seller's connections holds all three keys.
+def _axe_keys_task(tenant_id: str, connections: tuple[AdServerConnection, ...]) -> "SetupTask | None":
+    """The AXE segment keys task: complete when each connection whose ad server carries AXE keys holds all three.
 
-    AXE (Audience Exchange) targeting is part of the AdCP protocol specification; it is
-    recommended, not required, so media buys can be created without it.
+    ``None`` when no connection's ad server carries AXE keys (``axe_keys()`` answers ``None``):
+    the seller has nothing to set, so the checklist asks nothing. AXE (Audience Exchange)
+    targeting is part of the AdCP protocol specification; it is recommended, not required, so
+    media buys can be created without it.
     """
-    per_connection = [_axe_key_lines(connection.settings.axe_keys()) for connection in connections]
+    carried = [axe for connection in connections if (axe := connection.settings.axe_keys()) is not None]
+    if not carried:
+        return None
+    per_connection = [_axe_key_lines(axe) for axe in carried]
     axe_keys_configured = all(len(lines) == 3 for lines in per_connection)
     return SetupTask(
         key="axe_segment_keys",
@@ -654,8 +659,9 @@ class SetupChecklistService:
             )
         )
 
-        # 4. AXE Segment Keys Configuration (RECOMMENDED - part of AdCP spec)
-        tasks.append(_axe_keys_task(self.tenant_id, connections))
+        # 4. AXE Segment Keys Configuration (RECOMMENDED - part of AdCP spec), for an ad server that carries them
+        if (axe_task := _axe_keys_task(self.tenant_id, connections)) is not None:
+            tasks.append(axe_task)
 
         # 5. Slack Integration
         slack_configured = bool(tenant.slack_webhook_url)

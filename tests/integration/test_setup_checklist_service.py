@@ -449,7 +449,7 @@ class TestSetupChecklistService:
             )
             db_session.add(currency3)
 
-            # The mock adapter (AXE keys are GAM's settings, so the AXE task stays open)
+            # The mock adapter (it carries no AXE keys, so the checklist has no AXE task)
             adapter_config3 = AdapterConfig(tenant_id=tenant_ids[2], adapter_type="mock")
             db_session.add(adapter_config3)
 

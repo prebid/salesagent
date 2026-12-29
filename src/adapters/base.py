@@ -301,9 +301,13 @@ class AdapterSettings(BaseModel):
         """
         return ConnectionSummary()
 
-    def axe_keys(self) -> AxeKeys:
-        """The AXE segment keys these settings hold; an adapter that holds none answers none set."""
-        return AxeKeys()
+    def axe_keys(self) -> AxeKeys | None:
+        """The AXE segment keys these settings hold; ``None``: this ad server carries no AXE keys.
+
+        ``AxeKeys`` with a key unset is a key the seller has yet to set; ``None`` is an ad server
+        with nothing to set, which the setup checklist asks nothing of.
+        """
+        return None
 
     def is_configured(self) -> bool:
         """Whether these settings hold every value the adapter's operations need.

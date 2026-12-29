@@ -175,6 +175,22 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | exclude | bdd_axe_e |
       | macro   | bdd_axe_m |
 
+  # The setup checklist asks for AXE segment keys only of an ad server that carries them
+  # (AdapterSettings.axe_keys() answers None for one that carries none). A seller running the mock
+  # has nothing to set, so it sees no AXE task; it saw one at 0/3 that no page could complete. A
+  # seller running Google Ad Manager with no keys set still sees the task, incomplete.
+  @T-ADMIN-ADSETTINGS-044
+  Scenario Outline: The setup checklist asks for AXE keys only of an ad server that carries them - <ad_server>
+    Given the seller runs the "<ad_server>" ad server
+    When the operator opens the seller's setup checklist
+    Then the page returns status 200
+    And the setup checklist's "AXE Segment Keys" task is <axe_task>
+
+    Examples:
+      | ad_server         | axe_task                                                                                 |
+      | mock              | absent                                                                                   |
+      | google_ad_manager | incomplete, reading "Configure all three keys: include, exclude, macro (0/3 configured)" |
+
   # The reporting page is Google Ad Manager's, so a seller running another ad server is refused as
   # GAM's other routes refuse it (T-ADMIN-REFUSAL-070): its ad server doesn't report this way. Its
   # record needs no repair, so the page links back to the seller's dashboard.
