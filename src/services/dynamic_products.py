@@ -19,7 +19,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import attributes
 
 from src.core.database.database_session import get_db_session
-from src.core.database.models import Product, ProductPublisherSelection
+from src.core.database.models import PricingOption, Product, ProductPublisherSelection
 from src.core.database.repositories.product import ProductRepository
 from src.core.publisher_format_catalog import stored_declaration
 from src.core.signals_agent_registry import get_signals_agent_registry
@@ -27,7 +27,7 @@ from src.core.signals_agent_registry import get_signals_agent_registry
 logger = logging.getLogger(__name__)
 
 
-async def generate_variants_for_brief(tenant_id: str, brief: str, our_agent_url: str | None = None) -> list[Product]:
+async def generate_variants_for_brief(tenant_id: str, brief: str, our_agent_url: str | None = None) -> list[str]:
     """Generate product variants from signals agents based on buyer's brief.
 
     Uses the singleton SignalsAgentRegistry which handles:
@@ -41,7 +41,12 @@ async def generate_variants_for_brief(tenant_id: str, brief: str, our_agent_url:
         our_agent_url: Our sales agent URL for deployment specification (optional)
 
     Returns:
-        List of Product variants (newly created or existing)
+        IDs of Product variants (newly created or existing), in template order.
+
+    Rows are not returned: the UoW commits and closes before this function
+    returns, and no session in this codebase sets ``expire_on_commit=False``,
+    so an ORM row read after the block raises DetachedInstanceError. Callers
+    re-read the variants through their own UoW while converting them (#2291).
     """
     variants = []
 
@@ -127,7 +132,8 @@ async def generate_variants_for_brief(tenant_id: str, brief: str, our_agent_url:
                 logger.error(f"Error generating variants for template {template.product_id}: {e}", exc_info=True)
                 continue
 
-    return variants
+        # Read the IDs before the context manager exits: commit expires the rows.
+        return [variant.product_id for variant in variants]
 
 
 def generate_variants_from_signals(
@@ -187,6 +193,10 @@ def generate_variants_from_signals(
                 new_expiration = datetime.now(UTC) + timedelta(days=ttl_days)
                 if not existing.expires_at or existing.expires_at < new_expiration:
                     existing.expires_at = new_expiration
+                # Variants made before #2291 have no pricing options; give them
+                # the template's now so an old row cannot fail the whole catalogue.
+                if not existing.pricing_options:
+                    existing.pricing_options = _pricing_options_from_template(template, existing.product_id)
                 variants.append(existing)
                 logger.debug(f"Updated existing variant {variant_id}")
                 continue
@@ -284,6 +294,25 @@ def generate_variant_id(template_id: str, activation_key: dict) -> str:
     return f"{template_id}__variant_{hash_suffix}"
 
 
+def _pricing_options_from_template(template: Product, variant_id: str) -> list[PricingOption]:
+    """New PricingOption rows copying *template*'s pricing options onto *variant_id* (#2291)."""
+    return [
+        PricingOption.create(
+            tenant_id=template.tenant_id,
+            product_id=variant_id,
+            pricing_option_id=option.pricing_option_id,
+            pricing_model=option.pricing_model,
+            rate=option.rate,
+            currency=option.currency,
+            is_fixed=option.is_fixed,
+            price_guidance=option.price_guidance,
+            parameters=option.parameters,
+            min_spend_per_package=option.min_spend_per_package,
+        )
+        for option in template.pricing_options
+    ]
+
+
 def create_variant_from_template(
     template: Product, signal: dict, activation_key: dict, variant_id: str, brief: str
 ) -> Product:
@@ -361,6 +390,9 @@ def create_variant_from_template(
         "publisher_selections": ProductPublisherSelection.from_selectors(
             template.tenant_id, template.stored_publisher_properties
         ),
+        # A product needs at least one pricing option to convert to the AdCP schema
+        # (core/product.json); a variant with none failed conversion downstream (#2291).
+        "pricing_options": _pricing_options_from_template(template, variant_id),
         "delivery_measurement": template.delivery_measurement,
         "product_card": template.product_card,
         "product_card_detailed": template.product_card_detailed,

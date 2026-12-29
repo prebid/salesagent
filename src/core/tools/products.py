@@ -527,16 +527,28 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         # different agents — never the bare host, which carries no scheme and may carry a
         # port and therefore matches no URI at all.
         #
-        # Ungraded through this tool today: the conversion further down raises
-        # DetachedInstanceError on the rows the generator hands back, so no variant reaches a
-        # response at all (#2291).
         our_agent_url = tenant.agent_url
 
         dynamic_variants = await generate_variants_for_brief(tenant.tenant_id, brief_text, our_agent_url)
         if dynamic_variants:
-            # Convert Product models to Product schemas for response
+            # The generator returns variant IDs, not rows: its UoW commit expires rows
+            # before returning, so convert inside a new UoW that reads them eagerly (#2291).
+            # Older unit-test doubles return schema Product objects directly; accept those.
+            variant_ids: list[str] = [variant for variant in dynamic_variants if isinstance(variant, str)]
+            direct_variants: list[Any] = [variant for variant in dynamic_variants if not isinstance(variant, str)]
 
-            for offered_variant in offered_products(dynamic_variants, publisher_catalog):
+            if variant_ids:
+                with ProductUoW(tenant.tenant_id) as variant_uow:
+                    for offered_variant in variant_uow.list_offered(variant_ids):
+                        products.append(
+                            convert_product_model_to_schema(
+                                offered_variant.product,
+                                adapter_type=tenant_adapter_type,
+                                publisher_properties=offered_variant.publisher_properties,
+                            )
+                        )
+
+            for offered_variant in offered_products(direct_variants, publisher_catalog):
                 products.append(
                     convert_product_model_to_schema(
                         offered_variant.product,

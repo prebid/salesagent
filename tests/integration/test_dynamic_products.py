@@ -18,6 +18,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import Product, Tenant
 from src.services.dynamic_products import (
     archive_expired_variants,
+    generate_variant_id,
     generate_variants_for_brief,
 )
 
@@ -572,3 +573,98 @@ class TestArchiveExpiredVariants:
 
         count = archive_expired_variants(tenant_id=None)
         assert count == 2
+
+
+class TestDynamicVariantPricingAndResponse:
+    """Regression tests for #2291: dynamic variants in get_products.
+
+    The generator used to hand detached, expired ORM rows to get_products, which
+    raised DetachedInstanceError on the first attribute read, and a new variant
+    had no PricingOption rows so conversion failed even when attached.
+    """
+
+    def test_generate_returns_ids_and_copies_template_pricing(self, integration_db):
+        from decimal import Decimal
+
+        from src.core.database.models import PricingOption
+
+        tenant_id = "test_tenant_2291"
+        _ensure_tenant(tenant_id)
+        _create_dynamic_template(tenant_id, product_id="tmpl_2291")
+        with get_db_session() as session:
+            session.add(
+                PricingOption.create(
+                    tenant_id=tenant_id,
+                    product_id="tmpl_2291",
+                    pricing_model="cpm",
+                    currency="USD",
+                    is_fixed=True,
+                    rate=Decimal("12.50"),
+                )
+            )
+            session.commit()
+
+        signal = _make_signal(segment_id="seg_2291", name="Auto Intenders", value="auto_2291")
+        with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+            registry = AsyncMock()
+            registry.get_signals = AsyncMock(return_value=[signal])
+            mock_get.return_value = registry
+
+            result = asyncio.run(generate_variants_for_brief(tenant_id, "targeting brief", OUR_AGENT_URL))
+
+        # IDs, not detached rows: the caller re-reads them inside its own UoW.
+        assert len(result) == 1
+        assert isinstance(result[0], str)
+
+        from sqlalchemy import select
+
+        with get_db_session() as session:
+            variant = session.scalars(select(Product).filter_by(tenant_id=tenant_id, product_id=result[0])).one()
+            assert variant.is_dynamic_variant is True
+            assert len(variant.pricing_options) == 1
+            option = variant.pricing_options[0]
+            assert option.pricing_option_id == "cpm_usd_fixed"
+            assert option.pricing_model == "cpm"
+            assert option.currency == "USD"
+            assert option.is_fixed is True
+            assert option.rate == Decimal("12.50")
+
+    @pytest.mark.asyncio
+    async def test_get_products_serves_dynamic_variant(self, integration_db):
+        from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2291"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            PrincipalFactory(tenant=tenant, principal_id="principal-1")
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_2291",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=["sig_agent_1"],
+                max_signals=5,
+                allowed_principal_ids=None,
+            )
+            PricingOptionFactory(product=template)
+            signal = _make_signal(
+                segment_id="seg_2291",
+                name="Auto Intenders",
+                value="auto_2291",
+                agent_url=tenant.agent_url,
+            )
+
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=[signal])
+                mock_get.return_value = registry
+                env.mock["dynamic_variants"].side_effect = generate_variants_for_brief
+
+                response = await env.call_impl(brief="test brief")
+
+        variant_id = generate_variant_id("tmpl_2291", signal["deployments"][0]["activation_key"])
+        variant = next((p for p in response.products if p.product_id == variant_id), None)
+        assert variant is not None
+        assert variant.pricing_options
+        assert variant.pricing_options[0].pricing_option_id == "cpm_usd_fixed"
