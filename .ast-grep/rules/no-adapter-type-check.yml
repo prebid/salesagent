@@ -1,0 +1,93 @@
+# No code outside an adapter module asks which ad server it holds by its type or members (#2523).
+#
+# Part of the boundary rules; their reasons are in no-ad-server-id-branch.yml. Testing an
+# adapter's class, or probing an adapter for a member only one ad server has, is the same
+# question as comparing the id, asked another way.
+#
+# WHAT THIS BANS, in src/ and scripts/ outside src/adapters/ and the factory:
+#   - an adapter module's class as the class side of isinstance / issubclass, alone or in a
+#     tuple, or compared with type(x): `gam.Adapter`, `mock.Settings`, or a name the file imports
+#     from src.adapters.gam or src.adapters.mock (`from src.adapters.gam.settings import OAuth`);
+#   - hasattr / getattr on an adapter (`adapter`, `self.adapter`, `adapter_class`,
+#     `seller_connections`, `type(adapter)`, `gam.Adapter`), or for a member only an ad server's
+#     own code has (GAM's managers, a `supports_*` capability). A capability is declared on the
+#     contract (src/adapters/base.py), and every adapter answers it.
+#
+# No site is allowlisted, and none may be: an `ast-grep-ignore` naming this rule is counted by
+# .pre-commit-hooks/check_ad_server_id_branch_count.py (`unlisted_ignores`, baseline 0).
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: no-adapter-type-check
+language: Python
+severity: error
+message: >-
+  No code outside an adapter module tests an adapter's class or probes an adapter for a member.
+  Put the behavior on the adapter, or declare the capability on the contract
+  (src/adapters/base.py), and call it through the adapter the factory builds.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/adapters/**"
+  - "src/core/adapter_factory.py"
+utils:
+  class-test-arguments:
+    kind: argument_list
+    inside:
+      kind: call
+      has:
+        field: function
+        regex: ^(isinstance|issubclass)$
+  class-test-operand:
+    any:
+      - inside:
+          matches: class-test-arguments
+      - inside:
+          kind: tuple
+          inside:
+            matches: class-test-arguments
+      - inside:
+          kind: comparison_operator
+          has:
+            pattern: type($$$)
+rule:
+  any:
+    - all:
+        - kind: attribute
+        - regex: ^(gam|mock)\.[A-Z]
+        - matches: class-test-operand
+    - all:
+        - kind: identifier
+        - pattern: $C
+        - matches: class-test-operand
+        - inside:
+            stopBy: end
+            kind: module
+            has:
+              stopBy: end
+              kind: import_from_statement
+              all:
+                - has:
+                    field: module_name
+                    regex: ^src\.adapters\.(gam|mock)(\.|$)
+                - has:
+                    field: name
+                    any:
+                      - pattern: $C
+                      - has:
+                          field: alias
+                          pattern: $C
+    - all:
+        - kind: call
+        - has:
+            field: function
+            regex: ^(hasattr|getattr)$
+        - has:
+            field: arguments
+            any:
+              - has:
+                  nthChild: 1
+                  regex: (^|[._])(adapter|ad_server|adapter_class)$|^type\(.*(adapter|ad_server)\)$|^(gam|mock)\.
+              - has:
+                  nthChild: 2
+                  regex: ^["'](orders_manager|creatives_manager|targeting_manager|client_manager|auth_manager|inventory_manager|supports_[a-z_]+)["']$

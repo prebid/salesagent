@@ -125,10 +125,12 @@ docs/
                 ┌─────────────┼─────────────┐
                 ▼             ▼             ▼
         ┌──────────────┐ ┌────────┐ ┌──────────────┐
-        │ Google Ad    │ │ Kevel  │ │ Mock         │
-        │ Manager      │ │        │ │ Adapter      │
+        │ Google Ad    │ │ Mock   │ │ (others      │
+        │ Manager      │ │ Adapter│ │ return later)│
         └──────────────┘ └────────┘ └──────────────┘
 ```
+
+Every ad server adapter except Google Ad Manager (Kevel, Triton Digital, Broadstreet and Xandr) is temporarily removed while the adapter layer is refactored (#2523). None of them had a confirmed deployment. Each one returns, in its own pull request, when the refactoring is finished.
 
 ## Key components
 

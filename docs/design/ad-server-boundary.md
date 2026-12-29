@@ -217,7 +217,8 @@ after that unit has closed. The operations page reads delivery through the daily
 `delivery_for_media_buy`, so the page and the report show the same figures for every buy. The owner
 doesn't resolve when the buy's principal is gone, or when its account is in a status that blocks
 operations (suspended, closed, payment required). The push and the operations page then refuse the
-buy, and the ad server is asked nothing.
+buy, and the ad server is asked nothing. The order-approval poller runs as the buyer the order was
+booked for.
 
 **The hold of a changed creative under review** acts for the sync's caller on the account the
 request names: the creative's buys on that account, through their products' adapters. A request on
