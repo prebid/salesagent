@@ -38,7 +38,7 @@ from typing import Any
 
 import pytest
 
-from scripts.audit import ledger, storyboard_spec
+from scripts.audit import ledger, storyboard_run_diff, storyboard_runner_score, storyboard_spec
 from scripts.setup.seed_storyboard_tenant import STORYBOARD_TOKEN, STORYBOARD_VIRTUAL_HOST
 from tests.storyboard import collected, corrected_storyboards, corrected_vectors
 from tests.storyboard.bundle import materialize_bundle as _materialize_bundle
@@ -515,7 +515,7 @@ def _graded_total(summary: dict[str, Any]) -> int:
 
 #: Per-protocol floor on the runner's own ``passed`` count, the one number no pytest
 #: outcome can carry. See :func:`_below_pass_floor`.
-_PASS_FLOOR_PATH = _REPO_ROOT / ".storyboard-pass-floor"
+_PASS_FLOOR_PATH = _REPO_ROOT / storyboard_runner_score.PASS_FLOOR
 
 
 def _pass_floor(protocol: str) -> int:
@@ -532,7 +532,7 @@ def _pass_floor(protocol: str) -> int:
             f"{_PASS_FLOOR_PATH} is committed and missing from this checkout, so there is no floor "
             f"to grade {protocol!r} against. A default of 0 is a floor nothing can breach."
         )
-    recorded = json.loads(_PASS_FLOOR_PATH.read_text(encoding="utf-8"))
+    recorded = storyboard_runner_score.pass_floors(_PASS_FLOOR_PATH.parent)
     if protocol not in recorded:
         raise KeyError(
             f"{_PASS_FLOOR_PATH.name} records no floor for {protocol!r} (it has {sorted(recorded)}). "
@@ -721,10 +721,9 @@ def _drain_grading_replay_rows() -> None:
 def _collect_checks(protocol: str) -> list[dict[str, Any]]:
     """One entry per (protocol, track, storyboard_id, step_id): a failure or a skip.
 
-    Passed checks are not enumerated individually — the runner's summary
-    reports a pass/fail/skip count, not a per-check pass record — so a
-    passing check has no ledger identity to track; only failures and skips
-    are gradeable per-check here.
+    Check the runner's full record against the named baseline from run 52322600410.
+    Keep the independent count floor because the runner includes aggregate checks
+    without individually addressable step records.
     """
     _drain_grading_replay_rows()
     summary = _run_storyboard_runner(protocol)
@@ -768,6 +767,22 @@ def _collect_checks(protocol: str) -> list[dict[str, Any]]:
         checks.append(_no_graded_checks(protocol, summary))
     elif (breach := _below_pass_floor(protocol, summary)) is not None:
         checks.append(breach)
+    if _graded_total(summary):
+        required = json.loads((_REPO_ROOT / "tests/storyboard/passing_steps.json").read_text())[protocol]
+        record = _REPO_ROOT / "test-results" / f"storyboard_run_{protocol}.json"
+        for key, cause in storyboard_run_diff.lost_passes(record, required).items():
+            track, scenario, step = key.split("::", 2)
+            checks.append(
+                {
+                    "protocol": protocol,
+                    "track": track,
+                    "storyboard_id": scenario,
+                    "step_id": step,
+                    "status": "fail",
+                    "reason_kind": "lost_pass",
+                    "reason": f"Previously passing step is now {cause}",
+                }
+            )
     return checks
 
 
@@ -844,7 +859,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
 #: protocol that graded fewer passes than ``.storyboard-pass-floor`` (a passing check now
 #: fails, is skipped, or stopped running), a run that graded nothing, a stale ledger entry,
 #: or a missing bundle. Every other failing check is the runner grading a gap.
-_REGRESSION_KINDS = frozenset({"below_pass_floor", "no_graded_checks", "ledger", "config"})
+_REGRESSION_KINDS = frozenset({"lost_pass", "below_pass_floor", "no_graded_checks", "ledger", "config"})
 
 
 def test_storyboard_check(storyboard_check: dict[str, Any]) -> None:

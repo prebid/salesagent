@@ -186,9 +186,18 @@ def _spec_task_status(step: Any) -> str:
     return _WORKFLOW_STATUS_TO_SPEC_STATUS.get(getattr(step, "status", "") or "", "unknown")
 
 
-def task_is_open(state: str) -> bool:
-    """Spec states from which a task may be completed."""
-    return state in {"submitted", "working", "input-required"}
+def task_is_open(step: Any) -> bool:
+    return _spec_task_status(step) in {"submitted", "working", "input-required"}
+
+
+def _task_fields(task: Any) -> dict[str, Any]:
+    context = getattr(task, "context", None)
+    public_id = getattr(context, "task_id", None)
+    request = getattr(task, "request_data", None)
+    return {
+        "task_id": public_id if isinstance(public_id, str) else task.step_id,
+        "has_webhook": isinstance(request, dict) and request.get("push_notification_config") is not None,
+    }
 
 
 def _task_timestamps(step: Any) -> tuple[Any, Any, Any]:
@@ -257,8 +266,7 @@ async def _list_tasks_impl(
         by_protocol = _stored_matching(_DOMAIN_BY_TOOL, _requested(filters.protocol, filters.protocols))
         tool_names = by_type if by_protocol is None else [t for t in by_protocol if by_type is None or t in by_type]
         step_ids = filters.task_ids
-    # created_after/created_before/updated_after/updated_before, context_contains and
-    # has_webhook are not applied yet: a buyer naming one gets the listing unnarrowed by it.
+    # Date and context filters are still unsupported.
 
     # sort.field defaults to created_at and sort.direction to desc in the pin.
     sort = req.sort
@@ -289,22 +297,24 @@ async def _list_tasks_impl(
             statuses=statuses,
             tool_names=tool_names,
             step_ids=step_ids,
+            account_id=identity.account.account_id if identity.account is not None else None,
+            has_webhook=req.filters.has_webhook if req.filters is not None else None,
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
-            account_id=identity.account.account_id if identity.account else None,
         )
 
         tasks = uow.workflows.list_by_tenant(
             statuses=statuses,
             tool_names=tool_names,
             step_ids=step_ids,
+            account_id=identity.account.account_id if identity.account is not None else None,
+            has_webhook=req.filters.has_webhook if req.filters is not None else None,
             object_type=object_type,
             object_id=object_id,
             offset=offset,
             limit=limit,
             principal_id=principal_id,
-            account_id=identity.account.account_id if identity.account else None,
             order=order,
         )
 
@@ -320,7 +330,7 @@ async def _list_tasks_impl(
 
             formatted_tasks.append(
                 TaskSummary(
-                    task_id=task.step_id,
+                    **_task_fields(task),
                     task_type=task_type,
                     domain=_DOMAIN_BY_TASK_TYPE[task_type],
                     status=_spec_task_status(task),
@@ -350,8 +360,16 @@ async def _get_task_status_impl(
     with WorkflowUoW(tenant.tenant_id) as uow:
         assert uow.workflows is not None
 
+        # SCOPED TO THE CALLER'S PRINCIPAL, which is what req.account's obligation amounts
+        # to here: "Sellers MUST return REFERENCE_NOT_FOUND for a task_id that exists only
+        # under a different account or principal" (get-task-status-status-request.json @ 3.1.1).
+        # The lookup was tenant-scoped only, so any authenticated principal could read
+        # another's task by id -- the opening request and response_data included. The raised
+        # error is identical to the absent case, so it does not reveal that the task exists.
         task = uow.workflows.get_by_step_id_or_raise(
-            req.task_id, principal_id=principal_id, account_id=identity.account.account_id if identity.account else None
+            req.task_id,
+            principal_id=principal_id,
+            account_id=identity.account.account_id if identity.account is not None else None,
         )
 
         # No mapping read. The object mappings fed a non-spec ``associated_objects`` field
@@ -365,7 +383,7 @@ async def _get_task_status_impl(
         # spells it protocol (AdcpProtocol, 7 members), list-tasks-response tasks[] spells it
         # domain (Domain, 3) -- so both read the same map rather than each deriving its own.
         task_detail = GetTaskStatusResponse(
-            task_id=task.step_id,
+            **_task_fields(task),
             task_type=task_type,
             protocol=_DOMAIN_BY_TASK_TYPE[task_type],
             status=_spec_task_status(task),
@@ -476,10 +494,12 @@ async def _complete_task_impl(
         # SCOPED, like the read. The same unscoped lookup made this a cross-principal
         # WRITE: principal A could complete principal B's task (#1808).
         task = uow.workflows.get_by_step_id_or_raise(
-            task_id, principal_id=principal_id, account_id=identity.account.account_id if identity.account else None
+            task_id,
+            principal_id=principal_id,
+            account_id=identity.account.account_id if identity.account is not None else None,
         )
 
-        if not task_is_open(_spec_task_status(task)):
+        if not task_is_open(task):
             # `resource_id` is conflict.json's own name; `task_id` was a local synonym.
             # FIXME(#2099): `status` is not in the pinned shape -- the pin models a
             # conflict as expected_version vs current_version, not a status string.
@@ -489,14 +509,14 @@ async def _complete_task_impl(
 
         if status == "completed":
             uow.workflows.update_status(
-                task_id,
+                task.step_id,
                 status=status,
                 completed_at=completed_time,
                 response_data=response_data or {"manually_completed": True, "completed_by": principal_id},
             )
         else:
             uow.workflows.update_status(
-                task_id,
+                task.step_id,
                 status=status,
                 completed_at=completed_time,
                 error_message=error_message or "Task marked as failed manually",

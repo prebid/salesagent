@@ -938,7 +938,7 @@ class ContextManager(DatabaseManager):
                 # that key on it; the SDK payload gets validate_webhook_task_type's
                 # coerced COPY, inside notify() (salesagent-yi3s).
                 webhook_task = WebhookTaskContext(
-                    task_id=step.step_id,
+                    task_id=context.task_id or step.step_id,
                     task_type=task_type_str,
                     tenant_id=derived_tenant_id,
                     principal_id=derived_principal_id,

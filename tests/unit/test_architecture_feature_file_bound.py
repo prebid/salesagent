@@ -69,9 +69,6 @@ FEATURES_DIR = BDD_DIR / "features"
 #   for a sales agent where the spec names them at all:
 #     BR-UC-015 sync_event_sources, log_event · BR-UC-016 sync_audiences
 #     BR-UC-023 sync_catalogs · BR-UC-017 report_usage, get_account_financials
-#     BR-UC-032 comply_test_controller -- named in no role table, and its pinned
-#       request schema reads "Sandbox only -- sellers MUST NOT expose this tool in
-#       production", so anything bound here must be a sandbox-only surface
 #
 #   ANOTHER AGENT ROLE'S contract. Not a sales-agent obligation in any edition of
 #   the spec, so no binding of these can grade this seller:
@@ -101,7 +98,6 @@ UNBOUND_ALLOWLIST: set[str] = {
     "BR-UC-027-manage-async-tasks.feature",
     "BR-UC-028-manage-collection-lists.feature",
     "BR-UC-030-manage-governance-binding.feature",
-    "BR-UC-032-compliance-test-controller.feature",
 }
 
 _FEATURE_REF = re.compile(r"BR-UC-[0-9A-Za-z.\-]+\.feature")

@@ -21,4 +21,7 @@ class TaskScenarios(ScenarioBase):
         context: ToolContext | None = None,
     ) -> dict[str, Any]:
         identity = self._writable("force_task_completion")
-        return complete_task(identity, task_id, result).body()
+        # Finish notification delivery before the controller's request loop exits.
+        import asyncio
+
+        return (await asyncio.to_thread(complete_task, identity, task_id, result)).body()

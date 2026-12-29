@@ -2258,8 +2258,7 @@ def then_experimental_features_contains(ctx: dict, feature: str) -> None:
 # ══════════════════════════════════════════════════════════════════════════
 # Batch 6 (salesagent-e4ad): compliance_testing / specialisms / advisory errors
 #
-# The capabilities builder never emits the compliance_testing block (#1724), so its
-# Given records intent and the scenario xfails at the first Then. specialisms and
+# The controller is opt-in. The Given installs the registry row for this scenario.
 # supported_protocols are declaration-driven: the specialisms scenario declares
 # through ``the tenant declares specialisms ... with supported_protocols ...``
 # (a real tenant write) and grades the emitted union on the wire.
@@ -2270,10 +2269,10 @@ def then_experimental_features_contains(ctx: dict, feature: str) -> None:
 
 
 @given("the tenant declares the compliance-testing scenarios it implements")
-def given_compliance_scenarios(ctx: dict) -> None:
-    """Declare compliance_testing support. Production emits no compliance_testing
-    block (#1592) — records intent; the scenario xfails at the first Then."""
-    _config(ctx)["compliance_testing"] = True
+def given_compliance_scenarios(installed_controller) -> None:
+    from src.core.tools.registry import compliance_testing_scenarios
+
+    assert compliance_testing_scenarios()
 
 
 @given("the seller surfaces an advisory warning during discovery")
@@ -2320,12 +2319,12 @@ def then_compliance_scenarios_excludes(ctx: dict, value: str) -> None:
     assert value not in scenarios, f"compliance_testing.scenarios must exclude {value!r}: {scenarios!r}"
 
 
-def _controller_list_scenarios(ctx: dict) -> set[str] | None:
-    """Scenario ids the seller's comply_test_controller returns for
-    scenario:'list_scenarios' — the schema's named runtime source of truth. This
-    seller exposes NO comply_test_controller in production (#1592), so there is no
-    reference set to cross-check against; returns None (REPORTED, salesagent-e4ad)."""
-    return None
+def _controller_list_scenarios(ctx: dict) -> set[str]:
+    """The installed SDK store's list, cross-checked on both wires by UC-032."""
+    from src.compliance_testing.sdk import implemented_scenarios
+    from src.compliance_testing.store import SalesAgentControllerStore
+
+    return set(implemented_scenarios(SalesAgentControllerStore))
 
 
 @then(
@@ -2342,8 +2341,6 @@ def then_compliance_scenarios_subset(ctx: dict) -> None:
     are the scenario consts ``compliance/comply-test-controller-request.json`` binds params to
     in its ``allOf`` conditionals (that schema's ``scenario`` itself is an open string).
 
-    This seller exposes no comply_test_controller (#1724), so the reference set is
-    unavailable and the scenario strict-xfails earlier, on the unemitted block.
     """
     canonical = {
         branch["if"]["properties"]["scenario"]["const"]
@@ -2352,10 +2349,6 @@ def then_compliance_scenarios_subset(ctx: dict) -> None:
     }
     advertised = set(wire_field(ctx, "compliance_testing.scenarios")) & canonical
     controller_scenarios = _controller_list_scenarios(ctx)
-    assert controller_scenarios is not None, (
-        "seller exposes no comply_test_controller list_scenarios to cross-check the "
-        "advertised compliance_testing.scenarios against (production gap #1724)"
-    )
     extra = advertised - controller_scenarios
     assert not extra, (
         f"compliance_testing.scenarios advertises canonical ids the controller does not return: {sorted(extra)}"

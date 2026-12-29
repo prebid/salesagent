@@ -11,11 +11,12 @@ storyboards assert on ``path: "error"``, so they are returned, never raised.
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Annotated, Any, ClassVar
 
 from adcp.types import AccountReference, AccountReferenceById, AccountReferenceByNaturalKey
 from adcp.types import BrandReference as LibraryBrandReference
 from adcp.types import ComplyTestControllerRequest as LibraryComplyTestControllerRequest
+from adcp.types.base import NoExplicitNull
 from adcp.types.domains.compliance.comply_test_controller_request import Account as LibrarySandboxAccount
 from adcp.types.domains.compliance.comply_test_controller_request import Params as LibraryParams
 from adcp.types.domains.compliance.comply_test_controller_response import (
@@ -58,10 +59,10 @@ class ControllerAccount(LibrarySandboxAccount):
         return None
 
 
-class ControllerParams(LibraryParams):
-    """Defer completion validation until we know which task the caller owns."""
+class Params(LibraryParams):
+    """Only the originating task can select the result schema. Preserve the submitted document."""
 
-    result: dict[str, Any] | None = None  # type: ignore[assignment]  # SDK response union injects defaults
+    result: Annotated[dict[str, Any] | None, NoExplicitNull] = None  # type: ignore[assignment]  # preserve the raw result
 
 
 class ComplyTestControllerRequest(BuyerRequest, LibraryComplyTestControllerRequest):
@@ -80,7 +81,7 @@ class ComplyTestControllerRequest(BuyerRequest, LibraryComplyTestControllerReque
 
     account: ControllerAccount | None = None
 
-    params: ControllerParams | None = None
+    params: Annotated[Params | None, NoExplicitNull] = None
 
     def get_account(self) -> None:
         return None

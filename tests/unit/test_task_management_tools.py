@@ -147,12 +147,13 @@ class TestListTasksTool:
             statuses=["requires_approval"],
             tool_names=None,
             step_ids=None,
+            account_id=None,
+            has_webhook=None,
             object_type=None,
             object_id=None,
             # list_tasks scopes to the caller now (#1808); it listed the
             # whole tenant, so every buyer saw every other buyer's tasks.
             principal_id="principal_123",
-            account_id=None,
         )
 
 

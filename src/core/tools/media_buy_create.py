@@ -2582,7 +2582,12 @@ async def _create_media_buy_impl(
             # The products buyers are offered, through the read get_products and the catalog
             # use: a product no verified property backs is unknown here too, on the path that
             # holds the buy for review as much as on the auto-approved one (#1845).
-            products = [offered.product for offered in validation_uow.list_offered(product_ids)]
+            products = [
+                offered.product
+                for offered in validation_uow.list_offered(
+                    product_ids, sandbox_principal_id=identity.sandbox_principal_id
+                )
+            ]
 
             # Build product lookup map
             product_map = {p.product_id: p for p in products}
@@ -3346,7 +3351,7 @@ async def _create_media_buy_impl(
         # Lazy: tests patch src.core.tools.products.get_product_catalog; the call-time import binds the patched object.
         from src.core.tools.products import get_product_catalog
 
-        catalog = get_product_catalog(tenant_id=tenant.tenant_id)
+        catalog = get_product_catalog(tenant_id=tenant.tenant_id, sandbox_principal_id=identity.sandbox_principal_id)
         product_ids = req.get_product_ids()
         products_in_buy = [p for p in catalog if p.product_id in product_ids]
 

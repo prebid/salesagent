@@ -1,12 +1,6 @@
 """ComplyTestControllerEnv -- integration environment for the sandbox-only ``comply_test_controller``.
 
-The controller is wired only on a deployment that opts in (``src/compliance_testing``,
-``src/core/tools/registry.py::_install_compliance_testing``), so it has no registry row in
-the test process and no transport can reach it here. This env therefore drives the
-implementation directly (``call_impl``) against a real database, and reads the seeded state
-back through the SAME reads production serves: ``ProductUoW.list_offered`` plus the wire
-conversion ``get_products`` uses, and the access-scoped account lookup.
-
+The opt-in fixture installs the production registry row for wire tests.
 Nothing external is patched: the controller writes only this seller's own tables.
 """
 
@@ -21,6 +15,8 @@ from tests.harness._base import IntegrationEnv
 class ComplyTestControllerEnv(IntegrationEnv):
     """A mock-adapter tenant that declares sandbox accounts, and its principal."""
 
+    MCP_TOOL = A2A_SKILL = "comply_test_controller"
+    RESPONSE_MODEL = dict
     EXTERNAL_PATCHES: dict[str, str] = {}
 
     def __init__(self, **kwargs: Any) -> None:
@@ -89,7 +85,7 @@ class ComplyTestControllerEnv(IntegrationEnv):
         from src.core.database.repositories.uow import ProductUoW
 
         with ProductUoW(self._tenant_id) as uow:
-            return bool(uow.list_offered([product_id]))
+            return bool(uow.list_offered([product_id], sandbox_principal_id=self._principal_id))
 
     def offered_product(self, product_id: str) -> Any:
         """The product as ``get_products`` would serve it, or ``None`` when buyers are not offered it."""
@@ -97,7 +93,7 @@ class ComplyTestControllerEnv(IntegrationEnv):
         from src.core.product_conversion import convert_product_model_to_schema
 
         with ProductUoW(self._tenant_id) as uow:
-            offered = uow.list_offered([product_id])
+            offered = uow.list_offered([product_id], sandbox_principal_id=self._principal_id)
             if not offered:
                 return None
             return convert_product_model_to_schema(
@@ -126,10 +122,13 @@ class ComplyTestControllerEnv(IntegrationEnv):
         owner_id = step.pop("principal_id", None)
         if owner_id is not None:
             principal = PrincipalFactory(tenant=tenant, principal_id=owner_id)
-        account_id = step.pop("account_id", self.caller_account_id(True))
         step.setdefault("request_data", {"account": {"account_id": self.caller_account_id(True)}})
         task = WorkflowStepFactory(
-            context=ContextFactory(principal=principal, account_id=account_id),
+            context=ContextFactory(
+                principal=principal,
+                account_id=step.pop("account_id", self.caller_account_id(True)),
+                task_id=step.pop("task_id", None),
+            ),
             status=status,
             tool_name=tool_name,
             **step,
@@ -149,16 +148,15 @@ class ComplyTestControllerEnv(IntegrationEnv):
 
     def polled_task(self, task_id: str) -> Any:
         """The task as ``get_task_status`` with ``include_result`` serves it to this env's principal."""
-        from src.core.schemas import GetTaskStatusRequest
-        from src.core.tools.task_management import _get_task_status_impl
-
-        req = GetTaskStatusRequest(task_id=task_id, include_result=True)
         from adcp.types import AccountReferenceById
 
         from src.core.resolved_identity import with_account
+        from src.core.schemas import GetTaskStatusRequest
+        from src.core.tools.task_management import _get_task_status_impl
 
-        identity = with_account(self.identity, AccountReferenceById(account_id=self.caller_account_id(True)))
-        return asyncio.run(_get_task_status_impl(req, identity))
+        scoped = with_account(self.identity, AccountReferenceById(account_id=self.caller_account_id(True)))
+        req = GetTaskStatusRequest(task_id=task_id, include_result=True)
+        return asyncio.run(_get_task_status_impl(req, scoped))
 
     def publisher_selectors(self, product_id: str) -> list[dict[str, Any]]:
         """The ``core/publisher-property-selector.json`` documents the stored product sells."""

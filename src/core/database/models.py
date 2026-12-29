@@ -387,6 +387,11 @@ class Tenant(Base, JSONValidatorMixin):
 class Product(Base, JSONValidatorMixin):
     __tablename__ = "products"
 
+    # Only controller-created products have a seed owner and original wire fixture.
+    seed_principal_id: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    seed_account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    seed_fixture: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
+
     tenant_id: Mapped[str] = mapped_column(
         String(50),
         ForeignKey("tenants.tenant_id", ondelete="CASCADE"),
@@ -642,6 +647,9 @@ class Product(Base, JSONValidatorMixin):
 
     __table_args__ = (
         Index("idx_products_tenant", "tenant_id"),
+        CheckConstraint(
+            "num_nonnulls(seed_principal_id, seed_account_id, seed_fixture) IN (0, 3)", name="ck_product_seed_owner"
+        ),
         CheckConstraint(PLACEMENTS_ARE_EXPLICIT_SQL, name=PLACEMENTS_ARE_EXPLICIT_CHECK),
     )
 
@@ -2531,6 +2539,8 @@ class Context(Base):
     principal_id: Mapped[str] = mapped_column(String(50), nullable=False)
 
     account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # A forced task owns a dedicated context and a buyer-visible, owner-scoped id.
+    task_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     # Simple conversation tracking
     conversation_history: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
@@ -2562,6 +2572,7 @@ class Context(Base):
             name="fk_contexts_account",
             ondelete="CASCADE",
         ),
+        UniqueConstraint("tenant_id", "principal_id", "account_id", "task_id", name="uq_context_task_owner"),
         Index("idx_contexts_tenant", "tenant_id"),
         Index("idx_contexts_principal", "principal_id"),
         Index("idx_contexts_last_activity", "last_activity_at"),

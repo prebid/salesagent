@@ -100,12 +100,16 @@ def test_another_principals_task_is_not_found_and_untouched(integration_db) -> N
 
 
 def test_a_task_opened_for_another_account_is_not_found_and_untouched(integration_db) -> None:
-    """Neither another account's task nor an unscoped task belongs to this sandbox."""
+    """The step records only the principal: the account comes from the request that opened it.
+
+    The caller holds a sandbox and a live account; a task its live account opened, and one
+    whose request names no account, are not the targeted sandbox account's to complete.
+    """
     with ComplyTestControllerEnv() as env:
         env.setup_caller(sandbox=True)
         env.setup_caller(sandbox=False)
         live_id = env.open_task(account_id=env.caller_account_id(False))
-        unowned_id = env.open_task(account_id=None, request_data={})
+        unowned_id = env.open_task(account_id=None)
         live = _complete(env, live_id)
         unowned = _complete(env, unowned_id)
         live_stored = env.task_row(live_id)
@@ -164,3 +168,28 @@ def test_discovery_rejects_incomplete_or_unrelated_results(integration_db, inval
         response = _complete(env, task_id, invalid)
         assert (response.success, response.error) == (False, "INVALID_PARAMS")
         assert env.task_row(task_id) == ("pending", None)
+
+
+def test_registered_webhook_receives_the_submitted_result_once_on_replay(integration_db):
+    import json
+
+    from src.core.context_manager import get_context_manager
+    from tests.harness._mixins import LocalOriginMixin
+
+    class Receiver(LocalOriginMixin, ComplyTestControllerEnv):
+        pass
+
+    with Receiver() as env:
+        env.setup_caller()
+        env.set_http_status(200)
+        task_id = env.open_task(
+            request_data={"push_notification_config": {"url": env.webhook_url, "operation_id": "op_task_completion"}}
+        )
+        get_context_manager().link_workflow_to_object(
+            task_id, "media_buy", _MEDIA_BUY_RESULT["media_buy_id"], action="create_media_buy", tenant_id=env._tenant_id
+        )
+        assert _complete(env, task_id).success
+        assert env.delivery_attempts == 1
+        assert _complete(env, task_id).success
+        assert env.delivery_attempts == 1
+        assert json.loads(env.delivered_requests[0].body)["result"] == _MEDIA_BUY_RESULT

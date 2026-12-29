@@ -16,7 +16,7 @@ from typing import Any
 from adcp.server import TestControllerError
 from adcp.types.domains.media_buy.create_media_buy_response import CreateMediaBuyResponse1
 from adcp.types.domains.media_buy.get_products_response import GetProductsResponse as LibraryGetProductsResponse
-from adcp.validation import validate_response
+from adcp.validation.schema_validator import validate_response
 from pydantic import BaseModel, ValidationError
 
 from src.core.context_manager import get_context_manager
@@ -60,10 +60,13 @@ def _validated_result(task_type: str, result: dict[str, Any]) -> None:
             "INVALID_PARAMS",
             f"force_task_completion completes {', '.join(sorted(_COMPLETION_BRANCH))} tasks; this task is {task_type}",
         )
-    if task_type == "get_products" and (
-        "products" not in result or "cache_scope" not in result or not validate_response(task_type, result).valid
-    ):
-        raise TestControllerError("INVALID_PARAMS", "result must be a completed get_products response")
+    if task_type == "get_products":
+        validation = validate_response(task_type, result)
+        if not validation.valid or not {"products", "cache_scope"} <= result.keys():
+            raise TestControllerError(
+                "INVALID_PARAMS", "result must match the get_products response with products and cache_scope"
+            )
+        return
     try:
         branch.model_validate(result)
     except ValidationError as exc:
@@ -86,11 +89,15 @@ def complete_task(identity: AccountIdentity, task_id: str, result: dict[str, Any
     tenant_id = identity.tenant_id
     with WorkflowUoW(tenant_id) as uow:
         assert uow.workflows is not None
-        step = uow.workflows.get_by_step_id(
-            task_id, principal_id=identity.principal.principal_id, account_id=identity.account.account_id
+        step = uow.workflows.buyer_task(
+            task_id,
+            principal_id=identity.principal.principal_id,
+            account_id=identity.account.account_id,
         )
         if step is None:
             raise TestControllerError("NOT_FOUND", f"no task {task_id} for this account")
+        internal_id = step.step_id
+        is_open = task_is_open(step)
         state = _spec_task_status(step)
         stored = step.response_data
         try:
@@ -104,10 +111,12 @@ def complete_task(identity: AccountIdentity, task_id: str, result: dict[str, Any
         )
     if state == "completed" and stored == result:
         return TaskTransition(task_id, previous_state="completed")
-    if not task_is_open(state):
+    if not is_open:
         raise TestControllerError(
             "INVALID_TRANSITION", f"task {task_id} is {state}; only an open task can be completed", current_state=state
         )
     _validated_result(task_type, result)
-    get_context_manager().update_workflow_step(task_id, status="completed", response_data=result, tenant_id=tenant_id)
+    get_context_manager().update_workflow_step(
+        internal_id, status="completed", response_data=result, tenant_id=tenant_id
+    )
     return TaskTransition(task_id, previous_state=state)
