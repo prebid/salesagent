@@ -617,3 +617,14 @@ Feature: BR-UC-032 Compliance Test Controller (Sandbox-Only)
       | request carries context; response augments with seller-derived correlation field |
       | request carries context; success response omits context entirely (controller bug) |
       | request carries context; ControllerError omits context entirely (controller bug) |
+
+  @T-UC-032-discovery-branches
+  Scenario Outline: A forced product brief stays within the sandbox account on replay
+    Given the Runner targets a sandbox-flagged account
+    When the controller forces the "<arm>" discovery response
+    Then the buyer sees the forced response and the sibling cannot poll it
+
+    Examples:
+      | arm       |
+      | rejected  |
+      | submitted |

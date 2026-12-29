@@ -147,3 +147,57 @@ def priced(ctx, product_id):
 
     with ProductUoW(ctx["env"]._tenant_id) as uow:
         assert not uow.list_offered([product_id], sandbox_principal_id="other_buyer")
+
+
+@scenario(FEATURE, "A forced product brief stays within the sandbox account on replay")
+def test_product_arms():
+    pass
+
+
+@when(parsers.parse('the controller forces the "{arm}" discovery response'))
+def force_discovery(ctx, arm):
+    from tests.harness.transport import Transport
+
+    env = ctx["env"]
+    env.setup_caller(sandbox=False)
+    ctx["arm"] = arm
+    ctx["reads"] = []
+    for transport in (ctx["transport"], Transport.REST):
+        key = f"task_{transport.value}"
+        params = {"arm": arm}
+        if arm == "submitted":
+            params["task_id"] = key
+        else:
+            params["reason"] = "No matching inventory"
+        invoke(ctx, "force_get_products_arm", **params)
+        assert ctx["response"]["success"], ctx["response"]
+        account = {"account_id": env.caller_account_id(True)}
+        body = {
+            "account": account,
+            "brief": "Curate display inventory for a fall trail campaign.",
+            "buying_mode": "brief",
+            "idempotency_key": f"brief_{transport.value}_{arm}",
+        }
+        first = ctx["client"].call("get_products", body, transport)
+        assert first.wire_response, first.error
+        ctx["reads"].append((transport, first.wire_response, body, key))
+
+
+@then("the buyer sees the forced response and the sibling cannot poll it")
+def check_discovery(ctx):
+    for transport, first, body, key in ctx["reads"]:
+        assert first["status"] == ctx["arm"], first
+        if ctx["arm"] == "rejected":
+            assert first["reason"] == "No matching inventory"
+            continue
+        assert first["task_id"] == key
+        account = body["account"]
+        poll = ctx["client"].call("get_task_status", {"account": account, "task_id": key}, transport)
+        assert poll.wire_response["status"] == "submitted", poll.wire_response
+        listing = ctx["client"].call("list_tasks", {"account": account, "filters": {"task_ids": [key]}}, transport)
+        assert [t["task_id"] for t in listing.wire_response["tasks"]] == [key]
+        sibling = {"account_id": ctx["env"].caller_account_id(False)}
+        refused = ctx["client"].call("get_task_status", {"account": sibling, "task_id": key}, transport)
+        refused.assert_wire_error("REFERENCE_NOT_FOUND")
+        replay = ctx["client"].call("get_products", body, transport)
+        assert replay.wire_response["task_id"] == key and replay.wire_response["replayed"] is True, replay.wire_response
