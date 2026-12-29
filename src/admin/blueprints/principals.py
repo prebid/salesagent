@@ -153,12 +153,13 @@ def _refuse(message: str, back_to: str):
 
 
 def _platform_mappings_from_form(
-    principal_id: str,
-    form: Mapping[str, str],
-    *,
-    stored_mappings: Mapping[str, dict[str, object]] | None = None,
+    principal_id: str, form: Mapping[str, str]
 ) -> tuple[dict[str, dict[str, object]], str | None]:
-    """Parse the shared create/edit mapping fields, returning an operator refusal."""
+    """Parse the shared create/edit mapping fields, returning an operator refusal.
+
+    The caller passes the mappings through ``posted_platform_mappings`` before storing them, so a
+    key for an ad server the seller doesn't run is refused there.
+    """
     mappings: dict[str, dict[str, object]] = {}
     gam_id = form.get("gam_advertiser_id", "").strip()
     if gam_id:
@@ -169,11 +170,15 @@ def _platform_mappings_from_form(
         mappings[gam.ID] = {"advertiser_id": gam_id, "enabled": True}
     if form.get("enable_mock"):
         mappings[mock.ID] = mock_platform_mapping(principal_id)
-    if stored_mappings:
-        mappings = {
-            platform: {**stored_mappings.get(platform, {}), **mapping} for platform, mapping in mappings.items()
-        }
     return mappings, None if mappings else "Select at least one platform mapping"
+
+
+def _with_stored_settings(
+    mappings: Mapping[str, dict[str, object]], stored: Mapping[str, dict[str, object]] | None
+) -> dict[str, dict[str, object]]:
+    """*mappings* over what *stored* holds under each of their ad servers: an edit keeps the settings its form doesn't show."""
+    stored = stored or {}
+    return {platform: {**stored.get(platform, {}), **mapping} for platform, mapping in mappings.items()}
 
 
 @principals_bp.route("/principals/create", methods=["GET"])
@@ -221,6 +226,7 @@ def create_principal(tenant_id):
     platform_mappings, mapping_refusal = _platform_mappings_from_form(principal_id, request.form)
     if mapping_refusal is not None:
         return _refuse(mapping_refusal, back_to)
+    platform_mappings = posted_platform_mappings(tenant_id, platform_mappings, field="platform_mappings")
 
     with get_db_session() as db_session:
         # No duplicate-name pre-check: advertiser names are human-readable
@@ -291,24 +297,24 @@ def edit_principal_form(tenant_id, principal_id):
 def edit_principal(tenant_id, principal_id):
     """Edit an existing principal - reuses create_principal.html template."""
     back_to = url_for("principals.edit_principal", tenant_id=tenant_id, principal_id=principal_id)
+    platform_mappings, mapping_refusal = _platform_mappings_from_form(principal_id, request.form)
+    if mapping_refusal is not None:
+        return _refuse(mapping_refusal, back_to)
+    # Checked before the session opens: the check reads the seller's connections in a session of its own.
+    platform_mappings = posted_platform_mappings(tenant_id, platform_mappings, field="platform_mappings")
+
     with get_db_session() as db_session:
         principal = PrincipalRepository(db_session, tenant_id).get(principal_id)
         if not principal:
             flash("Advertiser not found", "error")
             return redirect(url_for("tenants.dashboard", tenant_id=tenant_id))
 
-        platform_mappings, mapping_refusal = _platform_mappings_from_form(
-            principal_id, request.form, stored_mappings=principal.platform_mappings
-        )
-        if mapping_refusal is not None:
-            return _refuse(mapping_refusal, back_to)
-
         # Update name if provided
         principal_name = request.form.get("name", "").strip()
         if principal_name:
             principal.name = principal_name
 
-        principal.platform_mappings = platform_mappings
+        principal.platform_mappings = _with_stored_settings(platform_mappings, principal.platform_mappings)
         principal.updated_at = datetime.now(UTC)
         db_session.commit()
 
@@ -498,6 +504,9 @@ def save_testing_config(tenant_id, principal_id):
         return jsonify({"error": "Missing hitl_config in request"}), 400
 
     hitl_config = data["hitl_config"]
+    # The testing configuration is the mock's mapping: a seller that doesn't run the mock is refused
+    # by the one mapping check, on the mapping this route writes, before the session opens.
+    posted_platform_mappings(tenant_id, {mock.ID: mock_platform_mapping(principal_id)}, field="platform_mappings")
 
     with get_db_session() as db_session:
         principal = PrincipalRepository(db_session, tenant_id).get(principal_id)
