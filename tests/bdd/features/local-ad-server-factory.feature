@@ -106,6 +106,19 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
       | no ad-server record       | the tenant has no ad server configuration            |
       | an unknown ad server      | the tenant runs the "__no_such_ad_server__" ad server |
 
+  # Stored settings that do not validate are an ad server not configured (owner ruling
+  # 2026-12-23), and a seller that isn't configured is gated at create_media_buy, not at discovery.
+  # get_products reads class-level facts (defaults, channels, delivery measurement) from the
+  # adapter class the record names (AdServerConnection.adapter_class), which reads no settings, so
+  # discovery answers as it does for a GAM record with no network code.
+  @T-ADAPTER-FACTORY-unreadable-settings-products @ad_server_factory_products
+  Scenario: get_products answers for a seller whose stored ad-server settings do not validate
+    Given a tenant is configured for product discovery
+    And the tenant's stored ad-server settings do not validate
+    And the seller offers product "unmeasured" with no delivery measurement
+    When the buyer requests products
+    Then product "unmeasured" announces delivery measurement provider "google_ad_manager"
+
   @T-ADAPTER-FACTORY-no-ad-server-capabilities @ad_server_factory_capabilities
   Scenario Outline: get_adcp_capabilities is refused for a tenant with <record>
     Given a tenant is resolvable from the request context

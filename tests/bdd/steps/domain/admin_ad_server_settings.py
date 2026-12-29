@@ -87,6 +87,24 @@ def when_settings_page_saves_ad_server(ctx: dict, adapter_type: str, datatable: 
     ctx["admin_page"] = env.post_adapter_update(env.tenant_id, {"adapter": adapter_type, **posted})
 
 
+@when("the settings page script resets the seller's ad-server settings")
+def when_settings_page_resets_ad_server(ctx: dict) -> None:
+    """The refusal card's reset: the settings route with ``action`` reset_settings and nothing else."""
+    env = _env(ctx)
+    ctx["admin_page"] = env.post_adapter_update(env.tenant_id, {"action": "reset_settings"})
+
+
+@then("the seller's ad server is built with GAM's defaults")
+def then_ad_server_built_with_gam_defaults(ctx: dict) -> None:
+    """The save answered 200, and the record now holds ``gam.Settings()`` and builds GAM's adapter."""
+    from src.adapters import gam
+
+    page = _require_admin_page(ctx)
+    assert page.status_code == 200, f"the save answered {page.status_code}"
+    adapter_class, settings = _env(ctx).build_seller_ad_server(None)
+    assert (adapter_class, settings) == (gam.Adapter, gam.Settings())
+
+
 @when(parsers.parse("the settings page's form saves the seller's ad server with {posted}"))
 def when_settings_form_saves_ad_server(ctx: dict, posted: str) -> None:
     ctx["admin_page"] = _env(ctx).submit_adapter_update(json.loads(posted))
@@ -261,6 +279,16 @@ def then_landing_page_refusal(ctx: dict, refusal: str) -> None:
 @when("the operator opens the seller's settings page")
 def when_open_settings_page(ctx: dict) -> None:
     ctx["admin_page"] = _env(ctx).open_tenant_settings()
+
+
+@then("the settings page's GAM connection card carries back an empty trafficker id")
+def then_gam_card_carries_empty_trafficker_id(ctx: dict) -> None:
+    """The card's hidden ``gam_trafficker_id``, which "Refresh GAM Info" posts, is the empty string."""
+    soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+    carried = [
+        field.get("value") for field in soup.find_all("input", attrs={"id": "gam_trafficker_id", "type": "hidden"})
+    ]
+    assert carried == [""], f"the GAM connection card carries the trafficker ids {carried}"
 
 
 def _index_row_status(ctx: dict, name: str) -> Any:

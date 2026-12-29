@@ -210,6 +210,9 @@ def create_app(config=None, settings=None):
 
     app.jinja_env.filters["from_json"] = from_json_filter
     app.jinja_env.filters["safe_url"] = safe_url
+    # A value a template prints that is None prints nothing, never the text "None": an optional
+    # setting a form carries back (a hidden input, a field's value) would otherwise post "None".
+    app.jinja_env.finalize = lambda value: "" if value is None else value
 
     # Trust proxy headers in production
     if is_production:
