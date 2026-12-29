@@ -3482,7 +3482,7 @@ class MediaPackage(SalesAgentBaseModel):
     #
     # The PINNED union, not a local subclass: this is a carrier read by adapters, nothing
     # reshapes a snapshot on the way through, and the one function that reads it
-    # (``gam_product_config_service.declared_gam_slots``) reads attributes.
+    # (``src.adapters.gam.product_config.declared_gam_slots``) reads attributes.
     formats_to_provide: list[LibraryPackageFormatSnapshot] | None = None
     # Either arm: this carrier is built from a REQUEST package, whose overlay is the
     # input subclass, and read by adapters that only touch dimensions both declare.
