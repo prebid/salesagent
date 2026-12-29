@@ -15,7 +15,15 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from src.core.database.models import InventoryProfile, PricingOption, Product, Publisher, Tenant
+from src.core.database.models import (
+    Account,
+    AgentAccountAccess,
+    InventoryProfile,
+    PricingOption,
+    Product,
+    Publisher,
+    Tenant,
+)
 from src.core.database.repositories.base import Repository
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
 from src.core.operator_errors import ProductNotFound
@@ -186,7 +194,24 @@ class ProductRepository(Repository):
         )
         visible = Product.seed_principal_id.is_(None)
         if sandbox_principal_id is not None:
-            visible = visible | (Product.seed_principal_id == sandbox_principal_id)
+            # Reads may use another sandbox account held by this principal. A revoked
+            # grant on the original account must still withdraw its seeded products.
+            held = (
+                select(AgentAccountAccess.account_id)
+                .join(
+                    Account,
+                    (Account.tenant_id == AgentAccountAccess.tenant_id)
+                    & (Account.account_id == AgentAccountAccess.account_id),
+                )
+                .where(
+                    AgentAccountAccess.tenant_id == self._tenant_id,
+                    AgentAccountAccess.principal_id == sandbox_principal_id,
+                    Account.sandbox.is_(True),
+                )
+            )
+            visible = visible | (
+                (Product.seed_principal_id == sandbox_principal_id) & Product.seed_account_id.in_(held)
+            )
         stmt = stmt.where(visible)
         if product_ids is not None:
             stmt = stmt.where(Product.product_id.in_(list(product_ids)))

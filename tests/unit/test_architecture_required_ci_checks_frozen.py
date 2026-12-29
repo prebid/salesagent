@@ -13,6 +13,7 @@ from scripts.ci.workflow_helpers import load_ci_workflow, rendered_ci_check_name
 REQUIRED_RENDERED_CHECKS = {
     "CI / Quality Gate",
     "CI / Type Check",
+    "CI / Controller stripped from default image",
     "CI / Schema Contract",
     "CI / Security Audit",
     "CI / Quickstart",
@@ -56,7 +57,11 @@ REQUIRED_RENDERED_CHECKS = {
     # listed here regardless of blocking status.
     "CI / Storyboard Conformance",
     "CI / Migration Roundtrip",
-    "CI / Controller stripped from default image",
+    # Fail-fast helpers, not required: each cancels a pull request's run when
+    # its suite fails, and is skipped otherwise.
+    "CI / Cancel run (BDD shard failed)",
+    "CI / Cancel run (Integration failed)",
+    "CI / Cancel run (Admin UI Tests failed)",
     "CI / Coverage",
     "CI / Summary",
 }

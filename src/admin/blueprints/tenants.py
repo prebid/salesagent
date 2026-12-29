@@ -487,7 +487,7 @@ def deactivate_tenant(tenant_id):
             f"Sales agent '{tenant.name}' has been deactivated. All data is preserved. Contact support to reactivate.",
             "success",
         )
-        return redirect(url_for("auth.login"))
+        return redirect(url_for("auth.login", logged_out=1))
 
 
 @tenants_bp.route("/<tenant_id>/media-buys", methods=["GET"])
