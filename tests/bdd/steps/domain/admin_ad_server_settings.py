@@ -19,7 +19,7 @@ from src.core.utils.encryption import Secret
 from tests.bdd.steps.domain.admin_accounts import _datatable_to_form, _env, _require_admin_page
 from tests.bdd.steps.domain.admin_inventory_profiles import IMAGE_300X250
 from tests.factories.core import tenant_subdomain
-from tests.helpers.admin_product_form import minimal_product_create_form
+from tests.helpers.admin_product_form import minimal_product_create_form, minimal_product_edit_form
 
 #: The posted fields the settings page's script sends as JSON booleans.
 _FLAGS = {"mock_manual_approval", "gam_manual_approval"}
@@ -317,6 +317,34 @@ def when_submit_add_product_for_selection(ctx: dict, selection: str, datatable: 
         selection, format_options=json.dumps(IMAGE_300X250), **_datatable_to_form(datatable)
     )
     ctx["admin_page"] = _env(ctx).submit_create_product(form)
+
+
+@given(
+    parsers.parse(
+        'the seller has a product "{product_id}" whose only format is the legacy "{format_id}" at '
+        "{width:d}x{height:d}, with no ad-server configuration"
+    )
+)
+def given_legacy_only_product_without_configuration(
+    ctx: dict, product_id: str, format_id: str, width: int, height: int
+) -> None:
+    """The format picker's parameterized legacy entry (``{agent_url, id, width, height}``) and no ``format_options``."""
+    env = _env(ctx)
+    env.seed_product(
+        product_id,
+        tenant_id=env.tenant_id,
+        format_ids=[
+            {"agent_url": "https://creative.adcontextprotocol.org", "id": format_id, "width": width, "height": height}
+        ],
+        format_options=None,
+        implementation_config=None,
+    )
+
+
+@when(parsers.parse('the operator saves product "{product_id}" through its edit form'))
+def when_save_product_through_edit_form(ctx: dict, product_id: str) -> None:
+    env = _env(ctx)
+    ctx["admin_page"] = env.submit_product_edit(env.tenant_id, product_id, minimal_product_edit_form())
 
 
 @then(parsers.parse('product "{product_id}" is stored with no ad-server configuration'))

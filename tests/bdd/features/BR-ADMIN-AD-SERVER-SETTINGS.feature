@@ -215,6 +215,17 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     And the page contains "priority must be an integer between 1 and 16"
     And no product "bdd_refused_config" is stored
 
+  # An edited product with no configuration starts from the configuration its seller's ad server
+  # seeds, from the formats the product is served: both lists, so a product authored before
+  # format_options[] seeds the sizes its legacy format_ids state. Google Ad Manager seeds a creative
+  # placeholder per size; with only format_options[] read it would seed its 300x250 fallback.
+  @T-ADMIN-ADSETTINGS-045
+  Scenario: An edited product with only legacy formats and no configuration is stored with the sizes those formats state
+    Given the seller runs the "google_ad_manager" ad server
+    And the seller has a product "bdd_legacy_sized" whose only format is the legacy "display_image" at 970x250, with no ad-server configuration
+    When the operator saves product "bdd_legacy_sized" through its edit form
+    Then product "bdd_legacy_sized" is stored with Google Ad Manager's line-item defaults and a 970x250 placeholder
+
   # A tenant gets its ad server the way an existing tenant changes it: every route that creates one
   # stores the posted settings through the adapter's own Settings, which say what a value may be.
   # Google Ad Manager's ids are numbers, and an API caller may send one as a number.

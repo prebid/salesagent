@@ -1456,13 +1456,12 @@ def edit_product(tenant_id, product_id):
             # ast-grep-ignore: no-ad-server-id-branch
             if adapter_type == gam.ID:
                 # Start with existing config to preserve fields not in the form; a product with none
-                # starts from the configuration its ad server seeds, as a new product does.
+                # starts from the configuration its ad server seeds from the formats it is served,
+                # both lists, so a product with only legacy format_ids seeds the sizes they state.
                 base_config = dict(
                     product.implementation_config
                     or adapter_class.default_product_config(
-                        product.delivery_type or "non_guaranteed",
-                        None,
-                        format_options=product.format_contract.format_options,
+                        product.delivery_type or "non_guaranteed", product.format_contract
                     )
                     or {}
                 )
