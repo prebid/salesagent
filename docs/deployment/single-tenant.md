@@ -181,6 +181,37 @@ ORDER BY ca.tenant_id, ca.media_buy_id, ca.package_id;
 without a `media_packages` row. Decide each listed row before you upgrade: delete the assignment,
 or add the missing `media_packages` row for a package the buy does hold.
 
+**`3cbc20ff3d72` ad-server settings live in one document.** The migration moves every per-adapter
+column of `adapter_config` into the record's `config_json` and drops those columns in the same
+revision. Three things follow:
+
+- **Stop the previous release first.** A process still running the previous release reads the
+  dropped columns, and fails on its next `adapter_config` read once the migration has run. Stop
+  every container on the previous release, then start the new one, whose startup runs the
+  migration. A rolling deploy that keeps an old worker up during the migration fails on that worker.
+- **Every record names an ad server the migration can place.** It stops before any write when a
+  record names an `adapter_type` other than `google_ad_manager`, `mock`, or one of the removed
+  adapters (`kevel`, `triton`, `triton_digital`, `broadstreet`, `xandr`), whose columns it keeps
+  in the document under their names. This query lists those records:
+
+  ```sql
+  SELECT tenant_id, adapter_type FROM adapter_config
+  WHERE adapter_type NOT IN ('google_ad_manager', 'mock', 'kevel', 'triton', 'triton_digital',
+                             'broadstreet', 'xandr');
+  ```
+
+  Set each listed record's `adapter_type` to the ad server the tenant runs, then upgrade.
+- **`ENCRYPTION_KEY` is set when a removed adapter's API key is stored.** The previous release
+  stored `kevel_api_key` and `triton_api_key` in plain text, and the migration encrypts them on
+  the way into the document, so the migration's environment needs the `ENCRYPTION_KEY` the
+  deployment uses. It stops with an error when the key is missing and such a key is stored. A
+  downgrade decrypts them with the same key. This query lists the records that hold one:
+
+  ```sql
+  SELECT tenant_id, adapter_type FROM adapter_config
+  WHERE kevel_api_key IS NOT NULL OR triton_api_key IS NOT NULL;
+  ```
+
 ## First-time setup
 
 Starting the server applies migrations and nothing else: it creates no tenant, credential or
