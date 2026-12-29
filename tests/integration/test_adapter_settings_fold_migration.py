@@ -268,3 +268,39 @@ def test_the_upgrade_stops_on_a_record_naming_an_ad_server_it_cannot_place_and_c
     columns = {column["name"] for column in inspect(engine).get_columns("adapter_config")}
     assert "gam_network_code" in columns, "the upgrade must stop before it drops a column"
     assert _documents(engine) == before, "the upgrade must stop before it writes a document"
+
+
+#: The revision before fd7168df2175, which rewrites a stored ``gam`` to ``google_ad_manager``.
+_BEFORE_CANONICAL_IDS = "889f77e96cb7"
+
+
+def test_a_record_stored_as_gam_is_folded_as_a_google_ad_manager_record(migration_db):
+    """A record main served under the alias ``gam`` reaches the fold as ``google_ad_manager`` and is folded as GAM's."""
+    engine, db_url = reset_to_revision(
+        migration_db,
+        revision=_BEFORE_CANONICAL_IDS,
+        tenant_id="t_gam_alias",
+        tenant_name="GAM alias",
+        subdomain="mig-gam-alias",
+    )
+    token = encrypt_api_key("alias-refresh-token")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO adapter_config (tenant_id, adapter_type, gam_network_code, gam_trafficker_id, "
+                "gam_refresh_token, gam_auth_method) VALUES ('t_gam_alias', 'gam', '24680', '135', :token, 'oauth')"
+            ),
+            {"token": token},
+        )
+
+    run_alembic_upgrade(db_url, _REVISION)
+
+    with engine.connect() as conn:
+        adapter_type = conn.execute(
+            text("SELECT adapter_type FROM adapter_config WHERE tenant_id = 't_gam_alias'")
+        ).scalar_one()
+    settings = gam.Settings.model_validate(_documents(engine)["t_gam_alias"])
+    assert adapter_type == "google_ad_manager"
+    assert (settings.network_code, settings.trafficker_id) == ("24680", "135")
+    assert settings.auth is not None and settings.auth.method == "oauth"
+    assert settings.auth.refresh_token.ciphertext == token, "the ciphertext is copied as it is"
