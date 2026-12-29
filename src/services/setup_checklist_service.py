@@ -13,7 +13,8 @@ from typing import Any, NoReturn
 from sqlalchemy.orm import Session
 
 from src.adapters import gam
-from src.core.adapter_factory import AdServerConnection, seller_connections
+from src.adapters.base import AxeKeys
+from src.core.adapter_factory import AdServerConnection, connections_configured, seller_connections
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
@@ -41,22 +42,9 @@ from src.services.ai.factory import seller_ai_enabled, tenant_ai_enabled
 logger = logging.getLogger(__name__)
 
 
-def _axe_key_lines(connection: AdServerConnection) -> list[str]:
-    """The AXE keys *connection*'s settings set, one ``"<label>: <key>"`` line each.
-
-    The keys are GAM's settings (``gam.Settings.axe_*_key``), so a connection to another ad
-    server has none.
-    """
-    keys: dict[str, str | None] = {"Include": None, "Exclude": None, "Macro": None}
-    # FIXME(#2523): adapters/18-setup-readiness reads the keys from the settings' axe_keys() instead.
-    # ast-grep-ignore: no-ad-server-id-branch
-    if connection.adapter_id == gam.ID:
-        settings = connection.settings_of(gam)
-        keys = {
-            "Include": settings.axe_include_key,
-            "Exclude": settings.axe_exclude_key,
-            "Macro": settings.axe_macro_key,
-        }
+def _axe_key_lines(axe: AxeKeys) -> list[str]:
+    """The AXE keys *axe* sets, one ``"<label>: <key>"`` line each."""
+    keys = {"Include": axe.include, "Exclude": axe.exclude, "Macro": axe.macro}
     return [f"{label}: {key}" for label, key in keys.items() if key]
 
 
@@ -66,7 +54,7 @@ def _axe_keys_task(tenant_id: str, connections: tuple[AdServerConnection, ...]) 
     AXE (Audience Exchange) targeting is part of the AdCP protocol specification; it is
     recommended, not required, so media buys can be created without it.
     """
-    per_connection = [_axe_key_lines(connection) for connection in connections]
+    per_connection = [_axe_key_lines(connection.settings.axe_keys()) for connection in connections]
     axe_keys_configured = all(len(lines) == 3 for lines in per_connection)
     return SetupTask(
         key="axe_segment_keys",
@@ -386,7 +374,7 @@ class SetupChecklistService:
         # Build tasks using pre-fetched counts (no session queries)
         critical_tasks = self._build_critical_tasks(
             tenant,
-            all(connection.configured for connection in connections),
+            connections_configured(connections),
             currency_count,
             authorized,
             gam_inventory_count,

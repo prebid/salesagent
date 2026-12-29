@@ -207,7 +207,8 @@ class TestInventoryRoutes:
         """Test inventory targeting page."""
         tenant_id = test_tenant_with_data["tenant_id"]
         response = authenticated_admin_session.get(f"/tenant/{tenant_id}/targeting", follow_redirects=True)
-        assert response.status_code in [200, 501]
+        # The tenant runs the mock ad server, whose settings hold no AXE keys: the page shows none.
+        assert response.status_code == 200
 
     def test_check_inventory_sync(self, authenticated_admin_session, test_tenant_with_data):
         """Test check inventory sync endpoint."""
@@ -237,12 +238,6 @@ class TestOperationsRoutes:
         response = authenticated_admin_session.get(f"/tenant/{tenant_id}/reporting", follow_redirects=True)
         # The tenant runs the mock ad server, and GAM reporting is GAM's.
         assert response.status_code == 409
-
-    def test_operations_targeting(self, authenticated_admin_session, test_tenant_with_data):
-        """Test operations targeting page."""
-        tenant_id = test_tenant_with_data["tenant_id"]
-        response = authenticated_admin_session.get(f"/tenant/{tenant_id}/targeting", follow_redirects=True)
-        assert response.status_code in [200, 501]
 
     def test_operations_webhooks(self, authenticated_admin_session, test_tenant_with_data):
         """Test operations webhooks page."""
