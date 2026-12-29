@@ -40,6 +40,18 @@ from src.core.utils.frequency_cap import suppress_cooldown_minutes
 logger = logging.getLogger(__name__)
 
 # Line item type constants for GAM automation
+#: The answer to an approval GAM acted on no order for (``numChanges`` 0), by the order's status
+#: as ``get_order_status`` reads it: GAM's ``Order.status`` (Ad Manager API v202608), or ERROR
+#: when GAM did not answer the read. APPROVED is approved; an order GAM still holds as DRAFT or
+#: PENDING_APPROVAL, or one it did not say, can be asked again. Any other status, or no such
+#: order, is REFUSED.
+_APPROVAL_BY_ORDER_STATUS: Mapping[str, ApprovalAttempt] = {
+    "APPROVED": ApprovalAttempt.APPROVED,
+    "DRAFT": ApprovalAttempt.NOT_YET,
+    "PENDING_APPROVAL": ApprovalAttempt.NOT_YET,
+    "ERROR": ApprovalAttempt.NOT_YET,
+}
+
 GUARANTEED_LINE_ITEM_TYPES = {"STANDARD", "SPONSORSHIP"}
 NON_GUARANTEED_LINE_ITEM_TYPES = {"NETWORK", "BULK", "PRICE_PRIORITY", "HOUSE"}
 
@@ -597,12 +609,16 @@ class GAMOrdersManager:
         (``GoogleAdsServerFault``) is its answer: NOT_YET for a reason it may clear, REFUSED for any
         other. A call that got no answer from GAM (``GAM_CALL_ERRORS``: the transport failed or
         timed out, the credentials could not be refreshed, the reply was not SOAP) is NOT_YET, and
-        asking again is safe, since GAM answers APPROVED for an order it already approved.
+        asking again is safe. An approval that changed nothing (``numChanges`` 0) is GAM acting on
+        no order: one it approved already, such as after an earlier approval whose reply was lost,
+        or one it would not act on. The order's status then decides
+        (:data:`_APPROVAL_BY_ORDER_STATUS`), so APPROVED is answered only for an order GAM shows
+        approved.
 
         Returns:
-            APPROVED if GAM approved the order (or it was already approved), NOT_YET when GAM
-            refused for a reason it may clear or did not answer, REFUSED when GAM refused for any
-            other reason (logged, not raised)
+            APPROVED if GAM approved the order or shows it approved, NOT_YET when GAM refused for
+            a reason it may clear, did not answer, or holds the order unapproved, REFUSED when GAM
+            refused for any other reason or holds no approvable order (logged, not raised)
         """
         logger.info(f"[APPROVAL] Approving GAM Order {order_id}")
 
@@ -624,9 +640,11 @@ class GAMOrdersManager:
             num_changes = result["numChanges"] if result and "numChanges" in result else 0
             if num_changes > 0:
                 logger.info(f"✓ Successfully approved GAM Order {order_id} ({num_changes} changes)")
-            else:
-                logger.warning(f"No changes made when approving Order {order_id} (may already be approved)")
-            return ApprovalAttempt.APPROVED  # Consider this successful if already approved
+                return ApprovalAttempt.APPROVED
+            status = self.get_order_status(order_id)
+            answer = _APPROVAL_BY_ORDER_STATUS.get(status, ApprovalAttempt.REFUSED)
+            logger.warning(f"Approving Order {order_id} changed nothing; GAM holds it as {status}: {answer.name}")
+            return answer
 
         except GoogleAdsServerFault as fault:
             # GAM answered: the fault's reason says whether asking later can change it.

@@ -1644,6 +1644,18 @@ def given_first_order_approval_gets_no_answer(ctx: dict, failure: str) -> None:
     ctx["env"].cut_off_first_gam_order_approval(failure)
 
 
+@given("Google Ad Manager changes nothing on the first approval of an order, which it still holds as a draft")
+def given_first_order_approval_changes_nothing(ctx: dict) -> None:
+    """GAM answers the first order approval with no change and keeps the order a draft; the next approves it."""
+    ctx["env"].leave_first_gam_order_approval_unchanged()
+
+
+@given("Google Ad Manager approves the first approval of an order, but its reply never arrives")
+def given_first_order_approval_reply_lost(ctx: dict) -> None:
+    """GAM approves the order on the first ask, and the seller never hears so; the next ask changes nothing."""
+    ctx["env"].lose_first_gam_order_approval_reply()
+
+
 @given("the seller's Google Ad Manager settings require its approval of every buy")
 def given_gam_settings_require_manual_approval(ctx: dict) -> None:
     ctx["env"].require_gam_manual_approval()

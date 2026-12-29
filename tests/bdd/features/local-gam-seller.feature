@@ -250,6 +250,31 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
       | times out            |
       | drops the connection |
 
+  # An approval that changes nothing (numChanges 0 from OrderService.performOrderAction) is GAM
+  # acting on no order. That is an order it approved already, as after an earlier approval whose
+  # reply was lost, or one it would not act on, such as a draft. The seller reads the order's
+  # status and books the buy only for an order GAM shows approved; a draft is asked again. The
+  # seller's approval rule is ungraded by the storyboard runner. On e2e the configured network
+  # answers for itself.
+  @T-UC-002-local-gam-order-approval-no-change @extension
+  Scenario Outline: A held buy whose GAM approval changes nothing is booked only once GAM shows its order approved - <case>
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the tenant requires manual approval
+    And <first approval>
+    When the Buyer Agent sends the create_media_buy request
+    Then the response status should be "submitted"
+    When the seller approves the media buy
+    Then Google Ad Manager holds the order it created as approved
+    And Google Ad Manager was asked twice to approve the order it created
+    And the seller started no background approval of the order
+
+    Examples:
+      | case                 | first approval                                                                                     |
+      | still a draft        | Google Ad Manager changes nothing on the first approval of an order, which it still holds as a draft |
+      | approved, reply lost | Google Ad Manager approves the first approval of an order, but its reply never arrives             |
+
   # The buy is booked when it is created and held for the creative under review. The approved
   # creative is created in GAM and placed on the line item at create, once (#2378). Approving
   # the held creative uploads it to the same order and approves that order (#1690); the

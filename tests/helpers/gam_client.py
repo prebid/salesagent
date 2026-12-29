@@ -32,6 +32,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import requests
 from googleads.errors import GoogleAdsServerFault
 from zeep import xsd
 
@@ -237,12 +238,18 @@ def stub_gam_client(
     * ``LineItemService.updateLineItems`` replaces each sent line item's fields on the one it holds by ``id``
       (an id it does not hold raises ``gam_fault``), except ``status``:
       ``LineItemSummary.status`` is "readonly" (Ad Manager API v202608).
-    * ``OrderService.performOrderAction`` answers ``numChanges: 1``, so the adapter's
-      in-request approval takes its success branch (``approve_order``). An approval action
-      (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
-      created whose ``id`` the statement binds (``orderId``). Each reason in
+    * ``OrderService.performOrderAction``, for an approval action (``ApproveOrders``,
+      ``ApproveAndOverbookOrders``), sets ``status`` APPROVED on the order it created whose ``id``
+      the statement binds (``orderId``) and answers ``numChanges: 1``. An order it already holds
+      as APPROVED, or does not hold, is not changed: ``numChanges: 0``. Each reason in
       ``client.order_approval_faults`` refuses one approval, in order: a reason with ``gam_fault``,
-      an exception (a transport failure) by raising it.
+      an exception (a transport failure) by raising it. The next
+      ``client.order_approvals_unchanged`` approvals change nothing and answer ``numChanges: 0``,
+      the order keeping its status. The next ``client.order_approval_replies_lost`` approvals
+      approve the order and then raise ``requests``' ``ReadTimeout``: the reply never arrives.
+      Any other action answers ``numChanges: 1``.
+    * ``OrderService.getOrdersByStatement`` answers the created order the statement binds
+      (``orderId``), with its ``status``: DRAFT until an approval changed it.
     * The ``create*`` methods in ``GAM_CREATE_METHODS`` answer each sent object with a copy
       carrying a fresh NUMERIC id, and keep that answer in ``client.created_objects``, keyed
       by ``(service, method)``: what the network holds after the scenario. The ids are
@@ -291,6 +298,8 @@ def stub_gam_client(
     client.refused_line_items = {}
     client.creative_update_fault = None
     client.order_approval_faults = []
+    client.order_approvals_unchanged = 0
+    client.order_approval_replies_lost = 0
 
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
         def _answer(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
@@ -306,16 +315,33 @@ def stub_gam_client(
     def _update_line_items(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
         return _update_held(_held_line_items(), objects, readonly=("status",))
 
+    def _created_order(statement: Mapping[str, Any]) -> SoapObject | None:
+        """The order the network created whose ``id`` the *statement* binds (``orderId``), or None."""
+        order_id = _bound(statement).get("orderId")
+        return next((o for o in created.get(("OrderService", "createOrders"), []) if str(o["id"]) == order_id), None)
+
     def _order_action(action: Mapping[str, Any], statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
-        if action["xsi_type"] in ("ApproveOrders", "ApproveAndOverbookOrders"):
-            if client.order_approval_faults:
-                fault = client.order_approval_faults.pop(0)
-                raise fault if isinstance(fault, BaseException) else gam_fault(fault)
-            bound = _bound(statement)
-            for order in created.get(("OrderService", "createOrders"), []):
-                if str(order["id"]) == bound.get("orderId"):
-                    order["status"] = "APPROVED"
+        if action["xsi_type"] not in ("ApproveOrders", "ApproveAndOverbookOrders"):
+            return SoapObject(numChanges=1)
+        if client.order_approval_faults:
+            fault = client.order_approval_faults.pop(0)
+            raise fault if isinstance(fault, BaseException) else gam_fault(fault)
+        order = _created_order(statement)
+        if client.order_approvals_unchanged:
+            client.order_approvals_unchanged -= 1
+            return SoapObject(numChanges=0)
+        if order is None or order.get("status") == "APPROVED":
+            return SoapObject(numChanges=0)
+        order["status"] = "APPROVED"
+        if client.order_approval_replies_lost:
+            client.order_approval_replies_lost -= 1
+            raise requests.exceptions.ReadTimeout("read timed out")
         return SoapObject(numChanges=1)
+
+    def _orders_by_statement(statement: Mapping[str, Any], *_a: Any, **_k: Any) -> SoapObject:
+        order = _created_order(statement)
+        held = [] if order is None else [SoapObject(order, status=order.get("status", "DRAFT"))]
+        return SoapObject(results=held, totalResultSetSize=len(held))
 
     def _read_back(line_item: SoapObject) -> SoapObject:
         """A created line item as GAM answers for it: its placeholders in another order than written.
@@ -341,7 +367,10 @@ def stub_gam_client(
             ),
             updateLineItems=MagicMock(side_effect=_update_line_items),
         ),
-        "OrderService": MagicMock(performOrderAction=MagicMock(side_effect=_order_action)),
+        "OrderService": MagicMock(
+            performOrderAction=MagicMock(side_effect=_order_action),
+            getOrdersByStatement=MagicMock(side_effect=_orders_by_statement),
+        ),
         "NetworkService": MagicMock(
             getCurrentNetwork=MagicMock(
                 return_value=SoapObject(

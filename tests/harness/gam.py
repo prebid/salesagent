@@ -1015,13 +1015,29 @@ class GamSellerMixin:
         }[failure]
         self._fail_gam_order_approvals([fault])
 
+    @realize_e2e(e2e_unsupported("a real network decides its own approvals: a scenario cannot state what it changes"))
+    def leave_first_gam_order_approval_unchanged(self) -> None:
+        """The next order approval changes nothing (``numChanges`` 0), and GAM keeps the order a draft."""
+        self.mock["gam_client"].return_value.order_approvals_unchanged += 1
+        self._no_wait_between_order_approvals()
+
+    @realize_e2e(e2e_unsupported("a real network decides its own approvals: a scenario cannot cut its connection"))
+    def lose_first_gam_order_approval_reply(self) -> None:
+        """The next order approval is made, but its reply never arrives (``requests``' ``ReadTimeout``)."""
+        self.mock["gam_client"].return_value.order_approval_replies_lost += 1
+        self._no_wait_between_order_approvals()
+
     def _fail_gam_order_approvals(self, faults: list[Any]) -> None:
         """The stand-in network fails its next order approvals with *faults*, in order; the seller does not wait between asks."""
+        self.mock["gam_client"].return_value.order_approval_faults.extend(faults)
+        self._no_wait_between_order_approvals()
+
+    def _no_wait_between_order_approvals(self) -> None:
+        """The seller asks GAM again without waiting, and its background approvals end with the env."""
         from unittest.mock import patch
 
         from src.services import order_approval_service
 
-        self.mock["gam_client"].return_value.order_approval_faults.extend(faults)
         for interval in ("BACKGROUND_APPROVAL_INTERVAL_SECONDS", "SELLER_APPROVAL_INTERVAL_SECONDS"):
             no_wait = patch.object(order_approval_service, interval, 0)
             no_wait.start()
