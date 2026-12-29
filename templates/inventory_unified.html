@@ -347,22 +347,6 @@
                         </label>
                     </div>
                 </div>
-
-                <div class="mb-3">
-                    <h6>Limits (Optional)</h6>
-                    <small class="text-muted d-block mb-2">For publishers with 10K+ targeting values/segments, use limits to speed up sync</small>
-
-                    <div class="row">
-                        <div class="col-md-6">
-                            <label for="custom_targeting_limit" class="form-label">Custom Targeting Values (per key)</label>
-                            <input type="number" class="form-control" id="custom_targeting_limit" placeholder="e.g., 1000">
-                        </div>
-                        <div class="col-md-6">
-                            <label for="audience_segment_limit" class="form-label">Audience Segments</label>
-                            <input type="number" class="form-control" id="audience_segment_limit" placeholder="e.g., 500">
-                        </div>
-                    </div>
-                </div>
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
@@ -917,12 +901,7 @@ function performSelectiveSync() {
         return;
     }
 
-    const customTargetingLimit = document.getElementById('custom_targeting_limit').value;
-    const audienceSegmentLimit = document.getElementById('audience_segment_limit').value;
-
     const requestBody = { types };
-    if (customTargetingLimit) requestBody.custom_targeting_limit = parseInt(customTargetingLimit);
-    if (audienceSegmentLimit) requestBody.audience_segment_limit = parseInt(audienceSegmentLimit);
 
     const btn = document.getElementById('selectiveSyncBtn');
     btn.disabled = true;

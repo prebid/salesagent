@@ -407,10 +407,35 @@ def given_another_tenant_on_a_reached_gam_network(ctx: dict) -> None:
     env.onboard_gam_on_a_network_it_reaches(tenant_id=ctx["admin_other_tenant_id"])
 
 
-@when(parsers.parse("the sync API syncs that tenant's inventory with a custom targeting limit of {limit:d}"))
-def when_sync_api_syncs_inventory_with_limit(ctx: dict, limit: int) -> None:
-    body = {"sync_type": "inventory", "force": True, "custom_targeting_limit": limit}
+@when("the sync API syncs that tenant's inventory")
+def when_sync_api_syncs_inventory(ctx: dict) -> None:
+    body = {"sync_type": "inventory", "force": True}
     ctx["admin_page"] = _env(ctx).trigger_sync_by_api(ctx["admin_other_tenant_id"], body)
+
+
+@when(parsers.parse('the sync API runs a "{sync_type}" sync of that tenant with "{field}" set to {limit:d}'))
+def when_sync_api_runs_a_sync_with_a_limit(ctx: dict, sync_type: str, field: str, limit: int) -> None:
+    body = {"sync_type": sync_type, "force": True, field: limit}
+    ctx["admin_page"] = _env(ctx).trigger_sync_by_api(ctx["admin_other_tenant_id"], body)
+
+
+@when(parsers.parse('the inventory page\'s sync of that tenant is asked for with "{field}" set to {limit:d}'))
+def when_inventory_page_sync_asked_with_a_limit(ctx: dict, field: str, limit: int) -> None:
+    body = {"mode": "incremental", "types": ["custom_targeting"], field: limit}
+    ctx["admin_page"] = _env(ctx).start_inventory_sync_of(ctx["admin_other_tenant_id"], body)
+
+
+@when(parsers.parse("the sync API is sent the body '{body}' for that tenant"))
+def when_sync_api_sent_body(ctx: dict, body: str) -> None:
+    ctx["admin_page"] = _env(ctx).trigger_sync_by_api(ctx["admin_other_tenant_id"], json.loads(body))
+
+
+@then("the sync API's history of that tenant lists no sync job")
+def then_sync_history_lists_no_job(ctx: dict) -> None:
+    history = _env(ctx).sync_history_by_api(ctx["admin_other_tenant_id"])
+    assert history.status_code == 200, f"Expected the history to answer 200, got {history.status_code}"
+    answer = history.get_json()
+    assert answer["total"] == 0 and answer["results"] == [], f"Expected no sync job, got {answer}"
 
 
 @then("the sync job's summary loads the custom targeting values on demand, having fetched none")
@@ -418,6 +443,77 @@ def then_sync_summary_loads_values_on_demand(ctx: dict) -> None:
     targeting = _require_admin_page(ctx).get_json()["summary"]["custom_targeting"]
     assert targeting["values_fetched"] is False, f"Expected no values fetched, got {targeting}"
     assert targeting["total_values"] == 0, f"Expected no values fetched, got {targeting}"
+
+
+@when(parsers.re(r"(?P<route>the sync API|the orders browser) runs that tenant's orders sync to completion$"))
+def when_orders_sync_runs_to_completion(ctx: dict, route: str) -> None:
+    ctx["admin_page"] = _env(ctx).complete_orders_sync(
+        ctx["admin_other_tenant_id"], by_sync_api=route == "the sync API"
+    )
+
+
+@then(
+    parsers.parse(
+        "the JSON answer is that tenant's completed orders sync job, "
+        'triggered by "{triggered_by}", as the status route answers it'
+    )
+)
+def then_answer_is_completed_orders_job(ctx: dict, triggered_by: str) -> None:
+    """The answer is the recorded orders job, completed, with the sync's order and line item counts.
+
+    It equals what the sync API's status route answers for the same ``sync_id``, the one job shape.
+    """
+    env = _env(ctx)
+    answer = _require_admin_page(ctx).get_json()
+    tenant_id = ctx["admin_other_tenant_id"]
+    expected = {"tenant_id": tenant_id, "sync_type": "orders", "status": "completed", "triggered_by": triggered_by}
+    assert {key: answer.get(key) for key in expected} == expected, f"the answer is {answer}"
+    summary = answer.get("summary") or {}
+    counts = (summary.get("orders", {}).get("total"), summary.get("line_items", {}).get("total"))
+    assert all(isinstance(count, int) for count in counts), f"the summary counts no orders and line items: {summary}"
+    status = env.sync_status_by_api(answer["sync_id"])
+    assert status.status_code == 200, f"the status route answered {status.status_code}"
+    assert status.get_json() == answer, f"the status route answers {status.get_json()}, the sync answered {answer}"
+
+
+@given(parsers.parse('that tenant\'s network holds order "{order_id}" with line item "{line_item_id}"'))
+def given_network_holds_order(ctx: dict, order_id: str, line_item_id: str) -> None:
+    _env(ctx).hold_gam_order(order_id=order_id, line_item_id=line_item_id)
+
+
+@when("the sync API runs that tenant's full sync to completion")
+def when_sync_api_runs_full_sync(ctx: dict) -> None:
+    ctx["admin_page"] = _env(ctx).complete_full_sync(ctx["admin_other_tenant_id"])
+
+
+@then(
+    parsers.parse(
+        "the JSON answer is that tenant's completed full sync job, its orders summary counting "
+        "{orders:d} order and {line_items:d} line item"
+    )
+)
+def then_answer_is_completed_full_job(ctx: dict, orders: int, line_items: int) -> None:
+    """The answer is the recorded full job, completed, whose summary carries the orders sync's counts."""
+    answer = _require_admin_page(ctx).get_json()
+    expected = {"tenant_id": ctx["admin_other_tenant_id"], "sync_type": "full", "status": "completed"}
+    assert {key: answer.get(key) for key in expected} == expected, f"the answer is {answer}"
+    summary = answer["summary"]["orders"]
+    counts = (summary.get("orders", {}).get("total"), summary.get("line_items", {}).get("total"))
+    assert counts == (orders, line_items), f"the orders summary counts {counts}, not {(orders, line_items)}: {summary}"
+
+
+@then(
+    parsers.parse(
+        'the sync API answers that tenant\'s stored order "{order_id}" with the one line item "{line_item_id}"'
+    )
+)
+def then_stored_order_has_line_item(ctx: dict, order_id: str, line_item_id: str) -> None:
+    page = _env(ctx).order_by_api(ctx["admin_other_tenant_id"], order_id)
+    assert page.status_code == 200, f"the order route answered {page.status_code}: {page.data!r}"
+    order = page.get_json()
+    assert order["order_id"] == order_id, f"the order route answered {order}"
+    stored = [item["line_item_id"] for item in order["line_items"]]
+    assert stored == [line_item_id], f"the stored order {order_id} has line items {stored}, not [{line_item_id!r}]"
 
 
 @when("the GAM configuration page saves that tenant's service account key for a network it reaches")

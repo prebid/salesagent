@@ -82,6 +82,15 @@ _NO_GAM_OAUTH_CLIENT_ON_E2E = e2e_unsupported(
     "stand-in can answer that exchange"
 )
 
+#: Why a completed orders sync is graded in process only. The configured network's orders sync reads
+#: every order and line item on the network in one request, which doesn't finish within the admin
+#: client's read timeout; the answer's shape is graded in process, on the stand-in network.
+_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY = e2e_unsupported(
+    "the configured network's orders sync reads every order and line item in one request, which "
+    "doesn't finish within the admin client's read timeout; the answer's shape is graded in process "
+    "on the stand-in network"
+)
+
 #: What Google answers the network lookup of a service-account key for a network that key
 #: cannot reach, as the stand-in network's keywords (``stub_gam_client``).
 _CONFIGURED_GAM_REFUSAL = {"network_fault": "AuthenticationError.NETWORK_NOT_FOUND"}
@@ -422,9 +431,11 @@ class AdminAccountEnv(AdServerRecordMixin):
 
     def start_inventory_sync(self) -> AdminResponse:
         """POST an inventory sync, as the settings page's sync button does with fetch()."""
-        return self.client.request(
-            "post", f"/api/tenant/{self._tenant_id}/inventory/sync", json={"mode": "incremental"}
-        )
+        return self.start_inventory_sync_of(self._tenant_id, {"mode": "incremental"})
+
+    def start_inventory_sync_of(self, tenant_id: str, body: dict[str, Any]) -> AdminResponse:
+        """POST *body* to the inventory page's sync of *tenant_id*, as its scripts do with fetch()."""
+        return self.client.request("post", f"/api/tenant/{tenant_id}/inventory/sync", json=body)
 
     def start_inventory_sync_as_script(self, tenant_id: str, accept: str | None) -> AdminResponse:
         """POST an inventory sync of *tenant_id* as a script does: no body, and *accept* (``None``: no ``Accept``)."""
@@ -1409,6 +1420,12 @@ class AdminAccountEnv(AdServerRecordMixin):
             "post", f"/api/sync/trigger/{tenant_id}", json=body, headers={"X-API-Key": self._stored_api_key("api_key")}
         )
 
+    def sync_history_by_api(self, tenant_id: str) -> AdminResponse:
+        """GET the sync API's history of *tenant_id*: the sync jobs recorded for it, newest first."""
+        return self.client.request(
+            "get", f"/api/sync/history/{tenant_id}", headers={"X-API-Key": self._stored_api_key("api_key")}
+        )
+
     def sync_tenants_by_api(self) -> AdminResponse:
         """GET the sync API's list of the tenants it syncs, as its scripted callers do."""
         return self.client.request("get", "/api/sync/tenants", headers={"X-API-Key": self._stored_api_key("api_key")})
@@ -1416,6 +1433,36 @@ class AdminAccountEnv(AdServerRecordMixin):
     def sync_stats_by_api(self) -> AdminResponse:
         """GET the sync API's statistics, whose ``stale_tenants`` lists the tenants due a sync."""
         return self.client.request("get", "/api/sync/stats", headers={"X-API-Key": self._stored_api_key("api_key")})
+
+    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
+    def complete_orders_sync(self, tenant_id: str, *, by_sync_api: bool) -> AdminResponse:
+        """*tenant_id*'s orders sync, run to completion on the stand-in network: by the sync API, or by
+        the orders browser's script."""
+        if by_sync_api:
+            return self.sync_orders_by_api(tenant_id)
+        return self.fetch("post", f"/api/tenant/{tenant_id}/sync/orders", {})
+
+    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
+    def complete_full_sync(self, tenant_id: str) -> AdminResponse:
+        """*tenant_id*'s full sync, the inventory and then the orders, run to completion by the sync API
+        on the stand-in network."""
+        return self.trigger_sync_by_api(tenant_id, {"sync_type": "full", "force": True})
+
+    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
+    def hold_gam_order(self, *, order_id: str, line_item_id: str) -> None:
+        """The stand-in network holds the approved order *order_id*, with the one standard line item *line_item_id*."""
+        from tests.helpers.gam_client import SoapObject
+
+        self._gam_stand_in.orders.append(SoapObject(id=int(order_id), name=f"Order {order_id}", status="APPROVED"))
+        self._gam_stand_in.line_items.append(
+            SoapObject(
+                id=int(line_item_id),
+                orderId=int(order_id),
+                name=f"Line item {line_item_id}",
+                status="READY",
+                lineItemType="STANDARD",
+            )
+        )
 
     def sync_orders_by_api(self, tenant_id: str) -> AdminResponse:
         """POST the sync API's orders sync for *tenant_id*, as its scripted callers do."""
@@ -1429,6 +1476,14 @@ class AdminAccountEnv(AdServerRecordMixin):
     def open_page(self, path: str) -> AdminResponse:
         """GET *path* as a browser opens a page from its address bar, so it names no page to go back to."""
         return self.client.request("get", path)
+
+    def order_by_api(self, tenant_id: str, order_id: str) -> AdminResponse:
+        """GET the stored order *order_id* of *tenant_id*, with its stored line items, from the sync API."""
+        return self.client.request(
+            "get",
+            f"/api/sync/tenant/{tenant_id}/orders/{order_id}",
+            headers={"X-API-Key": self._stored_api_key("api_key")},
+        )
 
     def sync_status_by_api(self, sync_id: str) -> AdminResponse:
         """GET the sync job *sync_id* from the sync API's status route."""

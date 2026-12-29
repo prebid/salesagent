@@ -8,16 +8,17 @@ from sqlalchemy import String, func, or_, select
 from sqlalchemy.orm import joinedload
 
 from src.adapters import gam
-from src.admin.form_validation import json_object_body
+from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import route_connection, seller_connections, stored_connection
+from src.core.adapter_factory import route_connection, seller_connections, seller_inventory_sync, stored_connection
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.gam_order import GAMOrderRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.services.background_sync_service import start_inventory_sync_background
+from src.services.sync_jobs import recorded_job_answer
 
 logger = logging.getLogger(__name__)
 
@@ -314,21 +315,12 @@ def sync_orders(tenant_id):
     A failure marks the sync job failed and raises SyncFailed, which the admin error handler
     answers with the text the job stores.
     """
-    # FIXME(#2523): adapters/9-orders-sync asks the adapter for its orders sync and drops this import.
-    # ast-grep-ignore: no-adapter-submodule-import
-    from src.adapters.gam.client import GAMClientManager
-    from src.services.gam_orders_service import GAMOrdersService
-
     with get_db_session() as db_session:
         tenants = TenantConfigRepository(db_session, tenant_id)
         tenants.require(tenants.get_tenant)
 
-    client_manager = GAMClientManager.for_settings(route_connection(tenant_id).settings_of(gam))
-    with get_db_session() as db_session:
-        answer = GAMOrdersService(db_session).sync_tenant_orders_as_job(
-            tenant_id, client_manager, triggered_by="admin_ui", triggered_by_id="system"
-        )
-        return jsonify(answer)
+    sync_id = seller_inventory_sync(tenant_id).orders(triggered_by="admin_ui", triggered_by_id="system")
+    return jsonify(recorded_job_answer(tenant_id, sync_id))
 
 
 @inventory_bp.route("/api/tenant/<tenant_id>/orders", methods=["GET"])
@@ -518,15 +510,17 @@ def sync_inventory(tenant_id):
 
     Request body (optional):
     {
-        "types": ["ad_units", "placements", "labels", "custom_targeting", "audience_segments"],
-        "custom_targeting_limit": 1000,  // Optional: limit number of custom targeting values
-        "audience_segment_limit": 500    // Optional: limit number of audience segments
+        "mode": "incremental" | "full",
+        "types": ["ad_units", "placements", "labels", "custom_targeting", "audience_segments"]
     }
 
-    If no body provided, syncs everything (backwards compatible).
+    If no body provided, syncs everything (backwards compatible). The sync fetches no custom
+    targeting values and bounds no audience segments, so a posted ``custom_targeting_limit`` or
+    ``audience_segment_limit`` is refused rather than taken and not applied.
 
     Returns:
         202 Accepted with sync_id for tracking
+        400 Bad Request if a limit is posted
         404 Not Found if tenant doesn't exist
         409 Conflict if the tenant has no ad server, an unknown one, one not configured, or one
             that syncs no inventory, or if a sync is already running
@@ -552,8 +546,7 @@ def sync_inventory(tenant_id):
     data = json_object_body()
     sync_mode = data.get("mode", "incremental")  # Default to incremental (safer)
     sync_types = data.get("types", None)
-    custom_targeting_limit = data.get("custom_targeting_limit")
-    audience_segment_limit = data.get("audience_segment_limit")
+    refuse_unapplied_sync_limits(data)
 
     # Start background sync. A sync already running raises SyncAlreadyRunning, which the
     # admin error handler answers with its MESSAGE and sync_id.
@@ -561,8 +554,6 @@ def sync_inventory(tenant_id):
         tenant_id=tenant_id,
         sync_mode=sync_mode,
         sync_types=sync_types,
-        custom_targeting_limit=custom_targeting_limit,
-        audience_segment_limit=audience_segment_limit,
     )
 
     # Return 202 Accepted with sync_id

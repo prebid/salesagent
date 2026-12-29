@@ -15,16 +15,16 @@ from typing import Any
 from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import func, select
 
-from src.adapters import gam
 from src.adapters.base import AdapterSettings
 from src.admin.auth_helpers import api_key_prefix, mint_stored_api_key, require_api_key_auth
-from src.admin.form_validation import json_object_body
-from src.core.adapter_factory import inventory_syncing_sellers, route_connection, seller_inventory_sync
+from src.admin.form_validation import form_number, json_object_body, refuse_unapplied_sync_limits
+from src.core.adapter_factory import inventory_syncing_sellers, seller_inventory_sync
 from src.core.database.models import SyncJob, Tenant
 from src.core.database.repositories.sync_job import SyncJobRepository
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
 from src.core.operator_errors import FormIssue, InvalidFormInput
 from src.services.gam_inventory_service import db_session as gam_db_session
+from src.services.sync_jobs import job_answer, recorded_job_answer
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,9 @@ SYNC_API_CONFIG_KEY = "api_key"
 #: The ``sync_type`` values the trigger route runs.
 SYNC_TYPES = ("full", "inventory", "targeting", "selective")
 
+#: The inventory kinds a selective sync reads (``InventorySync.selective``).
+SELECTIVE_KINDS = ("ad_units", "placements", "labels", "custom_targeting", "audience_segments")
+
 require_sync_api_key = require_api_key_auth(
     setting="sync_api_key",
     config_key=SYNC_API_CONFIG_KEY,
@@ -54,26 +57,32 @@ def _network_id_answer(settings: AdapterSettings) -> dict[str, str | None]:
     return {} if name is None else {name: settings.connection_summary().network_id}
 
 
-def _job_answer(job: SyncJob) -> dict[str, Any]:
-    """The sync job *job* as this API answers it: the one shape the trigger, status and history routes share."""
-    answer: dict[str, Any] = {
-        "sync_id": job.sync_id,
-        "tenant_id": job.tenant_id,
-        "adapter_type": job.adapter_type,
-        "sync_type": job.sync_type,
-        "status": job.status,
-        "started_at": job.started_at.isoformat() if job.started_at else None,
-        "triggered_by": job.triggered_by,
-        "triggered_by_id": job.triggered_by_id,
-    }
-    if job.completed_at:
-        answer["completed_at"] = job.completed_at.isoformat()
-        answer["duration_seconds"] = (job.completed_at - job.started_at).total_seconds()
-    if job.summary:
-        answer["summary"] = json.loads(job.summary)
-    if job.error_message:
-        answer["error"] = job.error_message
-    return answer
+def _sync_request(data: dict[str, Any], sync_type: str) -> tuple[bool, list[str], int, int | None]:
+    """``force``, the kinds and the two limits *data* sends, each checked against its type before the ad
+    server is asked: a kind list sent as text would be read letter by letter, a limit sent as text
+    would fail after the ad server's calls, and the text "false" would count as forcing.
+
+    Raises:
+        InvalidFormInput: A value that is not of its field's type, or out of its range.
+    """
+    force = data.get("force", False)
+    if not isinstance(force, bool):
+        raise InvalidFormInput(FormIssue("force", "force must be true or false"))
+    sync_types = data.get("sync_types", [])
+    if sync_type == "selective" and not sync_types:
+        raise InvalidFormInput(FormIssue("sync_types", "sync_types is required for a selective sync"))
+    if not isinstance(sync_types, list) or not set(sync_types) <= set(SELECTIVE_KINDS):
+        raise InvalidFormInput(
+            FormIssue("sync_types", f"sync_types must be a list drawn from {', '.join(SELECTIVE_KINDS)}")
+        )
+    custom_targeting_limit = form_number(
+        int, "custom_targeting_limit", data.get("custom_targeting_limit", 1000), min_val=1
+    )
+    raw_segment_limit = data.get("audience_segment_limit")
+    audience_segment_limit = (
+        None if raw_segment_limit is None else form_number(int, "audience_segment_limit", raw_segment_limit, min_val=1)
+    )
+    return force, sync_types, custom_targeting_limit, audience_segment_limit
 
 
 @sync_api.route("/trigger/<tenant_id>", methods=["POST"])
@@ -87,9 +96,12 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         "sync_type": "full" | "inventory" | "targeting" | "selective",
         "force": true/false,  # Force sync even if recent sync exists
         "sync_types": ["ad_units", "placements", "labels", "custom_targeting", "audience_segments"],  # For selective sync
-        "custom_targeting_limit": 1000,  # Max values per custom targeting key (default 1000)
-        "audience_segment_limit": null  # Max audience segments (null = unlimited)
+        "custom_targeting_limit": 1000,  # Selective sync only: max values per key (default 1000)
+        "audience_segment_limit": null  # Selective sync only: max audience segments (null = unlimited)
     }
+
+    A full or inventory sync fetches no custom targeting values and bounds no audience segments, so
+    a limit posted for one is refused for its field rather than taken and not applied.
     """
     try:
         # Validate tenant exists and has GAM configured
@@ -107,15 +119,10 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         # Get request parameters
         data = json_object_body()
         sync_type = data.get("sync_type", "full")
-        force = data.get("force", False)
-        custom_targeting_limit = data.get("custom_targeting_limit", 1000)
-        audience_segment_limit = data.get("audience_segment_limit")
-        sync_types = data.get("sync_types", [])
-
         if sync_type not in SYNC_TYPES:
             raise InvalidFormInput(FormIssue("sync_type", f"sync_type must be one of {', '.join(SYNC_TYPES)}"))
-        if sync_type == "selective" and not sync_types:
-            raise InvalidFormInput(FormIssue("sync_types", "sync_types is required for a selective sync"))
+        refuse_unapplied_sync_limits(data, applied=sync_type == "selective")
+        force, sync_types, custom_targeting_limit, audience_segment_limit = _sync_request(data, sync_type)
 
         # Check for recent sync if not forcing
         if not force:
@@ -140,7 +147,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         # The sync records its job; a failed sync raises SyncFailed, which the admin error handler
         # answers with the text the job stores. The answer is the job as it was recorded.
         if sync_type == "full":
-            sync_id = inventory_sync.full(force=force, custom_targeting_limit=custom_targeting_limit)
+            sync_id = inventory_sync.full(force=force)
         elif sync_type == "selective":
             sync_id = inventory_sync.selective(
                 kinds=sync_types,
@@ -149,11 +156,9 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
             )
         else:
             # "inventory", and "targeting", which maps to an inventory sync for now
-            sync_id = inventory_sync.inventory(force=force, custom_targeting_limit=custom_targeting_limit)
+            sync_id = inventory_sync.inventory(force=force)
 
-        db_session.remove()  # the sync wrote the job in units of its own
-        jobs = SyncJobRepository(db_session(), tenant_id)
-        return jsonify(_job_answer(jobs.require(jobs.get, sync_id))), 200
+        return jsonify(recorded_job_answer(tenant_id, sync_id)), 200
 
     finally:
         db_session.remove()
@@ -171,7 +176,7 @@ def get_sync_status(sync_id: str) -> tuple[Response, int]:
         if not sync_job:
             return jsonify({"error": "Sync job not found"}), 404
 
-        return jsonify(_job_answer(sync_job)), 200
+        return jsonify(job_answer(sync_job)), 200
 
     finally:
         db_session.remove()
@@ -210,7 +215,7 @@ def get_sync_history(tenant_id: str) -> tuple[Response, int]:
         stmt = stmt.order_by(SyncJob.started_at.desc()).limit(limit).offset(offset)
         sync_jobs = db_session.scalars(stmt).all()
 
-        results = [_job_answer(job) for job in sync_jobs]
+        results = [job_answer(job) for job in sync_jobs]
         return jsonify({"total": total, "limit": limit, "offset": offset, "results": results}), 200
 
     finally:
@@ -365,19 +370,12 @@ def sync_tenant_orders(tenant_id: str) -> tuple[Response, int]:
         if not tenant:
             return jsonify({"error": "Tenant not found"}), 404
 
-        # FIXME(#2523): adapters/9-orders-sync asks the adapter for its orders sync and drops this import.
-        # ast-grep-ignore: no-adapter-submodule-import
-        from src.adapters.gam.client import GAMClientManager
-        from src.services.gam_orders_service import GAMOrdersService
-
-        client_manager = GAMClientManager.for_settings(route_connection(tenant_id).settings_of(gam))
-
-        # A failure marks the job failed and raises SyncFailed, which the admin error
-        # handler answers with the text the job stores.
-        answer = GAMOrdersService(db_session()).sync_tenant_orders_as_job(
-            tenant_id, client_manager, triggered_by="api", triggered_by_id="tenant_management_api"
-        )
-        return jsonify(answer), 200
+        # The tenant's ad server, configured, syncs its orders: each state of the record is refused
+        # as a conflict, and an ad server that syncs no orders refuses the sync. A failure marks the
+        # job failed and raises SyncFailed, which the admin error handler answers with the text the
+        # job stores.
+        sync_id = seller_inventory_sync(tenant_id).orders(triggered_by="api", triggered_by_id="tenant_management_api")
+        return jsonify(recorded_job_answer(tenant_id, sync_id)), 200
 
     finally:
         db_session.remove()

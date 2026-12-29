@@ -17,6 +17,7 @@ error handler answers; the refusals every admin form shares live here.
 import json
 import logging
 import math
+from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
 
@@ -29,6 +30,26 @@ logger = logging.getLogger(__name__)
 
 #: The form field that carries a product's or a profile's canonical format declarations.
 FORMAT_OPTIONS = "format_options"
+
+#: The limits only the sync API's selective inventory sync applies: it alone fetches custom
+#: targeting values and bounds audience segments.
+SYNC_LIMITS = ("custom_targeting_limit", "audience_segment_limit")
+
+
+def refuse_unapplied_sync_limits(data: Mapping[str, Any], *, applied: bool = False) -> None:
+    """Refuse a sync limit posted to a sync that would not apply it, for that field.
+
+    *applied* says the sync takes the limits (the sync API's selective sync); every other
+    inventory sync fetches no values and bounds no segments, so a limit posted to it is refused.
+
+    Raises:
+        InvalidFormInput: A posted limit the sync would not apply.
+    """
+    if applied:
+        return
+    for limit in SYNC_LIMITS:
+        if data.get(limit) is not None:
+            raise InvalidFormInput(FormIssue(limit, f"{limit} applies to a selective sync only"))
 
 
 def parse_json_field(field: str, raw: str | None, *, blank: Any = None) -> Any:

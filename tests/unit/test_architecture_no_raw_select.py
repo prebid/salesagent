@@ -245,8 +245,6 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/services/gam_inventory_service.py", "suggest_inventory_for_product"),
     ("src/services/gam_inventory_service.py", "update_product_inventory"),
     ("src/services/gam_orders_service.py", "_order_to_dict"),
-    ("src/services/gam_orders_service.py", "_upsert_line_item"),
-    ("src/services/gam_orders_service.py", "_upsert_order"),
     ("src/services/gam_orders_service.py", "get_line_items"),
     ("src/services/gam_orders_service.py", "get_order_details"),
     ("src/services/gam_orders_service.py", "get_orders"),
