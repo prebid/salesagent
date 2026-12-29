@@ -18,7 +18,6 @@ Each test targets exactly one obligation ID and follows the 6 hard rules:
 
 from __future__ import annotations
 
-from datetime import date
 from unittest.mock import MagicMock
 
 from src.core.schemas.delivery import GetCreativeDeliveryResponse, GetMediaBuyDeliveryResponse
@@ -27,34 +26,9 @@ from src.core.tools.media_buy_delivery import (
     _resolve_delivery_status_filter,
 )
 
-# ---------------------------------------------------------------------------
-# UC-004-ALT-STATUS-FILTERED-DELIVERY-02
-# ---------------------------------------------------------------------------
-
-
-class TestStatusFilterCompleted:
-    """Filter by status 'completed' returns only completed media buys.
-
-    Covers: UC-004-ALT-STATUS-FILTERED-DELIVERY-02
-    """
-
-    def test_only_completed_buys_returned(self):
-        """status_filter='completed' includes only media buys past their end_date.
-
-        Covers: UC-004-ALT-STATUS-FILTERED-DELIVERY-02
-        """
-        from tests.harness.delivery_poll_unit import DeliveryPollEnv
-
-        with DeliveryPollEnv() as env:
-            # 3 buys: completed (past), active (current), ready (future)
-            env.add_buy(media_buy_id="mb_completed", start_date=date(2025, 1, 1), end_date=date(2025, 6, 30))
-            env.add_buy(media_buy_id="mb_active", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31))
-            env.add_buy(media_buy_id="mb_ready", start_date=date(2027, 6, 1), end_date=date(2027, 12, 31))
-
-            response = env.call_impl(status_filter="completed")
-
-            returned_ids = [d.media_buy_id for d in response.media_buy_deliveries]
-            assert returned_ids == ["mb_completed"]
+# UC-004-ALT-STATUS-FILTERED-DELIVERY-02 (status_filter "completed" returns only a buy whose
+# flight has ended) is graded on every transport by @T-UC-004-filter-completed-by-flight, with
+# flights relative to today.
 
 
 # ---------------------------------------------------------------------------

@@ -314,12 +314,15 @@ class TestGetMediaBuysProtocolMessage:
         """Sync on purpose: ``call_via`` bridges to ``asyncio.run()`` internally, so an
         ``async def`` test would nest event loops and swallow the RuntimeError.
         """
-        from datetime import date
+        from datetime import UTC, datetime, timedelta
 
         from tests.factories import MediaBuyFactory, PrincipalFactory, TenantFactory
         from tests.harness.media_buy_list import MediaBuyListEnv
         from tests.harness.transport import Transport
 
+        # The default status filter is active-only and a buy's status is evaluated at today, so
+        # the flight runs around today.
+        today = datetime.now(UTC).date()
         with MediaBuyListEnv(tenant_id="t-msg", principal_id="p-msg") as env:
             tenant = TenantFactory(tenant_id="t-msg")
             principal = PrincipalFactory(tenant=tenant, principal_id="p-msg")
@@ -329,8 +332,8 @@ class TestGetMediaBuysProtocolMessage:
                     principal=principal,
                     media_buy_id=f"mb-msg-{i}",
                     status="active",
-                    start_date=date(2026, 1, 1),
-                    end_date=date(2026, 12, 31),
+                    start_date=today - timedelta(days=30),
+                    end_date=today + timedelta(days=30),
                 )
             env._commit_factory_data()
             result = env.call_via(Transport.A2A)

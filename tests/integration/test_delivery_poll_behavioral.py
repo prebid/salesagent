@@ -66,8 +66,7 @@ class TestWebhookNotificationTypeScheduled:
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
-                start_date=date(2026, 1, 1),
-                end_date=date(2026, 12, 31),
+                **_flight_around_today(),
             )
             env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -220,8 +219,7 @@ class TestWebhookSequenceNumber:
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
-                start_date=date(2026, 1, 1),
-                end_date=date(2026, 12, 31),
+                **_flight_around_today(),
             )
             env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -1967,8 +1965,7 @@ class TestCircuitBreakerReportingDelayed:
                     tenant=tenant,
                     principal=principal,
                     status="active",
-                    start_date=date(2026, 1, 1),
-                    end_date=date(2026, 12, 31),
+                    **_flight_around_today(),
                 )
                 env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -2006,8 +2003,7 @@ class TestCircuitBreakerReportingDelayed:
                     tenant=tenant,
                     principal=principal,
                     status="active",
-                    start_date=date(2026, 1, 1),
-                    end_date=date(2026, 12, 31),
+                    **_flight_around_today(),
                 )
                 env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -2050,16 +2046,14 @@ class TestPartialFailureTolerance:
                 principal=principal,
                 media_buy_id="mb_ok",
                 status="active",
-                start_date=date(2026, 1, 1),
-                end_date=date(2026, 12, 31),
+                **_flight_around_today(),
             )
             buy_2 = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
                 media_buy_id="mb_fail",
                 status="active",
-                start_date=date(2026, 1, 1),
-                end_date=date(2026, 12, 31),
+                **_flight_around_today(),
             )
             env.set_adapter_response("mb_ok", impressions=5000, spend=250.0)
             env.set_adapter_response("mb_fail", impressions=3000, spend=150.0)

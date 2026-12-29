@@ -365,6 +365,30 @@ def given_media_buy_approved_starting_tomorrow(ctx: dict, mb_id: str, owner: str
     )
 
 
+@given(
+    parsers.re(
+        r'a media buy "(?P<mb_id>[^"]+)" owned by "(?P<owner>[^"]+)", serving, '
+        r"whose flight (?P<phase>ended yesterday|runs through today|starts next month)$"
+    )
+)
+def given_serving_media_buy_in_flight_phase(ctx: dict, mb_id: str, owner: str, phase: str) -> None:
+    """A buy stored as serving (``active``) whose flight, relative to today (UTC), is in *phase*.
+
+    The stored status is the same for all three; only the flight differs, so the status the read
+    reports for each is its date refinement at today.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    today = datetime.now(UTC).date()
+    start, end = {
+        "ended yesterday": (today - timedelta(days=30), today - timedelta(days=1)),
+        "runs through today": (today - timedelta(days=7), today + timedelta(days=7)),
+        "starts next month": (today + timedelta(days=30), today + timedelta(days=60)),
+    }[phase]
+    ctx.setdefault("media_buys", {})[mb_id] = {"media_buy_id": mb_id, "owner": owner, "status": "active"}
+    _ensure_media_buy_in_db(ctx, mb_id, owner, "active", start_date=start.isoformat(), end_date=end.isoformat())
+
+
 @given(parsers.parse('a media buy "{mb_id}" owned by "{owner}"'))
 def given_media_buy(ctx: dict, mb_id: str, owner: str) -> None:
     """Create a media buy owned by the given principal."""
