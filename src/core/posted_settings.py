@@ -136,6 +136,7 @@ def save_posted_settings[SettingsT: AdapterSettings](
     field: str | None,
     module: AdapterModule[SettingsT],
     reconfigure: bool = False,
+    replace: bool = False,
 ) -> SettingsT: ...
 @overload
 def save_posted_settings(
@@ -146,6 +147,7 @@ def save_posted_settings(
     chosen: object = None,
     chosen_field: str = "adapter",
     reconfigure: bool = False,
+    replace: bool = False,
 ) -> AdapterSettings: ...
 def save_posted_settings(
     adapter_configs: AdapterConfigRepository,
@@ -156,6 +158,7 @@ def save_posted_settings(
     chosen: object = None,
     chosen_field: str = "adapter",
     reconfigure: bool = False,
+    replace: bool = False,
 ) -> AdapterSettings:
     """Store the settings *posted* for the tenant of *adapter_configs*, and answer them all. The caller commits.
 
@@ -163,18 +166,20 @@ def save_posted_settings(
     what each case means and refuses): the ad server the tenant runs, unless *module* names the one
     whose own route this is, or *chosen* is the id the operator posted as *chosen_field*. Then
     :func:`posted_settings`, and the one store. With *reconfigure*, the settings the adapter clears
-    to set its connection up again (``RECONFIGURED_BY_CLEARING``) are cleared first.
+    to set its connection up again (``RECONFIGURED_BY_CLEARING``) are cleared first. With
+    *replace*, *posted* applies to the adapter's defaults instead of the stored settings, which are
+    not read: an operator's deliberate replacement, as for a document that does not validate.
 
     Raises:
         InvalidFormInput: *chosen* names no ad server this seller runs, or a value is refused.
     """
     if chosen is not None:
         with _refusing_unknown(chosen_field):
-            current = settings_for_edit(adapter_configs, chosen=str(chosen))
+            current = settings_for_edit(adapter_configs, chosen=str(chosen), replace=replace)
     elif module is not None:
-        current = settings_for_edit(adapter_configs, module)
+        current = settings_for_edit(adapter_configs, module, replace=replace)
     else:
-        current = settings_for_edit(adapter_configs)
+        current = settings_for_edit(adapter_configs, replace=replace)
     if reconfigure:
         # Cleared on the stored settings, not posted: a posted name for the same setting would be a
         # second name for it.

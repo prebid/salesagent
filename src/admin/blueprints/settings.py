@@ -375,6 +375,9 @@ def update_adapter(tenant_id):
             # Clears what the adapter clears to set its connection up again, so the page shows its
             # configuration wizard; the credential is kept.
             reconfigure=source.get("action") == "edit_config",
+            # Starts the adapter's settings afresh without reading the stored ones: the operator's
+            # way to repair a stored document that does not validate.
+            replace=source.get("action") == "reset_settings",
         )
         adapter_id = adapter_id_of(settings)
 

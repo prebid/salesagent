@@ -812,6 +812,11 @@
                 <p style="margin: 0.25rem 0 0 0; font-size: 0.75rem;">
                     Select an ad server below to get started
                 </p>
+                {% if active_adapter %}
+                <button type="button" class="btn btn-secondary btn-sm" onclick="resetAdServerSettings()" style="margin-top: 0.5rem;">
+                    Start the stored ad server settings afresh
+                </button>
+                {% endif %}
             </div>
             {% else %}
             <div class="status-card success">

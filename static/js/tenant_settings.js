@@ -699,6 +699,33 @@ function configureGAM() {
 }
 
 
+// Replace the stored ad-server settings with the ad server's defaults, without reading them:
+// the repair for stored settings that no longer validate.
+function resetAdServerSettings() {
+    if (!confirm('This replaces the stored ad server settings with the ad server\'s defaults. Continue?')) {
+        return;
+    }
+
+    fetch(`${scriptRoot}/tenant/${config.tenantId}/settings/adapter`, {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'reset_settings' })
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.success) {
+            location.reload();
+        } else {
+            alert('Error: ' + adminErrorText(data));
+        }
+    })
+    .catch(error => {
+        alert('Error: ' + error.message);
+    });
+}
+
 // Edit GAM configuration (clear existing config to show form)
 function editGAMConfig() {
     if (!confirm('This will allow you to reconfigure your GAM settings. Continue?')) {

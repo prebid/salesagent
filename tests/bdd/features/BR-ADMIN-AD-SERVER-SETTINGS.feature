@@ -313,6 +313,22 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable  |
       | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerNotConfigured |
 
+  # Stored settings that do not validate can't be edited: every writer reads them first
+  # (adapter_factory.settings_for_edit). The operator replaces them deliberately instead: the
+  # settings page's reset (action reset_settings) starts the ad server's settings afresh without
+  # reading the stored ones, and the page then shows the setup wizard. A save without the reset is
+  # still refused, so nothing stored is replaced by accident.
+  @T-ADMIN-ADSETTINGS-046 @json
+  Scenario Outline: The settings page <save> stored ad-server settings that do not validate
+    Given the seller's stored ad-server settings do not validate
+    When the settings page script <action>
+    Then <outcome>
+
+    Examples:
+      | save                    | action                                                    | outcome                                             |
+      | resets                  | resets the seller's ad-server settings                    | the seller's ad server is built with GAM's defaults |
+      | refuses a plain save of | saves the seller's ad server as "google_ad_manager"       | the JSON error is the "AdServerNotConfigured" refusal |
+
   # The GAM page takes the settings gam.Settings declares an operator posts under their own names
   # (POSTED_AS_NAMED). One the save leaves out keeps its value: the page's network-code save sends
   # the network code alone, and keeps the trafficker, the naming template and the AXE keys.
