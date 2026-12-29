@@ -153,14 +153,16 @@ class DeliveryPollEnv(GamSellerMixin, AdminOperatorMixin, DeliveryDispatchMixin,
         impressions: int | None = None,
         spend: float | None = None,
         job_status: str = "COMPLETED",
+        network_fault: str | None = None,
     ) -> None:
         """Make the tenant a GAM seller whose network reports for the buyer's *advertiser_id*.
 
         GAM's report job ends in *job_status*. When *impressions* and *spend* are given, the
         finished report holds one row with them (``gam_delivery_row``). Without them the report
-        has no rows: GAM has reported nothing yet.
+        has no rows: GAM has reported nothing yet. *network_fault* is the ``ApiError`` reason
+        with which the network refuses to name its time zone (``sell_through_gam``).
         """
-        self.sell_through_gam(advertiser_id=advertiser_id, products=())
+        self.sell_through_gam(advertiser_id=advertiser_id, products=(), network_fault=network_fault)
         rows = []
         if impressions is not None and spend is not None:
             rows.append(
