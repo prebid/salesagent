@@ -563,36 +563,83 @@ class MediaBuyRepository(SessionEffectsMixin):
         ``media-buy/package-update.json``: "Omit to leave catalogs unchanged"). Models go in, not
         dicts: the JSONType column serializes them through the engine's serializer.
         """
+        request = requested.request
+        return MediaBuyRepository.package_row(
+            media_buy_id,
+            requested.package_id,
+            currency,
+            product_id=request.product_id,
+            pricing_option_id=request.pricing_option_id,
+            budget=request.budget,
+            paused=requested.paused,
+            pricing_info=requested.pricing_info,
+            creative_ids=request.creative_ids,
+            format_ids=request.format_ids,
+            catalogs=request.catalogs,
+            impressions=request.impressions,
+            targeting_overlay=request.targeting_overlay,
+            package_context=request.context,
+            start_time=request.start_time,
+            end_time=request.end_time,
+            formats_to_provide=requested.formats_to_provide,
+            format_ids_to_provide=requested.format_ids_to_provide,
+            booked_format_contract=requested.booked_format_contract,
+        )
+
+    @staticmethod
+    def package_row(
+        media_buy_id: str,
+        package_id: str,
+        currency: str,
+        *,
+        product_id: str | None,
+        pricing_option_id: str | None,
+        budget: Any,
+        paused: bool,
+        pricing_info: dict[str, Any] | None,
+        creative_ids: Any,
+        format_ids: Any,
+        catalogs: Any,
+        impressions: Any,
+        targeting_overlay: Any,
+        package_context: Any,
+        start_time: Any,
+        end_time: Any,
+        booked_format_contract: dict[str, Any] | None,
+        formats_to_provide: Any = None,
+        format_ids_to_provide: Any = None,
+    ) -> MediaPackage:
+        """Store resolved booking terms once, whether the package was requested or seeded."""
         from src.core.format_resolver import BOOKED_FORMAT_CONTRACT
 
-        request = requested.request
-        pricing_info = requested.pricing_info
-        budget: dict[str, Any] | None = None
-        if request.budget is not None:
-            budget = {"total": float(request.budget), "currency": (pricing_info or {}).get("currency", currency)}
-        bid_price = (pricing_info or {}).get("bid_price")
-        package_config = {
-            "package_id": requested.package_id,
-            "paused": requested.paused,
-            "product_id": request.product_id,
-            "pricing_option_id": request.pricing_option_id,
-            "budget": budget,
-            "targeting_overlay": request.targeting_overlay,
-            "creative_ids": request.creative_ids,
-            "format_ids": request.format_ids,
-            "catalogs": request.catalogs,
-            "formats_to_provide": requested.formats_to_provide,
-            "format_ids_to_provide": requested.format_ids_to_provide,
-            BOOKED_FORMAT_CONTRACT: requested.booked_format_contract,
-            "pricing_info": pricing_info,
-            "impressions": request.impressions,
-        }
+        terms = pricing_info or {}
+        price = terms.get("bid_price")
         return MediaPackage(
             media_buy_id=media_buy_id,
-            package_id=requested.package_id,
-            package_config=package_config,
-            budget=Decimal(str(budget["total"])) if budget is not None else None,
-            bid_price=Decimal(str(bid_price)) if bid_price is not None else None,
+            package_id=package_id,
+            budget=Decimal(str(budget)) if budget is not None else None,
+            bid_price=Decimal(str(price)) if price is not None else None,
+            package_config={
+                "package_id": package_id,
+                "paused": paused,
+                "product_id": product_id,
+                "pricing_option_id": pricing_option_id,
+                "budget": {"total": float(budget), "currency": terms.get("currency", currency)}
+                if budget is not None
+                else None,
+                "targeting_overlay": targeting_overlay,
+                "creative_ids": creative_ids,
+                "format_ids": format_ids,
+                "catalogs": catalogs,
+                "formats_to_provide": formats_to_provide,
+                "format_ids_to_provide": format_ids_to_provide,
+                BOOKED_FORMAT_CONTRACT: booked_format_contract,
+                "pricing_info": pricing_info,
+                "impressions": impressions,
+                "context": package_context,
+                "start_time": start_time,
+                "end_time": end_time,
+            },
         )
 
     def create(self, media_buy: MediaBuy, *, seller_committed: bool = False) -> MediaBuy:

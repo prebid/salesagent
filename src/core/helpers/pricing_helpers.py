@@ -22,6 +22,13 @@ from src.core.errors.details import ConfigurationDetails
 from src.core.exceptions import AdCPConfigurationError, AdCPValidationError
 
 
+def select_pricing_option(options: list[Any], option_id: str | None) -> Any | None:
+    """Use the first option by default and match explicit IDs without regard to case."""
+    if not option_id:
+        return options[0] if options else None
+    return next((option for option in options if option.pricing_option_id.lower() == option_id.lower()), None)
+
+
 def pricing_info_for(pricing_option: Any, *, bid_price: float | None = None) -> dict[str, Any]:
     """The ``pricing_info`` that ``MediaPackage.package_config`` stores for a package.
 

@@ -301,6 +301,7 @@ def _get_media_buys_impl(
                     budget=float(pkg.budget) if pkg.budget is not None else None,
                     bid_price=float(pkg.bid_price) if pkg.bid_price is not None else None,
                     product_id=_blob("product_id"),
+                    **{"context": _blob("context")},
                     start_time=_blob("start_time"),
                     end_time=_blob("end_time"),
                     paused=_blob("paused"),
