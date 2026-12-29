@@ -3094,6 +3094,21 @@ class IntegrationEnv(BaseTestEnv):
         put_buy_on_new_account(tenant, media_buy.principal, media_buy, status=status, sandbox=sandbox)
         self._commit_factory_data()
 
+    def revoke_buy_account_access(self, media_buy_id: str) -> None:
+        """The principal of the buy *media_buy_id* loses its grant to the account the buy is on.
+
+        The same rows on e2e: the live server reads the shared database.
+        """
+        from src.core.database.models import MediaBuy
+        from src.core.database.repositories.account import AccountRepository
+
+        media_buy = self.get_one(MediaBuy, media_buy_id=media_buy_id)
+        revoked = AccountRepository(self._session, media_buy.tenant_id).revoke_access(
+            media_buy.principal_id, media_buy.account_id
+        )
+        assert revoked, f"the principal of {media_buy_id!r} held no grant to account {media_buy.account_id!r}"
+        self._commit_factory_data()
+
     def buy_account_reference(self, media_buy_id: str) -> dict[str, str]:
         """The account the buy *media_buy_id* is on, as a request's ``account`` names it."""
         from src.core.database.models import MediaBuy
