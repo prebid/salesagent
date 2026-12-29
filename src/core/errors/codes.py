@@ -110,15 +110,6 @@ class AppErrorCode(StrEnum):
         obj.entry = entry
         return obj
 
-    ACTIVATION_WORKFLOW_FAILED = (
-        "ACTIVATION_WORKFLOW_FAILED",
-        CodeEntry(
-            recovery=Recovery.TRANSIENT,
-            suggestion="Check the media buy's status before retrying; it may activate without further action",
-            message="The media buy was created but could not be activated",
-            status=502,
-        ),
-    )
     AD_SERVER_CREATE_FAILED = (
         "AD_SERVER_CREATE_FAILED",
         CodeEntry(
@@ -209,15 +200,6 @@ class AppErrorCode(StrEnum):
             recovery=Recovery.CORRECTABLE,
             suggestion="Read the per-item errors and resend only the items that failed",
             message="Some items in the request succeeded and others failed",
-            status=502,
-        ),
-    )
-    WORKFLOW_CREATION_FAILED = (
-        "WORKFLOW_CREATION_FAILED",
-        CodeEntry(
-            recovery=Recovery.TRANSIENT,
-            suggestion="Retry with backoff; the request itself was accepted",
-            message="The request was accepted but its approval workflow could not be started",
             status=502,
         ),
     )

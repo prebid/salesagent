@@ -50,8 +50,6 @@ def test_update_package_budget_syncs_the_line_item():
     mock_adapter.log = Mock()
     mock_adapter.tenant_id = "tenant_test123"  # Add tenant_id for tenant isolation
     mock_adapter._is_admin_principal = Mock(return_value=False)
-    mock_adapter._requires_manual_approval = Mock(return_value=False)
-    mock_adapter.workflow_manager = Mock()
     # Mock orders_manager for GAM API sync
     mock_adapter.orders_manager = Mock()
     mock_adapter.orders_manager.update_line_item_budget = Mock(return_value=True)
@@ -94,8 +92,6 @@ def test_update_package_budget_returns_error_when_package_not_found():
     mock_adapter.log = Mock()
     mock_adapter.tenant_id = "tenant_test123"  # Add tenant_id for tenant isolation
     mock_adapter._is_admin_principal = Mock(return_value=False)
-    mock_adapter._requires_manual_approval = Mock(return_value=False)
-    mock_adapter.workflow_manager = Mock()
 
     from src.core.exceptions import AdCPPackageNotFoundError
 
@@ -122,7 +118,6 @@ def test_unsupported_action_returns_explicit_error():
     mock_adapter = Mock(spec=gam.Adapter)
     mock_adapter.log = Mock()
     mock_adapter._is_admin_principal = Mock(return_value=False)
-    mock_adapter._requires_manual_approval = Mock(return_value=False)
 
     from src.core.exceptions import AdCPCapabilityNotSupportedError
 
@@ -160,8 +155,6 @@ def test_pause_resume_package_actions_work():
     mock_adapter.log = Mock()
     mock_adapter.tenant_id = "tenant_test123"  # Add tenant_id for tenant isolation
     mock_adapter._is_admin_principal = Mock(return_value=False)
-    mock_adapter._requires_manual_approval = Mock(return_value=False)
-    mock_adapter.workflow_manager = Mock()
     # Mock orders_manager for GAM API sync
     mock_adapter.orders_manager = Mock()
     mock_adapter.orders_manager.pause_line_item = Mock(return_value=True)
@@ -230,8 +223,6 @@ def test_pause_resume_media_buy_actions_work():
     mock_adapter.log = Mock()
     mock_adapter.tenant_id = "tenant_test123"  # Add tenant_id for tenant isolation
     mock_adapter._is_admin_principal = Mock(return_value=False)
-    mock_adapter._requires_manual_approval = Mock(return_value=False)
-    mock_adapter.workflow_manager = Mock()
     # Mock orders_manager for GAM API sync
     mock_adapter.orders_manager = Mock()
     mock_adapter.orders_manager.pause_line_item = Mock(return_value=True)
@@ -305,35 +296,8 @@ class TestGAMUpdateMediaBuyTaxonomyRaiseSites:
         mock_adapter.log = Mock()
         mock_adapter.tenant_id = "tenant_test123"
         mock_adapter._is_admin_principal = Mock(return_value=False)
-        mock_adapter._requires_manual_approval = Mock(return_value=False)
-        mock_adapter.workflow_manager = Mock()
         mock_adapter.orders_manager = Mock()
         return mock_adapter
-
-    def test_activate_order_guaranteed_workflow_failure_raises_activation_error(self):
-        """activate_order on a guaranteed order whose activation workflow step
-        fails to create raises AdCPActivationWorkflowError (ACTIVATION_WORKFLOW_FAILED)."""
-        from src.adapters import gam
-        from src.core.exceptions import AdCPActivationWorkflowError
-
-        mock_adapter = self._build_mock_adapter()
-        # Order has guaranteed items -> activation workflow path is taken.
-        mock_adapter._check_order_has_guaranteed_items = Mock(return_value=(True, ["STANDARD"]))
-        # Workflow step creation fails (returns falsy) -> production raises.
-        mock_adapter.workflow_manager.create_activation_workflow_step = Mock(return_value=None)
-
-        with pytest.raises(AdCPActivationWorkflowError) as exc_info:
-            gam.Adapter.update_media_buy(
-                mock_adapter,
-                media_buy_id="mb_test123",
-                action="activate_order",
-                package_id=None,
-                budget=None,
-                today=datetime.now(UTC),
-                packages=(),
-            )
-
-        assert exc_info.value.error_code == "ACTIVATION_WORKFLOW_FAILED"
 
     def test_update_package_budget_gam_sync_failure_raises_gam_update_error(self):
         """A failed GAM line-item budget sync raises AdCPGamUpdateError (GAM_UPDATE_FAILED)."""

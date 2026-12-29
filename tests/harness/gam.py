@@ -380,6 +380,8 @@ class GamSellerMixin:
 
         def setup_default_data(self, **tenant_kwargs: Any) -> tuple[Any, Any]: ...
 
+        def run_ad_server(self, adapter_type: str, settings: Any = None) -> None: ...
+
         def _commit_factory_data(self) -> None: ...
 
         def _guard(self, label: str, cleanup: Any) -> None: ...
@@ -976,6 +978,132 @@ class GamSellerMixin:
             if str(item.get("id")) == line_item_id
         ]
         return held
+
+    @realize_e2e(
+        e2e_unsupported("a real network decides its own approvals: a scenario cannot state when it refuses one")
+    )
+    def refuse_first_gam_order_approvals(self, reason: str, times: int) -> None:
+        """The stand-in GAM network refuses its next *times* order approvals with *reason*.
+
+        The background approval asks again without waiting: its interval
+        (``order_approval_service.BACKGROUND_APPROVAL_INTERVAL_SECONDS``) is 0 for this env, a
+        determinism control like a patched ``time.sleep``. A background approval the seller
+        starts is joined before the env releases its patches, whatever the scenario does.
+        """
+        self._fail_gam_order_approvals([reason] * times)
+
+    @realize_e2e(e2e_unsupported("a real network decides its own approvals: a scenario cannot cut its connection"))
+    def cut_off_first_gam_order_approval(self, failure: str) -> None:
+        """The next order approval sent to the stand-in GAM network gets no answer: *failure* is how it fails.
+
+        ``"times out"`` raises the transport's ``requests.exceptions.ReadTimeout``, and
+        ``"drops the connection"`` its ``requests.exceptions.ConnectionError``: what the googleads
+        client lets through unchanged when GAM's reply never arrives.
+        """
+        import requests
+
+        fault = {
+            "times out": requests.exceptions.ReadTimeout("read timed out"),
+            "drops the connection": requests.exceptions.ConnectionError("connection reset by peer"),
+        }[failure]
+        self._fail_gam_order_approvals([fault])
+
+    def _fail_gam_order_approvals(self, faults: list[Any]) -> None:
+        """The stand-in network fails its next order approvals with *faults*, in order; the seller does not wait between asks."""
+        from unittest.mock import patch
+
+        from src.services import order_approval_service
+
+        self.mock["gam_client"].return_value.order_approval_faults.extend(faults)
+        for interval in ("BACKGROUND_APPROVAL_INTERVAL_SECONDS", "SELLER_APPROVAL_INTERVAL_SECONDS"):
+            no_wait = patch.object(order_approval_service, interval, 0)
+            no_wait.start()
+            self._guard(f"no wait between order approvals ({interval})", no_wait.stop)
+        self._guard("gam order approvals", self.end_order_approvals)
+
+    def require_gam_manual_approval(self) -> None:
+        """The tenant's GAM settings require the seller's approval of every buy (``manual_approval_required``)."""
+        from src.adapters import gam
+        from src.core.adapter_factory import stored_settings
+        from src.core.database.models import AdapterConfig
+
+        settings = stored_settings(self._session.get(AdapterConfig, self._tenant_id))
+        settings.manual_approval_required = True
+        self.run_ad_server(gam.ID, settings)
+
+    def order_approval_jobs_of(self, order_id: str) -> list[str]:
+        """The status of every approval job the seller recorded for GAM order *order_id*.
+
+        ``order_approval_service`` records each as an ``order_approval`` job triggered by the
+        order (the adapter answers the order id as the media buy id): the background approval's,
+        and the failed one a refusal on booking records.
+        """
+        from sqlalchemy import select
+
+        from src.core.database.models import SyncJob
+
+        self._session.expire_all()
+        stmt = select(SyncJob.status).filter_by(
+            tenant_id=self._tenant_id, sync_type="order_approval", triggered_by_id=order_id
+        )
+        return list(self._session.scalars(stmt))
+
+    @realize_e2e(
+        e2e_unsupported("the live server delivers to the capture service, not to an endpoint the test process runs")
+    )
+    def answer_buyer_webhooks(self) -> str:
+        """The buyer's webhook endpoint: a real local TLS origin that answers every delivery, and its URL.
+
+        The origin listens on loopback, which the egress seam refuses by default, so the
+        private-range hatch is opened for the rest of the env, as ``LocalOriginMixin`` opens
+        it for a webhook env. Everything the seller sends still goes through the seam.
+        """
+        import os
+        from unittest.mock import patch
+
+        from src.core.config import get_settings
+        from tests.helpers.egress_hatches import egress_hatch_env
+        from tests.helpers.tls_material import start_tls_origin, trust_test_ca
+
+        trust_test_ca(self._guard)
+        origin = start_tls_origin(self._guard, "buyer_webhook_origin")
+        limits = get_settings().limits
+        hatch_env = patch.dict(os.environ, egress_hatch_env(private=True))
+        hatch_env.start()
+        self._guard("buyer_webhook_hatch_env", hatch_env.stop)
+        hatch = patch.object(limits, "adcp_outbound_allow_private", True)
+        hatch.start()
+        self._guard("buyer_webhook_hatch", hatch.stop)
+        self.__dict__["_buyer_webhook_origin"] = origin
+        return f"{origin.base_url}/webhooks/order-approval"
+
+    def buyer_webhooks(self) -> list[dict[str, Any]]:
+        """The JSON body of every POST the buyer's endpoint received (:meth:`answer_buyer_webhooks`), in order.
+
+        A POST whose body is not a JSON object is kept as ``{"unparsed": <bytes>}``, so a Then that
+        looks for one kind of webhook still sees that something else arrived.
+        """
+        import json
+
+        bodies: list[dict[str, Any]] = []
+        for request in self.__dict__["_buyer_webhook_origin"].requests:
+            if request.method != "POST":
+                continue
+            try:
+                body = json.loads(request.body)
+            except ValueError:
+                body = None
+            bodies.append(body if isinstance(body, dict) else {"unparsed": request.body})
+        return bodies
+
+    def end_order_approvals(self) -> None:
+        """Every background approval of a GAM order the seller started has ended."""
+        import threading
+
+        for thread in threading.enumerate():
+            if thread.name.startswith("approval-approval_"):
+                thread.join(timeout=30)
+                assert not thread.is_alive(), f"background approval {thread.name} did not end"
 
     @realize_e2e(_sync_a_line_item_on_the_configured_network)
     def record_line_item_sync(self, line_item_id: str, *, impressions: int) -> None:

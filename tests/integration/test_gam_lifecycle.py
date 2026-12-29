@@ -6,7 +6,7 @@ approve_order, and archive_order with proper validation.
 """
 
 from datetime import UTC, datetime
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -79,8 +79,8 @@ class TestGAMOrderLifecycleIntegration:
         """Test lifecycle action workflows with business validation.
 
         After the error-emission architecture migration, the GAM adapter raises typed AdCPSalesAgentError subclasses for
-        unsupported actions and authorization failures. Only ``approve_order``,
-        ``activate_order``, and ``update_package_budget`` are supported.
+        unsupported actions and authorization failures. Only ``approve_order`` and
+        ``update_package_budget`` are supported.
         """
         # Test regular user with different actions
         regular_adapter = build_gam_adapter(
@@ -157,44 +157,21 @@ class TestGAMOrderLifecycleIntegration:
         assert "STANDARD" in types and "SPONSORSHIP" in types
 
     @pytest.mark.requires_db
-    def test_activation_validation_with_guaranteed_items(self, test_principals, gam_config):
-        """Test activation validation blocking guaranteed line items.
-
-        After the error-emission architecture migration, ``activate_order`` raises AdCPCapabilityNotSupportedError
-        when there are no guaranteed items (the code path only handles the
-        guaranteed-items case explicitly). That raise is what this test grades.
-        """
+    def test_activate_order_is_refused(self, test_principals, gam_config):
+        """``activate_order`` is not an update action GAM takes: it raises AdCPCapabilityNotSupportedError."""
         adapter = build_gam_adapter(
             MagicMock(), principal=test_principals["regular"], settings=gam_config, tenant_id="test"
         )
 
-        # Test activation with non-guaranteed items — no special handling, raises.
-        with patch.object(adapter, "_check_order_has_guaranteed_items", return_value=(False, [])):
-            with pytest.raises(AdCPCapabilityNotSupportedError):
-                adapter.update_media_buy(
-                    media_buy_id="12345",
-                    action="activate_order",
-                    package_id=None,
-                    budget=None,
-                    today=datetime.now(UTC),
-                    packages=(),
-                )
-
-        # The guaranteed-items half is deleted, not repaired. It asserted
-        # ``response.workflow_step_id``, and ``AdapterUpdateResult`` declares
-        # exactly ``media_buy_id`` and ``affected_packages`` under
-        # ``extra="forbid"`` -- the carrier holds only what the tool reads off
-        # an adapter, and no adapter return path carries a workflow step id
-        # (``workflow_step_id`` appears nowhere in ``src/adapters/`` outside two
-        # mock_ad_server comments). Creating the activation workflow step is a
-        # PERSISTENCE side effect now, and the test patched
-        # ``create_activation_workflow_step`` away "to avoid database foreign key
-        # issues", so it had nothing observable left to assert.
-        #
-        # Grading it properly means reading the workflow_steps row, which belongs
-        # in a test that seeds the FKs instead of patching the writer. Until then
-        # the GAM guaranteed-activation path is UNGRADED: BR-UC-003 covers the
-        # ``pending_activation`` status rows, not this behavior.
+        with pytest.raises(AdCPCapabilityNotSupportedError):
+            adapter.update_media_buy(
+                media_buy_id="12345",
+                action="activate_order",
+                package_id=None,
+                budget=None,
+                today=datetime.now(UTC),
+                packages=(),
+            )
 
     # Helper method for line item classification (no external dependencies)
     def _classify_line_items(self, line_items):

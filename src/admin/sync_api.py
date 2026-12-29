@@ -140,7 +140,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
         # The sync records its job; a failed sync raises SyncFailed, which the admin error handler
         # answers with the text the job stores. The answer is the job as it was recorded.
         if sync_type == "full":
-            sync_id = inventory_sync.full(force=force, custom_targeting_limit=custom_targeting_limit)
+            sync_id = inventory_sync.full(custom_targeting_limit=custom_targeting_limit)
         elif sync_type == "selective":
             sync_id = inventory_sync.selective(
                 kinds=sync_types,
@@ -149,7 +149,7 @@ def trigger_sync(tenant_id: str) -> tuple[Response, int]:
             )
         else:
             # "inventory", and "targeting", which maps to an inventory sync for now
-            sync_id = inventory_sync.inventory(force=force, custom_targeting_limit=custom_targeting_limit)
+            sync_id = inventory_sync.inventory(custom_targeting_limit=custom_targeting_limit)
 
         db_session.remove()  # the sync wrote the job in units of its own
         jobs = SyncJobRepository(db_session(), tenant_id)

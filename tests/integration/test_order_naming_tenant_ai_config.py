@@ -7,10 +7,10 @@ themselves and hand over ``gemini_api_key`` alone, so a seller who configured AI
 Admin UI (``tenants.ai_config``) got no ``{auto_name}``: the naming fell back to the brand
 name.
 
-Three sites build an order name, and each is graded here through its own code path, every
-one of them reached through ``get_adapter``: the mock adapter, the GAM adapter's automatic
-mode (the name sent to GAM's ``createOrders``), and the GAM adapter's manual-approval mode
-(the name written to the workflow step a human trafficker reads). A request naming a
+Two sites build an order name, and each is graded here through its own code path, both
+reached through ``get_adapter``: the mock adapter, and the GAM adapter (the name sent to
+GAM's ``createOrders``). The seller's approval of a held buy is decided by the host before
+any adapter is called, so the GAM adapter names no workflow order of its own. A request naming a
 SANDBOX account takes its own branch of ``get_adapter`` to the mock adapter, and is graded
 separately. The model is asked only
 when the template names ``{auto_name}``; the default template does not, and asks nothing.
@@ -244,7 +244,7 @@ def test_a_sandbox_account_keeps_the_tenants_approval_posture(bound_factory_sess
     assert adapter.manual_approval_required is True
 
 
-def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool):
+def _create_gam_buy(session, ai_config, gemini_api_key):
     """Drive ``gam.Adapter.create_media_buy`` for a seller tenant, against a stub GAM client.
 
     The product is a real row carrying inventory targeting, because ``create_media_buy``
@@ -264,9 +264,7 @@ def _create_gam_buy(session, ai_config, gemini_api_key, *, manual_approval: bool
     AdapterConfigFactory(
         tenant=tenant,
         adapter_type="google_ad_manager",
-        settings=stand_in_gam_settings(
-            trafficker_id="456", manual_approval_required=manual_approval, order_name_template="{auto_name}"
-        ),
+        settings=stand_in_gam_settings(trafficker_id="456", order_name_template="{auto_name}"),
     )
     principal = PrincipalFactory(tenant=tenant, platform_mappings={"google_ad_manager": {"advertiser_id": "789"}})
     product = ProductFactory(
@@ -304,34 +302,10 @@ def _orders_sent_to_gam(gam_client: MagicMock) -> list[dict]:
 
 @_SELLER_AI
 def test_gam_adapter_names_the_gam_order_with_the_sellers_own_ai(bound_factory_session, ai_config, gemini_api_key):
-    _tenant, _result, model_call, gam_client = _create_gam_buy(
-        bound_factory_session, ai_config, gemini_api_key, manual_approval=False
-    )
+    _tenant, _result, model_call, gam_client = _create_gam_buy(bound_factory_session, ai_config, gemini_api_key)
 
     assert model_call.await_count == 1, "order naming never asked the seller's AI"
     orders = _orders_sent_to_gam(gam_client)
     assert len(orders) == 1, f"expected one order created in GAM, got {orders!r}"
     # The adapter appends a uniqueness suffix ``[mb_gam_<id>]`` to the templated name.
     assert orders[0]["name"].startswith(f"{_AI_NAME} [mb_gam_"), orders[0]["name"]
-
-
-@_SELLER_AI
-def test_gam_manual_approval_names_the_workflow_order_with_the_sellers_own_ai(
-    bound_factory_session, ai_config, gemini_api_key
-):
-    from src.core.database.repositories.uow import WorkflowUoW
-
-    tenant, result, model_call, gam_client = _create_gam_buy(
-        bound_factory_session, ai_config, gemini_api_key, manual_approval=True
-    )
-
-    assert model_call.await_count == 1, "order naming never asked the seller's AI"
-    assert _orders_sent_to_gam(gam_client) == [], "manual approval must not create the order in GAM"
-    with WorkflowUoW(tenant.tenant_id) as uow:
-        assert uow.workflows is not None
-        mapping = uow.workflows.get_latest_mapping_for_object("media_buy", result.media_buy_id)
-        assert mapping is not None, f"no workflow step recorded for {result.media_buy_id}"
-        step = uow.workflows.get_by_step_id(mapping.step_id)
-        assert step is not None
-        assert step.transaction_details["campaign_name"] == _AI_NAME
-        assert step.request_data["campaign_name"] == _AI_NAME

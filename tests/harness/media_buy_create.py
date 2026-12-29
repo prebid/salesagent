@@ -541,12 +541,16 @@ class MediaBuyCreateEnv(
         # does not list. Only the ad-server CALLS are faked; the seller's own rules are not.
         # The check reads nothing off the principal or the config, so the env's own ids
         # and an empty config are all it needs.
-        mock_adapter.validate_media_buy_request.side_effect = mock.Adapter(
+        mock_ad_server = mock.Adapter(
             mock.Settings(),
             PrincipalFactory.make_identity(
                 principal_id=self._principal_id, tenant_id=self._tenant_id, platform_mappings={"mock": {}}
             ),
-        ).validate_media_buy_request
+        )
+        mock_adapter.validate_media_buy_request.side_effect = mock_ad_server.validate_media_buy_request
+        # The mock ad server approves every order it booked, as the seller asks it to on
+        # booking and on the approval replay (ApprovalAttempt.APPROVED).
+        mock_adapter.approve_order.side_effect = mock_ad_server.approve_order
         mock_adapter.add_creative_assets.return_value = None
 
         # The approval replay and the retroactive push upload through the creatives manager

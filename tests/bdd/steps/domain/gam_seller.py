@@ -1616,9 +1616,42 @@ def then_gam_associated_each_creative_with_created_line_item(ctx: dict) -> None:
     assert _associations(ctx) == expected, f"expected GAM to hold {expected}; it holds {_associations(ctx)}"
 
 
+@given(
+    parsers.re(
+        r'Google Ad Manager refuses the first (?:approval|(?P<count>two) approvals) of an order with "(?P<reason>[^"]+)"$'
+    )
+)
+def given_gam_refuses_first_order_approvals(ctx: dict, count: str | None, reason: str) -> None:
+    """GAM refuses the first order approvals with a SOAP fault, and takes the next."""
+    ctx["env"].refuse_first_gam_order_approvals(reason, times={None: 1, "two": 2}[count])
+
+
+@given(
+    parsers.re(r"the first approval of an order sent to Google Ad Manager (?P<failure>times out|drops the connection)$")
+)
+def given_first_order_approval_gets_no_answer(ctx: dict, failure: str) -> None:
+    """GAM's answer to the first order approval never arrives; the next is answered."""
+    ctx["env"].cut_off_first_gam_order_approval(failure)
+
+
+@given("the seller's Google Ad Manager settings require its approval of every buy")
+def given_gam_settings_require_manual_approval(ctx: dict) -> None:
+    ctx["env"].require_gam_manual_approval()
+
+
+@when("the seller's background approval of the order ends")
+def when_background_approval_ends(ctx: dict) -> None:
+    ctx["env"].end_order_approvals()
+
+
 @then("Google Ad Manager was asked to approve the order it created, on booking and on the creative's approval")
-def then_gam_approved_created_order_twice(ctx: dict) -> None:
-    """Both approvals the seller sent GAM name the one order GAM created."""
+def then_gam_approved_created_order_on_booking_and_creative_approval(ctx: dict) -> None:
+    then_gam_approved_created_order(ctx, "twice")
+
+
+@then(parsers.re(r"Google Ad Manager was asked (?P<times>once|twice|three times) to approve the order it created$"))
+def then_gam_approved_created_order(ctx: dict, times: str) -> None:
+    """Every approval the seller sent GAM names the one order GAM created, as many times as stated."""
     (order,) = _orders_created(ctx)
     approvals = [
         str(bound["value"]["value"])
@@ -1627,7 +1660,44 @@ def then_gam_approved_created_order_twice(ctx: dict) -> None:
         for bound in statement["values"]
         if bound["key"] == "orderId"
     ]
-    assert approvals == [str(order["id"])] * 2, f"expected two approvals of order {order['id']}; GAM got {approvals}"
+    expected = [str(order["id"])] * {"once": 1, "twice": 2, "three times": 3}[times]
+    assert approvals == expected, f"expected {times} approvals of order {order['id']}; GAM got {approvals}"
+
+
+@then("the seller started no background approval of the order")
+def then_no_background_approval(ctx: dict) -> None:
+    """No approval job exists for the one order GAM created, in any status."""
+    (order,) = _orders_created(ctx)
+    jobs = ctx["env"].order_approval_jobs_of(str(order["id"]))
+    assert jobs == [], f"the seller recorded approval jobs {jobs} of order {order['id']}"
+
+
+@then("the seller recorded the approval of the order it created as failed")
+def then_order_approval_recorded_failed(ctx: dict) -> None:
+    """One approval job exists for the one order GAM created, and it failed."""
+    (order,) = _orders_created(ctx)
+    jobs = ctx["env"].order_approval_jobs_of(str(order["id"]))
+    assert jobs == ["failed"], f"expected one failed approval job of order {order['id']}; the seller holds {jobs}"
+
+
+@given("the buyer registers a webhook with the create, and its endpoint answers")
+def given_buyer_webhook_answers(ctx: dict) -> None:
+    """An unsigned registration: one carrying credentials must come on a signed request (security.mdx)."""
+    from tests.bdd.steps.generic.given_config import attach_push_notification_config
+
+    attach_push_notification_config(ctx, ctx["env"].answer_buyer_webhooks())
+
+
+@then("the buyer was told by webhook that the approval of the order it created failed")
+def then_buyer_told_approval_failed(ctx: dict) -> None:
+    """Exactly one order-approval webhook reached the buyer, saying the order's approval failed."""
+    (order,) = _orders_created(ctx)
+    told = [
+        (body.get("status"), body.get("order_id"))
+        for body in ctx["env"].buyer_webhooks()
+        if body.get("event") == "order_approval_update"
+    ]
+    assert told == [("failed", str(order["id"]))], f"expected one failed approval webhook; the buyer got {told}"
 
 
 @then("Google Ad Manager associated that creative with both line items it created")
