@@ -302,6 +302,8 @@ class AdapterCreateResult(BaseModel):
     creative_deadline: AwareDatetime | None = None
     #: package_id -> ad-server line-item id, persisted as package_config["platform_line_item_id"].
     platform_line_item_ids: dict[str, str] = Field(default_factory=dict)
+    #: Per package, the placement bindings used to book its ad-server line item.
+    platform_placement_targeting: dict[str, dict[str, str]] = Field(default_factory=dict)
 
 
 class AdapterUpdateResult(BaseModel):
@@ -444,6 +446,7 @@ class AdServerAdapter(ABC):
         creative_deadline_days: int | None = 2,
         package_responses: list[ResponsePackage] | None = None,
         platform_line_item_ids: dict[str, str] | None = None,
+        platform_placement_targeting: dict[str, dict[str, str]] | None = None,
     ) -> AdapterCreateResult:
         """Build an AdapterCreateResult with standard fields.
 
@@ -479,6 +482,7 @@ class AdServerAdapter(ABC):
             creative_deadline=creative_deadline,
             packages=package_responses,
             platform_line_item_ids=platform_line_item_ids or {},
+            platform_placement_targeting=platform_placement_targeting or {},
         )
 
     @staticmethod
@@ -614,6 +618,19 @@ class AdServerAdapter(ABC):
             AdCPSalesAgentError subclasses, never returned.
         """
         pass
+
+    def validate_creative_routing(
+        self,
+        placement_ids: Sequence[str] | None,
+        platform_placement_targeting: Mapping[str, str] | None,
+        *,
+        field: str,
+    ) -> None:
+        """Refuse platform-specific routing limits before assignment terms are stored.
+
+        IDs have already been resolved against the package's committed inventory.
+        Adapters without additional platform constraints need no further check.
+        """
 
     @abstractmethod
     def add_creative_assets(
