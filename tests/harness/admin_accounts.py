@@ -551,6 +551,24 @@ class AdminAccountEnv(AdServerRecordMixin):
             headers={"Accept": "application/json"},
         )
 
+    def principal_mappings_of(self, tenant_id: str) -> list[dict[str, Any]]:
+        """The platform mapping of each principal of *tenant_id*, as stored."""
+        from src.core.database.repositories.principal import PrincipalRepository
+
+        with get_db_session() as session:
+            return [
+                dict(principal.platform_mappings) for principal in PrincipalRepository(session, tenant_id).list_all()
+            ]
+
+    def platform_mappings_of(self, principal_id: str) -> dict[str, Any]:
+        """The platform mappings of this tenant's principal *principal_id*, as stored."""
+        from src.core.database.repositories.principal import PrincipalRepository
+
+        with get_db_session() as session:
+            principal = PrincipalRepository(session, self._tenant_id).get(principal_id)
+            assert principal is not None, f"this tenant has no principal {principal_id!r}"
+            return dict(principal.platform_mappings)
+
     def ad_server_record_of(self, tenant_id: str) -> tuple[str, dict[str, Any]] | None:
         """*tenant_id*'s ``adapter_config`` record as stored, its ad-server id and its settings document; None when it chose none."""
         from src.core.database.repositories.adapter_config import read_adapter_config

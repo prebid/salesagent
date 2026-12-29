@@ -23,7 +23,8 @@ from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.database.repositories.uow import PushNotificationConfigUoW
 from src.core.exceptions import AdCPValidationError
-from src.core.platform_mappings import MOCK_ADVERTISER_PREFIX, mock_platform_mapping
+from src.core.platform_mappings import MOCK_ADVERTISER_PREFIX, mock_platform_mapping, resolve_advertiser_id
+from src.core.posted_settings import posted_platform_mappings
 from src.core.principal_ids import PRINCIPAL_ID_CHARACTERS
 from src.core.webhook_validator import webhook_url_for_log
 from src.core.webhooks.registration import accept_push_notification_primitives
@@ -268,12 +269,7 @@ def edit_principal_form(tenant_id, principal_id):
         # ast-grep-ignore: no-ad-server-id-branch
         has_gam = tenant.adapter_type == gam.ID
 
-        # Extract existing GAM advertiser ID if present
-        existing_gam_id = None
-        if principal.platform_mappings:
-            mappings = principal.platform_mappings if isinstance(principal.platform_mappings, dict) else {}
-            gam_mapping = mappings.get(gam.ID, {})
-            existing_gam_id = gam_mapping.get("advertiser_id")
+        existing_gam_id = principal.advertiser_id_on(gam.ID)
 
         return render_template(
             "create_principal.html",
@@ -388,15 +384,11 @@ def update_mappings(tenant_id, principal_id):
     if not data:
         return jsonify({"error": "Invalid request"}), 400
 
-    platform_mappings = data.get("platform_mappings", {})
+    platform_mappings = posted_platform_mappings(data.get("platform_mappings"), field="platform_mappings")
 
-    # Validate GAM advertiser_id if present
-    if gam.ID in platform_mappings:
-        gam_config = platform_mappings[gam.ID]
-        advertiser_id = gam_config.get("advertiser_id") or gam_config.get("company_id")
-
-        if advertiser_id:
-            form_number(int, "advertiser_id", advertiser_id)  # GAM company ids are integers
+    # The GAM advertiser the adapter will book with, validated as GAM company ids are: integers.
+    if advertiser_id := resolve_advertiser_id(platform_mappings, gam.ID):
+        form_number(int, "advertiser_id", advertiser_id)
 
     with get_db_session() as db_session:
         principal = PrincipalRepository(db_session, tenant_id).get(principal_id)

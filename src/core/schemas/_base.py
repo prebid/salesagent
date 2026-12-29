@@ -2854,11 +2854,11 @@ class Principal(SalesAgentBaseModel):
             billing_passthrough_only=row.billing_passthrough_only,
         )
 
-    def get_adapter_id(self, adapter_id: str) -> str | None:
-        """Get the adapter-specific ID for this principal."""
-        from src.core.platform_mappings import resolve_adapter_id
+    def advertiser_id_on(self, adapter_id: str) -> str | None:
+        """This principal's advertiser on the ad server *adapter_id* names."""
+        from src.core.platform_mappings import resolve_advertiser_id
 
-        return resolve_adapter_id(self.platform_mappings, adapter_id)
+        return resolve_advertiser_id(self.platform_mappings, adapter_id)
 
 
 # --- Performance Index ---

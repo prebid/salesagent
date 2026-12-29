@@ -142,6 +142,20 @@ def then_new_tenant_stored(ctx: dict) -> None:
     )
 
 
+@then(parsers.parse('that tenant\'s one principal is mapped to the "{adapter_type}" ad server alone'))
+def then_new_tenants_principal_mapped_to(ctx: dict, adapter_type: str) -> None:
+    mappings = _env(ctx).principal_mappings_of(ctx["admin_other_tenant_id"])
+    assert len(mappings) == 1, f"the tenant has {len(mappings)} principals, not one"
+    assert list(mappings[0]) == [adapter_type], f"the principal is mapped to {sorted(mappings[0])}"
+
+
+@then("that principal's advertiser on that ad server is still to be chosen")
+def then_new_principals_advertiser_still_to_be_chosen(ctx: dict) -> None:
+    (mapping,) = _env(ctx).principal_mappings_of(ctx["admin_other_tenant_id"])
+    ((adapter_id, platform),) = mapping.items()
+    assert platform == {"advertiser_id": ""}, f"the principal's {adapter_id} mapping is {platform}"
+
+
 @then("that tenant has chosen no ad server")
 def then_new_tenant_has_no_ad_server(ctx: dict) -> None:
     record = _env(ctx).ad_server_record_of(ctx["admin_other_tenant_id"])
@@ -567,6 +581,11 @@ def then_connection_test_lists_the_networks_advertiser(ctx: dict) -> None:
 
 def _settings_page(ctx: dict) -> BeautifulSoup:
     return BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+
+
+@given(parsers.parse('the seller has an advertiser "{principal_id}" registered with the platform mappings {mappings}'))
+def given_advertiser_with_mappings(ctx: dict, principal_id: str, mappings: str) -> None:
+    _env(ctx).seed_principal(principal_id, platform_mappings=json.loads(mappings))
 
 
 @then(parsers.parse("the settings page tells its script the seller {runs} Google Ad Manager"))

@@ -279,6 +279,11 @@ class FormIssue(NamedTuple):
         return cls(field, f"{field}: {ErrorIssue.of(pointer=f'/{field}', keyword='required').message}")
 
     @classmethod
+    def no_ad_server(cls, field: str, location: str | None = None) -> "FormIssue":
+        """*field*, or the place in it at *location*, names an ad server id no adapter of this seller runs."""
+        return cls(field, f"{location or field}: names no ad server this seller runs")
+
+    @classmethod
     def invalid_json(cls, field: str, error: json.JSONDecodeError) -> "FormIssue":
         """*field* is not JSON: where the parser stopped, never the parser's own text."""
         return cls(field, f"{field} is not valid JSON at line {error.lineno}, column {error.colno}")
