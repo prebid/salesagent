@@ -188,12 +188,22 @@ def test_the_downgrade_restores_the_columns(at_previous):
 #: Principals at the revision before, each mapping as stored, and the mapping the upgrade leaves.
 #: A flat ``<short>_advertiser_id`` key is the form main's reader fell back to; the upgrade moves
 #: it under the adapter's id, where every reader looks, unless that id already names an
-#: advertiser, which the reader preferred. An empty flat key named no advertiser and goes.
+#: advertiser, which the reader preferred. A nested advertiser that is empty or null names none:
+#: main's GAM booking fell back to the flat key, so the flat key moves. An empty flat key named no
+#: advertiser and goes.
 _PRINCIPAL_MAPPINGS = {
     "p_flat_gam": ({"gam_advertiser_id": "123"}, {"google_ad_manager": {"advertiser_id": "123"}}),
     "p_both": (
         {"google_ad_manager": {"advertiser_id": "nested"}, "gam_advertiser_id": "flat"},
         {"google_ad_manager": {"advertiser_id": "nested"}},
+    ),
+    "p_empty_nested": (
+        {"google_ad_manager": {"advertiser_id": "", "enabled": True}, "gam_advertiser_id": "12345"},
+        {"google_ad_manager": {"advertiser_id": "12345", "enabled": True}},
+    ),
+    "p_null_nested": (
+        {"google_ad_manager": {"advertiser_id": None}, "gam_advertiser_id": "678"},
+        {"google_ad_manager": {"advertiser_id": "678"}},
     ),
     "p_nested": ({"mock": {"advertiser_id": "m1"}}, {"mock": {"advertiser_id": "m1"}}),
     "p_removed_adapter": (
@@ -236,3 +246,25 @@ def test_the_upgrade_folds_flat_advertiser_keys_under_the_adapter_id_and_the_dow
     # The nested form is what main's reader looks at first, so the downgrade leaves it.
     run_alembic_downgrade(db_url, _PREVIOUS)
     assert {pid: m for pid, m in _principal_mappings(engine).items() if pid in folded} == folded
+
+
+def test_the_upgrade_stops_on_a_record_naming_an_ad_server_it_cannot_place_and_changes_nothing(at_previous):
+    engine, db_url, _token, _key = at_previous
+    with engine.begin() as conn:
+        seed_tenant(conn, "t_unplaced", ad_server=None)
+        conn.execute(
+            text("INSERT INTO adapter_config (tenant_id, adapter_type) VALUES ('t_unplaced', 'retired_ad_server')")
+        )
+
+    before = _documents(engine)
+
+    with pytest.raises(RuntimeError) as stopped:
+        run_alembic_upgrade(db_url, _REVISION)
+
+    assert str(stopped.value) == (
+        "adapter_config records name an ad server this revision cannot place: t_unplaced ('retired_ad_server'). "
+        "Set each record's adapter_type to google_ad_manager or mock, then upgrade again."
+    )
+    columns = {column["name"] for column in inspect(engine).get_columns("adapter_config")}
+    assert "gam_network_code" in columns, "the upgrade must stop before it drops a column"
+    assert _documents(engine) == before, "the upgrade must stop before it writes a document"
