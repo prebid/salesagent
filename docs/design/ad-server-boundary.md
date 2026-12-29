@@ -128,40 +128,17 @@ format, and it goes away when #2891 moves the placements into tables.
 
 ## Products under a live buy
 
-**A product is never deleted.** An operator archives it (`products.archived_at`, which exists
-today) at any time. The catalog stops offering it, and every buy that booked it keeps running
-and reporting through it. `ProductRepository` has `archive` and no delete. Without this, a
-completed buy whose product was deleted could no longer reach its adapter.
+**A product a buy books is never deleted.** Each package names the product it books, and that
+name is a foreign key into `products` with ON DELETE RESTRICT (`fk_media_packages_product`,
+#2964), so every stored buy reaches its adapter through its products, for updates, delivery,
+snapshots, creative pushes and holds alike, and a completed buy keeps reporting its delivery. The
+admin's delete route refuses such a product (`ProductBooked`), naming a buy that books it; a
+product no package books is deleted as before.
 
-Until #2483 lands that rule, the admin console deletes the product's row, and a stored buy whose
-products were all deleted reaches no adapter: an update refuses it, a delivery read reports it
-with zero metrics and the advisory, a snapshot read answers `SNAPSHOT_UNSUPPORTED` for its
-packages, and a creative push to it is refused, as is the hold of a changed creative under review
-through it. The operations page shows the buy with the delivery read's answer, zero metrics and
-the advisory, as the daily delivery report does.
-The delivery read follows `get_media_buy_delivery.mdx:19` at v3.2.7:
-
-> If delivery data for a buy is genuinely unavailable (e.g., the ad server has not yet reported
-> a flight), the seller returns the buy in `media_buy_deliveries` with zero or partial metrics;
-> the seller does not omit it and does not return `MEDIA_BUY_NOT_FOUND` for an account-owned
-> buy.
-
-The quote keeps the spec's words; its link on `MEDIA_BUY_NOT_FOUND` points into the spec's own
-site and is left out here.
-
-Until #2483, such a buy keeps the `valid_actions` its status derives, which list update actions
-that update refuses for it. That is a known departure from `get_media_buys.mdx:17` at v3.2.7:
-
-> Any media buy returned by `get_media_buys` MUST be reachable by every task in its
-> `valid_actions`. Sales agents MUST NOT mark a buy read-only, hide it, or refuse updates on the
-> basis that it was not originally created via AdCP. When an action is unavailable for business
-> reasons (contractual obligations, platform constraints, policy), the seller MUST omit only that
-> action from `valid_actions` — never the whole set, and never merely because the buy was
-> created outside AdCP. A seller that returns non-AdCP buys with a systematically empty
-> `valid_actions` is non-conformant; that pattern is indistinguishable from hiding the buy.
-
-#2483 closes it: an archived product keeps reaching its adapter, so the update the buy's
-`valid_actions` list is reachable again.
+Retiring a product a buy books is #2483's archival: an operator archives it
+(`products.archived_at`, which exists today), the catalog stops offering it, and every buy that
+booked it keeps running through it. `ProductRepository` then has `archive` and no delete. A
+retention window after which a retired product's rows may go follows with it.
 
 **An edit to a product reaches buys that already booked it.** An operator can change a product's
 inventory mapping while a buy waits for approval or runs, and approval, updates and creative
@@ -230,7 +207,7 @@ Two parts of this are interim:
   account. The spec is narrower (`docs/accounts/overview.mdx`, v3.2.7): `suspended` "allows
   read-only access to existing data" and `payment_required` "allows managing existing buys". When
   that check refuses by operation (#2905), the push and the operations page follow it.
-- A push that fails, for example because the buy's product was deleted, still writes the
+- A push that fails, for example because the buy's owner no longer resolves, still writes the
   assignment row first and keeps it, as main does, so `list_creatives` reads it back. The refusal
   moves ahead of the write when the run re-checks the buy per task (#2903, #2904).
 
@@ -516,19 +493,14 @@ Amendments to the design approved on 2026-12-13, each approved by the owner:
 
 - `BuyAdapters` is the one entry for work on a buy (rework, 2026-12-14), in
   [Getting an adapter](#getting-an-adapter).
-- A stored buy whose products were deleted reaches no adapter until #2483 (ruling,
-  2026-12-14), in [Products under a live buy](#products-under-a-live-buy).
+- A product a buy books is not deleted: a foreign key and the admin's refusal keep it (ruling,
+  2026-12-29, #2964), in [Products under a live buy](#products-under-a-live-buy). It replaces
+  the interim answers for a buy whose products were deleted (2026-12-14 and 2026-12-15).
 - A snapshot read refuses the whole read for an ad server the seller can't build until #2895,
   in [Getting an adapter](#getting-an-adapter).
-- A delivery read reports a stored buy that reaches no adapter with zero metrics and the
-  advisory, and a snapshot read answers `SNAPSHOT_UNSUPPORTED` for its packages (2026-12-15), in
-  [Products under a live buy](#products-under-a-live-buy).
-- Until #2483, a stored buy that reaches no adapter keeps its status-derived `valid_actions`, a
-  known departure from `get_media_buys.mdx:17` (2026-12-15), in
-  [Products under a live buy](#products-under-a-live-buy).
 - The push after a creative's approval and the operations page's delivery metrics refuse a buy
-  whose owner does not resolve on the buy's account, or whose products were deleted, where main
-  pushed and read (2026-12-16), in [Work outside a request](#work-outside-a-request).
+  whose owner does not resolve on the buy's account, where main pushed and read (2026-12-16), in
+  [Work outside a request](#work-outside-a-request).
 
 Amendments approved by the owner on 2026-12-17 and 2026-12-18:
 

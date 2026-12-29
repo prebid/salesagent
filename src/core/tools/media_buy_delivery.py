@@ -66,7 +66,7 @@ from adcp.types.domains.media_buy.get_media_buy_delivery_request import (
     AttributionWindow,
 )
 
-from src.core.schemas import Error, unreached_buy_advisories
+from src.core.schemas import Error
 
 # Seller platform default attribution model (BR-RULE-092). The AdCP response
 # AttributionWindow requires a non-null ``model``; when the buyer does not
@@ -332,15 +332,15 @@ def get_media_buy_delivery(
         total_conversions: float | None = None
         total_conversion_value: float | None = None
 
-        # Each buy reads through its group's adapter, in request order; a buy no adapter reaches
-        # has none. CEILING(#2483, #2890): one group per buy, as StoredBuys.one() enforces for a
-        # single buy; a buy across two keys would keep its last group here until #2483 books it
-        # across them.
+        # Each buy reads through its group's adapter, in request order: every stored buy is in a
+        # group (StoredBuys). CEILING(#2483, #2890): one group per buy, as StoredBuys.one()
+        # enforces for a single buy; a buy across two keys would keep its last group here until
+        # #2483 books it across them.
         adapter_of: dict[str, Adapter] = {
             media_buy_id: group.adapter for group in stored.groups for media_buy_id in group.media_buy_ids
         }
         for media_buy_id, buy, adapter in (
-            (media_buy_id, buy, adapter_of.get(media_buy_id)) for media_buy_id, buy in target_media_buys
+            (media_buy_id, buy, adapter_of[media_buy_id]) for media_buy_id, buy in target_media_buys
         ):
             try:
                 # Determine status from the persisted lifecycle column,
@@ -372,69 +372,59 @@ def get_media_buy_delivery(
                 adapter_viewability: float | None = None
                 expected_availability: datetime | None = None
 
-                if adapter is None:
-                    # A buy no adapter reaches (its products are gone until #2483) has no figures
-                    # to report. It is still reported, with zero metrics and the advisory above:
-                    # pinned AdCP get_media_buy_delivery.mdx:19 (3.2.7) "the seller returns the
-                    # buy in media_buy_deliveries with zero or partial metrics; the seller does
-                    # not omit it".
-                    spend, impressions = 0.0, 0
-                else:
-                    # Call adapter to get per-package delivery metrics
-                    # Note: Mock adapter returns simulated data, GAM adapter returns real data from Reporting API
-                    try:
-                        adapter_response = adapter.get_media_buy_delivery(
-                            media_buy_id=media_buy_id,
-                            date_range=reporting_period,
-                            today=end_dt,
+                # Call adapter to get per-package delivery metrics
+                # Note: Mock adapter returns simulated data, GAM adapter returns real data from Reporting API
+                try:
+                    adapter_response = adapter.get_media_buy_delivery(
+                        media_buy_id=media_buy_id,
+                        date_range=reporting_period,
+                        today=end_dt,
+                    )
+
+                    # Map adapter's by_package to package_id -> metrics
+                    for adapter_pkg in adapter_response.by_package:
+                        adapter_package_metrics[adapter_pkg.package_id] = {
+                            "impressions": float(adapter_pkg.impressions),
+                            "spend": float(adapter_pkg.spend),
+                            "clicks": None,  # AdapterPackageDelivery doesn't have clicks yet
+                            "by_placement": adapter_pkg.by_placement,
+                            "by_geo": adapter_pkg.by_geo,
+                            "by_device_type": adapter_pkg.by_device_type,
+                        }
+                        total_spend_from_adapter += float(adapter_pkg.spend)
+                        total_impressions_from_adapter += int(adapter_pkg.impressions)
+
+                    # media-buy-delivery-webhook-result.json makes both required on
+                    # `totals`, but the SDK types them optional, so a None here is a
+                    # non-conformant adapter response rather than a value to coerce.
+                    # `or 0` would silently report zero delivery for one.
+                    totals = adapter_response.totals
+                    if totals.spend is None or totals.impressions is None:
+                        raise AdCPInternalError(details=EntityRefDetails(media_buy_id=media_buy_id))
+                    spend = float(totals.spend)
+                    impressions = int(totals.impressions)
+                    raw_conversions = getattr(adapter_response.totals, "conversions", None)
+                    adapter_conversions = float(raw_conversions) if raw_conversions is not None else None
+                    raw_conversion_value = getattr(adapter_response.totals, "conversion_value", None)
+                    adapter_conversion_value = float(raw_conversion_value) if raw_conversion_value is not None else None
+                    adapter_viewability = getattr(adapter_response.totals, "viewability", None)
+
+                    # The ad server has not finished reporting the period. Any buy, not only an
+                    # active one: a buy that completed yesterday still has figures to come.
+                    if webhook_context and adapter_response.expected_availability is not None:
+                        status = "reporting_delayed"
+                        expected_availability = adapter_response.expected_availability
+
+                except Exception as e:
+                    logger.error("Error getting delivery for %s: %s", media_buy_id, e)
+                    delivery_failures.append((media_buy_id, e))
+                    adapter_errors.append(
+                        Error.of(  # structural-guard: advisory per-buy result in GetMediaBuyDeliveryResponse.errors[]
+                            ErrorCode.SERVICE_UNAVAILABLE,
+                            details=EntityRefDetails(media_buy_id=media_buy_id),
                         )
-
-                        # Map adapter's by_package to package_id -> metrics
-                        for adapter_pkg in adapter_response.by_package:
-                            adapter_package_metrics[adapter_pkg.package_id] = {
-                                "impressions": float(adapter_pkg.impressions),
-                                "spend": float(adapter_pkg.spend),
-                                "clicks": None,  # AdapterPackageDelivery doesn't have clicks yet
-                                "by_placement": adapter_pkg.by_placement,
-                                "by_geo": adapter_pkg.by_geo,
-                                "by_device_type": adapter_pkg.by_device_type,
-                            }
-                            total_spend_from_adapter += float(adapter_pkg.spend)
-                            total_impressions_from_adapter += int(adapter_pkg.impressions)
-
-                        # media-buy-delivery-webhook-result.json makes both required on
-                        # `totals`, but the SDK types them optional, so a None here is a
-                        # non-conformant adapter response rather than a value to coerce.
-                        # `or 0` would silently report zero delivery for one.
-                        totals = adapter_response.totals
-                        if totals.spend is None or totals.impressions is None:
-                            raise AdCPInternalError(details=EntityRefDetails(media_buy_id=media_buy_id))
-                        spend = float(totals.spend)
-                        impressions = int(totals.impressions)
-                        raw_conversions = getattr(adapter_response.totals, "conversions", None)
-                        adapter_conversions = float(raw_conversions) if raw_conversions is not None else None
-                        raw_conversion_value = getattr(adapter_response.totals, "conversion_value", None)
-                        adapter_conversion_value = (
-                            float(raw_conversion_value) if raw_conversion_value is not None else None
-                        )
-                        adapter_viewability = getattr(adapter_response.totals, "viewability", None)
-
-                        # The ad server has not finished reporting the period. Any buy, not only an
-                        # active one: a buy that completed yesterday still has figures to come.
-                        if webhook_context and adapter_response.expected_availability is not None:
-                            status = "reporting_delayed"
-                            expected_availability = adapter_response.expected_availability
-
-                    except Exception as e:
-                        logger.error("Error getting delivery for %s: %s", media_buy_id, e)
-                        delivery_failures.append((media_buy_id, e))
-                        adapter_errors.append(
-                            Error.of(  # structural-guard: advisory per-buy result in GetMediaBuyDeliveryResponse.errors[]
-                                ErrorCode.SERVICE_UNAVAILABLE,
-                                details=EntityRefDetails(media_buy_id=media_buy_id),
-                            )
-                        )
-                        continue
+                    )
+                    continue
 
                 # One entry per persisted package: the rows are the buy's packages, under the
                 # ids create_media_buy returned, each priced from the terms stored with it.
@@ -571,20 +561,6 @@ def get_media_buy_delivery(
                     )
                 )
                 # Skip this media buy and continue with others
-
-        # Each buy no adapter reaches, at its row in media_buy_deliveries.
-        reported = [delivery.media_buy_id for delivery in deliveries]
-        adapter_errors.extend(
-            unreached_buy_advisories(
-                (
-                    unreached.media_buy_id,
-                    f"media_buy_deliveries[{reported.index(unreached.media_buy_id)}]"
-                    if unreached.media_buy_id in reported
-                    else "media_buy_deliveries",
-                )
-                for unreached in stored.unreached
-            )
-        )
 
         # --- Compute response-level webhook metadata (u5hf, uelj, 8g9e) ---
 

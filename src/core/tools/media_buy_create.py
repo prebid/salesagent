@@ -1300,9 +1300,7 @@ def execute_approved_media_buy(
             )
 
         # This job acts as the buy's owner, on the buy's account: there is no request, so the owner
-        # is resolved once, with nothing open (GH #1644). A buy whose products the seller no longer
-        # holds is refused by ``StoredBuys.one`` with AdCPPersistedStateError, which the handler
-        # below answers as a store defect.
+        # is resolved once, with nothing open (GH #1644).
         adapter = BuyAdapters.as_owner(tenant_id, media_buy_id).adapter
         # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
         # pending_approval, because nothing was booked.
@@ -1646,8 +1644,8 @@ def push_creative_to_existing_buy(
     try:
         # SEQUENTIAL UNITS, NEVER NESTED (GH #1644, graded by
         # tests/integration/test_push_creative_to_existing_buy.py): the buy's group is read in units
-        # that close before the work block opens. A buy that is gone, or whose products are gone, is
-        # refused: the failure below reports it.
+        # that close before the work block opens. A buy that is gone is refused: the failure below
+        # reports it.
         group = (
             BuyAdapters.as_owner(tenant_id, media_buy_id)
             if identity is None
@@ -1853,8 +1851,7 @@ def hold_creative_at_ad_server(*, identity: AccountIdentity, creative_id: str, a
     The hold acts for the sync's caller, *identity*, on the account the request names: the
     creative's buys on that account, through their products' adapters (:class:`BuyAdapters`). A
     request on a sandbox account reaches the simulator, so it makes no live call (sandbox.mdx
-    3.2.7 :232). A buy whose products are gone reaches no adapter, and is logged. Trafficking is
-    decided by :func:`_creative_trafficker`, as for the push.
+    3.2.7 :232). Trafficking is decided by :func:`_creative_trafficker`, as for the push.
     """
     from src.core.database.repositories.uow import AdminCreativeUoW
 
@@ -1865,13 +1862,6 @@ def hold_creative_at_ad_server(*, identity: AccountIdentity, creative_id: str, a
                 creative_id, identity.principal_id, account_id=identity.account.account_id
             )
             stored = BuyAdapters(identity, uow).of(list(dict.fromkeys(buy for buy, _package in assigned)))
-        for unreached in stored.unreached:
-            logger.warning(
-                log_safe(
-                    f"[HOLD] Ad server creative {ad_server_creative_id} not held through media buy "
-                    f"{unreached.media_buy_id}: {unreached.cause}"
-                )
-            )
         for group in stored.groups:
             trafficker = _creative_trafficker(
                 group.adapter, skip_unavailable_as=f"[HOLD] Ad server creative {ad_server_creative_id} not held"

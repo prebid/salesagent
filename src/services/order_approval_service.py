@@ -19,8 +19,6 @@ from src.core.adapter_factory import SELLER_REFUSALS, Adapter, adapter_id_of, ge
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.uow import ProductUoW
-from src.core.errors.details import ProductRefDetails
-from src.core.exceptions import AdCPProductNotFoundError
 from src.core.operator_errors import safe_error_message
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.security.webhook_egress import deliver_webhook
@@ -320,15 +318,15 @@ def _refused_message(attempts: int, max_attempts: int) -> str:
 def _approving_adapter(identity: ResolvedIdentity, product_id: str) -> Adapter:
     """The adapter that serves *product_id*, acting for *identity*: the one that approves its order.
 
+    *product_id* is one the buy's package books, which its foreign key keeps (``fk_media_packages_product``).
+
     Raises:
         TenantNotConfiguredError: The product's connection is refused.
-        AdCPProductNotFoundError: The seller no longer holds the product.
     """
     with ProductUoW(identity.tenant_id) as uow:
         assert uow.products is not None
         product = uow.products.get_by_id(product_id)
-        if product is None:
-            raise AdCPProductNotFoundError(details=ProductRefDetails(product_id=product_id))
+        assert product is not None, f"product {product_id} is booked, and a booked product is not deleted"
         return get_adapter(identity, product)
 
 
@@ -354,9 +352,10 @@ def _run_approval_thread(
 
         try:
             adapter = _approving_adapter(identity, product_id)
-        except (*SELLER_REFUSALS, AdCPProductNotFoundError) as error:
-            message = error.message if isinstance(error, AdCPProductNotFoundError) else seller_refusal(error).MESSAGE
-            _mark_approval_failed(approval_id, message, webhook_url, tenant_id, principal_id, media_buy_id)
+        except SELLER_REFUSALS as error:
+            _mark_approval_failed(
+                approval_id, seller_refusal(error).MESSAGE, webhook_url, tenant_id, principal_id, media_buy_id
+            )
             return
 
         def record_attempt(attempt: int) -> None:

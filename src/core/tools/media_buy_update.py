@@ -1063,7 +1063,6 @@ def _update_media_buy_impl(
             # it, before any write it guards (#1644, #2647). The step's result is still recorded
             # inside the unit, after the last write: on the thread whose cached ContextManager
             # session is the unit's session, that record commits and closes it (#2682).
-            # A buy whose products the seller no longer holds is refused by ``StoredBuys.one``.
             adapter = BuyAdapters(identity, uow).of([_current_mb]).one().adapter
             today = date.today()
 
