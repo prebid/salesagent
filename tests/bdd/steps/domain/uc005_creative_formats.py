@@ -92,3 +92,56 @@ def then_wire_formats_exactly(ctx: dict, name: str) -> None:
     assert isinstance(formats, list), f"formats is not a JSON array on the wire: {formats!r}"
     names = [entry.get("name") for entry in formats]
     assert names == [name], f"expected the listing to name exactly {name!r}, got {names}"
+
+
+@given("the controller seeds two formats for the sandbox account")
+def seed_two_formats(ctx: dict, installed_controller) -> None:
+    env = ctx["env"]
+    env.setup_caller()
+    env.setup_caller(sandbox=False)
+    env.declare_reference_formats("video_vast", "display_300x250_image")
+    for index in (1, 2):
+        env.seed_controller_format(
+            ctx["client"], f"pagination_integrity_format_{index}", f"Pagination Integrity Format {index}"
+        )
+
+
+def _controller_page(ctx: dict, sandbox: bool, cursor: str | None = None) -> dict:
+    request = {
+        "account": {"account_id": ctx["env"].caller_account_id(sandbox)},
+        "name_search": "Pagination Integrity Format",
+        "pagination": {"max_results": 1, **({"cursor": cursor} if cursor else {})},
+    }
+    result = ctx["client"].call("list_creative_formats", request, ctx["transport"])
+    assert result.wire_response and "formats" in result.wire_response, result
+    return result.wire_response
+
+
+@when("the sandbox buyer lists the two controller formats one at a time")
+def page_sandbox_formats(ctx: dict) -> None:
+    first = _controller_page(ctx, True)
+    cursor = first["pagination"]["cursor"]
+    assert cursor
+    ctx["format_pages"] = first, _controller_page(ctx, True, cursor)
+
+
+@then("the second page completes the list without repeating the first format")
+def complete_format_walk(ctx: dict) -> None:
+    first, last = ctx["format_pages"]
+    for index, page in enumerate((first, last), 1):
+        assert [fmt["format_id"]["id"] for fmt in page["formats"]] == [f"pagination_integrity_format_{index}"]
+        assert page["pagination"]["total_count"] == 2
+    assert first["pagination"]["has_more"] is True
+    assert last["pagination"]["has_more"] is False
+    assert not last["pagination"].get("cursor")
+
+
+@when("the production buyer lists the two controller formats")
+def list_production(ctx: dict) -> None:
+    ctx["production_formats"] = _controller_page(ctx, False)
+
+
+@then("the production account receives neither controller format")
+def production_excludes_sandbox(ctx: dict) -> None:
+    assert ctx["production_formats"]["formats"] == []
+    assert ctx["production_formats"]["pagination"]["total_count"] == 0

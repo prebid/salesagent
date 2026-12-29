@@ -25,12 +25,8 @@ _FORMAT_A = {"name": "Pagination Integrity Format A", "type": "display"}
 _FORMAT_B = {"name": "Pagination Integrity Format B", "type": "display"}
 
 
-class FormatControllerEnv(ControllerCallerMixin, CreativeFormatsEnv):
-    pass
-
-
 def _env():
-    return FormatControllerEnv(ad_server="mock", account_sandbox=True)
+    return CreativeFormatsEnv(ad_server="mock", account_sandbox=True)
 
 
 def _setup(env):
