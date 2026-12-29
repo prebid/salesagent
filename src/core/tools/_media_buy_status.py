@@ -25,13 +25,9 @@ The two callers adapt this single result to their own surface:
 Both use the SAME map and the SAME date-refinement, so a buy evaluated against
 the SAME reference date gets the SAME status from either tool (pinned by
 ``tests/unit/test_media_buy_status_consistency.py``, which feeds both a shared
-reference date). The two tools do NOT always pass the same reference date in
-production, though: ``get_media_buys`` refines against *today*
-(``media_buy_list.py``), while ``get_media_buy_delivery`` refines against the
-request's *end_date* (``media_buy_delivery.py``) — current-state vs
-period-scoped. So for a serving buy near its flight boundary the two may
-legitimately report different date-refined statuses; the mapping is identical,
-the reference date is the buyer-visible difference.
+reference date). Both refine against *today*: each reports a buy's current
+status (get_media_buy_delivery.mdx, 3.2.7: ``status`` is the "Current status"),
+and a delivery request's date range bounds only its metrics.
 """
 
 from __future__ import annotations
@@ -183,8 +179,8 @@ def resolve_canonical_status(buy: Any, reference_date: date) -> str:
     Args:
         buy: A media buy exposing ``status``, ``start_date``/``end_date``,
             optional ``start_time``/``end_time``, and ``is_paused``.
-        reference_date: The date the status is evaluated against (today, or the
-            request's end date).
+        reference_date: The date the status is evaluated against: today, for every
+            read that reports a buy's current status.
 
     Returns:
         One of ``CANONICAL_STATUSES``.

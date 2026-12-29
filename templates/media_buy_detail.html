@@ -111,7 +111,7 @@
         </div>
         <div class="detail-row">
             <span class="label">Spend:</span>
-            <span class="value">{{ delivery.currency }} {{ "{:,.2f}".format(reported.totals.spend) }}</span>
+            <span class="value">{{ reported.currency }} {{ "{:,.2f}".format(reported.totals.spend) }}</span>
         </div>
         {% if reported.totals.clicks %}
         <div class="detail-row">
@@ -119,10 +119,11 @@
             <span class="value">{{ "{:,}".format(reported.totals.clicks|int) }}</span>
         </div>
         {% endif %}
+        {# ctr is a 0-1 ratio (core/delivery-metrics.json), shown as a percentage. #}
         {% if reported.totals.ctr %}
         <div class="detail-row">
             <span class="label">CTR:</span>
-            <span class="value">{{ "{:.2f}".format(reported.totals.ctr) }}%</span>
+            <span class="value">{{ "{:.2f}".format(reported.totals.ctr * 100) }}%</span>
         </div>
         {% endif %}
     </div>

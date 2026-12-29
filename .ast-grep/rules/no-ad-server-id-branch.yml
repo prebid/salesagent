@@ -6,7 +6,7 @@
 # that knows what GAM is, and the next ad server has to find every one of them.
 #
 # WHAT THIS BANS, in src/ outside src/adapters/ and the factory: comparing an ad server id with
-# ==, != or (for `.adapter_type`) in / not in. An id is `gam.ID`, `mock.ID`, a record's or
+# ==, != or (for `.adapter_type`) in / not in. An id is an adapter module's `ID` (`gam.ID`), a record's or
 # tenant's `.adapter_type`, or the string "google_ad_manager".
 #
 # WHAT IT LEAVES ALONE, because it is not a branch: an id as a platform_mappings key
@@ -55,6 +55,9 @@ rule:
     - pattern: $A == "google_ad_manager"
     - pattern: '"google_ad_manager" == $A'
     - pattern: $A != "google_ad_manager"
+# Any module-style name, not a list of today's adapters: an adapter module that returns, or a new
+# one, is covered without editing this rule. Every `<lowercase name>.ID` in src/ is an adapter
+# module's id.
 constraints:
   M:
-    regex: ^(gam|mock)$
+    regex: ^[a-z_][a-z0-9_]*$

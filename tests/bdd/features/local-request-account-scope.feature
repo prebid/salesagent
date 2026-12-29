@@ -3,7 +3,9 @@
 # LOCALLY-ADDED (survives BR-*.feature regeneration).
 #
 # What it grades: update_media_buy and get_media_buy_delivery reach only the buys of the account
-# the request names. The buyer is one principal with two accounts, and the buy is on the other one.
+# the request names, and a get_media_buy_delivery or get_media_buys read that names no account
+# reaches only the accounts the buyer holds a grant for. The buyer is one principal with two
+# accounts, and the buy is on the other one.
 # sync_creatives' half is in local-uc006-gam-assignment-trafficking.feature
 # (@T-UC-006-local-gam-assignment-outside-the-requests-account).
 #
@@ -105,3 +107,41 @@ Feature: A request reaches only the media buys of the account it names (local)
       | account              |
       | the buy's account    |
       | no account it names  |
+
+  # A request that names no account reaches the buys on every account the buyer can access:
+  # get-media-buys-request.json and get-media-buy-delivery-request.json (3.2.7), `account`: "When
+  # omitted, returns data across all accessible accounts". Access is the buyer's grant to the
+  # account, which a request naming the account is checked against too, so a buy on an account
+  # the buyer no longer holds a grant for is not reached, as if it did not exist. The
+  # "no account it names" row above, and the get_media_buys control below, are the same reads
+  # with the grant in place.
+  # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/media-buy/get-media-buys-request.json pointer=/properties/account
+  @T-ACCOUNT-SCOPE-delivery-grant-revoked @request_account_scope
+  Scenario: A delivery read naming no account does not reach a buy on an account the buyer lost its grant to
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the media buy it just created is on another account of the buyer's
+    And the buyer no longer holds a grant to the account of the media buy it just created
+    When the Buyer Agent requests delivery for the media buy it just created on no account it names
+    Then the response should succeed
+    And the delivery report covers no media buy
+    And the response's errors are exactly MEDIA_BUY_NOT_FOUND for the media buy it just created
+
+  @T-ACCOUNT-SCOPE-list-no-account @request_account_scope
+  Scenario: A get_media_buys read naming no account reports a buy on another account the buyer holds a grant to
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the media buy it just created is on another account of the buyer's
+    When the Buyer Agent reads the media buy it just created with get_media_buys, naming no account
+    Then the response should succeed
+    And get_media_buys reports the media buy it just created
+
+  @T-ACCOUNT-SCOPE-list-grant-revoked @request_account_scope
+  Scenario: A get_media_buys read naming no account does not reach a buy on an account the buyer lost its grant to
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the media buy it just created is on another account of the buyer's
+    And the buyer no longer holds a grant to the account of the media buy it just created
+    When the Buyer Agent reads the media buy it just created with get_media_buys, naming no account
+    Then the response should succeed
+    And get_media_buys reports no media buy

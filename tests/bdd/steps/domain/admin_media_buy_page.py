@@ -9,6 +9,7 @@ from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps.domain.admin_accounts import _require_admin_page
+from tests.bdd.steps.generic._table import rows as table_rows
 from tests.factories.mint import mint_id
 
 if TYPE_CHECKING:
@@ -48,13 +49,33 @@ def given_active_buy_reporting(ctx: dict, label: str, impressions: int, spend: f
 
 @given(
     parsers.parse(
-        'the buy "{label}" is approved, starts next week, and its ad server reports {impressions:d} impressions'
-        " and {spend:f} spend"
+        'the buy "{label}" is active in {currency}, and its ad server reports {impressions:d} impressions,'
+        " {spend:f} spend and {clicks:d} clicks"
     )
 )
-def given_approved_buy_starting_next_week(ctx: dict, label: str, impressions: int, spend: float) -> None:
+def given_active_buy_reporting_in_currency(
+    ctx: dict, label: str, currency: str, impressions: int, spend: float, clicks: int
+) -> None:
+    """An active buy bought in *currency*, whose ad server answers its delivery read with these figures."""
+    _env(ctx).seed_active_buy_reporting(
+        _buy_id(ctx, label), impressions=impressions, spend=spend, currency=currency, clicks=clicks
+    )
+
+
+_START_IN_DAYS = {"tomorrow": 1, "next week": 7}
+
+
+@given(
+    parsers.re(
+        r'the buy "(?P<label>[^"]+)" is approved, starts (?P<start>tomorrow|next week), and its ad server reports'
+        r" (?P<impressions>\d+) impressions and (?P<spend>[\d.]+) spend"
+    )
+)
+def given_approved_buy_not_started(ctx: dict, label: str, start: str, impressions: str, spend: str) -> None:
     """An approved buy before its flight, whose ad server would answer its delivery read with these figures."""
-    _env(ctx).seed_approved_buy_starting_next_week(_buy_id(ctx, label), impressions=impressions, spend=spend)
+    _env(ctx).seed_approved_buy_starting(
+        _buy_id(ctx, label), in_days=_START_IN_DAYS[start], impressions=int(impressions), spend=float(spend)
+    )
 
 
 @given(parsers.parse('the seller deleted the product of the buy "{label}"'))
@@ -87,11 +108,7 @@ def then_page_shows_package_budget(ctx: dict, package_id: str, budget: str) -> N
     soup = BeautifulSoup(page.data, "html.parser")
     headers = [s for s in soup.find_all("strong") if s.get_text(strip=True) == f"📦 {package_id}"]
     assert len(headers) == 1, f"the page shows {len(headers)} cards for package {package_id!r}"
-    card = headers[0].parent.parent
-    rows = {
-        row.find(class_="label").get_text(strip=True): row.find(class_="value").get_text(strip=True)
-        for row in card.find_all(class_="detail-row")
-    }
+    rows = _figure_rows(headers[0].parent.parent)
     assert rows.get("Budget:") == budget, f"package {package_id!r} shows {rows}"
 
 
@@ -104,15 +121,27 @@ def _delivery_card(ctx: dict) -> Any:
     return title.find_parent(class_="custom-card")
 
 
-@then(parsers.parse('the page shows delivery of "{impressions}" impressions and "{spend}" spend'))
-def then_page_shows_delivery(ctx: dict, impressions: str, spend: str) -> None:
-    """The Delivery Metrics card's ``Impressions:`` and ``Spend:`` rows read the ad server's figures."""
-    card = _delivery_card(ctx)
-    rows = {
+def _figure_rows(card: Any) -> dict[str, str]:
+    """The card's figure rows, label to value, as the page renders them."""
+    return {
         row.find(class_="label").get_text(strip=True): row.find(class_="value").get_text(strip=True)
         for row in card.find_all(class_="detail-row")
     }
+
+
+@then(parsers.parse('the page shows delivery of "{impressions}" impressions and "{spend}" spend'))
+def then_page_shows_delivery(ctx: dict, impressions: str, spend: str) -> None:
+    """The Delivery Metrics card's ``Impressions:`` and ``Spend:`` rows read the ad server's figures."""
+    rows = _figure_rows(_delivery_card(ctx))
     assert (rows.get("Impressions:"), rows.get("Spend:")) == (impressions, spend), f"the card shows {rows}"
+
+
+@then("the page shows exactly these delivery figures:")
+def then_page_shows_delivery_figures(ctx: dict, datatable: list[list[str]]) -> None:
+    """The Delivery Metrics card's rows are exactly the table's ``figure`` / ``shown`` pairs, no more."""
+    rows = _figure_rows(_delivery_card(ctx))
+    expected = {row["figure"]: row["shown"] for row in table_rows(datatable)}
+    assert rows == expected, f"the card shows {rows}"
 
 
 def _codes(card: Any, class_: str) -> list[str]:

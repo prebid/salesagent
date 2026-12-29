@@ -320,8 +320,8 @@ class DeliveryWebhookScheduler:
                 return False
 
             # The report numbers this answer in the buyer's delivery sequence, as a buyer's poll
-            # does; the read itself writes nothing. The unit commits on exit, so a report held or refused
-            # below still consumes its number.
+            # does; the read itself writes nothing to the sequence. The unit commits on exit, so a
+            # report held or refused below still consumes its number.
             with DeliveryUoW(report.tenant_id) as uow:
                 assert uow.deliveries is not None
                 stamp_poll_sequence(delivery_response, uow.deliveries, report.principal_id)

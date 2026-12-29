@@ -181,6 +181,65 @@ ORDER BY ca.tenant_id, ca.media_buy_id, ca.package_id;
 without a `media_packages` row. Decide each listed row before you upgrade: delete the assignment,
 or add the missing `media_packages` row for a package the buy does hold.
 
+**`889f77e96cb7` every media buy is on an account.** The migration makes `media_buys.account_id`
+NOT NULL, and it stops on a buy that has no account. This query lists those buys, with the
+accounts their principal holds a grant for:
+
+```sql
+SELECT mb.tenant_id, mb.media_buy_id, mb.principal_id, mb.status,
+       array_remove(array_agg(g.account_id ORDER BY g.account_id), NULL) AS granted_accounts
+FROM media_buys mb
+LEFT JOIN agent_account_access g
+  ON g.tenant_id = mb.tenant_id AND g.principal_id = mb.principal_id
+WHERE mb.account_id IS NULL
+GROUP BY mb.tenant_id, mb.media_buy_id, mb.principal_id, mb.status
+ORDER BY mb.tenant_id, mb.media_buy_id;
+```
+
+Assign each listed buy the account it was booked for. When `granted_accounts` holds one account,
+that is the one. When it holds several, decide which billing relationship the buy belongs to; when
+it holds none, create the account and grant it to the principal first. Then set the buy's
+`account_id`:
+
+```sql
+UPDATE media_buys SET account_id = '<account_id>'
+WHERE tenant_id = '<tenant_id>' AND media_buy_id = '<media_buy_id>';
+```
+
+**`3cbc20ff3d72` ad-server settings live in one document.** The migration moves every per-adapter
+column of `adapter_config` into the record's `config_json` and drops those columns in the same
+revision. Three things follow:
+
+- **Stop the previous release first.** A process still running the previous release reads the
+  dropped columns, and fails on its next `adapter_config` read once the migration has run. Stop
+  every container on the previous release, then start the new one, whose startup runs the
+  migration. A rolling deploy that keeps an old worker up during the migration fails on that worker.
+- **Every record names an ad server the migration can place.** It stops before any write when a
+  record names an `adapter_type` other than `google_ad_manager`, `mock`, or one of the removed
+  adapters (`kevel`, `triton`, `triton_digital`, `broadstreet`, `xandr`), whose columns it keeps
+  in the document under their names. The revision before it, `fd7168df2175`, has already
+  lowercased every stored id and rewritten `gam` to `google_ad_manager`, so what remains is an
+  id no adapter runs, such as `creative_engine`, an empty string or a typo. This query, run
+  before the upgrade, lists those records as `fd7168df2175` leaves them:
+
+  ```sql
+  SELECT tenant_id, adapter_type FROM adapter_config
+  WHERE CASE lower(adapter_type) WHEN 'gam' THEN 'google_ad_manager' ELSE lower(adapter_type) END
+        NOT IN ('google_ad_manager', 'mock', 'kevel', 'triton', 'triton_digital', 'broadstreet', 'xandr');
+  ```
+
+  Set each listed record's `adapter_type` to the ad server the tenant runs, then upgrade.
+- **`ENCRYPTION_KEY` is set when a removed adapter's API key is stored.** The previous release
+  stored `kevel_api_key` and `triton_api_key` in plain text, and the migration encrypts them on
+  the way into the document, so the migration's environment needs the `ENCRYPTION_KEY` the
+  deployment uses. It stops with an error when the key is missing and such a key is stored. A
+  downgrade decrypts them with the same key. This query lists the records that hold one:
+
+  ```sql
+  SELECT tenant_id, adapter_type FROM adapter_config
+  WHERE kevel_api_key IS NOT NULL OR triton_api_key IS NOT NULL;
+  ```
+
 ## First-time setup
 
 Starting the server applies migrations and nothing else: it creates no tenant, credential or
