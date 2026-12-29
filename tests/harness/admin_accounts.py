@@ -82,13 +82,16 @@ _NO_GAM_OAUTH_CLIENT_ON_E2E = e2e_unsupported(
     "stand-in can answer that exchange"
 )
 
-#: Why a completed orders sync is graded in process only. The configured network's orders sync reads
-#: every order and line item on the network in one request, which doesn't finish within the admin
-#: client's read timeout; the answer's shape is graded in process, on the stand-in network.
-_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY = e2e_unsupported(
-    "the configured network's orders sync reads every order and line item in one request, which "
-    "doesn't finish within the admin client's read timeout; the answer's shape is graded in process "
-    "on the stand-in network"
+#: Seconds the live server has to answer an orders sync, or a full sync, which runs one. The sync
+#: reads every order and line item on the configured network inside the request (the sync routes
+#: answer only when it has finished), so it takes longer than a page's request.
+ORDERS_SYNC_READ_TIMEOUT = 600.0
+
+#: Why the stand-in network's orders have no live-server realization: the configured network is
+#: Google's, and no setting or route makes it hold a given order.
+_NO_ORDER_SEEDING_ON_E2E = e2e_unsupported(
+    "the live server syncs the configured GAM network, and nothing can make that network hold a "
+    "given order and line item; the stored order is graded in process, on the stand-in network"
 )
 
 #: What Google answers the network lookup of a service-account key for a network that key
@@ -1388,21 +1391,31 @@ class AdminAccountEnv(AdServerRecordMixin):
         """GET the sync API's statistics, whose ``stale_tenants`` lists the tenants due a sync."""
         return self.client.request("get", "/api/sync/stats", headers={"X-API-Key": self._stored_api_key("api_key")})
 
-    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
     def complete_orders_sync(self, tenant_id: str, *, by_sync_api: bool) -> AdminResponse:
-        """*tenant_id*'s orders sync, run to completion on the stand-in network: by the sync API, or by
-        the orders browser's script."""
+        """*tenant_id*'s orders sync, run to completion on its network: by the sync API, or by the orders
+        browser's script. The answer is waited for as long as a sync takes (``ORDERS_SYNC_READ_TIMEOUT``)."""
         if by_sync_api:
-            return self.sync_orders_by_api(tenant_id)
-        return self.fetch("post", f"/api/tenant/{tenant_id}/sync/orders", {})
+            return self.sync_orders_by_api(tenant_id, timeout=ORDERS_SYNC_READ_TIMEOUT)
+        return self.client.request(
+            "post",
+            f"/api/tenant/{tenant_id}/sync/orders",
+            json={},
+            headers={"Accept": "*/*"},
+            timeout=ORDERS_SYNC_READ_TIMEOUT,
+        )
 
-    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
     def complete_full_sync(self, tenant_id: str) -> AdminResponse:
-        """*tenant_id*'s full sync, the inventory and then the orders, run to completion by the sync API
-        on the stand-in network."""
-        return self.trigger_sync_by_api(tenant_id, {"sync_type": "full", "force": True})
+        """*tenant_id*'s full sync, the inventory and then the orders, run to completion by the sync API.
+        The answer is waited for as long as a sync takes (``ORDERS_SYNC_READ_TIMEOUT``)."""
+        return self.client.request(
+            "post",
+            f"/api/sync/trigger/{tenant_id}",
+            json={"sync_type": "full", "force": True},
+            headers={"X-API-Key": self._stored_api_key("api_key")},
+            timeout=ORDERS_SYNC_READ_TIMEOUT,
+        )
 
-    @realize_e2e(_ORDERS_SYNC_COMPLETES_IN_PROCESS_ONLY)
+    @realize_e2e(_NO_ORDER_SEEDING_ON_E2E)
     def hold_gam_order(self, *, order_id: str, line_item_id: str) -> None:
         """The stand-in network holds the approved order *order_id*, with the one standard line item *line_item_id*."""
         from tests.helpers.gam_client import SoapObject
@@ -1418,13 +1431,14 @@ class AdminAccountEnv(AdServerRecordMixin):
             )
         )
 
-    def sync_orders_by_api(self, tenant_id: str) -> AdminResponse:
-        """POST the sync API's orders sync for *tenant_id*, as its scripted callers do."""
+    def sync_orders_by_api(self, tenant_id: str, *, timeout: float = 60) -> AdminResponse:
+        """POST the sync API's orders sync for *tenant_id*, as its scripted callers do, waiting *timeout* seconds."""
         return self.client.request(
             "post",
             f"/api/sync/tenant/{tenant_id}/orders/sync",
             json={},
             headers={"X-API-Key": self._stored_api_key("api_key")},
+            timeout=timeout,
         )
 
     def open_page(self, path: str) -> AdminResponse:

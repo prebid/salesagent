@@ -183,12 +183,15 @@ class AdminClient:
         data: dict[str, str] | None = None,
         json: dict[str, Any] | None = None,
         headers: dict[str, str | None] | None = None,
+        timeout: float = 60,
     ) -> AdminResponse:
         """Send *method* to *path* (``/tenant/...``) with a form body or a JSON body.
 
         With no *headers* and no JSON body the request is a browser's (a page load or a form
         post) and carries :data:`BROWSER_PAGE_HEADERS`. A header given as ``None`` is not sent
         at all, on either transport (``requests`` otherwise sends ``Accept: */*`` itself).
+        *timeout* is how many seconds the live server has to answer; in process the app answers
+        before the call returns.
         """
         if headers is None and json is None:
             headers = dict(BROWSER_PAGE_HEADERS)
@@ -200,7 +203,13 @@ class AdminClient:
             )
             return AdminResponse.from_flask(response)
         response = self._http.request(
-            method, f"{self._base_url}{path}", data=data, json=json, headers=headers, allow_redirects=False, timeout=60
+            method,
+            f"{self._base_url}{path}",
+            data=data,
+            json=json,
+            headers=headers,
+            allow_redirects=False,
+            timeout=timeout,
         )
         if "session" in response.cookies:
             drop_stated_session_cookie(self._http)

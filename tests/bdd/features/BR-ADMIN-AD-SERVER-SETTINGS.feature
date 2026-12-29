@@ -589,10 +589,10 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
 
   # Both orders sync routes, the sync API's and the orders browser's, answer a sync GAM completed
   # with the recorded job in the sync API's job shape: the answer the status route gives for the
-  # same job, so its id, its status and the sync's summary beside the job's own fields. The
-  # tenant's network is the stand-in, which holds no orders and no line items. Graded in process
-  # only: the configured network's orders sync reads every order and line item in one request,
-  # which doesn't finish within the admin client's read timeout (complete_orders_sync).
+  # same job, so its id, its status and the sync's summary beside the job's own fields. In process
+  # the tenant's network is the stand-in, which holds no orders and no line items; on the live
+  # server it is the configured network, and the route answers once the sync has read all of it
+  # (ORDERS_SYNC_READ_TIMEOUT).
   @T-ADMIN-ADSETTINGS-035 @json @sync-api @gam
   Scenario: The sync API answers an orders sync GAM completed with its recorded job
     Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
@@ -610,8 +610,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
   # A full sync runs the inventory sync and then the orders sync, and its recorded job's summary
   # carries what the orders sync read: the orders and line items the ad server holds, each stored
   # for the order reads. The stand-in network holds one order with one line item. Graded in process
-  # only, as the orders sync routes are: the configured network's orders sync doesn't finish within
-  # the admin client's read timeout (complete_full_sync).
+  # only: nothing can make the configured network hold a given order (hold_gam_order).
   @T-ADMIN-ADSETTINGS-037 @json @sync-api @gam
   Scenario: A full sync's recorded job carries the orders the ad server returned
     Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
