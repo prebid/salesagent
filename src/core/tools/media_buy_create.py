@@ -121,7 +121,7 @@ from enum import StrEnum
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.adapters import gam
-from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
+from src.adapters.base import AdapterCreateRequest, AdapterCreateResult, ApprovalAttempt
 from src.core.adapter_factory import Adapter, AdServerConnection, BuyAdapters
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
@@ -174,8 +174,10 @@ from src.core.webhook_validator import (
     webhook_url_for_log,
 )
 from src.core.webhooks.registration import accept_push_notification_config
+from src.services import order_approval_service
 from src.services.activity_feed import activity_feed
 from src.services.gam_product_config_service import GAMProductConfigService
+from src.services.order_approval_service import approve_on_booking, approve_until_ready
 from src.services.targeting_capabilities import (
     property_list_unsupported_advisories,
     raise_if_property_targeting_violations,
@@ -1003,13 +1005,10 @@ def execute_approved_media_buy(
             # branch that existed only to satisfy the DTO.
             #
             # It does not hand-build the carrier either. This site once did, and it
-            # omitted push_notification_config: already_approved=True makes GAM skip its
-            # manual-approval branch and create the order itself, and when approve_order
-            # comes back NO_FORECAST_YET, GAM reads that config for the webhook target it
-            # tells the buyer the approval on. With it dropped, a buy approved off the
-            # queue was never told its order had been approved. from_persisted_request
-            # derives the field list from the carrier's declared fields, so this site
-            # cannot omit the next one either.
+            # omitted push_notification_config, so a buy approved off the queue was never
+            # told its order had been approved. from_persisted_request derives the field
+            # list from the carrier's declared fields, so this site cannot omit the next
+            # one either.
             #
             # ``total_budget`` comes off the row's own column (written from the request's
             # package sum when the buy was created), not from raw_request.
@@ -1471,30 +1470,36 @@ def execute_approved_media_buy(
         # This is necessary because:
         # 1. GAM may still be processing inventory forecasts (NO_FORECAST_YET error)
         # 2. Creatives may have been uploaded after the initial approval attempt
-        logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} in GAM"))
-        try:
-            if hasattr(adapter, "orders_manager") and adapter.orders_manager:
-                approval_success = adapter.orders_manager.approve_order(order_id)
-                if approval_success:
-                    logger.info(log_safe(f"[APPROVAL] Successfully approved GAM order {order_id}"))
-                else:
-                    # GAM approval failed - return failure so status can be updated
-                    logger.warning(
-                        f"[APPROVAL] Failed to approve order {order_id}, "
-                        f"it will remain in DRAFT status. This may be due to missing creatives or "
-                        f"GAM still processing inventory forecasts."
-                    )
-                    return _mark_approval_failed(
-                        tenant_id,
-                        media_buy_id,
-                        AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id)),
-                    )
-            else:
-                logger.info("[APPROVAL] Adapter does not support order approval, skipping")
-        except Exception as approval_error:
-            # Approval exception - return failure
-            logger.error(f"[APPROVAL] Failed to approve order {order_id}: {approval_error}", exc_info=True)
-            return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(approval_error))
+        if not adapter.capabilities.supports_order_approval:
+            logger.info("[APPROVAL] Adapter does not support order approval, skipping")
+        else:
+            logger.info(log_safe(f"[APPROVAL] Attempting to approve order {order_id} on the ad server"))
+            try:
+                # Asked again while the ad server cannot approve it yet; a refusal fails at once.
+                answer, _attempts = approve_until_ready(
+                    adapter,
+                    order_id,
+                    max_attempts=order_approval_service.SELLER_APPROVAL_ATTEMPTS,
+                    poll_interval_seconds=order_approval_service.SELLER_APPROVAL_INTERVAL_SECONDS,
+                )
+                approved = answer is ApprovalAttempt.APPROVED
+            except Exception as approval_error:
+                # Approval exception - return failure
+                logger.error(f"[APPROVAL] Failed to approve order {order_id}: {approval_error}", exc_info=True)
+                return _mark_approval_failed(tenant_id, media_buy_id, _approval_error(approval_error))
+            if not approved:
+                # Approval failed - return failure so status can be updated
+                logger.warning(
+                    f"[APPROVAL] Failed to approve order {order_id}, "
+                    f"it will remain in DRAFT status. This may be due to missing creatives or "
+                    f"the ad server still processing inventory forecasts."
+                )
+                return _mark_approval_failed(
+                    tenant_id,
+                    media_buy_id,
+                    AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id)),
+                )
+            logger.info(log_safe(f"[APPROVAL] Successfully approved order {order_id}"))
 
         # THE post-adapter write. One writer, one write, one revision bump.
         #
@@ -3799,6 +3804,18 @@ async def _create_media_buy_impl(
             )
         except Exception:
             raise
+
+        # The booked order is approved here, on the direct create only: once now, and in the
+        # background while the ad server cannot approve it yet. The seller's approval of a held
+        # buy approves its order itself (execute_approved_media_buy).
+        if adapter.capabilities.supports_order_approval:
+            push_config = adapter_request.push_notification_config
+            approve_on_booking(
+                adapter,
+                response.media_buy_id,
+                product_id=packages[0].product_id,
+                webhook_url=str(push_config.url) if push_config else None,
+            )
 
         # An adapter reports failure by RAISING an AdCPSalesAgentError, never by returning
         # one: a raise never reaches the save, so AdCP's "an error is never cached" holds

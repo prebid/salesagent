@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Protocol, Self, TypeVar
 
 if TYPE_CHECKING:
@@ -140,6 +141,18 @@ class TargetingCapabilities:
         return errors
 
 
+class ApprovalAttempt(StrEnum):
+    """What one ``approve_order`` attempt got from the ad server.
+
+    The adapter decides which of these its ad server's answer is; the host asks again on
+    NOT_YET alone (``order_approval_service.approve_until_ready``).
+    """
+
+    APPROVED = "approved"  # The ad server approved the order, or it was already approved
+    NOT_YET = "not_yet"  # The ad server may approve it if asked later (GAM: still forecasting, busy)
+    REFUSED = "refused"  # The ad server refused it, and asking again will not change that
+
+
 @dataclass
 class AdapterCapabilities:
     """UI and feature capabilities declared by an adapter.
@@ -169,6 +182,8 @@ class AdapterCapabilities:
     supports_webhooks: bool = False  # Supports webhook notifications
     supports_realtime_reporting: bool = False  # Supports real-time delivery reporting
 
+    # Orders: the ad server approves a booked order (``approve_order``)
+    supports_order_approval: bool = False
     # Creatives: sync_creatives pushes an approved creative assigned to a booked package
     supports_creative_trafficking: bool = False
     # Creatives: its ad server takes an html5 creative's zip bytes, which core fetches before booking
@@ -206,11 +221,11 @@ class InventorySync(Protocol):
     inventory models of the products-and-inventory step.
     """
 
-    def full(self, *, force: bool) -> str:
-        """The inventory and the orders; *force* runs it although a sync ran today."""
+    def full(self) -> str:
+        """The inventory and the orders."""
         ...
 
-    def inventory(self, *, force: bool) -> str:
+    def inventory(self) -> str:
         """The inventory: ad units, placements, labels, custom targeting keys, audience segments."""
         ...
 
@@ -336,9 +351,7 @@ class AdapterCreateRequest(BaseModel):
     * ``po_number`` — the buy's id prefix and the order/campaign name.
     * ``total_budget`` — one number, already summed. ``CreateMediaBuyRequest`` computes
       it from its packages (``get_total_budget``); the replay reads the row's column.
-    * ``already_approved`` — the approval executor's replay flag, a declared field
-      instead of the ``setattr(request, "_already_approved", True)`` it replaces.
-    * ``push_notification_config`` — GAM's webhook target for background order approval.
+    * ``push_notification_config`` — where the buyer is told how a background order approval ended.
 
     A field an adapter does not read does not belong here; ``extra="forbid"`` says so.
 
@@ -358,14 +371,12 @@ class AdapterCreateRequest(BaseModel):
     brand: BrandReference | dict[str, Any] | str | None = None
     po_number: str | None = None
     total_budget: Decimal = Decimal(0)
-    already_approved: bool = False
     push_notification_config: PushNotificationConfig | None = None
 
-    #: The two fields the SELLER supplies rather than the buyer: ``total_budget`` is
-    #: summed by the caller (from the request's packages, or off the row's column), and
-    #: ``already_approved`` is the replay flag. Everything else comes from the buyer
-    #: under its own name, which is also the key the persisted dump stores it under.
-    _SELLER_SUPPLIED: ClassVar[frozenset[str]] = frozenset({"total_budget", "already_approved"})
+    #: The field the SELLER supplies rather than the buyer: ``total_budget``, summed by the
+    #: caller (from the request's packages, or off the row's column). Everything else comes
+    #: from the buyer under its own name, which is also the key the persisted dump stores it under.
+    _SELLER_SUPPLIED: ClassVar[frozenset[str]] = frozenset({"total_budget"})
 
     @classmethod
     def _buyer_supplied_fields(cls) -> tuple[str, ...]:
@@ -374,11 +385,7 @@ class AdapterCreateRequest(BaseModel):
 
     @classmethod
     def from_buyer_request(cls, req: CreateMediaBuyRequest) -> AdapterCreateRequest:
-        """Project a buyer's validated request onto what the adapters read.
-
-        ``already_approved`` is false by definition here: a request arriving from a
-        buyer has not been through the approval queue.
-        """
+        """Project a buyer's validated request onto what the adapters read."""
         buyer_supplied = {name: getattr(req, name) for name in cls._buyer_supplied_fields()}
         return cls(total_budget=req.get_total_budget(), **buyer_supplied)
 
@@ -402,10 +409,9 @@ class AdapterCreateRequest(BaseModel):
 
         ``total_budget`` is passed rather than read from the dump: the row's own budget
         column is the summed figure, and it is what the seller accepted.
-        ``already_approved`` is true by definition — this buy came through the queue.
         """
         buyer_supplied = {name: raw_request.get(name) for name in cls._buyer_supplied_fields()}
-        return cls(total_budget=total_budget, already_approved=True, **buyer_supplied)
+        return cls(total_budget=total_budget, **buyer_supplied)
 
 
 class AdapterCreateResult(BaseModel):
@@ -530,8 +536,9 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
     # Operator work: what the seller asks its ad server for, acting for no buyer. An adapter
     # that does not do one refuses it (``AdServerOperationUnsupported``). A job across tenants
     # selects its sellers by the operation's capability first: ``supports_inventory_sync`` for
-    # ``inventory_sync``, ``supports_format_delivery_reporting`` for ``format_delivery``. A page asks
-    # for ``list_advertisers`` or ``approve_order`` directly, and answers the refusal.
+    # ``inventory_sync``, ``supports_format_delivery_reporting`` for ``format_delivery``; the buy's
+    # approval asks ``supports_order_approval`` before ``approve_order``. A page asks for
+    # ``list_advertisers`` or ``approve_order`` directly, and answers the refusal.
     # ------------------------------------------------------------------
 
     def list_advertisers(
@@ -544,8 +551,10 @@ class AdServerAdapter[SettingsT: AdapterSettings](ABC):
         """
         raise AdServerOperationUnsupported(f"Tenant {self.tenant_id}: {type(self).__module__} lists no advertisers")
 
-    def approve_order(self, order_id: str) -> bool:
-        """Ask the ad server once to approve the booked order *order_id*; whether it did.
+    def approve_order(self, order_id: str) -> ApprovalAttempt:
+        """Ask the ad server once to approve the booked order *order_id*; what it answered (``supports_order_approval``).
+
+        The host asks again on NOT_YET (``order_approval_service.approve_until_ready``).
 
         Raises:
             AdServerOperationUnsupported: The adapter approves no orders.

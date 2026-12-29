@@ -30,7 +30,7 @@ from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
-from src.adapters.base import AdapterCreateResult
+from src.adapters.base import AdapterCapabilities, AdapterCreateResult, ApprovalAttempt
 from src.core.database.database_session import get_db_session, get_engine
 from src.core.database.models import MediaPackage as DBMediaPackage
 from tests.harness._mixins import ad_server_stand_in
@@ -225,6 +225,15 @@ def pending_media_buy_with_two_packages(integration_db):
         session.close()
 
 
+class _ApprovingAdServer:
+    """An ad server that approves every order and takes no creatives onto them."""
+
+    capabilities = AdapterCapabilities(supports_order_approval=True)
+
+    def approve_order(self, order_id: str) -> ApprovalAttempt:
+        return ApprovalAttempt.APPROVED
+
+
 def _run_execute_approved(media_buy_id, tenant_id, adapter_response):
     """Helper to run execute_approved_media_buy with mocked adapter."""
     with (
@@ -233,7 +242,7 @@ def _run_execute_approved(media_buy_id, tenant_id, adapter_response):
             return_value=adapter_response,
         ),
         patch("src.core.tools.media_buy_create._validate_creatives_before_adapter_call"),
-        ad_server_stand_in(type("MockAdapter", (), {"orders_manager": None})()),
+        ad_server_stand_in(_ApprovingAdServer()),
     ):
         return run_approval(media_buy_id, tenant_id)
 
@@ -264,7 +273,7 @@ class TestExecuteApprovedPlatformIds:
                 return_value=adapter_response,
             ),
             patch("src.core.tools.media_buy_create._validate_creatives_before_adapter_call"),
-            ad_server_stand_in(type("MockAdapter", (), {"orders_manager": None})()),
+            ad_server_stand_in(_ApprovingAdServer()),
         ):
             result = run_approval(media_buy_id, tenant_id)
 
@@ -494,7 +503,7 @@ class TestExecuteApprovedEnrichesSellerConcept:
         adapter_response = AdapterCreateResult(media_buy_id=gam_order_id, packages=[])
         mock_adapter = MagicMock()
         mock_adapter.creatives_manager.add_creative_assets.return_value = produced
-        mock_adapter.orders_manager.approve_order.return_value = True
+        mock_adapter.approve_order.return_value = ApprovalAttempt.APPROVED
         valid_asset = {
             "creative_id": creative_id,
             "package_assignments": [{"package_id": fixture["package_id"], "weight": 100}],

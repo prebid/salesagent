@@ -930,8 +930,9 @@ class AdapterCreateResult(BaseModel):
 `AdCPSalesAgentError` subclass and never returns one.
 
 Inbound, `AdapterCreateRequest` carries exactly what adapters read and nothing a buyer must
-send: `brand`, `po_number`, `total_budget` as one already-summed value, `already_approved`, and
-`push_notification_config`. It has two constructors, `from_buyer_request` and
+send: `brand`, `po_number`, `total_budget` as one already-summed value, and
+`push_notification_config`. A replayed buy and a buyer's request build the same carrier: the
+host decides seller approval before it calls the adapter, so no adapter is told which it is. It has two constructors, `from_buyer_request` and
 `from_persisted_request`, and neither names the buyer-supplied fields: both read a set derived
 from the declared fields minus the seller-supplied ones. Handing adapters the DTO forced the
 approval replay to rebuild one off the row and fabricate an `idempotency_key` no buyer had

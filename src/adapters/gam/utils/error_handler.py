@@ -96,6 +96,37 @@ def sleep_before_retry(delay: float, operation_name: str, fault: str) -> None:
 EXCEEDED_QUOTA = "QuotaError.EXCEEDED_QUOTA"
 
 
+#: The ``ApiError`` reasons with which GAM refuses an order approval it may grant if asked later.
+#: Each is in the Ad Manager API reference for v202608, the version the pinned googleads 51.0.0
+#: calls (OrderService types):
+#:
+#: * ``NO_FORECAST_YET``, a ``ForecastError`` reason: "not enough forecasting data available yet"
+#:   (https://developers.google.com/ad-manager/api/reference/v202608/OrderService.ForecastError).
+#: * :data:`EXCEEDED_QUOTA`, which GAM asks to wait out.
+#: * ``ServerError.SERVER_BUSY``: "the server is currently experiencing a high load. Please wait
+#:   and try your request again."
+#:   (https://developers.google.com/ad-manager/api/reference/v202608/OrderService.ServerError).
+#: * ``InternalApiError.TRANSIENT_ERROR``: "A temporary error occurred during the request. Please
+#:   retry." and ``InternalApiError.DOWNTIME``: "The API is currently unavailable for a planned
+#:   downtime."
+#:   (https://developers.google.com/ad-manager/api/reference/v202608/OrderService.InternalApiError).
+#:
+#: Any other reason is a refusal that asking again won't change.
+APPROVE_LATER_REASONS: tuple[str, ...] = (
+    "NO_FORECAST_YET",
+    EXCEEDED_QUOTA,
+    "ServerError.SERVER_BUSY",
+    "InternalApiError.TRANSIENT_ERROR",
+    "InternalApiError.DOWNTIME",
+)
+
+
+def may_approve_later(fault: GoogleAdsServerFault) -> bool:
+    """Whether GAM refused an order approval with *fault* for a reason it may clear: one of
+    :data:`APPROVE_LATER_REASONS`. A call GAM did not answer raises no fault; the caller classifies it."""
+    return any(reason in str(fault) for reason in APPROVE_LATER_REASONS)
+
+
 def is_exceeded_quota(fault: Exception) -> bool:
     """Whether GAM refused the call with ``QuotaError.EXCEEDED_QUOTA``.
 

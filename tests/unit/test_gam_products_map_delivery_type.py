@@ -60,10 +60,7 @@ def test_products_map_includes_delivery_type():
     mock_adapter.log = Mock()
     mock_adapter.orders_manager = Mock()
     mock_adapter.client_manager = Mock()
-    mock_adapter.workflow_manager = Mock()
-    mock_adapter._requires_manual_approval = Mock(return_value=False)
     mock_adapter._validate_targeting = Mock(return_value=[])
-    mock_adapter._check_order_has_guaranteed_items = Mock(return_value=(False, []))
     mock_adapter._placement_targeting_map = {}
     mock_adapter._order_name_template = None
     mock_adapter._line_item_name_template = None
@@ -137,7 +134,7 @@ def test_products_map_includes_delivery_type():
     assert set(product_entry.keys()) == expected_keys, (
         f"products_map entry has unexpected shape. "
         f"Expected keys: {expected_keys}, got: {set(product_entry.keys())}. "
-        f"If orders.py now reads a new field, add it to both google_ad_manager.py and this test."
+        f"If orders.py now reads a new field, add it to both gam/adapter.py and this test."
     )
 
     # Verify values are correct (not None or wrong type)
