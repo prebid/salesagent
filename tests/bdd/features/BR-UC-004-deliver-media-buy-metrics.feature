@@ -282,6 +282,20 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
     And the response should have an empty media_buy_deliveries array
     And the response status should be "completed"
 
+  # A buy's status is its current one (get_media_buy_delivery.mdx, AdCP 3.2.7, :148 "Current
+  # status"), refined from the stored serving state by its flight at today. Three buys stored as
+  # serving, with flights relative to today: the one whose flight ended is completed, so a
+  # "completed" filter returns it alone.
+  @T-UC-004-filter-completed-by-flight @alternative @status-filter
+  Scenario: Status filter completed returns only the serving buy whose flight has ended
+    Given a media buy "mb-past" owned by "buyer-001", serving, whose flight ended yesterday
+    And a media buy "mb-current" owned by "buyer-001", serving, whose flight runs through today
+    And a media buy "mb-future" owned by "buyer-001", serving, whose flight starts next month
+    And the ad server adapter has delivery data for all media buys
+    When the Buyer Agent requests delivery metrics with status_filter "completed"
+    Then the response is compliant with the get_media_buy_delivery spec
+    And the response should include delivery data for "mb-past" only
+
   @T-UC-004-filter-invalid @alternative @status-filter @error
   Scenario: Invalid status filter value - rejected
     Given a media buy "mb-001" owned by "buyer-001"

@@ -199,7 +199,7 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
     def call_impl(self, **kwargs) -> Any: ...  # Call production _impl
 ```
 
-**A test that uses the harness** (from [`tests/unit/test_delivery_poll_behavioral.py`](../../tests/unit/test_delivery_poll_behavioral.py)):
+**A test that uses the harness** (an illustration; behaviour a buyer can reach is graded by a BDD scenario instead):
 
 ```python
 from tests.harness.delivery_poll_unit import DeliveryPollEnv
