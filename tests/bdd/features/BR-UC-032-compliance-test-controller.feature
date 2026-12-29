@@ -189,7 +189,7 @@ Feature: BR-UC-032 Compliance Test Controller (Sandbox-Only)
   @T-UC-032-seed-creative @main-flow @seed-creative @post-s7
   Scenario: seed_creative pre-populates an approved creative fixture
     Given the Runner targets a sandbox-flagged account
-    When the Runner invokes comply_test_controller with scenario "seed_creative" params creative_id "campaign_hero_video" fixture status "approved" format_id id "video_30s"
+    When the Runner invokes comply_test_controller with scenario "seed_creative" params creative_id "campaign_hero_video" fixture status "approved" format_id id "video_vast_30s" agent_url "https://creative.adcontextprotocol.org" and a VAST tag
     Then the response has success true
     And the creative "campaign_hero_video" is available for reference by ID
 

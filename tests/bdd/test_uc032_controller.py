@@ -85,7 +85,33 @@ def invoke(ctx, scenario, **params):
 def dispatch(ctx, name, suffix):
     if "omits the account" in suffix:
         ctx["account"] = None
-    if name == "seed_product":
+    if name == "simulate_delivery":
+        invoke(
+            ctx,
+            name,
+            media_buy_id="mb-789",
+            impressions=10000,
+            clicks=150,
+            reported_spend={"amount": 150, "currency": "USD"},
+        )
+    elif name == "seed_creative":
+        invoke(
+            ctx,
+            name,
+            creative_id="campaign_hero_video",
+            fixture={
+                "status": "approved",
+                "format_id": {"id": "video_vast_30s", "agent_url": "https://creative.adcontextprotocol.org"},
+                "assets": {
+                    "vast_tag": {
+                        "asset_type": "vast",
+                        "delivery_type": "url",
+                        "url": "https://buyer.example/creative.xml",
+                    }
+                },
+            },
+        )
+    elif name == "seed_product":
         invoke(
             ctx,
             name,
@@ -147,3 +173,58 @@ def priced(ctx, product_id):
 
     with ProductUoW(ctx["env"]._tenant_id) as uow:
         assert not uow.list_offered([product_id], sandbox_principal_id="other_buyer")
+
+
+@scenario(FEATURE, "seed_creative pre-populates an approved creative fixture")
+def test_creative():
+    pass
+
+
+@then(parsers.parse('the creative "{creative_id}" is available for reference by ID'))
+def approved_creative(ctx, creative_id):
+    assert ctx["env"].creative_status(creative_id) == "approved"
+
+
+@scenario(FEATURE, "simulate_delivery injects metrics and returns cumulative totals")
+def test_simulation():
+    pass
+
+
+@given('a media buy "mb-789" exists in the sandbox')
+def active_buy(ctx):
+    invoke(
+        ctx,
+        "seed_media_buy",
+        media_buy_id="mb-789",
+        fixture={
+            "status": "active",
+            "currency": "USD",
+            "total_budget": 5000,
+            "packages": [{"package_id": "pkg", "budget": 5000}],
+        },
+    )
+    assert ctx["response"]["success"], ctx["response"]
+
+
+@then("the response has simulated with impressions 10000, clicks 150, reported_spend amount 150")
+def amounts(ctx):
+    simulated = ctx["response"]["simulated"]
+    assert (simulated["impressions"], simulated["clicks"], simulated["reported_spend"]["amount"]) == (10000, 150, 150)
+
+
+@then("the response has cumulative with running totals across all simulation calls for this media buy")
+def cumulative(ctx):
+    from tests.harness.transport import Transport
+
+    totals = ctx["response"]["cumulative"]
+    assert (totals["impressions"], totals["clicks"], totals["reported_spend"]["amount"]) == (10000, 150, 150)
+    for transport in (ctx["transport"], Transport.REST):
+        report = ctx["client"].call(
+            "get_media_buy_delivery",
+            {"media_buy_ids": ["mb-789"], "account": {"account_id": ctx["account"]["account_id"]}},
+            transport,
+        )
+        assert report.wire_response, report.error
+        buy = report.wire_response["media_buy_deliveries"][0]
+        for row in (buy["totals"], buy["by_package"][0]):
+            assert (row["impressions"], row["clicks"], row["spend"]) == (10000, 150, 150)
