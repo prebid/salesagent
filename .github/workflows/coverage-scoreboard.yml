@@ -106,6 +106,7 @@ jobs:
     permissions:
       actions: read  # download the CI run's BDD artifacts
       contents: write  # push the coverage-scoreboard branch, and nothing else
+      issues: read  # look up which mapped issues are still open
     env:
       RUN_ID: ${{ needs.pick.outputs.id }}
       SHA: ${{ needs.pick.outputs.sha }}
@@ -132,6 +133,23 @@ jobs:
       # dependencies (adcp, pyyaml): set up the way every other job that imports
       # project code does.
       - uses: ./.github/actions/_setup-env
+
+      # Publish only OPEN issues (#2874). Rewrites this checkout's copy of the
+      # curated storyboard issue map, before any generator reads it, dropping
+      # issues that have closed since the map was last edited. The rewrite stays
+      # in this workspace: nothing here commits it. A storyboard left with no open
+      # issue is published as untracked. Best-effort: if a lookup fails the map is
+      # left as committed and the scoreboard still publishes.
+      - name: Drop closed issues from the storyboard issue map
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          log=$(uv run python scripts/audit/prune_closed_issues.py --repo .)
+          echo "$log"
+          printf '### Closed issues left out of the storyboard roadmap\n\n~~~\n%s\n~~~\n' "$log" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Generate the scoreboard
         env:

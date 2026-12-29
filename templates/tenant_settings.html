@@ -2586,14 +2586,17 @@ result = await client.tools.get_products(brief="video ads")</pre>
                     Deactivating your sales agent will:
                 </p>
                 <ul style="color: #7f1d1d; margin-bottom: 1.5rem;">
-                    <li>Stop all active media buys immediately</li>
                     <li>Disable API access for all principals</li>
                     <li>Hide this tenant from all user dashboards</li>
                     <li>Prevent new signups or logins</li>
                     <li><strong>Preserve all data</strong> - you can reactivate later by contacting support</li>
                 </ul>
+                <p style="color: #7f1d1d; margin-bottom: 1.5rem;">
+                    <strong>Media buys already booked keep running.</strong>
+                    Stop them in your ad server; buyers cannot pause them through this sales agent once it is deactivated.
+                </p>
 
-                <form id="deactivate-form" method="POST" action="{{ request.script_root }}/tenant/{{ tenant.tenant_id }}/deactivate" onsubmit="return confirmDeactivation()">
+                <form id="deactivate-form" method="POST" action="{{ request.script_root }}/tenant/{{ tenant.tenant_id }}/deactivate" onsubmit="return confirm({{ ('Deactivate ' ~ tenant.name ~ '? Buyers lose API access immediately, and media buys already booked keep running in your ad server.')|tojson|forceescape }})">
                     <div class="form-group">
                         <label for="confirm-name" style="color: #991b1b;">
                             Type <strong>{{ tenant.name }}</strong> to confirm:

@@ -12,6 +12,7 @@ import pytest
 
 from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, TenantFactory
 from tests.harness.product import ProductEnv
+from tests.harness.transport import Transport
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -331,3 +332,120 @@ class TestNewGetProductsFilters:
         assert "us_ca_video" in product_ids
         assert "global_no_channel" in product_ids
         assert "us_display" not in product_ids
+
+
+def _capabilities(*vendor_metrics: tuple[str, str | None, str]) -> dict:
+    """A stored ``reporting_capabilities`` document declaring these (domain, brand_id, metric_id) rows."""
+    return {
+        "available_reporting_frequencies": ["daily"],
+        "expected_delay_minutes": 1440,
+        "timezone": "UTC",
+        "supports_webhooks": False,
+        "available_metrics": ["impressions"],
+        "date_range_support": "date_range",
+        "vendor_metrics": [
+            {"vendor": {"domain": domain, **({"brand_id": brand_id} if brand_id else {})}, "metric_id": metric_id}
+            for domain, brand_id, metric_id in vendor_metrics
+        ],
+    }
+
+
+@pytest.mark.requires_db
+class TestGetProductsRequiredVendorMetrics:
+    """``filters.required_vendor_metrics`` (core/product-filters.json, #2878)."""
+
+    @pytest.fixture
+    def env(self, integration_db):
+        with ProductEnv(tenant_id="vendor-metric-test", principal_id="test-principal") as env:
+            tenant = TenantFactory(tenant_id="vendor-metric-test", subdomain="vendor-metric-test")
+            PrincipalFactory(tenant=tenant, principal_id="test-principal")
+            catalogue = {
+                "attention": _capabilities(("attention.example", None, "attention_units")),
+                "attention_and_lift": _capabilities(
+                    ("attention.example", None, "attention_units"), ("panel.example", None, "brand_lift")
+                ),
+                "other_vendor_same_metric": _capabilities(("panel.example", None, "attention_units")),
+                "house_brand": _capabilities(("house.example", "tide", "attention_units")),
+                # A NULL row is served with the default capabilities, which declare no vendor metrics.
+                "undeclared": None,
+            }
+            for product_id, capabilities in catalogue.items():
+                product = ProductFactory(tenant=tenant, product_id=product_id, reporting_capabilities=capabilities)
+                PricingOptionFactory(product=product, pricing_model="cpm", rate=Decimal("10.0"), is_fixed=True)
+
+            yield env
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("required", "expected"),
+        [
+            pytest.param(
+                [{"vendor": {"domain": "attention.example"}}],
+                {"attention", "attention_and_lift"},
+                id="vendor-pin",
+            ),
+            pytest.param(
+                [{"metric_id": "attention_units"}],
+                {"attention", "attention_and_lift", "other_vendor_same_metric", "house_brand"},
+                id="metric-pin-any-vendor",
+            ),
+            pytest.param(
+                [{"vendor": {"domain": "panel.example"}, "metric_id": "attention_units"}],
+                {"other_vendor_same_metric"},
+                id="pins-conjunctive-within-entry",
+            ),
+            pytest.param(
+                [
+                    {"vendor": {"domain": "attention.example"}, "metric_id": "attention_units"},
+                    {"vendor": {"domain": "panel.example"}, "metric_id": "brand_lift"},
+                ],
+                {"attention_and_lift"},
+                id="all-entries-required",
+            ),
+            pytest.param(
+                [{"vendor": {"domain": "house.example"}}],
+                {"house_brand"},
+                id="no-brand-id-matches-any-brand",
+            ),
+            pytest.param(
+                [{"vendor": {"domain": "house.example", "brand_id": "tide"}}],
+                {"house_brand"},
+                id="brand-id-match",
+            ),
+            pytest.param(
+                [{"vendor": {"domain": "house.example", "brand_id": "cheerios"}}],
+                set(),
+                id="brand-id-mismatch",
+            ),
+            pytest.param(
+                [{"vendor": {"domain": "attention.example", "brand_id": "tide"}}],
+                set(),
+                id="brand-id-requested-but-undeclared",
+            ),
+            pytest.param(
+                [{"vendor": {"domain": "nobody.example"}}],
+                set(),
+                id="no-match-is-empty-not-an-error",
+            ),
+        ],
+    )
+    async def test_filters_on_declared_vendor_metrics(self, env, required, expected):
+        result = await env.call_impl(brief="", filters={"required_vendor_metrics": required})
+
+        assert {p.product_id for p in result.products} == expected
+
+    @pytest.mark.parametrize("transport", [Transport.MCP, Transport.A2A, Transport.REST])
+    def test_entry_without_a_pin_is_refused_on_the_wire(self, env, transport):
+        result = env.call_via(transport, brief="display", filters={"required_vendor_metrics": [{}]})
+
+        result.assert_wire_error("INVALID_REQUEST", recovery="correctable")
+
+    @pytest.mark.parametrize("transport", [Transport.MCP, Transport.A2A, Transport.REST])
+    def test_filter_applies_on_the_wire(self, env, transport):
+        """The vendor_metric_accountability storyboard's discovery step: one vendor pin, matches only."""
+        result = env.call_via(
+            transport, brief="display", filters={"required_vendor_metrics": [{"vendor": {"domain": "panel.example"}}]}
+        )
+
+        assert not result.is_error, result.error
+        assert {p.product_id for p in result.payload.products} == {"attention_and_lift", "other_vendor_same_metric"}

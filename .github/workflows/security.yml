@@ -126,7 +126,7 @@ jobs:
           persist-credentials: false
       - run: |
           set -euo pipefail
-          ACTIONLINT_VERSION=1.7.7
+          ACTIONLINT_VERSION=1.7.12
           ACTIONLINT_TARBALL="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
           curl -sSfL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${ACTIONLINT_TARBALL}" -o "${ACTIONLINT_TARBALL}"
           # Residual risk: same as pinact above — checksums from same release tag. Cosign (#1234-pr6).
