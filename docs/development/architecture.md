@@ -260,9 +260,6 @@ The registry contains the following adapters:
 | Registry key | Adapter | Notes |
 |--------------|---------|-------|
 | `gam`, `google_ad_manager` | Google Ad Manager | Most complete; see the [adapter documentation](../adapters/README.md) |
-| `broadstreet` | Broadstreet | |
-| `kevel` | Kevel | |
-| `triton`, `triton_digital` | Triton Digital | Audio |
 | `mock` | Mock ad server | Testing and development |
 
 (`creative_engine` in the registry is a creative-processing base class, not

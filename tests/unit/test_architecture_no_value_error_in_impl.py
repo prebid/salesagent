@@ -42,7 +42,6 @@ import pytest
 VALUE_ERROR_PER_FILE_CAP: dict[str, int] = {
     "src/adapters/__init__.py": 0,
     "src/adapters/base.py": 0,
-    "src/adapters/broadstreet/config_schema.py": 4,
     "src/adapters/gam/auth.py": 0,
     "src/adapters/gam/client.py": 0,
     # 3→0: the creative-input rejection sites now raise
@@ -56,7 +55,6 @@ VALUE_ERROR_PER_FILE_CAP: dict[str, int] = {
     # is the seller-config incompatible-override raise (deliberately untyped).
     "src/adapters/gam/pricing_compatibility.py": 0,
     "src/adapters/gam_implementation_config_schema.py": 4,
-    "src/adapters/xandr.py": 0,
     "src/core/tools/media_buy_create.py": 1,  # agent_url HTTP(S) validation (internal contract)
 }
 

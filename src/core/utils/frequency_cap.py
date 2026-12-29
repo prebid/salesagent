@@ -1,21 +1,19 @@
 """The cooldown a pinned ``FrequencyCap`` expresses, in minutes.
 
-Two adapters translate a buyer's cap into a vendor's minute-or-hour cooldown field --
-GAM's ``frequencyCaps[].numTimeUnits``/``timeUnit`` and Kevel's ``FreqCapDuration`` -- and
-both read ``FrequencyCap.suppress_minutes`` directly. That is wrong twice over against
-``core/frequency-cap.json``:
+An adapter translates a buyer's cap into a vendor's minute-or-hour cooldown field (GAM's
+``frequencyCaps[].numTimeUnits``/``timeUnit``). Reading ``FrequencyCap.suppress_minutes``
+directly for it is wrong twice over against ``core/frequency-cap.json``:
 
 * ``suppress_minutes`` is ``number | null`` and DEPRECATED. The pin's preferred spelling is
   ``suppress``, a ``core/duration.json`` object (``{interval, unit}``). An adapter reading
   only the deprecated field ignores every cap sent the preferred way.
 * The schema requires at least one of ``suppress``, ``suppress_minutes`` or
   ``max_impressions``, so a cap carrying ONLY ``max_impressions`` is valid and has no
-  cooldown at all. Both adapters compared ``None`` against an int for such a cap
-  (``freq_cap.suppress_minutes < 60`` / ``// 60``), which is a ``TypeError`` out of the
-  adapter rather than a line item.
+  cooldown at all. Comparing ``None`` against an int for such a cap
+  (``freq_cap.suppress_minutes < 60``) is a ``TypeError`` out of the adapter rather than a
+  line item.
 
-One function so the two cannot drift, per CLAUDE.md § DRY: the duplicated conversion is
-what let the same two defects exist in both copies.
+One function, so every adapter reads a cap the same way.
 
 CEILING: a ``suppress`` whose unit is ``campaign`` is a cooldown spanning the whole flight,
 which neither vendor field can express as a finite number of minutes, so it reads as "no

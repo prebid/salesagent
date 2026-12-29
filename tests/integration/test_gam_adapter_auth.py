@@ -26,7 +26,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import AdapterConfig
 from src.core.database.models import Principal as ModelPrincipal
 from src.core.database.models import Tenant as ModelTenant
-from src.core.helpers import get_adapter
+from src.core.helpers.adapter_helpers import get_adapter
 from src.core.resolved_identity import ResolvedIdentity
 from src.core.tenant_context import TenantContext
 from tests.factories.principal import PrincipalFactory
