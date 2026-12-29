@@ -581,9 +581,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: ./.github/actions/_free-runner-disk
-      # The report generators below import `adcp` and `pyyaml`, and the bundle
-      # action resolves the pin from that same installed SDK, so this job needs
-      # the project venv. It did not before: it only ever drove docker compose.
+      # Bundle resolution and report generation use the project venv.
       - uses: ./.github/actions/_setup-env
       # The pinned compliance/schema bundle is a GitHub release asset, not an npm
       # dependency, so it is fetched host-side into the bind-mounted tree that the
@@ -591,10 +589,7 @@ jobs:
       # `storyboard` tox env's commands_pre runs `npm ci` inside that container,
       # where the Node that executes the runner actually lives.
       #
-      # Same action as the unit job, so both take the version from ONE source —
-      # the installed SDK. This job hardcoded v3.1.1 while the unit job
-      # regex-parsed it out of the prose of docs/adcp-spec-version.md; the two
-      # could disagree with each other and both could disagree with the wheel.
+      # The unit guards and the live runner share .storyboard-version.
       - id: bundle
         uses: ./.github/actions/_adcp-bundle
       # No host Postgres / host ports: run_all_tests.sh builds the pinned
@@ -651,8 +646,11 @@ jobs:
         # ABSENT artifact is not a crash and exits 0 by design — this catches the
         # instrument breaking, which is the one thing a reporting step must not
         # do quietly.
+        env:
+          GRADING_VERSION: ${{ steps.bundle.outputs.version }}
         run: |
           set -o pipefail
+          echo "Grading bundle: AdCP $GRADING_VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
           uv run python scripts/audit/storyboard_runner_score.py --repo . --markdown | tee -a "$GITHUB_STEP_SUMMARY"
       # Publish the machinery's OUTPUT, not a committed copy of it (#1858).
       # These three reports used to live in docs/test-obligations/; a committed

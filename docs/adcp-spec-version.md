@@ -1,88 +1,44 @@
 # AdCP Spec Version
 
-Prebid Sales Agent targets AdCP through the `adcp` Python SDK, pinned exactly in
-`pyproject.toml`.
+## Which release to use
 
-**The version has two sources and prose is not one of them.** The `adcp==` line
-in `pyproject.toml` is the SDK pin; the spec version is whatever that wheel
-reports for itself through `adcp.get_adcp_spec_version()`, which is already the
-authority in code. No document in this repository states either number — not
-CLAUDE.md, not README.md, not this one. A prose copy is not a second source of
-truth, it is drift waiting to happen: four copies of these two numbers cost a
-day of false guard failures in which the docs were right and the guard was
-comparing wrongly, and a guard that keeps four copies agreeing is machinery that
-exists only because the copies do. Both are gone.
-
-> **Every command below derives the version. None states it.** An earlier revision of
-> this page carried a caveat that the vendored trees "still sit at" an older version and
-> told the reader to treat the paths below as naming what was vendored. That caveat
-> outlived the fact it described — the vendored tree is re-vendored at the pin, which
-> `tests/unit/test_adcp_spec_version.py` grades — and because it was the only place
-> stating which version was current, it went on giving agents the wrong answer after it
-> stopped being true. A dated caveat is a prose copy of the pin wearing a disclaimer, and
-> it rots the same way.
-
-## Verifying the current target
+The seller uses the Python SDK pinned in `pyproject.toml`. Read its spec
+version for production types, served schemas and request-signing fixtures.
+The storyboard job uses `.storyboard-version` for its compliance suite, test
+kits, grading schemas and offline index. Advancing that release changes the
+tests a seller faces without changing what the seller advertises.
 
 ```bash
-uv run python -c "import adcp; print(adcp.get_adcp_spec_version(), adcp.get_adcp_sdk_version())"
-```
-
-No expected output is written above, deliberately: a pasted sample is one more
-copy of the pin, and the one that was here printed an SDK version the current pin
-does not report. In Python, read the spec version through
-`scripts.audit.storyboard_spec.pinned_version(repo)` rather than calling the SDK
-directly — it is the one primitive every consumer shares.
-
-The same command tells you what spec version any other SDK release targets —
-use it instead of looking for a version table.
-
-## CI guard
-
-`tests/unit/test_adcp_spec_version.py` asserts the installed SDK targets
-`EXPECTED_SPEC_VERSION` (`tests/helpers/adcp_pin.py`) — no version is spelled in
-the guard itself. A pin shift fails that test, forcing a deliberate update of
-`pyproject.toml` and that constant. It grades the SDK against a declared pin and
-the vendored trees against the same pin — real sources, both of them. It reads no
-prose: there is none left to read.
-
-## Where the spec lives
-
-`github.com/adcontextprotocol/adcp`, read at the pinned tag only:
-
-```bash
-# Derive the version once; never type it. This is the only correct spelling.
 SPEC=$(uv run python -c 'import adcp; print(adcp.get_adcp_spec_version())')
+GRADING=$(cat .storyboard-version)
+echo "Seller $SPEC, storyboard grading $GRADING"
 
-git -C ~/projects/adcp show "v$SPEC:dist/schemas/$SPEC/<path>"     # type shapes
-git -C ~/projects/adcp show "v$SPEC:dist/compliance/$SPEC/<path>"  # graded storyboards
-git -C ~/projects/adcp show "v$SPEC:docs/<path>"                   # prose
+git -C ~/projects/adcp show "v$SPEC:dist/schemas/$SPEC/<path>"
+git -C ~/projects/adcp show "v$SPEC:docs/<path>"
+git -C ~/projects/adcp show "v$GRADING:dist/compliance/$GRADING/<path>"
+git -C ~/projects/adcp show "v$GRADING:dist/schemas/$GRADING/<path>"
 ```
 
-Note the asymmetry in that third line, because it is the one that has been copied
-wrong. Schemas and storyboards live under a version-numbered `dist/` root, and prose
-does not: `dist/docs/` stops at `3.1.0`, so `dist/docs/3.1.1/` resolves at no tag. Prose
-is read from the repository-root `docs/` tree at the pinned ref, which is what makes the
-ref rather than the path carry the version.
+Match the tag and directory version when citing a schema or storyboard.
+Spec prose lives in the root `docs/` tree at the corresponding tag.
 
-The version appears TWICE in the first two commands — once as the tag, once as a path
-segment — and they must agree. A pinned tag combined with an older bundle's path still
-resolves, because the spec repo keeps every version-numbered root, so it reads the wrong
-schema and reports no error. That is the most expensive form of this mistake.
+## Bumping storyboard grading
 
-Verify a citation resolves before you rely on it — `git cat-file -e "v$SPEC:<path>"` exits
-non-zero when it does not. Resolving is necessary, not sufficient: check the path's own
-version segment against `$SPEC` too.
-
-The checked-out working tree of that repo is **not** the pinned version. The
-installed `adcp` SDK is a cross-check, never the authority — it can diverge
-from the spec.
-
-Tooling resolves the same tree through `adcp_home()` in
-`scripts/audit/storyboard_spec.py`, which prefers `$ADCP_HOME`, then the
-published, sha256-verified release bundle extracted at
-`tests/storyboard/runner/adcp-<version>/` (what the storyboard-conformance CI
-job downloads), and only falls back to a personal `~/projects/adcp` clone.
+1. Set `.storyboard-version` to the published release in `major.minor.patch`
+   form. Python tooling reads it via `scripts.audit.storyboard_spec.pinned_version(repo)`.
+2. Use the SHA-256 verified bundle from `.github/actions/_adcp-bundle` in
+   `tests/storyboard/runner/adcp-<version>/`, or set `ADCP_HOME` to the
+   extracted release root. The offline audit can also read a clone containing
+   the versioned compliance tree.
+3. Run `uv run python tests/fixtures/adcp_storyboards_pinned/_refresh.py`.
+   Review the gate and phase changes and commit the refreshed index.
+   `tests/unit/test_storyboard_compliance_pin.py` checks it against the bundle.
+4. Run storyboard conformance on both MCP and A2A. Compare the named checks
+   and skips as well as pass counts. A capability gate can change which
+   checks are eligible. The runner verifies both release indexes before grading.
+   The installed TypeScript and Python SDKs must target the same spec, and
+   grading stays on their major.minor line. Review runner support for any new
+   gate or check type before accepting a patch bump.
 
 ## `status` vs `media_buy_status` on media-buy responses
 
@@ -128,14 +84,10 @@ AdCP wire values for `adcp_version` are release-precision (`"3.0"`, `"3.1"`).
 The SDK accepts patch-precision input for backwards compatibility but
 normalizes to release-precision on the wire.
 
-## Bumping the spec version
+## Bumping the seller SDK
 
-**The spec version is not declared anywhere in this repo.** `pyproject.toml`
-declares which `adcp` wheel we install; that wheel declares which AdCP version it
-implements; `tests/helpers/adcp_pin.py` reads it with
-`adcp.get_adcp_spec_version()`. There is no second copy to keep in agreement, and
-therefore nothing asserting one. Steps 2 and 3 are the bump; the rest is
-re-vendoring the files that are *copies*.
+`tests/helpers/adcp_pin.py` reads the spec target from the installed wheel.
+Review its changelog and update the SDK fixtures when that target changes.
 
 1. Read the AdCP spec changelog for the target version.
 2. Update the `adcp` pin in `pyproject.toml`.
@@ -157,19 +109,11 @@ re-vendoring the files that are *copies*.
    `SPEC_REV`, which followed the wheel on their own. `tests/unit/test_adcp_conformance_vectors_pin.py`
    ties the vendored snapshot to the pin, so skipping the re-vendor fails CI rather
    than silently grading the verifier against the previous version's conformance data.
-6. Refresh the two storyboard artifacts that are pin-coupled but do not move
-   themselves:
-   - `tests/fixtures/adcp_storyboards_pinned/index.json` — run its
-     `_refresh.py` against a fresh `~/projects/adcp` clone at the new pin.
-     `tests/unit/test_architecture_storyboard_binding.py`'s
-     `test_fixture_index_version_matches_the_pin` fails until this is done.
-   - `tests/storyboard/runner/package.json`'s `@adcp/sdk` dependency — bump to
-     a release whose own `adcp_version` targets the new spec version (`npm
-     view @adcp/sdk@<v> adcp_version`), then `npm ci` in
-     `tests/storyboard/runner/`. `tests/storyboard/test_runner_sdk_pin.py`'s
-     `test_runner_sdk_targets_the_pinned_adcp_version` fails until this is
-     done.
-7. Update this document.
+6. If the SDK target changes, align the runner's `@adcp/sdk` dependency
+   and lockfile in `tests/storyboard/runner/`. Run `npm ci` there and verify
+   the CLI options and A2A signing support with `tests/storyboard/test_runner_sdk_pin.py`
+   and the live suite.
+7. If moving across protocol lines, review and update storyboard grading separately.
 8. Run `make quality` and address Pydantic field/type changes.
 9. Re-verify integration and BDD coverage.
 
@@ -262,8 +206,8 @@ bump must still consider it separately from the schema-shape pin above.
 - `tests/helpers/adcp_pin.py` — `EXPECTED_SPEC_VERSION`, the one constant the guards and the version-prefixed refs read
 - `tests/unit/test_pinned_schema_single_source.py` — pins that `pinned_schema.py` tracks the SDK's own version, not an independently vendored one
 - `tests/helpers/adcp_schema_validator.py` — e2e request/response validation, delegates to `pinned_schema.py`
-- `tests/fixtures/adcp_schemas_pinned/<version>/` — the spec repo's own trust-root documents at tag `v3.1.1`, selected by a version-prefixed ref; consumer `tests/integration/test_trust_root_documents.py`. Pin-coupled: `test_the_vendored_schema_tree_matches_the_pin`
+- `tests/fixtures/adcp_schemas_pinned/<version>/` — the spec repo's own trust-root documents at the SDK's spec tag, selected by a version-prefixed ref; consumer `tests/integration/test_trust_root_documents.py`. Pin-coupled: `test_the_vendored_schema_tree_matches_the_pin`
 - `tests/fixtures/adcp_schemas_pinned/enums/error-code.json` — SHA-pinned `enumMetadata` `suggestion` text with no content reader left (see "Pinned schema sources"); retired by the #1883 reconciliation — NOT a general schema-shape source
-- `tests/fixtures/adcp_storyboards_pinned/index.json` — vendored, offline snapshot of the pinned compliance tree's storyboard structure (paths, phases, gates); pin-coupled, refreshed via its `_refresh.py`. Guarded by `tests/unit/test_architecture_storyboard_binding.py`'s `test_fixture_index_version_matches_the_pin`
-- `tests/storyboard/runner/package.json` — the TS conformance runner's `@adcp/sdk` pin; pin-coupled, independently of the Python SDK pin above. Guarded by `tests/storyboard/test_runner_sdk_pin.py`
+- `.storyboard-version` and `tests/fixtures/adcp_storyboards_pinned/index.json` — grading release and offline snapshot
+- `tests/storyboard/runner/package.json` — the TS conformance runner's `@adcp/sdk` pin; its spec target follows the seller SDK. Guarded by `tests/storyboard/test_runner_sdk_pin.py`
 - `docs/adcp-spec-version.md` — this document

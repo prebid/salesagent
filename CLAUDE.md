@@ -95,16 +95,15 @@ AST-scanning tests enforce architecture invariants on every `make quality` run. 
 
 ## AdCP spec version
 
-This project targets AdCP through the `adcp` Python SDK, pinned exactly in
-`pyproject.toml`. The SDK reports the spec version it targets —
-`adcp.get_adcp_spec_version()`, reached in Python through
-`scripts.audit.storyboard_spec.pinned_version(repo)` — and that is the only
-authority. **No number is written here**: a version restated in prose rots, and
-no document in this repository states one.
+The `adcp` Python SDK pinned in `pyproject.toml` reports the seller's spec
+through `adcp.get_adcp_spec_version()`. Storyboard grading uses a separate
+release from `.storyboard-version`, read via
+`scripts.audit.storyboard_spec.pinned_version(repo)`. Keep version numbers
+out of prose.
 
 See [docs/adcp-spec-version.md](docs/adcp-spec-version.md) for how to resolve the
-pin and for the bump procedure. The CI guard at
-`tests/unit/test_adcp_spec_version.py` fails on pin drift.
+pin and for the bump procedure. CI checks the vendored artifacts in
+`tests/unit/test_adcp_spec_version.py` and `tests/unit/test_storyboard_compliance_pin.py`.
 
 ### Spec-grounding gate (MANDATORY before implementing protocol behavior)
 

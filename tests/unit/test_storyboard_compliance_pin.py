@@ -1,0 +1,95 @@
+"""The offline snapshot, audit and live runner grade the same compliance release."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts.audit import storyboard_coverage_map as coverage
+from scripts.audit import storyboard_spec as spec
+from tests.unit._storyboard_guard_env import REPO_ROOT, requires_pinned_bundle
+
+_INDEX = REPO_ROOT / "tests/fixtures/adcp_storyboards_pinned/index.json"
+
+
+def test_storyboard_pin_is_independent_of_installed_sdk(tmp_path: Path) -> None:
+    pin = tmp_path / ".storyboard-version"
+    for release in ("3.2.98", "3.2.99"):
+        pin.write_text(release + "\n")
+        assert spec.pinned_version(tmp_path) == release
+
+
+@pytest.mark.parametrize("value", [None, "", "3.2", "../3.2.1", "3.2.1\nother"])
+def test_invalid_pin_never_falls_back_to_sdk(tmp_path: Path, value: str | None) -> None:
+    if value is not None:
+        (tmp_path / ".storyboard-version").write_text(value)
+    with pytest.raises(spec.StoryboardAuditError, match=".storyboard-version"):
+        spec.pinned_version(tmp_path)
+
+
+def test_stale_release_bundle_is_rejected(tmp_path: Path) -> None:
+    folder = tmp_path / "compliance"
+    folder.mkdir()
+    (folder / "index.json").write_text('{"adcp_version":"3.2.98"}')
+    with pytest.raises(spec.StoryboardAuditError, match="3.2.99"):
+        spec.dist_root(tmp_path, "3.2.99")
+
+
+def test_only_storyboard_level_capability_groups_affect_coverage() -> None:
+    phases = "phases:\n  - requires_all_capabilities: [{path: ignored, present: true}]\n"
+    gates = """requires_all_capabilities:
+  - path: media_buy.buying_modes
+    contains: wholesale
+  - {path: enabled, equals: true}
+"""
+    rel = "universal/example.yaml"
+    assert coverage.classify(rel, phases, {}, set())[0] == "ON-PATH"
+    status, reason = coverage.classify(rel, gates + phases, {}, set())
+    assert status == "GATED"
+    assert "media_buy.buying_modes contains wholesale" in reason
+    assert "enabled == true" in reason
+    assert "ignored" not in reason
+    single = "requires_capability: {path: roles, not_contains: operator}\n"
+    _, combined = coverage.classify(rel, single + gates, {}, set())
+    assert "roles not_contains operator" in combined and reason in combined
+
+    entry = {
+        "requires_all_capabilities": [
+            {"path": "media_buy.buying_modes", "contains": "wholesale"},
+            {"path": "enabled", "equals": True},
+        ]
+    }
+    assert coverage.statuses_from_vendored_index(REPO_ROOT, {"storyboards": {rel: entry}}) == {rel: status}
+
+
+@pytest.mark.parametrize("value", ["[]", "true", "[{path: x, present: true}]", "[{path: x}, {path: y, present: true}]"])
+def test_malformed_capability_groups_fail_closed(value: str) -> None:
+    with pytest.raises(spec.StoryboardAuditError):
+        spec.requires_all_capabilities(f"requires_all_capabilities: {value}")
+
+
+def test_snapshot_matches_storyboard_version() -> None:
+    assert json.loads(_INDEX.read_text())["adcp_spec_version"] == spec.pinned_version(REPO_ROOT)
+
+
+@requires_pinned_bundle
+def test_snapshot_matches_published_storyboards() -> None:
+    from tests.fixtures.adcp_storyboards_pinned import _refresh
+
+    assert _refresh.build() == json.loads(_INDEX.read_text())
+
+
+@requires_pinned_bundle
+def test_grading_trusts_the_kits_public_signing_keys() -> None:
+    import yaml
+
+    from scripts.setup.seed_storyboard_tenant import grading_compliance_root
+    from scripts.setup.storyboard_signing import counterparty_kids, grading_jwks
+
+    kit = yaml.safe_load((grading_compliance_root() / "test-kits/signed-requests-runner.yaml").read_text())
+    jwks = grading_jwks()
+    trusted = set(counterparty_kids(jwks))
+    assert kit["functional_dispatch"]["signing_keyid"] in trusted
+    assert {entry["keyid"] for entry in kit["runner_signing_keys"]} <= trusted
+    for key in jwks["keys"]:
+        assert {"d", "_private_d_for_test_only", "$comment"}.isdisjoint(key)

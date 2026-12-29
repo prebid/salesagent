@@ -1,7 +1,7 @@
 """Shared L0 parsing layer for the pinned AdCP storyboard compliance tree.
 
 Every ``scripts/audit/storyboard_*.py`` script and the ``make quality`` guard
-(``tests/unit/test_architecture_storyboard_binding.py``) need the same
+(``tests/unit/test_storyboard_compliance_pin.py``) need the same
 handful of structured facts out of the pinned compliance tree and our own
 ``.feature`` files: the pinned spec version, our declared protocols/
 specialisms, a storyboard's ``required_tools``/``requires_capability``/
@@ -32,14 +32,12 @@ import ast
 import json
 import re
 import sys
-import textwrap
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import adcp
 import yaml
 
 from src.core.config import ToolingSettings
@@ -62,31 +60,29 @@ class StoryboardAuditError(Exception):
 
 # ── Pinned version + declared capabilities ─────────────────────────────────
 
-_SPEC_VERSION_RE = re.compile(r"targets \*\*AdCP spec version ([0-9][^*]*)\*\*")
-
 
 def pinned_version(repo: Path) -> str:
-    """The pinned AdCP spec version, from the INSTALLED SDK.
-
-    ``adcp.get_adcp_spec_version()`` is the authority: it is the version the
-    wheel this repo actually runs against reports for itself, so it cannot
-    disagree with the code under audit.
-
-    Prose was the sole source before, regex-parsed out of
-    ``docs/adcp-spec-version.md`` and fed to 8+ call sites including the SDK-pin
-    guard — so an edit to one English sentence silently repointed the entire
-    audit chain at a compliance tree the installed wheel is not on. The doc is
-    still CHECKED here (it is documentation of the pin, and drifting docs are
-    their own defect) but it no longer decides.
-    """
-    version = adcp.get_adcp_spec_version()
-    documented = _SPEC_VERSION_RE.search((repo / "docs" / "adcp-spec-version.md").read_text(encoding="utf-8"))
-    if documented and documented.group(1).strip() != version:
-        raise StoryboardAuditError(
-            f"docs/adcp-spec-version.md documents AdCP {documented.group(1).strip()}, but the installed "
-            f"adcp SDK reports {version}. The SDK is the pin — update the doc."
-        )
+    """Release to grade, independent of the seller's installed Python SDK."""
+    pin = repo / ".storyboard-version"
+    try:
+        version = pin.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError) as exc:
+        raise StoryboardAuditError(f"Cannot read {pin}: {exc}") from exc
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise StoryboardAuditError(f"Expected a numeric major.minor.patch in {pin}, got {version!r}")
     return version
+
+
+def verify_bundle_version(directory: Path, version: str) -> None:
+    """Check release metadata even when an override bypasses the versioned path."""
+    index = directory / "index.json"
+    try:
+        metadata = json.loads(index.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise StoryboardAuditError(f"Cannot read {index}: {exc}") from exc
+    actual = metadata.get("adcp_version") if isinstance(metadata, dict) else None
+    if actual != version:
+        raise StoryboardAuditError(f"{index} declares AdCP {actual!r}, expected {version}")
 
 
 #: The variable behind ``ToolingSettings.adcp_home``; named here for the tests that set it.
@@ -131,7 +127,7 @@ def dist_root(adcp: Path, version: str) -> Path:
     """The pinned compliance tree root for ``version`` under an adcp root.
 
     Callers own the existence check (``is_dir()``) — this function only
-    differently and both are legitimate inputs:
+    resolves the two supported layouts:
 
     * clone   — ``<adcp>/dist/compliance/<version>/`` (every version side by side)
     * bundle  — ``<adcp>/compliance/`` (the tarball is already ONE version)
@@ -141,6 +137,7 @@ def dist_root(adcp: Path, version: str) -> Path:
     """
     bundle = adcp / "compliance"
     if bundle.is_dir():
+        verify_bundle_version(bundle, version)
         return bundle
     return adcp / "dist" / "compliance" / version
 
@@ -289,47 +286,13 @@ def storyboard_tier(rel_path: str) -> str:
 # ── Gate fields: required_tools / requires_capability / requires_scenarios ─
 
 _TOOLS_BLOCK_RE = re.compile(r"^required_tools:\n((?:\s+-\s+\S+\n)+)", re.M)
-# ANCHORED to column 0: a storyboard-level gate only. The pinned schema
-# (universal/storyboard-schema.yaml:259-279) also allows requires_capability on a
-# PHASE, where it "skips only that phase" — 8 such declarations exist across 3
-# files. The previous pattern was unanchored, so once the matcher understood
-# more than `equals` it would have attributed a phase gate to its whole
-# storyboard: universal/deterministic-testing.yaml has no storyboard-level gate
-# and six phase-level `contains:` ones.
-#
-# All THREE matchers the schema defines, not just `equals`. Measured at the pin,
-# counting STORYBOARD-LEVEL declarations only: 54 declaring files — 26 `equals`,
-# 16 `contains`, 12 `present`. The equals-only pattern returned None for 28 of
-# them, and every one of those was published as fully graded.
-#
-# (26/17/12 = 55 is the UNANCHORED count. It includes
-# universal/deterministic-testing.yaml, whose only gates are phase-level — the
-# very file the anchor exists to exclude. Counting the thing you are about to
-# exclude is how the wrong number gets written down.)
-# Locate the storyboard-level block; PARSE its body rather than pattern-matching
-# the keys. Anchored to column 0 on purpose — the pinned schema
-# (universal/storyboard-schema.yaml:259-279) also allows requires_capability on a
-# PHASE, where it "skips only that phase". 8 such declarations exist across 3
-# files, and universal/deterministic-testing.yaml has ONLY phase-level ones, so
-# an unanchored pattern would attribute a phase gate to its whole storyboard.
-#
-# Matching the keys positionally is what the first version did, and it was
-# fragile in four ways that legal YAML permits and the tree merely does not use
-# today: the matcher declared before `path:`, a comment between the keys, the
-# inline flow form `{path: a, equals: b}`, and quoted values (which came back
-# WITH their quotes). At the next pin any of those returns None, and a None gate
-# is exactly the silent misgrade this change exists to remove — so the block is
-# handed to the YAML parser instead.
-#
-# Whole-file `yaml.safe_load` stays out: one pinned file
-# (universal/runner-output-contract.yaml) is not valid plain YAML. It is already
-# excluded by the `track:` predicate in storyboards() before any consumer sees
-# it, but parsing one small block is narrower than parsing the file regardless.
+# Only column-zero gates apply to the whole storyboard. Parse just the
+# relevant YAML fragment because some storyboards include non-YAML examples.
 _CAPABILITY_BLOCK_RE = re.compile(
-    r"^requires_capability:[ \t]*(?P<inline>\{.*\})?[ \t]*\n(?P<body>(?:(?:[ \t]+.*)?\n)*)",
+    r"^(requires_capability|requires_all_capabilities):[^\n]*(?:\n(?:[ \t#][^\n]*|- [^\n]*|(?=\n)))*",
     re.M,
 )
-_CAPABILITY_MATCHERS = ("equals", "contains", "present")
+_CAPABILITY_MATCHERS = ("equals", "contains", "not_contains", "present")
 _REQUIRES_SCENARIOS_RE = re.compile(r"^requires_scenarios:\n((?:\s+-\s+\S+\n)+)", re.M)
 
 
@@ -341,25 +304,42 @@ def required_tools(text: str) -> set[str]:
     return {line.strip().lstrip("- ") for line in block.group(1).splitlines()}
 
 
+def _gate_block(text: str, name: str) -> Any:
+    for match in _CAPABILITY_BLOCK_RE.finditer(text):
+        if match[1] == name:
+            try:
+                gate = yaml.safe_load(match[0])[name]
+            except yaml.YAMLError as exc:
+                raise StoryboardAuditError(f"{name} block is not parseable YAML: {exc}") from exc
+            if gate is None:
+                raise StoryboardAuditError(f"Empty {name} block")
+            return gate
+    return None
+
+
 def requires_capability(text: str) -> tuple[str, str, str] | None:
-    """The storyboard-level ``requires_capability`` gate as (path, matcher, value).
+    """The single storyboard-level gate as (path, matcher, value)."""
+    gate = _gate_block(text, "requires_capability")
+    return capability_gate(gate) if gate is not None else None
 
-    Carries the MATCHER, because the three the schema defines mean different
-    things and a caller that assumes ``equals`` publishes a false predicate for
-    the other two. Callers render it with :func:`capability_predicate`.
 
-    Returns None when the storyboard declares no storyboard-level gate. A
-    phase-level gate is deliberately not returned: the schema scopes it to its
-    phase, so it is not a property of the storyboard.
-    """
-    match = _CAPABILITY_BLOCK_RE.search(text)
-    if not match:
-        return None
-    fragment = match.group("inline") or textwrap.dedent(match.group("body"))
-    try:
-        gate = yaml.safe_load(fragment)
-    except yaml.YAMLError as exc:  # a malformed gate must not read as "no gate"
-        raise StoryboardAuditError(f"requires_capability block is not parseable YAML: {exc}") from exc
+def requires_all_capabilities(text: str) -> list[tuple[str, str, str]]:
+    """Every predicate in the storyboard-level conjunction, in declaration order."""
+    gates = _gate_block(text, "requires_all_capabilities")
+    if gates is None:
+        return []
+    return capability_group(gates)
+
+
+def capability_group(gates: Any) -> list[tuple[str, str, str]]:
+    """The schema reserves a single predicate for requires_capability."""
+    if not isinstance(gates, list) or len(gates) < 2:
+        raise StoryboardAuditError("requires_all_capabilities requires at least two predicates")
+    return [capability_gate(gate) for gate in gates]
+
+
+def capability_gate(gate: Any) -> tuple[str, str, str]:
+    """Normalize a predicate from either the release YAML or the offline index."""
     if not isinstance(gate, dict) or "path" not in gate:
         raise StoryboardAuditError(f"requires_capability declares no `path`: {gate!r}")
     declared = [m for m in _CAPABILITY_MATCHERS if m in gate]
@@ -387,7 +367,7 @@ def capability_predicate(gate: tuple[str, str, str]) -> str:
     ``path == value`` for 29 storyboards that declare ``contains`` or ``present``.
     """
     path, matcher, value = gate
-    symbol = {"equals": "==", "contains": "contains", "present": "present:"}[matcher]
+    symbol = {"equals": "==", "contains": "contains", "not_contains": "not_contains", "present": "present:"}[matcher]
     return f"{path} {symbol} {value}"
 
 
@@ -1127,7 +1107,7 @@ def run_cli(
     args = parser.parse_args()
     try:
         # Inside the try: adcp_home() consults pinned_version(), which reads the
-        # installed SDK and raises the typed error on pin drift. Resolving out
+        # .storyboard-version file and can raise StoryboardAuditError. Resolving out
         # here would traceback instead of the documented "error: ..." exit 1.
         if args.adcp is None:
             args.adcp = adcp_home(args.repo)
@@ -1178,6 +1158,10 @@ __all__ = [
     "pinned_version",
     "required_tools",
     "requires_capability",
+    "requires_all_capabilities",
+    "capability_gate",
+    "capability_group",
+    "verify_bundle_version",
     "requiring_indexes",
     "run_cli",
     "step_tools",
