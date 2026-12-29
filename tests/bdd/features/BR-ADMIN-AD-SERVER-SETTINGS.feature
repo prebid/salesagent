@@ -121,9 +121,11 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
   # links back to the ad-server settings, where the record is repaired. Every page asks the one gate
   # (route_connection) and the admin error handler answers, so the rows differ by record state
   # alone. The product forms are chosen by the ad server, and a product saved for an ad server the
-  # seller doesn't run is one every tool refuses. The GAM reporting page shows what only a
-  # configured ad server has (its reports), so it also refuses a Google Ad Manager with no network
-  # code or credential yet, AdServerNotConfigured: route_connection answers a configured connection
+  # seller doesn't run is one every tool refuses. The targeting browser shows the AXE keys of the
+  # connection its route names; it showed no keys for a seller with no record. The GAM reporting
+  # page and the targeting browser show what only a configured ad server has (its reports, the
+  # targeting it synced), so they also refuse a Google Ad Manager with no network code or
+  # credential yet, AdServerNotConfigured: route_connection answers a configured connection
   # alone. The reporting page rendered for it, and every report it fetched answered 409.
   @T-ADMIN-ADSETTINGS-006
   Scenario Outline: The seller's <page> refuses a seller with <record>, linking to the ad-server settings
@@ -146,7 +148,32 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | GAM reporting page | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable    |
       | dashboard          | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerNotConfigured   |
       | GAM reporting page | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerNotConfigured   |
+      | targeting browser  | no ad-server record  | the tenant has no ad server configuration              | AdServerNotChosen       |
+      | targeting browser  | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable    |
+      | targeting browser  | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerNotConfigured   |
       | GAM reporting page | an unconfigured GAM  | the seller runs the "google_ad_manager" ad server      | AdServerNotConfigured   |
+      | targeting browser  | an unconfigured GAM  | the seller runs the "google_ad_manager" ad server      | AdServerNotConfigured   |
+
+  # A seller whose ad server is configured (a network code and a credential) sees the targeting
+  # browser with the AXE keys that connection's settings hold (AdServerConnection.settings); the
+  # page hands them to its script. It answered 500 for every seller with a record while it read the
+  # record after its session closed.
+  @T-ADMIN-ADSETTINGS-038
+  Scenario: The seller's targeting browser shows the AXE keys its Google Ad Manager settings hold
+    Given the seller runs the "google_ad_manager" ad server with:
+      | field           | value             |
+      | network_code    | 12345678          |
+      | auth            | bdd-refresh-token |
+      | axe_include_key | bdd_axe_i         |
+      | axe_exclude_key | bdd_axe_e         |
+      | axe_macro_key   | bdd_axe_m         |
+    When the operator opens the seller's targeting browser
+    Then the page returns status 200
+    And the targeting browser shows the AXE keys:
+      | key     | value     |
+      | include | bdd_axe_i |
+      | exclude | bdd_axe_e |
+      | macro   | bdd_axe_m |
 
   # The reporting page is Google Ad Manager's, so a seller running another ad server is refused as
   # GAM's other routes refuse it (T-ADMIN-REFUSAL-070): its ad server doesn't report this way. Its

@@ -315,6 +315,7 @@ _AD_SERVER_PAGES = {
     "add product form": "/products/add",
     "product edit form": "/products/{product_id}/edit",
     "GAM reporting page": "/reporting",
+    "targeting browser": "/targeting",
 }
 
 
@@ -322,6 +323,15 @@ _AD_SERVER_PAGES = {
 def when_open_ad_server_page(ctx: dict, page: str) -> None:
     path = _AD_SERVER_PAGES[page].format(product_id=ctx.get("admin_own_product_id"))
     ctx["admin_page"] = _env(ctx).open_tenant_page(path)
+
+
+@then("the targeting browser shows the AXE keys:")
+def then_targeting_browser_shows_axe_keys(ctx: dict, datatable: list) -> None:
+    """The keys the page hands its script, one hidden input per AXE key (``axe_<key>_key``)."""
+    soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+    shown = {field["id"]: field.get("value") for field in soup.select('input[type="hidden"][id^="axe_"]')}
+    expected = {f"axe_{key}_key": value for key, value in _named_rows(datatable).items()}
+    assert shown == expected, f"the targeting browser shows the AXE keys {shown}"
 
 
 @when(parsers.parse('the operator submits the add product form for "{selection}" with:'))

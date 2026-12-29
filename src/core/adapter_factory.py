@@ -489,13 +489,25 @@ def inventory_syncing_sellers() -> Sellers:
     return seller_ad_servers_doing(lambda capabilities: capabilities.supports_inventory_sync)
 
 
+def connections_configured(connections: Iterable[AdServerConnection]) -> bool:
+    """Whether every one of a seller's *connections* is configured: THE readiness rule.
+
+    The setup gate asks it through :func:`seller_configured`, and the setup checklist of the
+    connections it already holds (``Sellers.connections``).
+
+    Raises:
+        UnreadableSettingsError: A connection's settings do not validate.
+    """
+    return all(connection.configured for connection in connections)
+
+
 def seller_configured(tenant_id: str) -> bool:
     """Whether every ad-server connection of the seller is configured: the seller-wide readiness answer.
 
     Raises:
         TenantNotConfiguredError: As :func:`seller_connections`, and when settings do not validate.
     """
-    return all(connection.configured for connection in seller_connections(tenant_id))
+    return connections_configured(seller_connections(tenant_id))
 
 
 def seller_inventory_sync(tenant_id: str) -> InventorySync:

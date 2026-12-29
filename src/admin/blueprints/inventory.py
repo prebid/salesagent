@@ -11,7 +11,7 @@ from src.adapters import gam
 from src.admin.form_validation import json_object_body, refuse_unapplied_sync_limits
 from src.admin.utils import execute_limited, get_tenant_config_from_db, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.core.adapter_factory import route_connection, seller_connections, seller_inventory_sync, stored_connection
+from src.core.adapter_factory import route_connection, seller_connections, seller_inventory_sync
 from src.core.database.database_session import get_db_session
 from src.core.database.models import GAMInventory, GAMOrder, MediaBuy, Tenant
 from src.core.database.repositories.gam_order import GAMOrderRepository
@@ -39,18 +39,10 @@ def targeting_browser(tenant_id):
         if not tenant_obj:
             return "Tenant not found", 404
 
-    # The AXE keys are GAM's settings; another ad server has none. Read with nothing open: the
-    # factory opens its own session (#1644).
-    adapter_config_dict = {}
-    # FIXME(#2523): adapters/18-setup-readiness reads the AXE keys through the connection's settings and drops this branch.
-    # ast-grep-ignore: no-ad-server-id-branch
-    if tenant_obj.adapter_type == gam.ID:
-        gam_settings = stored_connection(tenant_id).settings_of(gam)
-        adapter_config_dict = {
-            "axe_include_key": gam_settings.axe_include_key or "",
-            "axe_exclude_key": gam_settings.axe_exclude_key or "",
-            "axe_macro_key": gam_settings.axe_macro_key or "",
-        }
+    # Read with nothing open: the factory opens its own session (#1644). The page shows the
+    # targeting the configured ad server synced, so a seller with no ad server, one the factory
+    # refuses, or one not configured yet is refused here.
+    axe_keys = route_connection(tenant_id).settings.axe_keys()
 
     # Pass tenant data including the adapter type (needed for AXE key save)
     tenant = {
@@ -64,7 +56,7 @@ def targeting_browser(tenant_id):
         tenant=tenant,
         tenant_id=tenant_id,
         tenant_name=tenant_obj.name,
-        adapter_config=adapter_config_dict,
+        axe_keys=axe_keys,
     )
 
 
