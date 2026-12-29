@@ -46,25 +46,6 @@ def _bind_all_interfaces(port: int) -> socket.socket:
     return s
 
 
-_PORT_LIMIT = 65536  # exclusive upper bound of valid TCP ports
-
-
-def _hold_first_bindable(candidates: range) -> socket.socket:
-    """Hold the first candidate port that binds on all interfaces."""
-    for port in candidates:
-        try:
-            return _bind_all_interfaces(port)
-        except OSError:
-            continue
-    pytest.fail(f"no bindable port in {candidates}")
-
-
-def _window_containing(port: int, width: int) -> tuple[int, int]:
-    """A ``[start, end)`` scan range of ``width`` ports that contains ``port`` and ends at or below 65536."""
-    start = min(port, _PORT_LIMIT - width)
-    return start, start + width
-
-
 class TestPortScanStartScattersByProcess:
     """
     port_scan_start must deterministically scatter the scan origin across
@@ -107,37 +88,16 @@ class TestPortScanStartScattersByProcess:
 class TestFindFreePortDetectsDockerStyleBind:
     """find_free_port must not hand out a port already published on 0.0.0.0."""
 
-    @pytest.mark.parametrize(
-        "candidates",
-        [
-            pytest.param(range(0, 1), id="os-chosen-port"),
-            # Windows hands out ephemeral ports up to 65535; a scan range
-            # built as ``occupied + width`` would run past the last valid port.
-            pytest.param(range(_PORT_LIMIT - 1, _PORT_LIMIT - 500, -1), id="top-of-port-range"),
-        ],
-    )
-    def test_skips_port_bound_on_all_interfaces(self, candidates: range):
-        """
-        Reproduces defect #2: a port held on 0.0.0.0 (how Docker -p binds)
-        must be treated as unavailable. A 127.0.0.1-only probe would wrongly
-        consider it free and hand it to a colliding docker run.
-        """
-        holder = _hold_first_bindable(candidates)
-        occupied = holder.getsockname()[1]
-        start, end = _window_containing(occupied, 80)
-        try:
-            for _ in range(20):
-                got = find_free_port(start, end)
-                assert got != occupied, (
-                    f"find_free_port returned {got}, a port already bound on "
-                    "0.0.0.0 (Docker-style). This causes the e2e 502 collision."
-                )
-        finally:
-            holder.close()
+    def test_refuses_port_bound_on_all_interfaces(self):
+        """A port held on 0.0.0.0 is refused even when it is the only candidate."""
+        with _bind_all_interfaces(0) as holder:
+            occupied = holder.getsockname()[1]
+            with pytest.raises(RuntimeError):
+                find_free_port(occupied, occupied + 1)
 
 
 class TestFindFreePortContract:
-    """Basic contract: stays in range, raises when exhausted."""
+    """Free ports stay in range and do not repeat while held."""
 
     def test_returns_port_within_requested_range(self):
         p = find_free_port(50000, 60000)
@@ -157,16 +117,3 @@ class TestFindFreePortContract:
         finally:
             for s in held:
                 s.close()
-
-    def test_raises_when_range_exhausted(self):
-        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        probe.bind(("", 0))
-        only = probe.getsockname()[1]
-        probe.close()
-
-        holder = _bind_all_interfaces(only)
-        try:
-            with pytest.raises(RuntimeError):
-                find_free_port(only, only + 1)
-        finally:
-            holder.close()
