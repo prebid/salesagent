@@ -22,7 +22,7 @@ from tests.integration.migration_helpers import (
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 _REVISION = "5b1e7c2d9a40"
-_PREVIOUS = "889f77e96cb7"
+_PREVIOUS = "fd7168df2175"
 
 
 @pytest.fixture

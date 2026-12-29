@@ -31,6 +31,11 @@ def given_created_buy_on_another_account(ctx: dict, sandbox: str | None) -> None
     ctx["env"].put_buy_on_account(_capture_created_on_first_account(ctx), sandbox=True if sandbox else None)
 
 
+@given("the buyer no longer holds a grant to the account of the media buy it just created")
+def given_created_buys_account_grant_revoked(ctx: dict) -> None:
+    ctx["env"].revoke_buy_account_access(ctx["created_media_buy_id"])
+
+
 @given("the request names the account of the media buy it just created")
 def given_request_names_created_buys_account(ctx: dict) -> None:
     ctx["account_ref"] = ctx["env"].buy_account_reference(ctx["created_media_buy_id"])
@@ -67,6 +72,21 @@ def when_request_all_delivery_on_account(ctx: dict, account: str) -> None:
         else ctx["env"].buy_account_reference(ctx["created_media_buy_id"])
     )
     _request_delivery(ctx, account=named, status_filter=[status.value for status in MediaBuyStatus])
+
+
+@when("the Buyer Agent reads the media buy it just created with get_media_buys, naming no account")
+def when_read_created_buy_naming_no_account(ctx: dict) -> None:
+    from src.core.schemas._base import GetMediaBuysRequest
+
+    dispatch_request(ctx, req=GetMediaBuysRequest(media_buy_ids=[ctx["created_media_buy_id"]]))
+
+
+@then(parsers.re(r"get_media_buys reports (?P<which>the media buy it just created|no media buy)$"))
+def then_get_media_buys_reports(ctx: dict, which: str) -> None:
+    """The wire ``media_buys`` names the created buy, or nothing."""
+    reported = [buy.get("media_buy_id") for buy in wire_field(ctx, "media_buys")]
+    expected = [ctx["created_media_buy_id"]] if which == "the media buy it just created" else []
+    assert reported == expected, f"get_media_buys reported {reported!r}"
 
 
 def _request_delivery(ctx: dict, **fields: object) -> None:
