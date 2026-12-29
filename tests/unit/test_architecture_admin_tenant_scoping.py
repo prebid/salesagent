@@ -279,9 +279,6 @@ SESSION_ONLY_ROUTES: dict[Key, BodyCheck | SessionOnly] = {
     ("format_search.search_formats", "/api/formats/search"): _TENANT_DECIDES,
     ("format_search.list_all_formats", "/api/formats/list"): _TENANT_DECIDES,
     ("format_search.list_creative_agents", "/api/formats/agents"): _TENANT_DECIDES,
-    ("format_search.get_format_templates", "/api/formats/templates"): SessionOnly(
-        "a fixed table of format templates and standard sizes; it names no tenant"
-    ),
     ("api.oauth_status", "/api/oauth/status"): SessionOnly(
         "whether the deployment's GAM OAuth client is configured, and the start of its client id; it names no tenant"
     ),
