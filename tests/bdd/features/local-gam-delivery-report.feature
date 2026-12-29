@@ -59,6 +59,17 @@ Feature: get_media_buy_delivery reports a Google Ad Manager buy while GAM has no
     And the response errors include code "SERVICE_UNAVAILABLE" for media buy "mb-001"
     # Whether the buy is also returned in media_buy_deliveries with zero metrics (line 19) is #2404.
 
+  # The report's days are the network's own (Network.timeZone). A network that refuses to name its
+  # time zone leaves the seller no day boundaries to report on, so it is a reporting platform issue
+  # for the buy, like a failed report job, and never figures bucketed on a zone the seller guessed.
+  @T-UC-004-local-gam-time-zone-refused @extension
+  Scenario: A network that refuses to name its time zone is a reporting platform issue for that buy
+    Given the seller reports delivery from Google Ad Manager, on a network that refuses to name its time zone with "AuthenticationError.NETWORK_API_ACCESS_DISABLED", which has reported 1200 impressions and 4.80 spend so far for the buyer's advertiser "3000001"
+    And a media buy "mb-001" owned by "buyer-001" with status "active"
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001"]
+    Then the response is compliant with the get_media_buy_delivery spec
+    And the response errors include code "SERVICE_UNAVAILABLE" for media buy "mb-001"
+
   # A buy on a sandbox account is read from the simulating adapter, never from Google Ad Manager,
   # whatever account the request names. docs/media-buy/advanced-topics/sandbox.mdx (AdCP 3.2.7)
   # :11 "Sandbox is account-level, not per-request" and :232 "MUST NOT make real ad platform API
