@@ -95,13 +95,15 @@ class GAMReportingService:
 
     @cached_property
     def network_timezone(self) -> str:
-        """The network's time zone: the one given, else the network's own, else Eastern when GAM can't say."""
+        """The network's time zone: the one given, else the network's own.
+
+        Raises:
+            AdCPSalesAgentError: GAM refused to name the network's time zone, classified by
+                :func:`current_network_time_zone`. A report has no day boundaries without it.
+        """
         if self._stored_network_timezone:
             return self._stored_network_timezone
-        try:
-            return current_network_time_zone(self.client)
-        except Exception:
-            return "America/New_York"
+        return current_network_time_zone(self.client)
 
     def get_reporting_data(
         self,
