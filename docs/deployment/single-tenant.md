@@ -181,6 +181,31 @@ ORDER BY ca.tenant_id, ca.media_buy_id, ca.package_id;
 without a `media_packages` row. Decide each listed row before you upgrade: delete the assignment,
 or add the missing `media_packages` row for a package the buy does hold.
 
+**`889f77e96cb7` every media buy is on an account.** The migration makes `media_buys.account_id`
+NOT NULL, and it stops on a buy that has no account. This query lists those buys, with the
+accounts their principal holds a grant for:
+
+```sql
+SELECT mb.tenant_id, mb.media_buy_id, mb.principal_id, mb.status,
+       array_remove(array_agg(g.account_id ORDER BY g.account_id), NULL) AS granted_accounts
+FROM media_buys mb
+LEFT JOIN agent_account_access g
+  ON g.tenant_id = mb.tenant_id AND g.principal_id = mb.principal_id
+WHERE mb.account_id IS NULL
+GROUP BY mb.tenant_id, mb.media_buy_id, mb.principal_id, mb.status
+ORDER BY mb.tenant_id, mb.media_buy_id;
+```
+
+Assign each listed buy the account it was booked for. When `granted_accounts` holds one account,
+that is the one. When it holds several, decide which billing relationship the buy belongs to; when
+it holds none, create the account and grant it to the principal first. Then set the buy's
+`account_id`:
+
+```sql
+UPDATE media_buys SET account_id = '<account_id>'
+WHERE tenant_id = '<tenant_id>' AND media_buy_id = '<media_buy_id>';
+```
+
 ## First-time setup
 
 Starting the server applies migrations and nothing else: it creates no tenant, credential or
