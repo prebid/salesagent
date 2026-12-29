@@ -122,7 +122,7 @@ from enum import StrEnum
 from sqlalchemy.exc import SQLAlchemyError
 
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult, ApprovalAttempt
-from src.core.adapter_factory import Adapter, AdServerConnection, BuyAdapters
+from src.core.adapter_factory import Adapter, AdServerConnection, BuyAdapters, BuyGroup
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
 from src.core.database.models import Creative as DBCreative
@@ -772,7 +772,7 @@ def _build_adapter_asset_from_creative(
 ) -> AdapterCreativeAsset:
     """The asset an adapter's ``add_creative_assets`` is handed for one creative.
 
-    Shared by the create path, execute_approved_media_buy and push_creative_to_existing_buy.
+    Shared by the create path, execute_approved_media_buy and _push_creative.
     It reads nothing: each of *package_assignments* carries the creative as
     :func:`_read_for_packages` read it for that package, and the adapter traffics each
     package's carrier on that package's line item.
@@ -1609,37 +1609,73 @@ class CreativePushFailure:
 
 
 def push_creative_to_existing_buy(
+    identity: ResolvedIdentity,
     *,
-    identity: ResolvedIdentity | None,
     creative_id: str,
     media_buy_id: str,
-    tenant_id: str,
     package_ids: list[str] | None = None,
+) -> CreativePushFailure | None:
+    """Push an approved creative a buyer's request assigned to that buyer's booked buy (#2381).
+
+    Called from sync_creatives once its unit has committed. Acts for *identity*, the request's
+    caller, on its own buy (:meth:`BuyAdapters.stored`). ``package_ids`` limits the push to those
+    of the creative's packages on the buy; ``None`` pushes to every package the creative is
+    assigned to there. See :func:`_push_creative`.
+    """
+    return _push_creative(
+        lambda: BuyAdapters.stored(identity, media_buy_id),
+        tenant_id=identity.tenant_id,
+        creative_id=creative_id,
+        media_buy_id=media_buy_id,
+        package_ids=package_ids,
+    )
+
+
+def push_approved_creative_as_buy_owner(
+    *,
+    tenant_id: str,
+    creative_id: str,
+    media_buy_id: str,
+) -> CreativePushFailure | None:
+    """Push a creative the seller approved to a live buy that held it back (#1038).
+
+    Called from approve_creative when the buy is already live but the creative was in
+    pending_review at buy-approval time. No buyer asked for the push: it acts as the buy's owner
+    on the buy's account (:meth:`BuyAdapters.as_owner`), on every package the creative is
+    assigned to there. See :func:`_push_creative`.
+    """
+    return _push_creative(
+        lambda: BuyAdapters.as_owner(tenant_id, media_buy_id),
+        tenant_id=tenant_id,
+        creative_id=creative_id,
+        media_buy_id=media_buy_id,
+        package_ids=None,
+    )
+
+
+def _push_creative(
+    group_of: Callable[[], BuyGroup],
+    *,
+    tenant_id: str,
+    creative_id: str,
+    media_buy_id: str,
+    package_ids: list[str] | None,
 ) -> CreativePushFailure | None:
     """Push a single approved creative to an already-active ad server line item.
 
-    Called from approve_creative when the buy is already live but this creative
-    was in pending_review at buy-approval time and was held back (#1038), and from
-    sync_creatives for an approved creative assigned to a booked package (#2381).
-    Local approval has already committed — failures here are non-fatal and logged.
-    A creative the ad server already holds (``ad_server_creative_id`` set) is not created
-    again: it is updated if its content changed since (``ad_server_creative_outdated``), and
-    associated with those of the packages' line items it is not on yet.
-
-    ``package_ids`` limits the push to those of the creative's packages on the buy;
-    ``None`` pushes to every package the creative is assigned to there.
-
-    ``identity`` is the caller of the request the push belongs to, whose own buy this is. ``None``
-    is a push no buyer asked for, after the seller approved the creative: it acts as the buy's
-    owner on the buy's account, resolved here, once. Either way it pushes that principal's
-    creative, through that principal's assignment rows, and a buy on a sandbox account is pushed
-    to the simulating adapter and never to a live ad server (sandbox.mdx 3.2.7 :232).
+    *group_of* gives the buy's group, acting for the principal whose creative is pushed, through
+    that principal's assignment rows. A buy on a sandbox account is pushed to the simulating
+    adapter and never to a live ad server (sandbox.mdx 3.2.7 :232). A creative the ad server
+    already holds (``ad_server_creative_id`` set) is not created again: it is updated if its
+    content changed since (``ad_server_creative_outdated``), and associated with those of the
+    packages' line items it is not on yet.
 
     Trafficking is decided by :func:`_creative_trafficker`: an ad server that takes no
     creatives onto its orders has nothing to push, so the push returns None without asking it,
     and one that takes them through an adapter that cannot upload them is a failure.
 
-    Returns None on success or when there is nothing to push, and the failure otherwise.
+    Returns None on success or when there is nothing to push, and the failure otherwise: every
+    refusal, *group_of*'s included, is returned rather than raised.
     """
     from src.core.database.repositories.uow import AdminCreativeUoW
 
@@ -1648,11 +1684,7 @@ def push_creative_to_existing_buy(
         # tests/integration/test_push_creative_to_existing_buy.py): the buy's group is read in units
         # that close before the work block opens. A buy that is gone, or whose products are gone, is
         # refused: the failure below reports it.
-        group = (
-            BuyAdapters.as_owner(tenant_id, media_buy_id)
-            if identity is None
-            else BuyAdapters.stored(identity, media_buy_id)
-        )
+        group = group_of()
         buy_principal_id = group.identity.principal_id
         adapter = group.adapter
         # Raises when the ad server takes creatives but its adapter cannot upload them: the
@@ -1785,7 +1817,7 @@ def _upload_to_live_order(
     platform_order_id: str,
     package_assignments: list[PackageAssignmentDict],
 ) -> CreativePushFailure | None:
-    """The write phase of :func:`push_creative_to_existing_buy`: upload the creative to the booked order.
+    """The write phase of :func:`_push_creative`: upload the creative to the booked order.
 
     Opens its own unit and reads the creative again, locked, since the push's read unit has
     closed. It pushes only the revision the read unit built *package_assignments* from: a
@@ -1846,7 +1878,7 @@ def hold_creative_at_ad_server(*, identity: AccountIdentity, creative_id: str, a
     docs/creative/task-reference/sync_creatives.mdx (v3.2.7), Creative revisions: "The prior
     revision is not kept serving during review", and "A revised creative under re-review is
     ineligible for delivery like any other pending_review creative until it re-reaches
-    approved". The approval's push (``push_creative_to_existing_buy``) serves it again. Runs
+    approved". The approval's push (``push_approved_creative_as_buy_owner``) serves it again. Runs
     once the sync has committed and nothing of it is open; a failure is logged, because the
     sync has already been answered.
 

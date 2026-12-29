@@ -686,7 +686,7 @@ class MediaBuyCreateEnv(
         """The asset dicts the approval replay and the retroactive push handed the ad server.
 
         Both reach it through ``adapter.creative_trafficker.add_creative_assets``
-        (``execute_approved_media_buy`` and ``push_creative_to_existing_buy``), not the
+        (``execute_approved_media_buy`` and ``push_approved_creative_as_buy_owner``), not the
         ``adapter.add_creative_assets`` the synchronous create path calls, so this is a seam
         of its own rather than a widened :meth:`uploaded_adapter_assets`: which path ran is
         what a scenario reading it asserts.

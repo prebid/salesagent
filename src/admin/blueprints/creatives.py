@@ -46,7 +46,7 @@ from src.admin.utils import describe_approval_error, require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.database.repositories.uow import AdminCreativeUoW
 from src.core.operator_errors import StateConflict, best_effort, safe_error_message
-from src.core.tools.media_buy_create import execute_approved_media_buy, push_creative_to_existing_buy
+from src.core.tools.media_buy_create import execute_approved_media_buy, push_approved_creative_as_buy_owner
 
 # Note: CreativeFormat table was dropped in migration f2addf453200
 # All format-related routes have been removed
@@ -678,8 +678,7 @@ def approve_creative(tenant_id, creative_id, **kwargs):
 
     for buy_id in buys_to_push:
         logger.info(f"[CREATIVE APPROVAL] Retroactive push: creative {creative_id} → live buy {buy_id}")
-        push_failure = push_creative_to_existing_buy(
-            identity=None,  # The seller's approval, not a buyer's request.
+        push_failure = push_approved_creative_as_buy_owner(
             creative_id=creative_id,
             media_buy_id=buy_id,
             tenant_id=tenant_id,
