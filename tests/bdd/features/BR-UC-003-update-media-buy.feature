@@ -592,9 +592,11 @@ Feature: BR-UC-003 Update Media Buy
     And the ad server received no update call
     And get_task_status reports the task the update returned as "input-required"
     And the task's history holds the update request, with package "pkg_001" at budget 5000
+    And the task the update returned is recorded as an update of media buy "mb_existing"
     # BR-RULE-017 INV-3: Adapter flag true → manual approval
     # LOCAL ADDITION: an update awaiting the seller's approval is not applied yet, so the ad
-    # server is handed nothing and no package is reported changed.
+    # server is handed nothing and no package is reported changed. The held task is recorded
+    # against the buy as an update, the link the seller's approval follows.
 
   # LOCAL ADDITION: a pause is held for the seller's approval like a budget change: the
   # approval gate runs before the pause is handed to the ad server.
@@ -612,6 +614,7 @@ Feature: BR-UC-003 Update Media Buy
     And the response should NOT contain "media_buy_id" field
     And the ad server received no update call
     And get_task_status reports the task the update returned as "input-required"
+    And the task the update returned is recorded as an update of media buy "mb_existing"
 
   @T-UC-003-adapter-success @invariant @BR-RULE-020
   Scenario: Adapter atomicity -- success persists changes

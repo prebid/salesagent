@@ -270,8 +270,8 @@ class AdapterSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", validate_assignment=True, revalidate_instances="always")
 
     #: The names an operator page or API posts this adapter's settings under, with the setting each
-    #: one is (``src/core/posted_settings``); a setting posted under its own name needs no entry. The
-    #: first name a setting has here is the one an answer uses.
+    #: one is (``src/core/posted_settings``). A setting named here may also be posted under its own
+    #: name. The first name a setting has here is the one an answer uses.
     POSTED_NAMES: ClassVar[Mapping[str, str]] = {}
     #: The name this adapter's OAuth token is posted under: posted blank or null, it removes the stored
     #: token alone. ``None``: the adapter holds no OAuth token.
@@ -284,6 +284,20 @@ class AdapterSettings(BaseModel):
     #: adapter's own page). With :attr:`POSTED_NAMES` they are every name such a page takes; a page
     #: drops any other. A setting the seller's own work writes (a sync's cache) is not one.
     POSTED_AS_NAMED: ClassVar[tuple[str, ...]] = ()
+
+    @classmethod
+    def posted_setting(cls, name: str) -> str | None:
+        """The setting an operator posts under *name*, or ``None`` when no operator may post it.
+
+        The one statement of what an operator writes: a name in :attr:`POSTED_NAMES`, a setting one
+        of those names, and a setting in :attr:`POSTED_AS_NAMED`. Any other setting is the seller's
+        own work (a sync's cache) or the factory's.
+        """
+        if name in cls.POSTED_NAMES:
+            return cls.POSTED_NAMES[name]
+        if name in cls.POSTED_AS_NAMED or name in cls.POSTED_NAMES.values():
+            return name
+        return None
 
     manual_approval_required: bool = Field(
         default=False,

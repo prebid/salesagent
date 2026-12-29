@@ -298,6 +298,45 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | an OAuth token    | the tenant is onboarded to Google Ad Manager                                                                 | ""    | auth              | None                                   |
       | an OAuth token    | the tenant is onboarded to Google Ad Manager                                                                 | " "   | auth              | None                                   |
 
+  # An operator writes only the settings the adapter declares (AdapterSettings.posted_setting): a
+  # name in POSTED_NAMES, the setting it names, or a setting in POSTED_AS_NAMED. GAM's
+  # custom_targeting_key_ids is the cache the inventory sync writes, so it is not one. Two names
+  # for one setting that carry different values are refused for the later name, whichever order
+  # they arrive in, so the stored value never depends on key order. Nothing is stored.
+  @T-ADMIN-ADSETTINGS-044 @json @adapter-config
+  Scenario Outline: An adapter settings save naming a setting no operator writes, or one setting twice with two values, is refused - <posted>
+    Given the tenant is onboarded to Google Ad Manager
+    When the adapter settings save the body {"adapter_type": "google_ad_manager", "config": <posted>}
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field  | text                    |
+      | config | config.<name>: <reason> |
+    And the seller's ad server is built as "google_ad_manager" with:
+      | field                    | value |
+      | manual_approval_required | false |
+      | custom_targeting_key_ids | {}    |
+
+    Examples:
+      | posted                                                                  | name                         | reason                                          |
+      | {"custom_targeting_key_ids": {"sports": "101"}}                         | custom_targeting_key_ids     | This field is not accepted here.                |
+      | {"gam_manual_approval_required": true, "gam_manual_approval": false}    | gam_manual_approval          | This field matches a shape the schema forbids. |
+      | {"gam_manual_approval": false, "gam_manual_approval_required": true}    | gam_manual_approval_required | This field matches a shape the schema forbids. |
+      | {"manual_approval_required": true, "gam_manual_approval_required": false} | gam_manual_approval_required | This field matches a shape the schema forbids. |
+
+  # The admin app prints a None as nothing (jinja_env.finalize in src/admin/app.py), so a page
+  # carries an unset optional setting back empty. The GAM connection card's hidden trafficker id is
+  # what "Refresh GAM Info" posts to /gam/configure, which refuses the text "None" as not numeric.
+  @T-ADMIN-ADSETTINGS-045
+  Scenario: The settings page carries an unset GAM trafficker id back as an empty value
+    Given the seller runs the "google_ad_manager" ad server with:
+      | field        | value             |
+      | network_code | 12345678          |
+      | auth         | bdd-refresh-token |
+    When the operator opens the seller's settings page
+    Then the page returns status 200
+    And the settings page's GAM connection card carries back an empty trafficker id
+
   # The business-rules form also sets the ad server's approval setting. A tenant whose ad-server
   # settings the factory refuses has the whole form refused, before any of it is stored: the
   # settings are read before the policies are written, so the operator never gets an error for a
@@ -316,6 +355,22 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | state                | seller                                                 | refusal               |
       | an unknown ad server | the seller runs the "__no_such_ad_server__" ad server  | AdServerNotAvailable  |
       | unreadable settings  | the seller's stored ad-server settings do not validate | AdServerNotConfigured |
+
+  # Stored settings that do not validate can't be edited: every writer reads them first
+  # (adapter_factory.settings_for_edit). The operator replaces them deliberately instead: the
+  # settings page's reset (action reset_settings) starts the ad server's settings afresh without
+  # reading the stored ones, and the page then shows the setup wizard. A save without the reset is
+  # still refused, so nothing stored is replaced by accident.
+  @T-ADMIN-ADSETTINGS-046 @json
+  Scenario Outline: The settings page <save> stored ad-server settings that do not validate
+    Given the seller's stored ad-server settings do not validate
+    When the settings page script <action>
+    Then <outcome>
+
+    Examples:
+      | save                    | action                                                    | outcome                                             |
+      | resets                  | resets the seller's ad-server settings                    | the seller's ad server is built with GAM's defaults |
+      | refuses a plain save of | saves the seller's ad server as "google_ad_manager"       | the JSON error is the "AdServerNotConfigured" refusal |
 
   # The GAM page takes the settings gam.Settings declares an operator posts under their own names
   # (POSTED_AS_NAMED). One the save leaves out keeps its value: the page's network-code save sends
