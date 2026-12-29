@@ -460,19 +460,81 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | Configured GAM | {"tenant_name": "Configured GAM", "last_sync": null}                                        |
       | Unknown Seller | {"tenant_name": "Unknown Seller", "last_sync": null, "error_code": "AdServerNotAvailable"}  |
 
-  # The sync API's inventory sync asks the tenant's adapter for it (adapter.inventory_sync) with
-  # keyword-only arguments, so each value reaches the parameter its name says. An inventory sync
-  # stores the custom targeting keys and fetches no values: a page reads a key's values from GAM
-  # live when it asks for them, as the full sync and the inventory page's sync already do. The
-  # limit bounds the values a sync fetches, so here it bounds nothing. On main the route passed
-  # the limit by position into the flag that fetches values, so any limit fetched every key's
-  # values, up to 1000 each.
+  # The sync API's inventory sync asks the tenant's adapter for it (adapter.inventory_sync). An
+  # inventory sync stores the custom targeting keys and fetches no values: a page reads a key's
+  # values from GAM live when it asks for them, as the full sync and the inventory page's sync
+  # already do. On main the route passed its limit by position into the flag that fetches values,
+  # so every inventory sync fetched every key's values, up to 1000 each.
   @T-ADMIN-ADSETTINGS-018 @json @sync-api @gam
   Scenario: The sync API's inventory sync stores the custom targeting keys and fetches none of their values
     Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
-    When the sync API syncs that tenant's inventory with a custom targeting limit of 5
+    When the sync API syncs that tenant's inventory
     Then the page returns status 200
     And the sync job's summary loads the custom targeting values on demand, having fetched none
+
+  # A limit bounds what a sync fetches, and only a selective sync fetches values or bounds audience
+  # segments. A full or inventory sync fetches neither, so a limit posted for one would be taken and
+  # not applied. It is refused for its field, and no sync runs.
+  @T-ADMIN-ADSETTINGS-021 @json @sync-api @gam
+  Scenario Outline: The sync API refuses a limit posted for a sync that applies none - <sync_type>, <field>
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the sync API runs a "<sync_type>" sync of that tenant with "<field>" set to 5
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text                                     |
+      | <field> | <field> applies to a selective sync only |
+    And the sync API's history of that tenant lists no sync job
+
+    Examples:
+      | sync_type | field                  |
+      | full      | custom_targeting_limit |
+      | inventory | custom_targeting_limit |
+      | targeting | custom_targeting_limit |
+      | full      | audience_segment_limit |
+      | inventory | audience_segment_limit |
+
+  # The sync API checks what it is sent before it asks the ad server: a kind list that is a string
+  # would be read letter by letter, a limit in text would fail after the calls were made, and the
+  # string "false" would count as forcing the sync.
+  @T-ADMIN-ADSETTINGS-029 @json @sync-api @gam
+  Scenario Outline: The sync API refuses a value that is not of its field's type - <field>
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the sync API is sent the body '<body>' for that tenant
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text   |
+      | <field> | <text> |
+    And the sync API's history of that tenant lists no sync job
+
+    Examples:
+      | field                  | body                                                                                            | text                                                                                               |
+      | sync_types             | {"sync_type": "selective", "sync_types": "ad_units"}                                            | sync_types must be a list drawn from ad_units, placements, labels, custom_targeting, audience_segments |
+      | sync_types             | {"sync_type": "selective", "sync_types": ["ad_unit"]}                                           | sync_types must be a list drawn from ad_units, placements, labels, custom_targeting, audience_segments |
+      | custom_targeting_limit | {"sync_type": "selective", "sync_types": ["custom_targeting"], "custom_targeting_limit": "many"} | custom_targeting_limit must be a number                                                            |
+      | custom_targeting_limit | {"sync_type": "selective", "sync_types": ["custom_targeting"], "custom_targeting_limit": 0}      | custom_targeting_limit must be at least 1                                                          |
+      | audience_segment_limit | {"sync_type": "selective", "sync_types": ["audience_segments"], "audience_segment_limit": -5}   | audience_segment_limit must be at least 1                                                          |
+      | force                  | {"sync_type": "inventory", "force": "false"}                                                    | force must be true or false                                                                        |
+
+  # The inventory page's sync applies no limit in any mode: its background sync fetches no
+  # custom targeting values and bounds no audience segments. A limit posted to it is refused the
+  # same way, and no sync runs. The page's selective-sync dialog no longer offers the two fields.
+  @T-ADMIN-ADSETTINGS-022 @json @gam
+  Scenario Outline: The inventory page's sync refuses a limit it would not apply - <field>
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the inventory page's sync of that tenant is asked for with "<field>" set to 5
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field   | text                                     |
+      | <field> | <field> applies to a selective sync only |
+    And the sync API's history of that tenant lists no sync job
+
+    Examples:
+      | field                  |
+      | custom_targeting_limit |
+      | audience_segment_limit |
 
   # Test Connection lists the advertisers of the network the tested credentials reach, through
   # the adapter built for those credentials before they are saved (AdServerConnection.unsaved, then
@@ -523,6 +585,40 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     And the settings page does not mark the Google Ad Manager card as the current ad server
     And the settings page does not show the inventory sync status
     And the settings page tells its script the seller does not run Google Ad Manager
+
+  # Both orders sync routes, the sync API's and the orders browser's, answer a sync GAM completed
+  # with the recorded job in the sync API's job shape: the answer the status route gives for the
+  # same job, so its id, its status and the sync's summary beside the job's own fields. The
+  # tenant's network is the stand-in, which holds no orders and no line items. Graded in process
+  # only: the configured network's orders sync reads every order and line item in one request,
+  # which doesn't finish within the admin client's read timeout (complete_orders_sync).
+  @T-ADMIN-ADSETTINGS-035 @json @sync-api @gam
+  Scenario: The sync API answers an orders sync GAM completed with its recorded job
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the sync API runs that tenant's orders sync to completion
+    Then the page returns status 200
+    And the JSON answer is that tenant's completed orders sync job, triggered by "api", as the status route answers it
+
+  @T-ADMIN-ADSETTINGS-036 @json @gam
+  Scenario: The orders browser answers an orders sync GAM completed with its recorded job
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    When the orders browser runs that tenant's orders sync to completion
+    Then the page returns status 200
+    And the JSON answer is that tenant's completed orders sync job, triggered by "admin_ui", as the status route answers it
+
+  # A full sync runs the inventory sync and then the orders sync, and its recorded job's summary
+  # carries what the orders sync read: the orders and line items the ad server holds, each stored
+  # for the order reads. The stand-in network holds one order with one line item. Graded in process
+  # only, as the orders sync routes are: the configured network's orders sync doesn't finish within
+  # the admin client's read timeout (complete_full_sync).
+  @T-ADMIN-ADSETTINGS-037 @json @sync-api @gam
+  Scenario: A full sync's recorded job carries the orders the ad server returned
+    Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
+    And that tenant's network holds order "7100001" with line item "7200001"
+    When the sync API runs that tenant's full sync to completion
+    Then the page returns status 200
+    And the JSON answer is that tenant's completed full sync job, its orders summary counting 1 order and 1 line item
+    And the sync API answers that tenant's stored order "7100001" with the one line item "7200001"
 
   # A tenant's public landing page, at the host it declares, shows the pending page until its ad
   # server is configured: for Google Ad Manager, a network code AND a credential. A tenant whose

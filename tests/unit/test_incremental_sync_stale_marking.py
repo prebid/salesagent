@@ -137,8 +137,6 @@ def _run_sync_with_mode(sync_mode, mocks):
                 sync_id=f"sync-{sync_mode}",
                 sync_mode=sync_mode,
                 sync_types=None,
-                custom_targeting_limit=None,
-                audience_segment_limit=None,
             )
     finally:
         _cleanup_mocked_modules(added_modules)

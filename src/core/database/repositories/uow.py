@@ -43,6 +43,7 @@ from src.core.database.repositories.creative import CreativeAssignmentRepository
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
 from src.core.database.repositories.effects import begin_effects, drain_after_commit, end_effects
 from src.core.database.repositories.gam_inventory import GAMInventoryRepository
+from src.core.database.repositories.gam_order import GAMLineItemRepository, GAMOrderRepository
 from src.core.database.repositories.idempotency_attempt import IdempotencyAttemptRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
@@ -602,6 +603,19 @@ class GAMInventoryUoW(BaseUoW):
     inventory: GAMInventoryRepository | None
 
     _REPOSITORIES: ClassVar[Mapping[str, type]] = {"inventory": GAMInventoryRepository}
+
+
+class GAMOrdersUoW(BaseUoW):
+    """Unit of Work for writing the orders and line items a GAM orders sync read as a tenant's.
+
+    Args:
+        tenant_id: Tenant scope for all repository queries.
+    """
+
+    orders: GAMOrderRepository | None
+    line_items: GAMLineItemRepository | None
+
+    _REPOSITORIES: ClassVar[Mapping[str, type]] = {"orders": GAMOrderRepository, "line_items": GAMLineItemRepository}
 
 
 class AuditUoW(BaseUoW):
