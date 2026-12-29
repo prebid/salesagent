@@ -144,7 +144,9 @@ def stamp_poll_sequence(
 
     For the callers that report delivery to the buyer, the buyer's poll and the scheduled
     report, each once per answer. The read itself (:func:`get_media_buy_delivery`) writes
-    nothing, so an operator reading a buy's delivery leaves the buyer's sequence as it was.
+    nothing to the delivery sequence, so an operator reading a buy's delivery leaves the
+    buyer's sequence as it was. It does write one audit record per failed adapter read
+    (:func:`_audit_delivery_failures`).
     The sequence is the first reported buy's (persistent auto-increment per media buy via
     WebhookDeliveryLog); an answer that reports no buy is not numbered.
 
