@@ -73,7 +73,12 @@ def test_partial_failure_archives_and_stops(failure):
         gam.line_item.return_value = {"targeting": {"inventoryTargeting": targeting("first")}}
     with patch("tests.harness.gam_network.ConfiguredGamNetwork", return_value=gam), pytest.raises(ValueError):
         replay("inventory-profile", network("first", "second"))
-    gam.archive.assert_called_once()
+    gam.book.assert_called_once_with(order_id="inventory-profile", line_items=[("target", (300, 250))])
+    if failure == "booking":
+        gam.line_item.assert_not_called()
+    else:
+        gam.line_item.assert_called_once_with("target")
+    gam.archive.assert_called_once_with()
 
 
 @pytest.mark.parametrize(
