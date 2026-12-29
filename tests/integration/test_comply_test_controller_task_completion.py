@@ -173,21 +173,12 @@ def test_discovery_rejects_incomplete_or_unrelated_results(integration_db, inval
 def test_registered_webhook_receives_the_submitted_result_once_on_replay(integration_db):
     import json
 
-    from src.core.context_manager import get_context_manager
-    from tests.harness._mixins import LocalOriginMixin
+    from tests.harness.comply_test_controller import ControllerWebhookEnv
 
-    class Receiver(LocalOriginMixin, ComplyTestControllerEnv):
-        pass
-
-    with Receiver() as env:
+    with ControllerWebhookEnv() as env:
         env.setup_caller()
-        env.set_http_status(200)
-        task_id = env.open_task(
-            request_data={"push_notification_config": {"url": env.webhook_url, "operation_id": "op_task_completion"}}
-        )
-        get_context_manager().link_workflow_to_object(
-            task_id, "media_buy", _MEDIA_BUY_RESULT["media_buy_id"], action="create_media_buy", tenant_id=env._tenant_id
-        )
+        task_id = "external_completion"
+        env.open_registered_task(task_id=task_id, media_buy_id=_MEDIA_BUY_RESULT["media_buy_id"])
         assert _complete(env, task_id).success
         assert env.delivery_attempts == 1
         assert _complete(env, task_id).success

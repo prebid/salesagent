@@ -6671,6 +6671,11 @@ _UC006_WIRED_SCENARIOS = frozenset(
 
 ENV_ROUTES: list[EnvRoute] = [
     EnvRoute(
+        tag="T-UC-032-force-task-completion-verbatim-delivery",
+        when=lambda markers: "T-UC-032-force-task-completion-verbatim-delivery" in markers,
+        env_builder=_env("tests.harness.comply_test_controller.ControllerWebhookEnv"),
+    ),
+    EnvRoute(
         tag="admin-principals",
         when=lambda markers: "admin-principals" in markers,
         env_builder=_env("tests.harness.admin_principal.AdminPrincipalEnv"),

@@ -1,5 +1,8 @@
 """Sandbox controller scenarios on the two advertised transports."""
 
+import json
+from urllib.parse import urlsplit
+
 import pytest
 from pytest_bdd import given, parsers, scenario, then, when
 
@@ -85,7 +88,10 @@ def invoke(ctx, scenario, **params):
 def dispatch(ctx, name, suffix):
     if "omits the account" in suffix:
         ctx["account"] = None
-    if name == "seed_product":
+    if name == "force_task_completion":
+        assert f'task_id "{ctx["task_id"]}"' in suffix
+        invoke(ctx, name, task_id=ctx["task_id"], result=ctx["result"])
+    elif name == "seed_product":
         invoke(
             ctx,
             name,
@@ -147,3 +153,81 @@ def priced(ctx, product_id):
 
     with ProductUoW(ctx["env"]._tenant_id) as uow:
         assert not uow.list_offered([product_id], sandbox_principal_id="other_buyer")
+
+
+@scenario(FEATURE, "force_task_completion delivers result payload verbatim to push_notification_config.url")
+def test_completion_webhook():
+    pass
+
+
+@scenario(
+    FEATURE,
+    "INVALID_PARAMS — force_task_completion result payload does not validate against async-response-data union branch",
+)
+def test_invalid_completion():
+    pass
+
+
+@given(parsers.parse('a task "{task_id}" is registered in state "submitted"'))
+def pending_completion(ctx, task_id):
+    ctx["task_id"] = task_id
+    ctx["result"] = {
+        "media_buy_id": "mb-async",
+        "media_buy_status": "active",
+        "confirmed_at": "2026-08-15T12:00:00Z",
+        "revision": 1,
+        "currency": "USD",
+        "packages": [
+            {
+                "package_id": "pkg-1",
+                "product_id": "prod-1",
+                "budget": 30000,
+                "pricing_option_id": "cpm",
+                "paused": False,
+            }
+        ],
+        "context": {"correlation_id": "buyerSupplied", "nested": {"retained": True}},
+    }
+
+
+@given(parsers.parse('the buyer has registered push_notification_config.url "{url}"'))
+def register_receiver(ctx, url):
+    # buyer.example stands for the local TLS buyer in this scenario.
+    assert urlsplit(url).path == urlsplit(ctx["env"].webhook_url).path
+    ctx["registered_url"] = url
+    ctx["step_id"] = ctx["env"].open_registered_task(task_id=ctx["task_id"], media_buy_id=ctx["result"]["media_buy_id"])
+
+
+@given(parsers.parse('a task "{task_id}" is registered as a create_media_buy task'))
+def invalid_payload(ctx, task_id):
+    ctx["task_id"] = task_id
+    ctx["step_id"] = ctx["env"].open_task(task_id=task_id)
+    ctx["result"] = {"status": "completed", "products": [], "cache_scope": "account"}
+
+
+@then('the task transitions to status "completed"')
+def completed(ctx):
+    assert ctx["env"].task_row(ctx["step_id"]) == ("completed", ctx["result"])
+
+
+@then(parsers.parse('the seller delivers the result payload to "{url}"'))
+def received(ctx, url):
+    assert url == ctx["registered_url"]
+    (request,) = ctx["env"].delivered_requests
+    assert request.path == urlsplit(url).path
+    ctx["delivered"] = json.loads(request.body)["result"]
+
+
+@then("the delivered payload preserves all caller-supplied fields verbatim")
+@then("the seller MAY augment with seller-controlled fields like created_at or dsp_* IDs")
+@then("the seller MUST NOT overwrite caller-supplied values")
+def unchanged_payload(ctx):
+    assert {key: ctx["delivered"][key] for key in ctx["result"]} == ctx["result"]
+
+
+@then(
+    "the response error_detail explains that the payload did not validate against the response branch for the task's original method"
+)
+def invalid_result_refused(ctx):
+    assert "create_media_buy" in ctx["response"]["error_detail"]
+    assert ctx["env"].task_row(ctx["step_id"]) == ("pending", None)

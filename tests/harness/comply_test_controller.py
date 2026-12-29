@@ -10,6 +10,7 @@ import asyncio
 from typing import Any
 
 from tests.harness._base import IntegrationEnv
+from tests.harness._mixins import LocalOriginMixin
 
 
 class ComplyTestControllerEnv(IntegrationEnv):
@@ -167,3 +168,20 @@ class ComplyTestControllerEnv(IntegrationEnv):
             product = uow.products.get_by_id_with_pricing(product_id)
             assert product is not None
             return [selection.as_selector() for selection in product.publisher_selections]
+
+
+class ControllerWebhookEnv(LocalOriginMixin, ComplyTestControllerEnv):
+    """Run completion delivery against the test buyer's HTTPS receiver."""
+
+    def open_registered_task(self, *, task_id: str, media_buy_id: str) -> str:
+        from src.core.context_manager import get_context_manager
+
+        self.set_http_status(200)
+        internal = self.open_task(
+            task_id=task_id,
+            request_data={"push_notification_config": {"url": self.webhook_url, "operation_id": "op_task_completion"}},
+        )
+        get_context_manager().link_workflow_to_object(
+            internal, "media_buy", media_buy_id, action="create_media_buy", tenant_id=self._tenant_id
+        )
+        return internal
