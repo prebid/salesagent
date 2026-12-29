@@ -1835,7 +1835,7 @@ def _upload_to_live_order(
         return CreativePushFailure(f"Adapter did not report status for creative {creative_id}")
 
 
-def hold_creative_at_ad_server(*, identity: ResolvedIdentity, creative_id: str, ad_server_creative_id: str) -> None:
+def hold_creative_at_ad_server(*, identity: AccountIdentity, creative_id: str, ad_server_creative_id: str) -> None:
     """Stop the ad server serving a creative whose changed content awaits the seller's review.
 
     docs/creative/task-reference/sync_creatives.mdx (v3.2.7), Creative revisions: "The prior
@@ -1845,9 +1845,10 @@ def hold_creative_at_ad_server(*, identity: ResolvedIdentity, creative_id: str, 
     once the sync has committed and nothing of it is open; a failure is logged, because the
     sync has already been answered.
 
-    The hold acts for the sync's caller, *identity*, on every buy of the creative the seller still
-    reaches, through their products' adapters (:class:`BuyAdapters`). A request on a sandbox
-    account reaches the simulator, so it makes no live call (sandbox.mdx 3.2.7 :232). A buy whose products are gone reaches no adapter, and is logged. Trafficking is
+    The hold acts for the sync's caller, *identity*, on the account the request names: the
+    creative's buys on that account, through their products' adapters (:class:`BuyAdapters`). A
+    request on a sandbox account reaches the simulator, so it makes no live call (sandbox.mdx
+    3.2.7 :232). A buy whose products are gone reaches no adapter, and is logged. Trafficking is
     decided by :func:`_creative_trafficker`, as for the push.
     """
     from src.core.database.repositories.uow import AdminCreativeUoW
@@ -1855,7 +1856,9 @@ def hold_creative_at_ad_server(*, identity: ResolvedIdentity, creative_id: str, 
     try:
         with AdminCreativeUoW(identity.tenant_id) as uow:
             assert uow.media_buys is not None
-            assigned = uow.media_buys.buy_packages_of_creative(creative_id, identity.principal_id)
+            assigned = uow.media_buys.buy_packages_of_creative(
+                creative_id, identity.principal_id, account_id=identity.account.account_id
+            )
             stored = BuyAdapters(identity, uow).of(list(dict.fromkeys(buy for buy, _package in assigned)))
         for unreached in stored.unreached:
             logger.warning(
