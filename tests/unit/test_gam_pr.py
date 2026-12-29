@@ -12,11 +12,11 @@ from tests.helpers.bash_stubs import run_bash_with_stubs
 
 def test_profiles_cover_both_booking_paths_and_mapping_fallback():
     cases = contract("inventory-profile")
-    assert len(cases) == 6
     for approval in ("manual", "auto-approval"):
         for scenario in ("inventory-profile", "inventory-profile-wins"):
-            assert cases[scenario, approval] == "4000002"
-        assert cases["inventory-mappings", approval] == "4000003"
+            assert cases.pop((scenario, approval)) == "4000002"
+        assert cases.pop(("inventory-mappings", approval)) == "4000003"
+    assert not cases, f"Unexpected inventory cases: {cases}"
 
 
 def test_reject_unknown_suite():

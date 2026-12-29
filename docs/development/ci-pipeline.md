@@ -367,10 +367,11 @@ including its tests. A maintainer or admin can choose **Run workflow** on
 | `seller` | REST order creation and order approval | Seller's first configured ad unit, including descendants |
 | `inventory-profile` | REST profile selection, precedence and mapping fallback on immediate and approved buys | Second distinct configured ad unit, including descendants |
 
-The second suite requires the inventory-profile BDD module on the PR. Its six
-ad-unit cases must all produce the expected targeting. Placement cases run
-against the stub only. A missing case or changed head stops the live check.
-Both suites use dependencies from `main`.
+The `inventory-profile` suite requires the inventory-profile BDD module on the PR.
+For either suite, every ad-unit case listed by [`contract()`](../../scripts/gam_pr.py)
+on `main` must run and produce its expected targeting. A missing case, a
+targeting mismatch or a changed PR head stops the live check. Placement cases
+run against the stub only. Both suites use dependencies from `main`.
 
 The PR runs inside a disposable container with a private Postgres service.
 Treat its result as untrusted. A PR could change its tests to claim success.
@@ -379,8 +380,8 @@ targeting rules on `main`. It receives no PR files, logs, caches or request
 bodies. Keep the service account in the `gam-nightly` environment restricted to
 `main`. Use its existing network settings and approval rules.
 
-Each suite needs one live order and line item because all its cases map to the
-same physical target. The job reads the line item back and attempts to archive
+The job books one live order and line item per distinct physical target in the
+selected suite. It reads each line item back and attempts to archive
 both objects even on failure. Archived objects still count toward quota. Avoid
 overlap with release and weekly runs. Re-running jobs skips bookings. A fresh
 dispatch spends quota again.
