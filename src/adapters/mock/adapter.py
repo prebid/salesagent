@@ -209,7 +209,7 @@ class Adapter(AdServerAdapter[Settings]):
             operation=operation,
             principal_name=self.buyer.name,
             principal_id=self.buyer.principal_id,
-            adapter_id=self.buyer.get_adapter_id(ID) or "unknown",
+            adapter_id=self.buyer.advertiser_id_on(ID) or "unknown",
             success=True,
             details=details,
         )

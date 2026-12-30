@@ -10,9 +10,9 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, RootModel, field_validator
 from sqlalchemy.orm import validates
 
 from src.core.http_utils import authorized_domain
@@ -50,18 +50,15 @@ class CommentModel(BaseModel):
         return v.strip()
 
 
-class PlatformMappingModel(BaseModel):
-    """Model for principal.platform_mappings."""
+class PlatformMappingModel(RootModel[dict[str, Annotated[dict[str, Any], Field(min_length=1)]]]):
+    """principal.platform_mappings: the principal's mapping on each ad server, at least one, none empty.
 
-    google_ad_manager: dict[str, Any] | None = None
-    kevel: dict[str, Any] | None = None
-    mock: dict[str, Any] | None = None
+    Keyed by the adapter's id, which this module does not name: the adapter registry owns the ids,
+    and the data layer imports no adapter (ruff-layers.toml), so no list of ad servers is kept here
+    to fall behind the registry.
+    """
 
-    @model_validator(mode="after")
-    def at_least_one_platform(self):
-        if not any([self.google_ad_manager, self.kevel, self.mock]):
-            raise ValueError("At least one platform mapping is required")
-        return self
+    root: dict[str, Annotated[dict[str, Any], Field(min_length=1)]] = Field(min_length=1)
 
 
 class TargetingTemplateModel(BaseModel):
@@ -172,8 +169,7 @@ class JSONValidatorMixin:
             raise ValueError(f"{key} must be a dictionary")
 
         # Validate using Pydantic
-        validated = PlatformMappingModel(**value)
-        return validated.model_dump(mode="json", exclude_none=True)
+        return PlatformMappingModel.model_validate(value).model_dump(mode="json")
 
     @validates("targeting_template")
     def validate_targeting_template(self, key, value):

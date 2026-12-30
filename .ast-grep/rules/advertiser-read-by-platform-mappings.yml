@@ -1,0 +1,63 @@
+# A principal's advertiser is read from its platform_mappings in one place (#2523).
+#
+# src/core/platform_mappings.py `resolve_advertiser_id` is the reader: under the adapter's id it
+# takes "advertiser_id", then "id", then "company_id", and `Principal.advertiser_id_on` (the ORM
+# row and the schema) calls it. A page that reads the keys itself shows or validates another
+# advertiser than the one the adapter books with: the edit form showed none for a principal
+# stored under "company_id", and the mapping update validated a key set the reader does not use.
+#
+# WHAT THIS BANS, in src/ and scripts/ outside the reader: reading the key "advertiser_id" or
+# "company_id" from a value, by `.get(...)`, `.pop(...)`, a subscript, or `in` / `not in`. Every
+# hand read of the advertiser takes one of them first, the "id" fallback included, so banning the
+# two names bans the whole read.
+#
+# WHAT IT LEAVES ALONE, because it writes a mapping rather than reading one: the key in a dict
+# literal (`{"advertiser_id": ...}`) and a subscript that is assigned to (`m["advertiser_id"] = x`).
+# Also not a mapping: a query or form parameter named advertiser_id (`request.args.get(...)`), and
+# two files whose dicts carry an advertiser column of their own: the GAM report rows
+# (src/adapters/gam/reporting_service.py) and the GAM orders filter (src/services/gam_orders_service.py).
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: advertiser-read-by-platform-mappings
+language: Python
+severity: error
+message: >-
+  A principal's advertiser is read only by src/core/platform_mappings.py. Call
+  `principal.advertiser_id_on(<adapter>.ID)`, or `resolve_advertiser_id(mappings, <adapter>.ID)`
+  for a mapping that is not stored yet.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/core/platform_mappings.py"
+  - "src/adapters/gam/reporting_service.py"
+  - "src/services/gam_orders_service.py"
+utils:
+  advertiser-key:
+    kind: string
+    regex: ^["'](advertiser_id|company_id)["']$
+rule:
+  any:
+    - all:
+        - any:
+            - pattern: $X.get($K $$$)
+            - pattern: $X.pop($K $$$)
+        - not:
+            pattern: request.$P.get($$$)
+    - all:
+        - kind: subscript
+        - has:
+            field: subscript
+            matches: advertiser-key
+        - not:
+            inside:
+              kind: assignment
+              field: left
+    - all:
+        - kind: comparison_operator
+        - has:
+            matches: advertiser-key
+        - regex: \bin\b
+constraints:
+  K:
+    matches: advertiser-key

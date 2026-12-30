@@ -274,6 +274,11 @@ class FormIssue(NamedTuple):
         return cls(field, f"{field}: {ErrorIssue.of(pointer=f'/{field}', keyword='required').message}")
 
     @classmethod
+    def no_ad_server(cls, field: str, location: str | None = None) -> "FormIssue":
+        """*field*, or the place in it at *location*, names an ad server id no adapter of this seller runs."""
+        return cls(field, f"{location or field}: names no ad server this seller runs")
+
+    @classmethod
     def refused_by(cls, field: str, location: str, keyword: JsonSchemaKeyword) -> "FormIssue":
         """The value at *location*, submitted in *field*, refused by the JSON Schema *keyword*: its sentence."""
         return cls(field, f"{location}: {ErrorIssue.of(pointer=f'/{location}', keyword=keyword).message}")
