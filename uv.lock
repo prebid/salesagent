@@ -4059,11 +4059,11 @@ wheels = [
 
 [[package]]
 name = "types-waitress"
-version = "3.0.1.20261202"
+version = "3.0.1.20261226"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/30/bd/89b05cb0e6eb97ca40f7a03acdf973fdfdc8e27b797aa7ff8ea53cc22765/types_waitress-3.0.1.20261202.tar.gz", hash = "sha256:fe0166045f002eeb2af6951af5b17b7b9f88897891090ec031a53d0baa6921a3", size = 14694, upload-time = "2026-12-02T23:28:41.361Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/64/0e/299480189ab06ee757f094dffc07715c40e0d47366c5fbc666064dbd8176/types_waitress-3.0.1.20261226.tar.gz", hash = "sha256:3fb95fb6f99497c4d8a8e7fc5c16de31128d6032c32afa6ca5797ad020f7f339", size = 14722, upload-time = "2026-12-26T07:56:21.268Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/07/f4/3a0cf7767d40ffe0d1833ea58b639294ef218536e797d0f2b7fab57d5677/types_waitress-3.0.1.20261202-py3-none-any.whl", hash = "sha256:c17f5af6a519bb040c669f7ad13d2f8d42551a32013f43d363b6fcc8a8b52845", size = 17553, upload-time = "2026-12-02T23:28:40.552Z" },
+    { url = "https://files.pythonhosted.org/packages/61/60/9512356055aedf1496b4748e05a04a07701edf41d56bb06c0fc0e78e839c/types_waitress-3.0.1.20261226-py3-none-any.whl", hash = "sha256:71cdd532f4e870170b1fcb203ebe938df90b3f2ce11f3722385096910a909e0b", size = 17549, upload-time = "2026-12-26T07:56:20.397Z" },
 ]
 
 [[package]]
