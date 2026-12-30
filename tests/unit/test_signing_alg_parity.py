@@ -35,13 +35,9 @@ _SPEC_SIGNING_ALGS = ("ed25519", "ecdsa-p256-sha256")
 # text is byte-stable across processes despite ALLOWED_ALGS being a frozenset.
 _EXPECTED_ORDERED = ("ecdsa-p256-sha256", "ed25519")
 
-# A2 mints request-signing keys ONLY — a deliberate narrowing BELOW the SDK's two
-# accepted adcp_use values, because "webhook-signing" is deprecated pending
-# removal (security.mdx:1073, adcp#5555) and webhooks are signed with a
-# request-signing key (security.mdx:955). So ck_signing_keys_purpose is a
-# hand-written literal ON PURPOSE: deriving it from the SDK's value-set would
-# wrongly admit the deprecated value. What must stay pinned is the other
-# direction — that the one value we DO mint is still accepted by the SDK keygen.
+# Salesagent mints request-signing keys for both requests and webhooks
+# (adcp#5555). The SDK permits other purposes, so guard our DB constraint
+# separately from the ability to mint a key with that purpose.
 _MINTABLE_PURPOSES = ("request-signing",)
 
 
@@ -115,18 +111,12 @@ def test_orm_purpose_check_narrows_to_request_signing():
 
 
 def test_mintable_purpose_still_accepted_by_sdk_keygen():
-    """(f) The one purpose we mint is still in the SDK's accepted adcp_use set.
+    """(f) SDK keygen preserves the seller's purpose on each supported algorithm."""
+    from adcp.signing import generate_signing_keypair
 
-    Reaching into a private SDK name is acceptable in a guard (and only here) —
-    production code must not. This is the direction the narrowing CANNOT check
-    for itself: our CHECK is deliberately a subset, so it cannot detect the SDK
-    dropping the value we depend on.
-    """
-    from adcp.signing.keygen import _ADCP_USE_VALUES
+    from src.core.signing.algorithms import keygen_alg
 
-    for purpose in _MINTABLE_PURPOSES:
-        assert purpose in _ADCP_USE_VALUES, (
-            f"{purpose!r} is no longer in adcp.signing.keygen._ADCP_USE_VALUES "
-            f"{_ADCP_USE_VALUES!r} — generate_signing_keypair would raise ValueError "
-            "for every key A2 provisions."
-        )
+    for alg in _EXPECTED_ORDERED:
+        for purpose in _MINTABLE_PURPOSES:
+            _, public_jwk = generate_signing_keypair(alg=keygen_alg(alg), purpose=purpose)
+            assert public_jwk["adcp_use"] == purpose

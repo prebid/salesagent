@@ -701,3 +701,22 @@ def test_non_default_creative_needs_its_own_assets(integration_db):
             },
         )
         assert (result.success, result.error) == (False, "INVALID_PARAMS")
+
+
+def test_storyboard_reset_only_clears_the_runners_own_seeds(integration_db) -> None:
+    from tests.storyboard.catalog import reset_products
+
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        assert env.call_impl("seed_product", {"product_id": "fixture", "fixture": _PRODUCT}).success
+        assert env.call_impl(
+            "seed_pricing_option", {"product_id": "fixture", "pricing_option_id": "cpm", "fixture": _PRICING}
+        ).success
+        tenant = env.identity.tenant_id
+        principal = env.identity.principal_id
+        reset_products(tenant, "other")
+        reset_products("other", principal)
+        assert env.is_offered("fixture")
+        reset_products(tenant, principal)
+        assert not env.is_offered("fixture")
+        assert env.call_impl("seed_product", {"product_id": "fixture", "fixture": {"name": "next"}}).success

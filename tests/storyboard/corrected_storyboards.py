@@ -117,3 +117,22 @@ def correct_webhook_emission(tree: Path) -> Path:
 
     path.write_text(yaml.safe_dump(document, sort_keys=False, width=100), encoding="utf-8")
     return path
+
+
+def correct_measurement_account(tree: Path) -> None:
+    """Sync the sandbox account that owns the measurement storyboard's CTV inventory.
+
+    The 3.2.7 fixture omits sandbox, so sync returns a live account. The SDK
+    carries that mode into discovery, which correctly cannot see sandbox seeds.
+    Only the setup request changes. All filters and assertions stay intact.
+    """
+    path = tree / "protocols/media-buy/scenarios/measurement_accountability.yaml"
+    board = yaml.safe_load(path.read_text(encoding="utf-8"))
+    (discovery,) = (p for p in board["phases"] if p["id"] == "discover_with_required_metrics")
+    (sync,) = (s for s in discovery["steps"] if s["id"] == "sync_accounts")
+    (account,) = sync["sample_request"]["accounts"]
+    if account.get("sandbox") is False:
+        raise ValueError("Measurement now explicitly requests a live account. Revisit the sandbox fixture.")
+    if "sandbox" not in account:
+        account["sandbox"] = True
+        path.write_text(yaml.safe_dump(board, sort_keys=False, allow_unicode=True), encoding="utf-8")

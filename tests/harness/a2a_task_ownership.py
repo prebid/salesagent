@@ -29,7 +29,7 @@ class A2ATaskOwnershipEnv(BareIntegrationEnv):
         if action == "invoke":
             return self.skill, dict(self.parameters)
         if action == "poll":
-            return "get_task_status", {"task_id": self.adcp_task_id}
+            return "get_task_status", {"task_id": self.adcp_task_id, "account": self.parameters["account"]}
         raise ValueError(f"Unknown invocation action {action}")
 
     def _run_a2a_handler(self, skill_name: str, **kwargs: Any) -> TransportResult:
