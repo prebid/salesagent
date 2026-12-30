@@ -2635,9 +2635,10 @@ class BaseTestEnv:
                     from sqlalchemy import create_engine
 
                     from src.core.database.database_session import _pydantic_json_serializer
+                    from src.core.database.db_config import sqlalchemy_url
 
                     self._e2e_engine = create_engine(
-                        self._database_url, echo=False, json_serializer=_pydantic_json_serializer
+                        sqlalchemy_url(self._database_url), echo=False, json_serializer=_pydantic_json_serializer
                     )
                     self._guard("db_engine", self._dispose_engine)
                     engine = self._e2e_engine
@@ -2988,7 +2989,7 @@ class IntegrationEnv(BaseTestEnv):
         """This env's principal is *advertiser_id* at the ad server whose mapping key is *platform_key*.
 
         The principal's ``platform_mappings`` entry the adapter reads its advertiser from
-        (``platform_mappings.resolve_adapter_id``), committed. Other entries are kept.
+        (``platform_mappings.resolve_advertiser_id``), committed. Other entries are kept.
         """
         _tenant, principal = self.setup_default_data()
         principal.platform_mappings = {

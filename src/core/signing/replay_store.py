@@ -122,7 +122,7 @@ class PostgresReplayStore:
 
     def at_capacity(self, keyid: str) -> bool:
         """True iff ``keyid`` holds at least its cap in live entries (verifier step 9a)."""
-        return self._repository.at_or_above_cap(keyid, self._cap())
+        return self._repository.at_or_above_cap(keyid, self._cap(keyid))
 
     def claim(self, keyid: str, nonce: str, ttl_seconds: float) -> ReplayClaimResult:
         """The SDK's step-13 reservation (``AtomicReplayStore``): replayed, capacity or claimed.
@@ -139,15 +139,16 @@ class PostgresReplayStore:
         if self._repository.claim(keyid, nonce, self._clamped_ttl(ttl_seconds)):
             return "replayed"
         self._maybe_reap_expired()
-        if self._repository.at_or_above_cap(keyid, self._cap() + 1):
+        if self._repository.at_or_above_cap(keyid, self._cap(keyid) + 1):
             self._repository.forget(keyid, nonce)
             return "capacity"
         return "claimed"
 
-    def _cap(self) -> int:
-        """The per-keyid cap: the test counterparty's record's, else the deployment's."""
-        if self._tuning is not None and self._tuning.replay_cap is not None:
-            return self._tuning.replay_cap
+    def _cap(self, keyid: str) -> int:
+        """Unscoped grading records retain their original counterparty-wide override."""
+        tuning = self._tuning
+        if tuning is not None and tuning.replay_cap is not None and tuning.replay_cap_keyid in (None, keyid):
+            return tuning.replay_cap
         return self._config.per_keyid_cap
 
     def _claim_ttl(self) -> float:

@@ -4,7 +4,7 @@ on:
   push:
     branches: [main, develop]
   pull_request:
-    branches: [main, develop, 'feature/**']
+    branches: [main, develop, 'feature/**', 'adapters/**']
     # On a draft pull request the heavy suites (Integration, E2E, BDD
     # In-Network, Storyboard Conformance, Admin UI and the BDD shards, each
     # `if: github.event.pull_request.draft != true`) are skipped and the quick
@@ -163,27 +163,15 @@ jobs:
           tb: short
           extra_args: -v
 
-  # One job, one row per OS. The Windows row catches a guard that reads files
-  # in the platform's default encoding, builds paths with "\\", or reaches for
-  # a POSIX-only module; tests that grade POSIX-only behaviour carry
-  # @pytest.mark.posix_only and skip with a reason. Both rows gate merges: the
-  # Summary job needs `unit-tests`, whose result covers every row. Coverage is
-  # collected and uploaded by the Linux row only.
+  # Linux only on pull requests other than release-please's. The Windows leg is
+  # its own job below, so that a skipped Windows run still reports the
+  # "Unit Tests (Windows)" check by name.
+  # Coverage is collected and uploaded here only.
   unit-tests:
-    name: Unit Tests${{ matrix.suffix }}
-    runs-on: ${{ matrix.os }}
+    name: Unit Tests
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            suffix: ""
-            coverage: "true"
-          - os: windows-latest
-            suffix: " (Windows)"
-            coverage: "false"
     # 15 was enough while the six storyboard structural guards SKIPPED for want
     # of a pinned tree. Provisioning the release bundle below un-skips 25 of
     # them, and they parse all 121 pinned storyboards — the job went 9m38s ->
@@ -195,32 +183,15 @@ jobs:
       - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
-          disable-sudo-and-containers: ${{ runner.os == 'Linux' }}
+          disable-sudo-and-containers: true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/_setup-env
-      # The storyboard structural guards resolve the pinned AdCP tree via
-      # storyboard_spec.adcp_home(), which prefers this extracted release
-      # bundle. Without it they skip, which silently disabled 23 guards in every
-      # unit run — they all pass once a tree is actually resolvable.
-      - uses: ./.github/actions/_adcp-bundle
-      - uses: ./.github/actions/_pytest
+      - uses: ./.github/actions/_unit-suite
         with:
-          paths: tests/unit/ tests/harness/
-          with_coverage: ${{ matrix.coverage }}
-          # Run the unit suite the way the runner does. Without these three
-          # flags this job cannot observe the failure it is meant to gate:
-          # `--json-report` is the discriminator (pytest-json-report attaches
-          # log-record dicts that execnet's exact-type dispatch refuses), `-n`
-          # is what puts a wire between the test and the report at all, and
-          # `--dist loadgroup` is what makes the `xdist_group` marker on the
-          # nested-pytest modules mean anything. Serially, all three are inert
-          # and a green run here says nothing about the parallel one.
-          # The JSON file is not consumed; producing it is the point.
-          extra_args: -n auto --dist loadgroup --json-report --json-report-file=unit-ci.json
-      - if: matrix.coverage == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          with_coverage: "true"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-coverage
           path: |
@@ -228,6 +199,42 @@ jobs:
             coverage.xml
           include-hidden-files: true
           if-no-files-found: error
+
+  # The same unit + harness run on windows-latest, without coverage. It catches a
+  # guard that reads files in the platform's default encoding, builds paths with
+  # "\\", or reaches for a POSIX-only module; tests that grade POSIX-only
+  # behaviour carry @pytest.mark.posix_only and skip with a reason.
+  #
+  # It runs on pushes (main included), manual dispatches and release-please
+  # pull requests, and is skipped on every other pull request. On an ordinary
+  # pull request it costs a Windows runner per run and almost always agrees
+  # with the Linux leg; a Windows-only break shows on the push to main. A
+  # release pull request runs it before merging, because once it merges
+  # release-please.yml tags and publishes the release before build-and-push
+  # checks this commit's CI, so a Windows break found then leaves a release
+  # with no image. To check another branch first, run this workflow on it with
+  # workflow_dispatch. "Unit Tests (Windows)" is a required check: a job skipped
+  # by its `if` still reports that check, as skipped, which branch protection
+  # accepts. Summary accepts that skip on pull requests only.
+  unit-tests-windows:
+    name: Unit Tests (Windows)
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--')
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    # Same ceiling as the Linux leg, for the same reason (see unit-tests above).
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/_setup-env
+      - uses: ./.github/actions/_unit-suite
+        with:
+          with_coverage: "false"
 
   integration-tests:
     name: Integration (${{ matrix.group }})
@@ -581,9 +588,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: ./.github/actions/_free-runner-disk
-      # The report generators below import `adcp` and `pyyaml`, and the bundle
-      # action resolves the pin from that same installed SDK, so this job needs
-      # the project venv. It did not before: it only ever drove docker compose.
+      # Bundle resolution and report generation use the project venv.
       - uses: ./.github/actions/_setup-env
       # The pinned compliance/schema bundle is a GitHub release asset, not an npm
       # dependency, so it is fetched host-side into the bind-mounted tree that the
@@ -591,12 +596,13 @@ jobs:
       # `storyboard` tox env's commands_pre runs `npm ci` inside that container,
       # where the Node that executes the runner actually lives.
       #
-      # Same action as the unit job, so both take the version from ONE source —
-      # the installed SDK. This job hardcoded v3.1.1 while the unit job
-      # regex-parsed it out of the prose of docs/adcp-spec-version.md; the two
-      # could disagree with each other and both could disagree with the wheel.
+      # The unit guards and the live runner share .storyboard-version.
       - id: bundle
         uses: ./.github/actions/_adcp-bundle
+      - name: Check BDD sources, snapshot and signing kit against the downloaded release
+        env:
+          ADCP_HOME: ${{ steps.bundle.outputs.bundle-dir }}
+        run: uv run pytest -q tests/unit/test_storyboard_compliance_pin.py
       # No host Postgres / host ports: run_all_tests.sh builds the pinned
       # creative agent, brings the stack up, waits for health, and executes tox
       # inside the compose network — the runner reaches the agent at
@@ -606,9 +612,8 @@ jobs:
       # storyboard grades a deployed seller, so it needs the forward-compatible request
       # boundary, and a grading deployment is not a production one
       # (docker-compose.e2e.yml says why). The shared adcp-server behind proxy:8000
-      # stays on development strictness for the BDD In-Network job above. (_setup-env IS
-      # present above, but only so the report-publishing step below has a venv;
-      # the conformance run itself uses none of it.)
+      # stays on development strictness for the BDD In-Network job above. The host
+      # venv runs the bundle guards and reports. Conformance itself runs in compose.
       # Identical shape to the BDD In-Network job above; hand-rolling a compose
       # lifecycle here is what made this job fail on every earlier attempt.
       - name: Run storyboard conformance in-network
@@ -651,8 +656,11 @@ jobs:
         # ABSENT artifact is not a crash and exits 0 by design — this catches the
         # instrument breaking, which is the one thing a reporting step must not
         # do quietly.
+        env:
+          GRADING_VERSION: ${{ steps.bundle.outputs.version }}
         run: |
           set -o pipefail
+          echo "Grading bundle: AdCP $GRADING_VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
           uv run python scripts/audit/storyboard_runner_score.py --repo . --markdown | tee -a "$GITHUB_STEP_SUMMARY"
       # Publish the machinery's OUTPUT, not a committed copy of it (#1858).
       # These three reports used to live in docs/test-obligations/; a committed
@@ -974,7 +982,7 @@ jobs:
       actions: write # cancel this run; nothing else in the workflow gets it
     timeout-minutes: 5
     steps: &cancel-run-steps
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -1104,6 +1112,7 @@ jobs:
         quickstart,
         smoke-tests,
         unit-tests,
+        unit-tests-windows,
         integration-tests,
         e2e-tests,
         admin-ui-tests,
@@ -1118,7 +1127,16 @@ jobs:
           egress-policy: audit
           disable-sudo-and-containers: true
       - name: Validate job results
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
+          # The Windows leg is skipped on pull requests other than
+          # release-please's; on a pull request a skip passes, and anywhere
+          # else it must pass.
+          windows="${{ needs.unit-tests-windows.result }}"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$windows" = "skipped" ]; then
+            windows=success
+          fi
           if [ "${{ needs.quality-gate.result }}" != "success" ] || \
              [ "${{ needs.type-check.result }}" != "success" ] || \
              [ "${{ needs.schema-contract.result }}" != "success" ] || \
@@ -1126,6 +1144,7 @@ jobs:
              [ "${{ needs.quickstart.result }}" != "success" ] || \
              [ "${{ needs.smoke-tests.result }}" != "success" ] || \
              [ "${{ needs.unit-tests.result }}" != "success" ] || \
+             [ "$windows" != "success" ] || \
              [ "${{ needs.integration-tests.result }}" != "success" ] || \
              [ "${{ needs.e2e-tests.result }}" != "success" ] || \
              [ "${{ needs.admin-ui-tests.result }}" != "success" ] || \

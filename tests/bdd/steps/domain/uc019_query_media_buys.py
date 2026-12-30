@@ -2282,6 +2282,29 @@ def then_no_snapshot_fields(ctx: dict) -> None:
     )
 
 
+@then("the ad server received no snapshot read")
+def then_ad_server_no_snapshot_read(ctx: dict) -> None:
+    """Read from the ad server's own record, on every transport (``MediaBuyListEnv.snapshot_reads``)."""
+    reads = ctx["env"].snapshot_reads()
+    assert reads == [], f"the ad server was handed {len(reads)} snapshot read(s): {reads}"
+
+
+@then(parsers.parse('the ad server received one snapshot read, for packages "{refs}"'))
+def then_ad_server_one_snapshot_read(ctx: dict, refs: str) -> None:
+    """One read for the connection, naming exactly these packages: ``<buy>/<package>/<line item>`` each.
+
+    Read from the ad server's own record, on every transport. The order inside the read is not
+    graded; that the packages of every buy on the connection arrive in one read, with each
+    package's buy and stored line item, is.
+    """
+    expected = sorted(
+        (_resolve_media_buy_id(ctx, buy), package, line_item)
+        for buy, package, line_item in (ref.strip().split("/") for ref in refs.split(","))
+    )
+    reads = ctx["env"].snapshot_reads()
+    assert [sorted(read) for read in reads] == [expected], f"the ad server was handed {reads}, expected [{expected}]"
+
+
 @then(parsers.parse('package "{pkg_id}" should include a snapshot with as_of and impressions'))
 def then_package_snapshot_with_fields(ctx: dict, pkg_id: str) -> None:
     """Assert package has snapshot with key fields (as_of and impressions).
@@ -3329,6 +3352,12 @@ def given_package_carries_creative_deadline(ctx: dict, pkg_id: str, timestamp: s
 def given_package_carries_no_creative_deadline(ctx: dict, pkg_id: str) -> None:
     """Remove any creative_deadline key from the package's package_config."""
     _set_package_config(ctx, pkg_id, {}, drop=("creative_deadline",))
+
+
+@given(parsers.parse('package "{pkg_id}" is booked on the ad server as line item "{line_item_id}"'))
+def given_package_booked_as_line_item(ctx: dict, pkg_id: str, line_item_id: str) -> None:
+    """The package row stores its ad server line item, as a booking does (``platform_line_item_id``)."""
+    _set_package_config(ctx, pkg_id, {"platform_line_item_id": line_item_id})
 
 
 # ── creative_deadline through the operator's approval ───────────────
