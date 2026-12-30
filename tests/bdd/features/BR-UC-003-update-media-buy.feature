@@ -1305,6 +1305,7 @@ Feature: BR-UC-003 Update Media Buy
     And the request includes 1 package update with inline creatives
     And the package update's inline creative names format "display_unpublished_by_agent", which the creative agent does not publish
     And the package exists in the media buy
+    And package "pkg_001" holds a budget of 5000 and is not paused
     When the Buyer Agent sends the update_media_buy request
     Then the operation should fail
     # The refusal names the creative that failed with its code. Its code and recovery are
@@ -1314,6 +1315,7 @@ Feature: BR-UC-003 Update Media Buy
     | subject_type | subject_id      | code                |
     | creative     | inline-cr-ext-k | REFERENCE_NOT_FOUND |
     And the ad server received no update call
+    And the package budget should be persisted as 5000
     And list_creatives lists no creative "inline-cr-ext-k"
     When the Buyer Agent reads media buy "mb_existing" back with get_media_buys
     Then the package "pkg_001" should report creative approvals for exactly []
