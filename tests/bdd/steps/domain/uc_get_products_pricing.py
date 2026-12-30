@@ -152,18 +152,15 @@ def then_announced_ids(ctx: dict, expected: str) -> None:
 # ── Dynamic variant pricing ──────────────────────────────────────────
 
 
-@given(
-    parsers.parse(
-        'the seller stores a dynamic product template with a fixed "{pricing_model}" pricing option at {rate} "{currency}"'
-    )
-)
-def given_dynamic_template_fixed_option(ctx: dict, pricing_model: str, rate: str, currency: str) -> None:
+def _store_dynamic_template(
+    ctx: dict, pricing_model: str, rate: str, currency: str, signals_agent_ids: list[str] | None
+) -> None:
     product = ProductFactory(
         tenant=ctx["tenant"],
         product_id="tmpl_dyn_1",
         is_dynamic=True,
         is_dynamic_variant=False,
-        signals_agent_ids=["sig_agent_1"],
+        signals_agent_ids=signals_agent_ids,
         max_signals=5,
     )
     PricingOptionFactory(
@@ -173,6 +170,24 @@ def given_dynamic_template_fixed_option(ctx: dict, pricing_model: str, rate: str
         is_fixed=True,
         rate=_decimal_or_none(rate),
     )
+
+
+@given(
+    parsers.parse(
+        'the seller stores a dynamic product template with a fixed "{pricing_model}" pricing option at {rate} "{currency}"'
+    )
+)
+def given_dynamic_template_fixed_option(ctx: dict, pricing_model: str, rate: str, currency: str) -> None:
+    _store_dynamic_template(ctx, pricing_model, rate, currency, ["sig_agent_1"])
+
+
+@given(
+    parsers.parse(
+        'the seller stores a dynamic product template for all signals agents with a fixed "{pricing_model}" pricing option at {rate} "{currency}"'
+    )
+)
+def given_dynamic_template_all_agents_fixed_option(ctx: dict, pricing_model: str, rate: str, currency: str) -> None:
+    _store_dynamic_template(ctx, pricing_model, rate, currency, None)
 
 
 @given(parsers.parse('a signals agent offers a live segment "{segment_id}" with activation key "{key}" = "{value}"'))

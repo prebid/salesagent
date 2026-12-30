@@ -125,7 +125,9 @@ async def generate_variants_for_brief(tenant_id: str, brief: str, our_agent_url:
 
         # Generate variants for each template using the signals
         for template in templates:
-            if not template.signals_agent_ids:
+            # signals_agent_ids=None is the admin form's recommended "All Agents"
+            # option; only an explicit empty list means no agents.
+            if template.signals_agent_ids is not None and not template.signals_agent_ids:
                 continue
 
             try:

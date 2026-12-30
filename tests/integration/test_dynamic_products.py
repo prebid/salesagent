@@ -93,11 +93,14 @@ def _make_signal(
     }
 
 
+_UNSET = object()
+
+
 def _create_dynamic_template(
     tenant_id: str,
     product_id: str = "tmpl_001",
     name: str = "Display Template",
-    signals_agent_ids: list[str] | None = None,
+    signals_agent_ids: list[str] | None | object = _UNSET,
     max_signals: int = 5,
     countries: list[str] | None = None,
     variant_name_template: str | None = None,
@@ -105,7 +108,7 @@ def _create_dynamic_template(
     variant_ttl_days: int | None = None,
 ) -> Product:
     """Create a dynamic product template in the DB."""
-    if signals_agent_ids is None:
+    if signals_agent_ids is _UNSET:
         signals_agent_ids = ["sig_agent_1"]
     if countries is None:
         countries = ["US"]
@@ -431,6 +434,23 @@ class TestGenerateVariantsForBrief:
 
         # Empty signals_agent_ids → skipped in the template loop
         assert result == []
+
+    def test_template_with_all_agents_generates_variants(self, integration_db):
+        """signals_agent_ids=None (the default All Agents choice) still generates variants."""
+        _ensure_tenant("test_tenant")
+        _create_dynamic_template("test_tenant", signals_agent_ids=None)
+
+        signals = [_make_signal()]
+
+        with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+            registry = AsyncMock()
+            registry.get_signals = AsyncMock(return_value=signals)
+            mock_get.return_value = registry
+
+            result = asyncio.run(generate_variants_for_brief("test_tenant", "brief", OUR_AGENT_URL))
+
+        assert len(result) == 1
+        assert result[0].startswith("tmpl_001__variant_")
 
 
 # ---------------------------------------------------------------------------
