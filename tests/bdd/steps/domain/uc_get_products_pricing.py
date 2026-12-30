@@ -194,6 +194,10 @@ def given_signals_agent_segment(ctx: dict, segment_id: str, key: str, value: str
             }
         ],
     }
+    # The generator refuses a variant whose activation key cannot be applied to
+    # GAM targeting. Seed the tenant's key-name to key-ID mapping so the live
+    # scenario exercises the successful generation path, not the refusal path.
+    ctx["env"].set_adapter_config_columns(custom_targeting_keys={key: "12345"})
     ctx["env"].use_real_dynamic_variants([signal])
 
 

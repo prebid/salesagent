@@ -282,8 +282,9 @@ def extract_activation_key(signal: dict, our_agent_url: str | None = None) -> di
     # If we have our agent URL, find the deployment that matches it
     if our_agent_url:
         for deployment in deployments:
-            destination = deployment.get("destination", {})
-            if destination.get("agent_url") == our_agent_url:
+            destination = deployment.get("destination") or {}
+            deployment_url = deployment.get("agent_url") or destination.get("agent_url")
+            if deployment_url == our_agent_url:
                 # Found our deployment
                 if deployment.get("is_live") and deployment.get("activation_key"):
                     activation_key = deployment["activation_key"]

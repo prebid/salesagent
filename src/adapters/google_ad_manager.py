@@ -479,17 +479,16 @@ class GoogleAdManager(AdServerAdapter):
         # Get products to access implementation_config
 
         from src.core.database.database_session import get_db_session
-        from src.core.database.models import AdapterConfig, GAMInventory, Product, ProductInventoryMapping
+        from src.core.database.models import GAMInventory, Product, ProductInventoryMapping
+        from src.core.database.repositories.adapter_config import AdapterConfigRepository
 
         products_map = {}
         with get_db_session() as db_session:
             from sqlalchemy import select
 
-            adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=self.tenant_id)).first()
+            adapter_config = AdapterConfigRepository(db_session, self.tenant_id).find_by_tenant()
             targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
             for package in packages:
-                from sqlalchemy import select
-
                 # Extract product_id from package (not package_id!)
                 # package.package_id is like "pkg_prod_610fbb8b_08dec6ae_1"
                 # package.product_id is like "prod_610fbb8b"

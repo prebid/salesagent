@@ -76,6 +76,42 @@ class TestExtractActivationKey:
         assert result["key"] == "axe_segment"
         assert result["value"] == "auto_intender_123"
 
+    def test_top_level_agent_url_matches_deployment(self):
+        """Registry signal deployments carry agent_url at the top level."""
+        signal = {
+            "deployments": [
+                {
+                    "type": "agent",
+                    "agent_url": OUR_AGENT_URL,
+                    "is_live": True,
+                    "activation_key": {
+                        "type": "key_value",
+                        "key": "axe_segment",
+                        "value": "auto_intender_123",
+                    },
+                }
+            ]
+        }
+        result = extract_activation_key(signal, OUR_AGENT_URL)
+        assert result is not None
+        assert result["key"] == "axe_segment"
+        assert result["value"] == "auto_intender_123"
+
+    def test_other_top_level_agent_url_refused(self):
+        """A known agent_url does not use a deployment addressed to another agent."""
+        signal = {
+            "deployments": [
+                {
+                    "type": "agent",
+                    "agent_url": "https://other-agent.com",
+                    "is_live": True,
+                    "activation_key": {"type": "key_value", "key": "k", "value": "v"},
+                }
+            ]
+        }
+        result = extract_activation_key(signal, OUR_AGENT_URL)
+        assert result is None
+
     def test_segment_id_type_matching_deployment(self):
         """segment_id activation key is returned when matching."""
         signal = {
