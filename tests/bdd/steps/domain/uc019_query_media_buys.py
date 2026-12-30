@@ -127,6 +127,23 @@ def _stand_in_snapshot_adapter(
     ctx["env"].stand_in_snapshot_adapter(realtime=realtime, snapshots=snapshot_data, exists_only=exists_only)
 
 
+def _stored_package_refs(ctx: dict) -> list[tuple[str, str, str | None]]:
+    """``(media_buy_id, package_id, line item)`` of every package the seeded buys store, read back.
+
+    Through the env's own session, which on e2e is bound to the live server's database.
+    """
+    from sqlalchemy import select
+
+    from src.core.database.models import MediaPackage
+    from src.core.database.repositories.media_buy import stored_line_item_id
+
+    buy_ids = [buy.media_buy_id for buy in ctx.get("seeded_media_buys", {}).values()]
+    session = ctx["env"].get_session()
+    session.expire_all()
+    packages = session.scalars(select(MediaPackage).where(MediaPackage.media_buy_id.in_(buy_ids))).all()
+    return sorted((package.media_buy_id, package.package_id, stored_line_item_id(package)) for package in packages)
+
+
 def _seed_package(ctx: dict, media_buy: Any, pkg_id: str, *, budget: float, **config: Any) -> None:
     """Seed one named package on *media_buy* and record which buy owns it.
 
@@ -565,6 +582,12 @@ def given_principal_owns_mb_with_two_packages(ctx: dict, principal_id: str, mb_i
         _seed_package(ctx, mb, pkg_id, budget=3000.0)
     env._commit_factory_data()
     _register_media_buy(ctx, mb_id, mb)
+
+
+@given(parsers.parse('package "{pkg_id}" is booked as ad server line item "{line_item}"'))
+def given_package_booked_as_line_item(ctx: dict, pkg_id: str, line_item: str) -> None:
+    """Store *line_item* as the ad server line item package *pkg_id* was booked as (``platform_line_item_id``)."""
+    _set_package_config(ctx, pkg_id, {"platform_line_item_id": line_item})
 
 
 @given(parsers.parse('package "{pkg_id}" has a creative with internal status "{status}"'))
@@ -2289,22 +2312,6 @@ def then_ad_server_no_snapshot_read(ctx: dict) -> None:
     assert reads == [], f"the ad server was handed {len(reads)} snapshot read(s): {reads}"
 
 
-@then(parsers.parse('the ad server received one snapshot read, for packages "{refs}"'))
-def then_ad_server_one_snapshot_read(ctx: dict, refs: str) -> None:
-    """One read for the connection, naming exactly these packages: ``<buy>/<package>/<line item>`` each.
-
-    Read from the ad server's own record, on every transport. The order inside the read is not
-    graded; that the packages of every buy on the connection arrive in one read, with each
-    package's buy and stored line item, is.
-    """
-    expected = sorted(
-        (_resolve_media_buy_id(ctx, buy), package, line_item)
-        for buy, package, line_item in (ref.strip().split("/") for ref in refs.split(","))
-    )
-    reads = ctx["env"].snapshot_reads()
-    assert [sorted(read) for read in reads] == [expected], f"the ad server was handed {reads}, expected [{expected}]"
-
-
 @then(parsers.parse('package "{pkg_id}" should include a snapshot with as_of and impressions'))
 def then_package_snapshot_with_fields(ctx: dict, pkg_id: str) -> None:
     """Assert package has snapshot with key fields (as_of and impressions).
@@ -2377,6 +2384,23 @@ def then_all_packages_have_snapshots(ctx: dict) -> None:
     assert not missing_snapshot, (
         f"{len(missing_snapshot)} of {packages_checked} package(s) missing snapshots: {missing_snapshot}"
     )
+
+
+@then("the ad server was asked for snapshots once, for every stored package with its line item, including:")
+def then_snapshots_asked_in_one_batch(ctx: dict, datatable: list[list[str]]) -> None:
+    """One ``get_packages_snapshot`` batch: every package the buys store, each with the line item it stores.
+
+    The batch is compared with the rows read back, so a second read, a package left out or
+    named twice, and a line item dropped on the way all fail. The table names the line items
+    the scenario booked, so a batch that names none cannot match an empty expectation.
+    """
+    header, *rows = datatable
+    assert header == ["media_buy", "package", "line_item"], header
+    named = sorted((_resolve_media_buy_id(ctx, buy), package, line_item) for buy, package, line_item in rows)
+    stored = _stored_package_refs(ctx)
+    assert set(named) <= set(stored), f"the scenario's packages {named} are not among the stored {stored}"
+    batches = [sorted(read) for read in ctx["env"].snapshot_reads()]
+    assert batches == [stored], f"expected one batch {stored}, the ad server was asked {batches}"
 
 
 @then(parsers.parse("{pkg1} has snapshot, {pkg2} has SNAPSHOT_TEMPORARILY_UNAVAILABLE"))
@@ -3352,12 +3376,6 @@ def given_package_carries_creative_deadline(ctx: dict, pkg_id: str, timestamp: s
 def given_package_carries_no_creative_deadline(ctx: dict, pkg_id: str) -> None:
     """Remove any creative_deadline key from the package's package_config."""
     _set_package_config(ctx, pkg_id, {}, drop=("creative_deadline",))
-
-
-@given(parsers.parse('package "{pkg_id}" is booked on the ad server as line item "{line_item_id}"'))
-def given_package_booked_as_line_item(ctx: dict, pkg_id: str, line_item_id: str) -> None:
-    """The package row stores its ad server line item, as a booking does (``platform_line_item_id``)."""
-    _set_package_config(ctx, pkg_id, {"platform_line_item_id": line_item_id})
 
 
 # ── creative_deadline through the operator's approval ───────────────
