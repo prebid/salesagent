@@ -450,6 +450,14 @@ class MediaBuyCreateEnv(
             payload_hash=payload_hash,
         )
 
+    def stored_media_buy(self, media_buy_id: str) -> Any:
+        """The media buy *media_buy_id* of this env's tenant as the seller stores it now, or None."""
+        from src.core.database.repositories.media_buy import MediaBuyRepository
+
+        session = self.get_session()
+        session.expire_all()
+        return MediaBuyRepository(session, self._tenant_id).get_by_id(media_buy_id)
+
     def media_buys_awaiting_approval(self) -> list[Any]:
         """The media buys of this env's tenant whose status is ``pending_approval``.
 

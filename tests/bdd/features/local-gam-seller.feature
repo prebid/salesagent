@@ -208,7 +208,7 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     And the seller recorded the approval of the order it created as failed
     And the buyer was told by webhook that the approval of the order it created failed
     And the seller held the media buy as failed when the webhook reached the buyer
-    And the buyer reads the media buy it created as "rejected" from get_media_buys
+    And the seller stores the media buy it created as one get_media_buys reports "rejected"
 
   @T-UC-002-local-gam-order-approval-refused-on-booking-no-webhook @extension
   Scenario: A buy whose GAM order Google Ad Manager refuses to approve on booking reads as rejected for a buyer that registered no webhook
@@ -220,7 +220,7 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Then the response should succeed
     And Google Ad Manager was asked once to approve the order it created
     And the seller recorded the approval of the order it created as failed
-    And the buyer reads the media buy it created as "rejected" from get_media_buys
+    And the seller stores the media buy it created as one get_media_buys reports "rejected"
 
   # A refusal GAM will not change by being asked again (any reason but one it may clear, such as
   # NO_FORECAST_YET) ends the seller's approval of a held buy at the first ask: the approval fails,

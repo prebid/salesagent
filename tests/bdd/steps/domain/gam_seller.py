@@ -1764,16 +1764,25 @@ def then_buy_failed_before_webhook(ctx: dict) -> None:
     )
 
 
-@then(parsers.parse('the buyer reads the media buy it created as "{status}" from get_media_buys'))
-def then_buyer_reads_created_buy_as(ctx: dict, status: str) -> None:
-    """get_media_buys, as the buyer, for the buy the create answered: its ``status`` on the wire is *status*."""
-    from src.core.schemas import GetMediaBuysRequest
+@then(parsers.parse('the seller stores the media buy it created as one get_media_buys reports "{status}"'))
+def then_created_buy_stored_as_reported(ctx: dict, status: str) -> None:
+    """The buy the create answered, as the seller stores it, is one get_media_buys reports as *status*.
+
+    The status get_media_buys puts on the wire comes from the stored row through
+    ``_compute_status``, the one projection its read path uses. This env serves only
+    create_media_buy, so the step reads the stored row and applies that projection.
+    """
+    from datetime import UTC, datetime
+
+    from src.core.tools.media_buy_list import _compute_status
 
     media_buy_id = capture_created_media_buy(ctx)
-    dispatch_request(ctx, req=GetMediaBuysRequest(media_buy_ids=[media_buy_id]))
-    reported = wire_entry(ctx, "media_buys", media_buy_id=media_buy_id).get("status")
+    buy = ctx["env"].stored_media_buy(media_buy_id)
+    assert buy is not None, f"the seller holds no media buy {media_buy_id!r}"
+    reported = _compute_status(buy, datetime.now(UTC).date())
     assert reported == status, (
-        f"get_media_buys reports the created buy {media_buy_id!r} as {reported!r}, not {status!r}"
+        f"get_media_buys reports the created buy {media_buy_id!r}, stored as {buy.status!r}, as {reported!r}, "
+        f"not {status!r}"
     )
 
 
