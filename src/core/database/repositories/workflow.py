@@ -33,6 +33,13 @@ from src.core.database.repositories.base import Repository
 from src.core.errors.details import EntityRefDetails
 from src.core.operator_errors import WorkflowStepNotFound
 
+_WEBHOOK_KEY = "push_notification_config"
+
+
+def has_stored_webhook(request_data: dict[str, Any] | None) -> bool:
+    """Mirror the has_webhook query on a stored step without exposing the registration."""
+    return isinstance(request_data, dict) and request_data.get(_WEBHOOK_KEY) is not None
+
 
 def build_context(
     session: Session,
@@ -279,7 +286,7 @@ class WorkflowRepository(Repository):
             conditions.append(DBContext.principal_id == principal_id)
         return self._session.scalars(select(WorkflowStep).join(DBContext).where(*conditions)).first()
 
-    def _scoped_steps(self, principal_id: str | None, account_id: str | None) -> Select[tuple[WorkflowStep]]:
+    def _scoped_steps(self, principal_id: str | None, account_id: str | None) -> Select[WorkflowStep]:
         """Scope all buyer reads before counting, pagination or id lookup.
 
         Accountless tasks remain accessible only without an account.
@@ -411,13 +418,11 @@ class WorkflowRepository(Repository):
         object_type: str | None,
         object_id: str | None,
         principal_id: str | None,
-    ) -> Select[tuple[WorkflowStep]]:
+    ) -> Select[WorkflowStep]:
         """The tenant-scoped step selection both :meth:`list_by_tenant` and :meth:`count_by_tenant` read."""
         stmt = self._scoped_steps(principal_id, account_id)
         if has_webhook is not None:
-            stmt = stmt.where(
-                WorkflowStep.request_data["push_notification_config"].as_string().is_not(None) == has_webhook
-            )
+            stmt = stmt.where(WorkflowStep.request_data[_WEBHOOK_KEY].as_string().is_not(None) == has_webhook)
         if statuses is not None:
             stmt = stmt.where(WorkflowStep.status.in_(list(statuses)))
         if tool_names is not None:
@@ -492,7 +497,7 @@ class WorkflowRepository(Repository):
     # The pending policy review queue (admin policy page)
     # ------------------------------------------------------------------
 
-    def _pending_policy_reviews(self) -> Select[tuple[WorkflowStep]]:
+    def _pending_policy_reviews(self) -> Select[WorkflowStep]:
         """The one definition of the queue: this tenant's ``policy_review`` steps still ``pending``.
 
         The policy page lists exactly these and the review route settles exactly these, so

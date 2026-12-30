@@ -3,6 +3,9 @@
 import pytest
 from pytest_bdd import given, parsers, scenario, then, when
 
+from tests.bdd.steps._outcome_helpers import wire_field
+from tests.bdd.steps.generic._dispatch import dispatch_request
+
 pytestmark = [pytest.mark.requires_db, pytest.mark.usefixtures("installed_controller")]
 FEATURE = "features/BR-UC-032-compliance-test-controller.feature"
 CONTEXT = {"correlation_id": "opaque", "nested": {"case": "AsSent"}}
@@ -76,9 +79,7 @@ def invoke(ctx, scenario, **params):
         payload["account"] = ctx["account"]
     if params:
         payload["params"] = params
-    result = ctx["env"].call_via(ctx["transport"], **payload)
-    assert result.wire_response is not None, result.error
-    ctx["response"] = result.wire_response
+    dispatch_request(ctx, **payload)
 
 
 @when(parsers.re(r'the Runner invokes comply_test_controller with scenario "(?P<name>[^"]+)"(?P<suffix>.*)'))
@@ -98,18 +99,18 @@ def dispatch(ctx, name, suffix):
 
 @then(parsers.parse("the response has success {expected}"))
 def success(ctx, expected):
-    assert ctx["response"]["success"] is (expected == "true"), ctx["response"]
+    assert wire_field(ctx, "success") is (expected == "true")
 
 
 @then(parsers.parse('the response has error "{error}"'))
 def refused(ctx, error):
-    assert ctx["response"]["error"] == error
+    assert wire_field(ctx, "error") == error
 
 
 @then("the response has error_detail mentioning that the account is not a sandbox account")
 @then("the seller verified the persisted record rather than trusting the caller's omitted declaration")
 def sandbox_only(ctx):
-    assert "sandbox" in ctx["response"]["error_detail"]
+    assert "sandbox" in wire_field(ctx, "error_detail")
 
 
 @then("the persisted state of the targeted entity is unchanged")
@@ -123,17 +124,17 @@ def unchanged(ctx):
 def scenarios(ctx):
     from src.compliance_testing import SCENARIOS
 
-    assert ctx["response"]["scenarios"] == list(SCENARIOS)
+    assert wire_field(ctx, "scenarios") == list(SCENARIOS)
 
 
 @then("the request context is echoed unchanged in the response")
 def echoed(ctx):
-    assert ctx["response"]["context"] == CONTEXT
+    assert wire_field(ctx, "context") == CONTEXT
 
 
 @then(parsers.parse('the product "{product_id}" is available for reference by ID in subsequent storyboard steps'))
 def priced(ctx, product_id):
-    assert ctx["response"]["success"]
+    assert wire_field(ctx, "success")
     invoke(
         ctx,
         "seed_pricing_option",
@@ -141,7 +142,7 @@ def priced(ctx, product_id):
         pricing_option_id="price",
         fixture={"pricing_model": "cpm", "currency": "USD", "floor_price": 22.0},
     )
-    assert ctx["response"]["success"]
+    assert wire_field(ctx, "success")
     assert ctx["env"].is_offered(product_id)
     from src.core.database.repositories.uow import ProductUoW
 
@@ -170,7 +171,7 @@ def force_discovery(ctx, arm):
         else:
             params["reason"] = "No matching inventory"
         invoke(ctx, "force_get_products_arm", **params)
-        assert ctx["response"]["success"], ctx["response"]
+        assert wire_field(ctx, "success")
         account = {"account_id": env.caller_account_id(True)}
         body = {
             "account": account,
@@ -227,7 +228,7 @@ def outage(ctx):
             upstream_name="inventory-service",
             cache_age_seconds=60,
         )
-        assert ctx["response"]["success"], ctx["response"]
+        assert wire_field(ctx, "success")
         ctx["pairs"].append([ctx["client"].call("get_products", body, transport) for _ in range(2)])
 
 

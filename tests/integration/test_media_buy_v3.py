@@ -202,7 +202,7 @@ class TestCreateMediaBuyCurrencyValidation:
     """UC-002-V12: currency validation against tenant CurrencyLimit."""
 
     @pytest.mark.asyncio
-    async def test_unsupported_currency_rejected(self, mb_tenant, mb_principal, mb_products):
+    async def test_unsupported_currency_rejected(self, mb_tenant, mb_products, mb_identity):
         """UC-002-V12: package currency not in tenant limits rejected.
 
         Covers: UC-002-EXT-D-01
@@ -241,11 +241,6 @@ class TestCreateMediaBuyCurrencyValidation:
             session.add(eur_po)
             session.commit()
 
-        identity = _make_identity(
-            principal_id=mb_principal["principal_id"],
-            tenant_id=mb_tenant["tenant_id"],
-            tenant=mb_tenant,
-        )
         req = _make_create_request(
             packages=[
                 {
@@ -259,7 +254,7 @@ class TestCreateMediaBuyCurrencyValidation:
         # Currency support is a seller capability, not a malformed request:
         # unsupported currency -> UNSUPPORTED_FEATURE (#1417).
         with pytest.raises(AdCPCapabilityNotSupportedError) as excinfo:
-            await _create_media_buy_impl(req=req, identity=identity)
+            await _create_media_buy_impl(req=req, identity=mb_identity)
 
         exc = excinfo.value
         assert exc.error_code == "UNSUPPORTED_FEATURE"

@@ -5784,7 +5784,9 @@ def _reset_e2e_db(e2e_config) -> None:
     """
     from sqlalchemy import create_engine, text
 
-    engine = create_engine(e2e_config.postgres_url)
+    from src.core.database.db_config import sqlalchemy_url
+
+    engine = create_engine(sqlalchemy_url(e2e_config.postgres_url))
     try:
         with engine.begin() as conn:
             tables = [
@@ -7699,7 +7701,12 @@ def installed_controller(monkeypatch):
 
     from src.core import main
     from src.core.tools import registry
+    from tests.harness import client
+    from tests.harness.address_table import AddressTable
 
+    # Another scenario may have resolved a tool before this temporary registration.
+    # Derive addresses from the live registries and discard the snapshot on teardown.
+    monkeypatch.setattr(client, "ADDRESS_TABLE", AddressTable())
     name = "comply_test_controller"
     if name in registry.TOOLS:
         yield

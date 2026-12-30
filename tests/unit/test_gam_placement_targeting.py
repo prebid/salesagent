@@ -10,7 +10,7 @@ These tests verify the creative-level placement targeting implementation:
 from unittest.mock import MagicMock
 
 from tests.factories.creative import stamp_format_identity
-from tests.factories.principal import PrincipalFactory
+from tests.helpers.unit_identity import fabricated_account_identity
 
 
 class TestPlacementTargetingSchema:
@@ -119,10 +119,11 @@ class TestPlacementIdsValidation:
         MODULE = "src.core.tools.media_buy_update"
         DB_MODULE = "src.core.database.database_session"
 
-        identity = PrincipalFactory.make_identity(
+        identity = fabricated_account_identity(
             principal_id="principal_test",
             tenant_id="t1",
-            tenant={"tenant_id": "t1", "name": "Test"},
+            name="Test",
+            account_id="acct_test",
         )
 
         # Build mock DB session
@@ -233,10 +234,11 @@ class TestPlacementIdsValidation:
         MODULE = "src.core.tools.media_buy_update"
         DB_MODULE = "src.core.database.database_session"
 
-        identity = PrincipalFactory.make_identity(
+        identity = fabricated_account_identity(
             principal_id="principal_test",
             tenant_id="t1",
-            tenant={"tenant_id": "t1", "name": "Test"},
+            name="Test",
+            account_id="acct_test",
         )
 
         mock_session = MagicMock()

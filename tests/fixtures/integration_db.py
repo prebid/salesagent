@@ -25,6 +25,7 @@ from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 from sqlalchemy import create_engine
 from sqlalchemy.orm import scoped_session, sessionmaker
 
+from src.core.database.db_config import sqlalchemy_url
 from tests.helpers.postgres_admin import drop_database
 
 _PG_URL_PATTERN = re.compile(r"postgresql://([^:]+):([^@]+)@([^:]+):(\d+)/(.+)")
@@ -117,7 +118,7 @@ def make_integration_db(
 
         engine_kwargs["json_serializer"] = _pydantic_json_serializer
 
-    engine = create_engine(test_db_url, **engine_kwargs)
+    engine = create_engine(sqlalchemy_url(test_db_url), **engine_kwargs)
 
     from src.core.database.database_session import reset_engine
 
