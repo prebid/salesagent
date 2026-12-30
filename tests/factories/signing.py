@@ -43,12 +43,9 @@ from tests.helpers.signing import TEST_KEK_PASSPHRASE
 # row advertises — the exact mismatch this factory exists to make impossible.
 _DEFAULT_ALG = "ed25519"
 
-# The SDK accepts exactly these two adcp_use values (keygen._ADCP_USE_VALUES).
-# NOT ``MINTABLE_PURPOSES``: production narrows to request-signing, but
-# ``tests/integration/test_signing_key_repository.py``'s CHECK-constraint tests
-# build a webhook-signing row on purpose and need keygen to accept it so the DB
-# is what refuses it.
-_SDK_PURPOSES = ("request-signing", "webhook-signing")
+# The factory also needs the deprecated purpose so the repository tests
+# can verify that the database rejects a webhook-signing row.
+_FIXTURE_PURPOSES = ("request-signing", "webhook-signing")
 
 
 def _keygen_alg_or_default(alg: str) -> Literal["ed25519", "es256"]:
@@ -74,7 +71,7 @@ def _mint_profile(obj: Any) -> tuple[Literal["ed25519", "es256"], str]:
     its PEM in key material only, never in alg or purpose as well.
     """
     alg = _keygen_alg_or_default(obj.alg)
-    purpose = obj.purpose if obj.purpose in _SDK_PURPOSES else REQUEST_SIGNING
+    purpose = obj.purpose if obj.purpose in _FIXTURE_PURPOSES else REQUEST_SIGNING
     return alg, purpose
 
 
