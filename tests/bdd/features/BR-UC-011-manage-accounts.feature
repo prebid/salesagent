@@ -945,7 +945,7 @@ Feature: BR-UC-011 Manage Accounts
     # "Duplicate subscriber_id values within one submitted array are rejected" — no
     # last-write-wins merging, no duplicate subscriptions
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/account/sync-accounts-request.json pointer=/properties/accounts/items/properties/notification_configs/description
-    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/notification-config-rejections.yaml pointer=steps/sync_accounts_rejects_duplicate_subscriber_id
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/notification-config-rejections.yaml phase=reject_duplicate_subscriber_id step=sync_accounts_rejects_duplicate_subscriber_id
 
   @T-UC-011-notif-activation-proof-fail @sync @notification-configs @error @post-f1 @post-f2 @partition @boundary
   Scenario: Active subscriber whose proof-of-control challenge fails is rejected and prior state kept

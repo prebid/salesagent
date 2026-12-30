@@ -4030,14 +4030,10 @@ Feature: BR-UC-002 Create Media Buy
     | outcome              | required behavior                                                                       |
     | zero_forecast_accept | buy accepted with packages reporting zero deliverable inventory and a mismatch message  |
     | informative_error    | error code "PRODUCT_UNAVAILABLE" or "INVALID_REQUEST" with findings identifying lists |
-    # inventory_list_no_match storyboard: the buyer references a PropertyListReference
-    # and CollectionListReference that resolve to nothing in the seller's catalog.
-    # The seller MUST either (a) accept the buy with zero-forecast reporting OR
-    # (b) reject with PRODUCT_UNAVAILABLE/INVALID_REQUEST carrying findings
-    # identifying which list matched nothing. Silently-successful buys with normal
-    # forecast numbers, crashes, or non-AdCP error shapes are compliance failures.
-    # inventory_list_no_match: empty intersection MUST be surfaced truthfully
-    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/inventory_list_no_match.yaml phase=no_match_attempt step=create_buy_no_match
+    # Local fallback coverage. The gated inventory_list_no_match storyboard uses
+    # only property_list and requires PRODUCT_UNAVAILABLE. The zero-forecast and
+    # INVALID_REQUEST alternatives here do not satisfy that storyboard.
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/inventory_list_no_match.yaml phase=no_match_attempt step=reject_buy_no_match
 
   # STORYBOARD CLAIM WITHDRAWN at the AdCP 3.2.1 pin — RESTORABLE BY DECLARING.
     # Gated upstream by `requires_capability media_buy.execution.targeting.property_list`, which this seller does not declare, so the claim that an AdCP storyboard grades this scenario is FALSE at 3.2.1
@@ -4055,13 +4051,9 @@ Feature: BR-UC-002 Create Media Buy
     Then the response is compliant with the create_media_buy success spec
     And the response should carry the media_buy_id
     And the persisted package targeting should reflect the property_list and collection_list references
-    # inventory_list_targeting storyboard: the seller MUST accept
-    # PropertyListReference (agent_url+list_id) and CollectionListReference
-    # (agent_url+list_id) in package targeting_overlay on create_media_buy. The
-    # storyboard also asserts parity with update_media_buy (covered in UC-003)
-    # so the buyer can manage list-bound buys post-creation.
-    # inventory_list_targeting: list-based targeting honored on create
-    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/inventory_list_targeting.yaml phase=create_with_both_lists step=create_buy_with_lists
+    # The gated inventory_list_targeting storyboard uses property_list only.
+    # The collection_list assertion is additional local coverage.
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/inventory_list_targeting.yaml phase=create_with_property_list step=create_buy_with_lists
 
   @T-UC-002-storyboard-measurement-terms-rejected @storyboard-v3.1 @v3-1 @measurement-terms @rejection
   Scenario: Measurement terms unworkable for the seller -- TERMS_REJECTED with terms identified in error details

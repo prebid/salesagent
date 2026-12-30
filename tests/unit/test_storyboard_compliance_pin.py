@@ -2,9 +2,11 @@
 
 import json
 import re
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+import yaml
 
 from scripts.audit import storyboard_coverage_map as coverage
 from scripts.audit import storyboard_spec as spec
@@ -73,10 +75,8 @@ def test_snapshot_matches_storyboard_version() -> None:
     assert json.loads(_INDEX.read_text())["adcp_spec_version"] == spec.pinned_version(REPO_ROOT)
 
 
-def test_all_bdd_storyboard_and_kit_citations_follow_grading() -> None:
+def _grading_citations() -> Iterator[tuple[str, dict[str, str]]]:
     """Feature headers and ordinary scenarios can cite grading files without a storyboard tag."""
-    version = spec.pinned_version(REPO_ROOT)
-    stale = []
     for feature in (REPO_ROOT / "tests/bdd/features").rglob("*.feature"):
         for number, line in enumerate(feature.read_text(encoding="utf-8").splitlines(), 1):
             if "@source" not in line or "repo=adcp" not in line:
@@ -88,11 +88,33 @@ def test_all_bdd_storyboard_and_kit_citations_follow_grading() -> None:
             # The seller's vendored signing vectors follow the Python SDK.
             if spec.normalize_cited_path(path).startswith("test-vectors/"):
                 continue
-            if fields.get("ref") != f"v{version}" or (
-                path.startswith("dist/") and not path.startswith(f"dist/compliance/{version}/")
-            ):
-                stale.append(f"{feature.name}:{number} {line.strip()}")
-    assert not stale, "\n".join(stale)
+            yield f"{feature.name}:{number}", fields
+
+
+def test_all_bdd_storyboard_and_kit_citations_follow_grading() -> None:
+    version = spec.pinned_version(REPO_ROOT)
+    for location, fields in _grading_citations():
+        assert fields.get("ref") == f"v{version}", location
+        if fields["path"].startswith("dist/"):
+            assert fields["path"].startswith(f"dist/compliance/{version}/"), location
+
+
+@requires_pinned_bundle
+def test_bdd_grading_files_and_named_steps_exist() -> None:
+    assert ADCP_HOME is not None
+    root = spec.dist_root(ADCP_HOME, spec.pinned_version(REPO_ROOT))
+    for location, fields in _grading_citations():
+        path = root / spec.normalize_cited_path(fields["path"])
+        assert path.is_file(), f"{location} cites missing {path}"
+        if "phase" not in fields and "step" not in fields:
+            continue
+        phases = yaml.safe_load(path.read_text(encoding="utf-8"))["phases"]
+        if "phase" in fields:
+            phases = [phase for phase in phases if phase["id"] == fields["phase"]]
+            assert phases, f"{location} cites missing phase {fields['phase']}"
+        if "step" in fields:
+            steps = {step["id"] for phase in phases for step in phase.get("steps", [])}
+            assert fields["step"] in steps, f"{location} cites missing step {fields['step']}"
 
 
 @requires_pinned_bundle
@@ -119,8 +141,6 @@ def test_snapshot_matches_published_storyboards() -> None:
 
 @requires_pinned_bundle
 def test_grading_trusts_the_kits_public_signing_keys() -> None:
-    import yaml
-
     from scripts.setup.seed_storyboard_tenant import grading_compliance_root
     from scripts.setup.storyboard_signing import GRADING_RATE_ABUSE_KEYID, counterparty_kids, grading_jwks
 
