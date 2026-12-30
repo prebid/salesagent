@@ -110,6 +110,13 @@ def test_workflow_step_receives_the_request_model():
 
         _update_media_buy_impl(req=req, identity=env.identity)
 
+        env.mock["ctx_mgr"].return_value.get_or_create_context.assert_called_once_with(
+            tenant_id="tenant_test",
+            principal_id="principal_test",
+            context_id=None,
+            account_id="acct_test",
+            is_async=True,
+        )
         env.mock["ctx_mgr"].return_value.create_workflow_step.assert_called_once_with(
             context_id="ctx_001",
             step_type="tool_call",

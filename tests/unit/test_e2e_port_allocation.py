@@ -37,8 +37,12 @@ def _bind_all_interfaces(port: int) -> socket.socket:
     """Bind a port the way Docker publishes it: all interfaces, no reuse."""
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 0)
-    s.bind(("", port))
-    s.listen(1)
+    try:
+        s.bind(("", port))
+        s.listen(1)
+    except OSError:
+        s.close()
+        raise
     return s
 
 
@@ -84,31 +88,16 @@ class TestPortScanStartScattersByProcess:
 class TestFindFreePortDetectsDockerStyleBind:
     """find_free_port must not hand out a port already published on 0.0.0.0."""
 
-    def test_skips_port_bound_on_all_interfaces(self):
-        """
-        Reproduces defect #2: a port held on 0.0.0.0 (how Docker -p binds)
-        must be treated as unavailable. A 127.0.0.1-only probe would wrongly
-        consider it free and hand it to a colliding docker run.
-        """
-        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        probe.bind(("", 0))
-        occupied = probe.getsockname()[1]
-        probe.close()
-
-        holder = _bind_all_interfaces(occupied)
-        try:
-            for _ in range(20):
-                got = find_free_port(occupied, occupied + 80)
-                assert got != occupied, (
-                    f"find_free_port returned {got}, a port already bound on "
-                    "0.0.0.0 (Docker-style). This causes the e2e 502 collision."
-                )
-        finally:
-            holder.close()
+    def test_refuses_port_bound_on_all_interfaces(self):
+        """A port held on 0.0.0.0 is refused even when it is the only candidate."""
+        with _bind_all_interfaces(0) as holder:
+            occupied = holder.getsockname()[1]
+            with pytest.raises(RuntimeError):
+                find_free_port(occupied, occupied + 1)
 
 
 class TestFindFreePortContract:
-    """Basic contract: stays in range, raises when exhausted."""
+    """Free ports stay in range and do not repeat while held."""
 
     def test_returns_port_within_requested_range(self):
         p = find_free_port(50000, 60000)
@@ -128,16 +117,3 @@ class TestFindFreePortContract:
         finally:
             for s in held:
                 s.close()
-
-    def test_raises_when_range_exhausted(self):
-        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        probe.bind(("", 0))
-        only = probe.getsockname()[1]
-        probe.close()
-
-        holder = _bind_all_interfaces(only)
-        try:
-            with pytest.raises(RuntimeError):
-                find_free_port(only, only + 1)
-        finally:
-            holder.close()

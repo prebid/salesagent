@@ -49,7 +49,7 @@ def make_push_step(tool_name: str = "create_media_buy") -> SimpleNamespace:
             },
         },
         object_mappings=[SimpleNamespace(object_type="media_buy", object_id="mb_1", action="create")],
-        context=SimpleNamespace(tenant_id="tenant_1", principal_id="principal_1"),
+        context=SimpleNamespace(tenant_id="tenant_1", principal_id="principal_1", task_id=None),
     )
 
 

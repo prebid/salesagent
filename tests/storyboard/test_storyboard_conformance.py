@@ -40,7 +40,7 @@ import pytest
 
 from scripts.audit import ledger, storyboard_run_diff, storyboard_runner_score, storyboard_spec
 from scripts.setup.seed_storyboard_tenant import STORYBOARD_TOKEN, STORYBOARD_VIRTUAL_HOST
-from tests.storyboard import collected, corrected_storyboards, corrected_vectors
+from tests.storyboard import catalog, collected, corrected_storyboards, corrected_vectors
 from tests.storyboard.bundle import materialize_bundle as _materialize_bundle
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -137,8 +137,8 @@ _SCHEMA_ROOT_ENV = "STORYBOARD_SCHEMA_ROOT"
 # behind a reverse proxy` (bin/adcp.js), forwarded into `AgentConfig.headers` so MCP and A2A
 # both see it. It softens no graded check: the pinned compliance tree says nothing about
 # tenant routing, so no storyboard step grades how a buyer selects a seller.
-def _tenant_routing_header() -> str:
-    """``x-adcp-tenant=<the seeded tenant's id>``, resolved when the runner is invoked.
+def _storyboard_tenant_id() -> str:
+    """Resolve the seeded tenant once for the routing header and catalogue reset.
 
     The header names a tenant by its id, literally. The seeded id is a fresh uuid4 per
     seed and the seeding runs in a separate process (tox ``commands_pre``), so it cannot
@@ -159,7 +159,7 @@ def _tenant_routing_header() -> str:
             "runner has no tenant to name. Run scripts.setup.seed_storyboard_tenant first, "
             "and check DATABASE_URL points at the stack's database rather than the suite's."
         )
-    return f"x-adcp-tenant={tenant_id}"
+    return tenant_id
 
 
 # Where each lives INSIDE the extracted bundle. The bundle root comes from
@@ -362,7 +362,7 @@ def _graded_compliance_dir() -> str:
 
     THE PINNED TREE IS NOT EDITED. This writes a sibling (``adcp-<version>-corrected/``,
     covered by the runner directory's existing ``adcp-*/`` ignore) and hands the runner
-    that. Two corrections, both to fixtures rather than to anything a check grades:
+    that. Only setup data is corrected:
 
     * request-signing vector BODIES (``corrected_vectors``, adcp#7567). A seller
       validates the payload before it authenticates the caller, so the corpus's stub
@@ -375,13 +375,16 @@ def _graded_compliance_dir() -> str:
       ``PRODUCT_NOT_FOUND`` — measured as 4 of the 7 webhook_emission failures in run
       innet_200926_0635.
 
-    Everything else is copied through byte-for-byte. Both are local stand-ins until the
+    * the sandbox account for measurement discovery (see correct_measurement_account).
+
+    Everything else is copied through byte-for-byte. These are local stand-ins until the
     fixes land upstream.
     """
     source = Path(_bundle_path(_COMPLIANCE_DIR_ENV))
     dest = source.parent.parent / f"{source.parent.name}-corrected" / source.name
     tree = corrected_vectors.corrected_compliance_tree(source, dest)
     corrected_storyboards.correct_webhook_emission(tree)
+    corrected_storyboards.correct_measurement_account(tree)
     return str(tree)
 
 
@@ -440,9 +443,11 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
     ``protocol`` so the SAME compliance checks grade both of the agent's
     protocol surfaces.
     """
+    _drain_grading_replay_rows()
     agent_url = os.environ.get(_agent_url_env(protocol), _DEFAULT_AGENT_URLS[protocol])
     auth_token = os.environ.get(_AUTH_TOKEN_ENV, STORYBOARD_TOKEN)
     summary_path = _summary_path(protocol)
+    tenant_id = _storyboard_tenant_id()
     cmd = [
         str(_ADCP_BIN),
         "storyboard",
@@ -453,7 +458,7 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
         "--auth",
         auth_token,
         "-H",
-        _tenant_routing_header(),
+        f"x-adcp-tenant={tenant_id}",
         "--allow-http",
         "--compliance-version",
         storyboard_spec.pinned_version(_REPO_ROOT),
@@ -480,20 +485,23 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
     # empty directory surviving in git.
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.unlink(missing_ok=True)
-    result = subprocess.run(  # noqa: S603
-        cmd,
-        cwd=_RUNNER_DIR,
-        capture_output=True,
-        text=True,
-        timeout=700,
-        env={**os.environ, **webhook_env, **tls_env},
-    )
-    _publish_runner_record(protocol, result)
-    if not summary_path.exists():
-        pytest.fail(
-            f"storyboard runner ({protocol}) did not produce a summary (exit={result.returncode}): "
-            f"stdout={result.stdout[-2000:]!r} stderr={result.stderr[-2000:]!r}"
+    with catalog.catalog_boundaries(catalog.storyboard_reset(tenant_id, auth_token)) as boundary:
+        fd = boundary.fileno()
+        result = subprocess.run(  # noqa: S603
+            cmd,
+            cwd=_RUNNER_DIR,
+            capture_output=True,
+            text=True,
+            timeout=700,
+            pass_fds=(fd,),
+            env={**os.environ, **webhook_env, **tls_env, "STORYBOARD_RESET_FD": str(fd)},
         )
+        _publish_runner_record(protocol, result)
+        if not summary_path.exists():
+            pytest.fail(
+                f"storyboard runner ({protocol}) did not produce a summary (exit={result.returncode}): "
+                f"stdout={result.stdout[-2000:]!r} stderr={result.stderr[-2000:]!r}"
+            )
     return json.loads(summary_path.read_text(encoding="utf-8"))
 
 
@@ -565,13 +573,6 @@ def _below_pass_floor(protocol: str, summary: dict[str, Any]) -> dict[str, Any] 
     and a ratchet that manufactures a red for GOOD news teaches people to edit the
     file without reading it.
     """
-    # Only a session that actually DIALLED an agent has a pass count worth flooring.
-    # The ledger-fitness module drives this same collection through a stub runner
-    # (``stub://`` urls, a handful of synthetic checks) to grade the fitness join; a
-    # recorded floor against a stub that grades 1 is not a regression, it is a category
-    # error, and it changed that module's expected outcome counts when this landed.
-    if not str(summary.get("agent_url", "")).startswith("http"):
-        return None
     floor = _pass_floor(protocol)
     passed = int(summary.get("passed", 0))
     if passed >= floor:
@@ -725,7 +726,6 @@ def _collect_checks(protocol: str) -> list[dict[str, Any]]:
     Keep the independent count floor because the runner includes aggregate checks
     without individually addressable step records.
     """
-    _drain_grading_replay_rows()
     summary = _run_storyboard_runner(protocol)
     _publish_summary(protocol, summary)
     print(_scoreboard(protocol, summary))
@@ -765,24 +765,28 @@ def _collect_checks(protocol: str) -> list[dict[str, Any]]:
         # problems. The floor covers "graded FEWER than before", which only means
         # anything once the runner graded something at all.
         checks.append(_no_graded_checks(protocol, summary))
-    elif (breach := _below_pass_floor(protocol, summary)) is not None:
+        return checks
+    # The ledger-fitness harness supplies synthetic summaries and no raw run.
+    # Both pass ratchets apply only to measured runs. A missing real report must fail.
+    if str(summary.get("agent_url", "")).startswith("stub://"):
+        return checks
+    if (breach := _below_pass_floor(protocol, summary)) is not None:
         checks.append(breach)
-    if _graded_total(summary):
-        required = json.loads((_REPO_ROOT / "tests/storyboard/passing_steps.json").read_text())[protocol]
-        record = _REPO_ROOT / "test-results" / f"storyboard_run_{protocol}.json"
-        for key, cause in storyboard_run_diff.lost_passes(record, required).items():
-            track, scenario, step = key.split("::", 2)
-            checks.append(
-                {
-                    "protocol": protocol,
-                    "track": track,
-                    "storyboard_id": scenario,
-                    "step_id": step,
-                    "status": "fail",
-                    "reason_kind": "lost_pass",
-                    "reason": f"Previously passing step is now {cause}",
-                }
-            )
+    required = json.loads((_REPO_ROOT / "tests/storyboard/passing_steps.json").read_text())[protocol]
+    record = _REPO_ROOT / "test-results" / f"storyboard_run_{protocol}.json"
+    for key, cause in storyboard_run_diff.lost_passes(record, required).items():
+        track, scenario, step = key.split("::", 2)
+        checks.append(
+            {
+                "protocol": protocol,
+                "track": track,
+                "storyboard_id": scenario,
+                "step_id": step,
+                "status": "fail",
+                "reason_kind": "lost_pass",
+                "reason": f"Previously passing step is now {cause}",
+            }
+        )
     return checks
 
 
