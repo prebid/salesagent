@@ -1223,7 +1223,7 @@ Feature: BR-UC-006 Sync Creative Assets
     # sync_creatives' pinned request schema marks idempotency_key REQUIRED, but the
     # universal storyboard has NO `task: sync_creatives` step at 3.1.1 — the obligation
     # is mandated and UNGRADED, so these two scenarios are its only grading for this tool.
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/universal/idempotency.yaml
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/universal/idempotency.yaml
 
   @T-UC-006-idempotency-replay @uc006-idempotency @idempotency-key @happy-path
   Scenario: Retrying a sync with the same idempotency_key does not re-execute the write
@@ -1719,7 +1719,7 @@ Feature: BR-UC-006 Sync Creative Assets
     # claimed_value, observed_value, confidence) -- no detail_url, no verifier extension
     # fields. This is the cross-tenant trust boundary.
     # provenance_truth_of_claim: verifier contradicts buyer claim; details bounded to audit-safe allowlist
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/provenance_truth_of_claim.yaml phase=reject_contradicted_claim step=sync_creatives_contradicted
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/provenance_truth_of_claim.yaml phase=reject_contradicted_claim step=sync_creatives_contradicted
     # NOT IMPLEMENTED, deliberately: provenance verification is deferred feature work,
     # tracked at https://github.com/prebid/salesagent/issues/1074 (accepted_verifiers on the
     # creative policy, the outbound get_creative_features call, the
@@ -1801,7 +1801,7 @@ Feature: BR-UC-006 Sync Creative Assets
     # (creative-asset.json: "DEPRECATED in 3.2"); a product that still emits a format_id
     # is still handing the buyer an identifier, so the principle covers it. The phase's
     # pointer to a media_buy_seller creative_sync phase names nothing at the pin.
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/universal/schema-validation.yaml phase=format_option_reconciliation
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/universal/schema-validation.yaml phase=format_option_reconciliation
 
   @T-UC-006-canonical-identity-roundtrip-on-sync @schema-v3.2 @format-kind @format-option-ref
   Scenario Outline: A creative synced by format_kind with a <scope>-scope format_option_ref is listed back with that identity intact

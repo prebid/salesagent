@@ -1646,7 +1646,7 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
     #      period; the same vendor metric MAY appear in several rows only when each
     #      carries a distinct qualifier; seller MUST de-duplicate before emission.
     # vendor_metric_accountability: declaration -> filter -> emission contract
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/vendor_metric_accountability.yaml phase=simulate_and_validate_vendor_metrics step=get_delivery_with_vendor_metrics
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/vendor_metric_accountability.yaml phase=simulate_and_validate_vendor_metrics step=get_delivery_with_vendor_metrics
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/delivery-metrics.json pointer=/properties/vendor_metric_values
 
   @T-UC-004-aggr-scope-standard @invariant @BR-RULE-220 @metric-aggregates

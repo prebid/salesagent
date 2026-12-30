@@ -171,7 +171,7 @@ Feature: BR-UC-003 Update Media Buy
     # the pin storyboard's: an inline creative on a package update is read back from
     # get_media_buys media_buys[].packages[].creative_approvals[].creative_id.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/package-update.json pointer=/properties/creatives
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/inline_creatives_without_sync.yaml
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/protocols/media-buy/scenarios/inline_creatives_without_sync.yaml
 
   @T-UC-003-alt-targeting @alt-flow @targeting @post-s1 @post-s2 @post-s4 @post-s5
   Scenario: Update targeting overlay -- replacement semantics
@@ -731,7 +731,7 @@ Feature: BR-UC-003 Update Media Buy
     # SHOULD return an INVALID_REQUEST error". The error-compliance storyboard's
     # reversed_dates_error step accepts it ("INVALID_REQUEST is accepted").
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/error-compliance.yaml pointer=/phases/1/steps/3/narrative
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/error-compliance.yaml pointer=/phases/1/steps/3/narrative
 
   @T-UC-003-ext-e-equal @extension @ext-e @error @post-f1 @post-f2 @post-f3
   Scenario: Date range invalid -- end_time equals start_time
@@ -2458,7 +2458,7 @@ Feature: BR-UC-003 Update Media Buy
     # null, and expected a refusal. end_time is optional on update ("No" in the request
     # table, and absent from the request schema's required list), so an update that omits
     # it is accepted and leaves the stored end_time as it was.
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/error-compliance.yaml pointer=/phases/1/steps/3/narrative
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/error-compliance.yaml pointer=/phases/1/steps/3/narrative
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx section="Flight date validation"
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/update_media_buy.mdx (request table: end_time optional)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/update-media-buy-request.json pointer=/required

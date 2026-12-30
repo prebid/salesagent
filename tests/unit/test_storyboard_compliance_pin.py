@@ -1,6 +1,7 @@
 """The offline snapshot, audit and live runner grade the same compliance release."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -70,6 +71,28 @@ def test_malformed_capability_groups_fail_closed(value: str) -> None:
 
 def test_snapshot_matches_storyboard_version() -> None:
     assert json.loads(_INDEX.read_text())["adcp_spec_version"] == spec.pinned_version(REPO_ROOT)
+
+
+def test_all_bdd_storyboard_and_kit_citations_follow_grading() -> None:
+    """Feature headers and ordinary scenarios can cite grading files without a storyboard tag."""
+    version = spec.pinned_version(REPO_ROOT)
+    stale = []
+    for feature in (REPO_ROOT / "tests/bdd/features").rglob("*.feature"):
+        for number, line in enumerate(feature.read_text(encoding="utf-8").splitlines(), 1):
+            if "@source" not in line or "repo=adcp" not in line:
+                continue
+            fields = dict(re.findall(r"(\w+)=(\S+)", line))
+            path = fields.get("path", "")
+            if not path.startswith(("dist/compliance/", "static/compliance/source/")):
+                continue
+            # The seller's vendored signing vectors follow the Python SDK.
+            if spec.normalize_cited_path(path).startswith("test-vectors/"):
+                continue
+            if fields.get("ref") != f"v{version}" or (
+                path.startswith("dist/") and not path.startswith(f"dist/compliance/{version}/")
+            ):
+                stale.append(f"{feature.name}:{number} {line.strip()}")
+    assert not stale, "\n".join(stale)
 
 
 @requires_pinned_bundle

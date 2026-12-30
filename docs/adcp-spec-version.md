@@ -34,7 +34,9 @@ Spec prose lives in the root `docs/` tree at the corresponding tag.
    Review the gate and phase changes and commit the refreshed index.
    `tests/unit/test_storyboard_compliance_pin.py` checks it against the bundle.
 4. Compare the cited steps in both releases before updating the storyboard
-   `@source` refs in `tests/bdd/features/`. Schema refs follow the seller SDK.
+   `@source` refs and versioned paths in `tests/bdd/features/`. Include
+   feature headers, untagged scenarios and test kits. Seller schemas and
+   vendored signing vectors follow the Python SDK.
    Check moved steps in `docs/test-obligations/storyboard-wireability.yaml`.
    Run `uv run python scripts/audit/storyboard_binding_sweep.py --markdown`.
 5. Run storyboard conformance on both MCP and A2A. Compare the named checks
