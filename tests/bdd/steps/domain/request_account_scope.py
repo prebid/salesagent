@@ -10,9 +10,9 @@ from __future__ import annotations
 from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
+    capture_created_buy,
     capture_created_media_buy,
     wire_advisory_errors,
-    wire_dict,
     wire_field,
 )
 from tests.bdd.steps.generic._dispatch import dispatch_request, read_back
@@ -21,7 +21,7 @@ from tests.bdd.steps.generic._dispatch import dispatch_request, read_back
 def _capture_created_on_first_account(ctx: dict) -> str:
     """Keep the create's answer, and name the account it was created on as every later request's."""
     media_buy_id = capture_created_media_buy(ctx)
-    ctx["created_buy"] = wire_dict(ctx)
+    capture_created_buy(ctx)
     ctx["account_ref"] = ctx["first_account"] = ctx["env"].buy_account_reference(media_buy_id)
     return media_buy_id
 

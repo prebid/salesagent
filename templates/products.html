@@ -4,7 +4,10 @@
 
 {% block content %}
 {% macro not_offered_badge(product) %}
-{% if product.not_offered_reason %}
+{% if product.archived_at %}
+<span class="badge" style="background: #6c757d; color: white;" data-archived="{{ product.product_id }}"
+      title="Archived {{ product.archived_at.strftime('%Y-%m-%d') }}: buyers no longer see or book it; the buys that book it keep working">Archived</span>
+{% elif product.not_offered_reason %}
 <span class="badge" style="background: #dc3545; color: white;" data-not-offered="{{ product.product_id }}"
       title="Buyers are not offered this product: {{ product.not_offered_reason }}">Not offered to buyers</span>
 {% endif %}
@@ -136,6 +139,9 @@
 
                     <div class="product-card-actions">
                         <a href="{{ url_for('products.edit_product', tenant_id=tenant_id, product_id=product.product_id) }}" class="btn btn-secondary btn-sm" style="flex: 1;">Edit</a>
+                        {% if not product.archived_at %}
+                        <button onclick="archiveProduct({{ product.product_id|tojson|forceescape }}, {{ product.name|tojson|forceescape }})" class="btn btn-secondary btn-sm" data-archive="{{ product.product_id }}">Archive</button>
+                        {% endif %}
                         <button onclick="deleteProduct({{ product.product_id|tojson|forceescape }}, {{ product.name|tojson|forceescape }})" class="btn btn-danger btn-sm" style="background: #dc3545; border-color: #dc3545;">Delete</button>
                     </div>
                 </div>
@@ -284,6 +290,9 @@
                 <td>
                     <div style="display: flex; gap: 0.5rem;">
                         <a href="{{ url_for('products.edit_product', tenant_id=tenant_id, product_id=product.product_id) }}" class="btn btn-secondary btn-sm">Edit</a>
+                        {% if not product.archived_at %}
+                        <button onclick="archiveProduct({{ product.product_id|tojson|forceescape }}, {{ product.name|tojson|forceescape }})" class="btn btn-secondary btn-sm" data-archive="{{ product.product_id }}">Archive</button>
+                        {% endif %}
                         <button onclick="deleteProduct({{ product.product_id|tojson|forceescape }}, {{ product.name|tojson|forceescape }})" class="btn btn-danger btn-sm" style="background: #dc3545; border-color: #dc3545;">Delete</button>
                     </div>
                 </td>
@@ -472,6 +481,32 @@
 </style>
 
 <script>
+function archiveProduct(productId, productName) {
+    if (confirm(`Archive product "${productName}"?\n\nBuyers will no longer see or book it. The media buys that book it keep working.`)) {
+        fetch(`${scriptRoot}/tenant/${ {{ tenant_id|tojson }} }/products/${productId}/archive`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json'
+            }
+        })
+        .then(response => {
+            if (response.ok) {
+                window.location.reload();
+            } else {
+                return response.json().then(err => {
+                    alert(adminErrorText(err));
+                    return Promise.reject(err);
+                });
+            }
+        })
+        .catch(error => {
+            if (error.message) {
+                alert('Failed to archive product: ' + error.message);
+            }
+        });
+    }
+}
+
 function deleteProduct(productId, productName) {
     if (confirm(`Are you sure you want to delete product "${productName}"?\n\nThis action cannot be undone and may affect active campaigns.`)) {
         fetch(`${scriptRoot}/tenant/${ {{ tenant_id|tojson }} }/products/${productId}/delete`, {

@@ -5,7 +5,9 @@ tenant's ``adapter_config`` record, the one source the factory reads. The get_pr
 leave a product's channels or delivery measurement to its ad server and read which ad server's
 default the buyer received off the wire. The buy scenarios create a buy on the mock adapter,
 point the record at an ad server the seller cannot build (or remove the record, or delete the
-buy's product through the admin console), and read the refusal off the wire. Dispatch, the product-set Thens and the error Thens are the shared ones.
+buy's product through the admin console), and read the refusal off the wire. The archival scenarios
+archive the buy's product through the admin console, then update, pause and read delivery for the
+buy, and book the product again. Dispatch, the product-set Thens and the error Thens are the shared ones.
 """
 
 from __future__ import annotations
@@ -14,10 +16,10 @@ from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
     assert_wire_snapshot_complete,
+    capture_created_buy,
     capture_created_media_buy,
     delivered_advisory_errors,
     wire_advisory_errors,
-    wire_dict,
     wire_entry,
     wire_entry_position,
     wire_field,
@@ -50,8 +52,7 @@ def when_change_created_buy_budget(ctx: dict) -> None:
 
     media_buy_id = capture_created_media_buy(ctx)
     # The create's answer, which a read-back of the update compares the stored buy with.
-    ctx.setdefault("created_buy", wire_dict(ctx))
-    package_id = wire_field(ctx, "packages")[0]["package_id"]
+    package_id = capture_created_buy(ctx)["packages"][0]["package_id"]
     update = {"media_buy_id": media_buy_id, "packages": [{"package_id": package_id, "budget": 1500}]}
     dispatch_request(ctx, **apply_required_update_fields(ctx, update))
 
@@ -84,6 +85,53 @@ def given_seller_asks_to_delete_created_buy_product(ctx: dict) -> None:
     ctx["product_deletion"] = ctx["env"].request_product_deletion(wire_field(ctx, "packages")[0]["product_id"])
 
 
+@given("the seller archives the product of the media buy it just created")
+def given_seller_archives_created_buy_product(ctx: dict) -> None:
+    """The operator archives the buy's product through the admin console's archive route.
+
+    The product id is read off the create response's wire; it is the buy's only product.
+    Kept as ``ctx["archived_product_id"]`` for a later booking of it.
+    """
+    capture_created_media_buy(ctx)
+    ctx["archived_product_id"] = wire_field(ctx, "packages")[0]["product_id"]
+    ctx["env"].archive_product(ctx["archived_product_id"])
+
+
+@given(parsers.parse('the seller archives product "{product_id}"'))
+def given_seller_archives_product(ctx: dict, product_id: str) -> None:
+    """The operator archives *product_id* through the admin console's archive route."""
+    ctx["env"].archive_product(product_id)
+
+
+@given(
+    parsers.re(r"^the media buy it just created is (?P<status>active|completed), as the seller's scheduler leaves it$")
+)
+def given_created_buy_in_status(ctx: dict, status: str) -> None:
+    """The stored buy in *status* (``active`` once serving, ``completed`` once its flight ended)."""
+    ctx["env"].put_buy_in_status(capture_created_media_buy(ctx), status)
+
+
+@when("the Buyer Agent pauses the media buy it just created")
+def when_pause_created_buy(ctx: dict) -> None:
+    """``update_media_buy`` with ``paused`` true, the buy's id read off the create wire.
+
+    ``apply_required_update_fields`` owns the update's required account and idempotency key.
+    """
+    from tests.bdd.steps.domain.uc003_update_media_buy import apply_required_update_fields
+
+    update = {"media_buy_id": ctx["created_media_buy_id"], "paused": True}
+    dispatch_request(ctx, **apply_required_update_fields(ctx, update))
+
+
+@when("the Buyer Agent books another media buy on the archived product")
+def when_book_archived_product(ctx: dict) -> None:
+    """The create request the scenario sent before, under a fresh idempotency key: a new buy on the same product."""
+    from tests.factories.mint import mint
+
+    request = {**ctx["request_kwargs"], "idempotency_key": mint("archived-product-booking")}
+    dispatch_request(ctx, **request)
+
+
 @when("the seller's scheduler sends the delivery report of the media buy it just created")
 def when_scheduler_sends_created_buy_report(ctx: dict) -> None:
     """The seller's delivery scheduler sends the created buy's report (``AdServerFactoryWebhookEnv``)."""
@@ -106,6 +154,14 @@ def then_scheduled_report_covers_created_buy(ctx: dict) -> None:
     assert not report.get("partial_data"), f"the report carries partial_data={report.get('partial_data')!r}"
     advisories = delivered_advisory_errors(ctx)
     assert advisories == [], f"the report carries advisories {advisories!r}"
+
+
+@then(parsers.parse('the buyer receives product "{offered}" and not product "{archived}"'))
+def then_offered_but_not_archived(ctx: dict, offered: str, archived: str) -> None:
+    """The wire's products hold *offered*, so the read answered, and not *archived*."""
+    received = sorted(product["product_id"] for product in wire_field(ctx, "products"))
+    assert offered in received, f"the live product {offered!r} is missing: received {received!r}"
+    assert archived not in received, f"the archived product {archived!r} is still offered: received {received!r}"
 
 
 @then("the refusal names the tenant")

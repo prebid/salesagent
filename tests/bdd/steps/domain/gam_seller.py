@@ -38,7 +38,7 @@ from pytest_bdd import given, parsers, then, when
 from tests.bdd.steps._outcome_helpers import (
     assert_by_package_exactly,
     assert_wire_snapshot_complete,
-    capture_created_media_buy,
+    capture_created_buy,
     wire_entry,
     wire_entry_errors,
     wire_field,
@@ -307,15 +307,15 @@ def given_gam_reports_line_items(
 def when_request_delivery_for_created_buy(ctx: dict) -> None:
     """Capture the buy and packages create_media_buy returned, and request that buy's delivery.
 
-    The ids are read off the create response's wire. The request is a built
-    ``GetMediaBuyDeliveryRequest``, so every transport sends the same request.
+    The ids are read off the create response's wire, kept by ``capture_created_buy`` when a
+    request came between. The request is a built ``GetMediaBuyDeliveryRequest``, so every
+    transport sends the same request.
     """
     from src.core.schemas import GetMediaBuyDeliveryRequest
 
-    media_buy_id = capture_created_media_buy(ctx)
-    ctx["created_package_ids"] = {
-        package["product_id"]: package["package_id"] for package in wire_field(ctx, "packages")
-    }
+    created = capture_created_buy(ctx)
+    media_buy_id = ctx["created_media_buy_id"] = created["media_buy_id"]
+    ctx["created_package_ids"] = {package["product_id"]: package["package_id"] for package in created["packages"]}
     dispatch_request(ctx, req=GetMediaBuyDeliveryRequest(media_buy_ids=[media_buy_id]))
 
 
@@ -825,6 +825,12 @@ def given_seller_asks_to_delete_product_of_package(ctx: dict, package_id: str) -
     The answer, and the package's buy, are kept for the Then (``ctx["product_deletion"]``).
     """
     ctx["product_deletion_buy_id"], ctx["product_deletion"] = ctx["env"].request_deletion_of_package_product(package_id)
+
+
+@given(parsers.parse('the seller archives the product of package "{package_id}"'))
+def given_seller_archives_product_of_package(ctx: dict, package_id: str) -> None:
+    """The seller archives the product the booked package books, through the Admin UI's archive route."""
+    ctx["env"].archive_package_product(package_id)
 
 
 @given(parsers.re(r'the buyer has (?P<state>paused|left) package "(?P<package>[^"]+)" of the buy$'))

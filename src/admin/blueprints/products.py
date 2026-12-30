@@ -10,7 +10,7 @@ from decimal import Decimal
 from typing import Any
 
 from adcp.exceptions import ADCPConnectionError, ADCPError, ADCPTimeoutError
-from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, Response, flash, jsonify, redirect, render_template, request, url_for
 from pydantic import ValidationError
 from sqlalchemy import func, inspect, select
 from sqlalchemy.orm import joinedload
@@ -77,9 +77,13 @@ products_bp = Blueprint("products", __name__)
 
 
 class ProductBooked(StateConflict):
-    """A product a media buy books is not deleted; *details* name a buy, and the text carries the count for the log."""
+    """A product a media buy books is not deleted; *details* name a buy and point to archiving, and the text carries the count."""
 
     MESSAGE = "Cannot delete a product that a media buy books"
+
+
+#: The second detail line of ``ProductBooked``: what the operator does instead.
+ARCHIVE_INSTEAD = "Archive the product to stop offering it; the buys that book it keep working"
 
 
 def _stored_custom_targeting(
@@ -719,6 +723,8 @@ def list_products(tenant_id):
                 "not_offered_reason": offer_refusal(
                     product, product.resolve_publisher_properties(catalog.refs), catalog
                 ),
+                # Retired (archive_product): not offered, and kept for the buys that book it.
+                "archived_at": product.archived_at,
                 # Dynamic product fields
                 "is_dynamic": getattr(product, "is_dynamic", False),
                 "is_dynamic_variant": getattr(product, "is_dynamic_variant", False),
@@ -1942,13 +1948,13 @@ def delete_product(tenant_id, product_id):
         # A product any buy books, in any status, is not deleted: the buy reaches its ad server
         # through it, for updates, delivery and creative holds alike, and a completed buy still
         # reports its delivery. fk_media_packages_product holds the same rule in the database;
-        # this answers it before the delete reaches the key. Retiring a product without deleting
-        # it is #2483's archival.
+        # this answers it before the delete reaches the key. Such a product is retired by archiving
+        # it (archive_product).
         booking = MediaBuyRepository(db_session, tenant_id).buys_booking(product_id)
         if booking:
             raise ProductBooked(
                 f"Product {product_id} is booked by {len(booking)} media buy(s)",
-                details=[f"Media buy {booking[0].media_buy_id} books this product"],
+                details=[f"Media buy {booking[0].media_buy_id} books this product", ARCHIVE_INSTEAD],
             )
 
         # Every other foreign key that references products (pricing options, inventory
@@ -1959,6 +1965,24 @@ def delete_product(tenant_id, product_id):
         logger.info(f"Product {product_id} ({product_name}) deleted by tenant {tenant_id}")
 
         return jsonify({"success": True, "message": f"Product '{product_name}' deleted successfully"})
+
+
+@products_bp.route("/<product_id>/archive", methods=["POST"])
+@require_tenant_access()
+@log_admin_action("archive_product")
+def archive_product(tenant_id: str, product_id: str) -> Response:
+    """Retire a product: buyers no longer see or book it, and every buy that books it keeps working.
+
+    The way to retire a product a buy ever booked, which cannot be deleted (``ProductBooked``).
+    """
+    from src.core.database.repositories.uow import ProductUoW
+
+    with ProductUoW(tenant_id) as uow:
+        assert uow.products is not None
+        product_name = uow.products.archive(product_id).name
+
+    logger.info(f"Product {product_id} ({product_name}) archived by tenant {tenant_id}")
+    return jsonify({"success": True, "message": f"Product '{product_name}' archived"})
 
 
 @products_bp.route("/<product_id>/inventory", methods=["POST"])

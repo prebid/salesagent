@@ -330,7 +330,7 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
   # updating as before: get_media_buy_delivery.mdx:19 (AdCP 3.2.7) "the seller returns the buy in
   # media_buy_deliveries ... the seller does not omit it", and a successful response carries no
   # CONFIGURATION_ERROR (enums/error-code.json, "Wire placement. The deployment cannot produce a
-  # success artifact"). Retiring a product without deleting it is #2483's archival. The refusal
+  # success artifact"). The seller retires such a product by archiving it (below). The refusal
   # is the operator's, so ungraded by the storyboards.
   @T-ADAPTER-FACTORY-booked-product-kept-delivery @ad_server_factory_buys
   Scenario: get_media_buy_delivery reports a buy whose product the seller asked to delete, which the seller refused
@@ -380,3 +380,74 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the seller's deletion of the product is refused, naming the media buy that books it
     When the seller's scheduler sends the delivery report of the media buy it just created
     Then the scheduled report covers the media buy it just created, with no advisory and no partial data
+
+  # A product any buy ever booked is retired by archiving it (#2483: "A product is archived, never
+  # deleted"; Patrick, #3000). The operator archives the buy's only product through the admin
+  # console. Buyers then no longer see it or book it, and every buy that books it keeps working.
+  # A new buy naming it is refused PRODUCT_UNAVAILABLE: create_media_buy.mdx (AdCP 3.2.7) Error
+  # Handling, "The product ... has no current inventory ... choose another product", and
+  # enums/error-code.json "The requested product is sold out or no longer available", recovery
+  # correctable. The product still resolves for the buys that book it, so it is not
+  # PRODUCT_NOT_FOUND ("unknown or ... not resolvable"). No storyboard grades a retired product.
+  @T-ADAPTER-FACTORY-archived-product-booking-refused @ad_server_factory_buys
+  Scenario: A new buy naming a product the seller archived is refused as unavailable
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller archives the product of the media buy it just created
+    When the Buyer Agent books another media buy on the archived product
+    Then the response contains error code PRODUCT_UNAVAILABLE
+    And the error recovery should be "correctable"
+
+  @T-ADAPTER-FACTORY-archived-product-pause @ad_server_factory_buys
+  Scenario: A serving buy whose only product the seller archived still pauses
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the media buy it just created is active, as the seller's scheduler leaves it
+    And the seller archives the product of the media buy it just created
+    When the Buyer Agent pauses the media buy it just created
+    Then the response should succeed
+
+  # get_media_buy_delivery.mdx:19 (AdCP 3.2.7): "the seller returns the buy in
+  # media_buy_deliveries ... the seller does not omit it".
+  @T-ADAPTER-FACTORY-archived-product-completed-delivery @ad_server_factory_buys
+  Scenario: A completed buy whose only product the seller archived still reports its delivery
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller archives the product of the media buy it just created
+    And the media buy it just created is completed, as the seller's scheduler leaves it
+    When the Buyer Agent requests delivery for the media buy it just created
+    Then the response should succeed
+    And the delivery report covers the media buy it just created
+    And the response's errors carry no CONFIGURATION_ERROR
+
+  # #2483 Grading: "A buy whose product was archived keeps updating and reporting delivery, and
+  # get_products no longer lists the product." The update and delivery half is this scenario; the
+  # get_products half is the next, on the discovery env.
+  @T-ADAPTER-FACTORY-archived-product-kept-update @ad_server_factory_buys
+  Scenario: A buy whose product the seller archived keeps updating and reporting delivery
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller archives the product of the media buy it just created
+    When the Buyer Agent changes the budget of the media buy it just created
+    Then the response should succeed
+    When the Buyer Agent requests delivery for the media buy it just created
+    Then the response should succeed
+    And the delivery report covers the media buy it just created
+
+  @T-ADAPTER-FACTORY-archived-product-not-offered @ad_server_factory_products
+  Scenario: get_products no longer lists a product the seller archived
+    Given a tenant is configured for product discovery
+    And the tenant runs the "mock" ad server
+    And the seller offers product "kept" with no delivery measurement
+    And the seller offers product "retired" with no delivery measurement
+    And the seller archives product "retired"
+    When the buyer requests products
+    Then the buyer receives product "kept" and not product "retired"

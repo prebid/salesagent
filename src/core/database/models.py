@@ -506,7 +506,9 @@ class Product(Base, JSONValidatorMixin):
     signal_metadata: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     # Type hint: when variants were last synced from signals agent
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    # Type hint: when variant was archived (soft delete)
+    # When the product was retired: by the operator (ProductRepository.archive) or, for an expired
+    # dynamic variant, by archive_expired_variants. It is no longer offered or booked, every buy that
+    # books it keeps working, and an archived dynamic template makes no new variants.
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Type hint: days until variant expires (null = use tenant default)
     variant_ttl_days: Mapped[int | None] = mapped_column(Integer, nullable=True)

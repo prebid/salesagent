@@ -12,7 +12,7 @@ import logging
 import secrets
 import time
 import uuid
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from src.core.database.models import CreativeAssignment
     from src.core.database.models import MediaPackage as DBMediaPackage
     from src.core.database.repositories.media_buy import MediaBuyRepository
+    from src.core.database.repositories.product import ProductRepository
     from src.core.database.repositories.uow import MediaBuyUoW as _MediaBuyUoWType
     from src.core.format_satisfaction import SelectorResolution
 
@@ -55,6 +56,7 @@ from src.core.exceptions import (
     AdCPMediaBuyRejectedError,
     AdCPPersistedStateError,
     AdCPProductNotFoundError,
+    AdCPProductUnavailableError,
     AdCPProposalNotFoundError,
     AdCPSalesAgentError,
     AdCPTermsRejectedError,
@@ -2183,6 +2185,32 @@ from src.services.setup_checklist_service import validate_setup_complete
 from src.services.slack_notifier import get_slack_notifier
 
 
+def _refuse_products_not_offered(
+    products: "ProductRepository", missing: Collection[str], *, field: str, package_index: int | None = None
+) -> NoReturn:
+    """Refuse a create naming products the tenant does not offer: unknown first, then archived.
+
+    An id the tenant does not hold is PRODUCT_NOT_FOUND ("Invalid product_id",
+    create_media_buy.mdx 3.2.7 Error Handling). An id it holds archived
+    (``ProductRepository.archive``) is PRODUCT_UNAVAILABLE ("The product … has no current
+    inventory … choose another product", the same table; enums/error-code.json "no longer
+    available"): the seller still serves the buys that booked it, so it is not unknown. The
+    refusal names the first archived id.
+    """
+    archived = products.archived_ids(missing)
+    unknown = sorted(set(missing) - set(archived))
+    if unknown:
+        details = (
+            ProductRefDetails(missing_product_ids=unknown)
+            if package_index is None
+            else ProductRefDetails(package_index=package_index, product_id=unknown[0])
+        )
+        raise AdCPProductNotFoundError(details=details, field=field)
+    raise AdCPProductUnavailableError(
+        details=EntityRefDetails(product_id=archived[0], package_index=package_index), field=field
+    )
+
+
 def _raise_degraded_replay_outcome(
     tenant_id: str,
     idempotency_key: str,
@@ -2639,10 +2667,8 @@ async def _create_media_buy_impl(
                     sorted(missing_product_ids),
                     sorted(product_map),
                 )
-                raise AdCPProductNotFoundError(
-                    details=ProductRefDetails(missing_product_ids=sorted(missing_product_ids)),
-                    field=PACKAGES_FIELD,
-                )
+                assert validation_uow.products is not None
+                _refuse_products_not_offered(validation_uow.products, missing_product_ids, field=PACKAGES_FIELD)
 
             # The two format arms each product DECLARES, captured as the plain documents
             # the JSON columns hold, for the selector gate below. HERE because this is
@@ -3542,11 +3568,17 @@ async def _create_media_buy_impl(
             if not pkg_product:
                 # The existence check above reads the same offered products
                 # (list_offered), so this is reached only when a product stops being
-                # offered between that read and this one (#1845).
-                raise AdCPProductNotFoundError(
-                    details=ProductRefDetails(package_index=idx, product_id=pkg_product_id),
-                    field=package_field_path("product_id", pkg_index),
-                )
+                # offered between that read and this one (#1845), or is archived then.
+                from src.core.database.repositories.uow import ProductUoW
+
+                with ProductUoW(tenant.tenant_id) as product_uow:
+                    assert product_uow.products is not None
+                    _refuse_products_not_offered(
+                        product_uow.products,
+                        [pkg_product_id],
+                        field=package_field_path("product_id", pkg_index),
+                        package_index=idx,
+                    )
 
             # Determine format_ids to use
             format_ids_to_use: list[FormatId] = []
