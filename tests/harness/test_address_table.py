@@ -177,7 +177,7 @@ class TestAddressTableDerivationInvariant:
         tool name — otherwise this would (correctly) raise
         UnresolvedRestHandlerName, which is a different invariant
         (TestRestHandlerNamesAndAbsence), not the one this test proves."""
-        from fastapi import FastAPI
+        from fastapi import APIRouter, FastAPI
         from fastmcp import FastMCP
 
         temp_mcp_app = FastMCP("throwaway-test-server")
@@ -188,10 +188,15 @@ class TestAddressTableDerivationInvariant:
 
         temp_app = FastAPI()
 
-        @temp_app.post("/api/v1/brand-new-tool/{widget_id}")
+        api = APIRouter()
+        tools = APIRouter()
+
+        @tools.post("/brand-new-tool/{widget_id}")
         def brand_new_rest_tool_never_seen_before(widget_id: str) -> dict:
             return {"widget_id": widget_id}
 
+        api.include_router(tools, prefix="/v1")
+        temp_app.include_router(api, prefix="/api")
         table = AddressTable(mcp_app=temp_mcp_app, rest_app=temp_app)
         address = table.resolve("brand_new_rest_tool_never_seen_before", Transport.REST)
         assert address.name == "brand_new_rest_tool_never_seen_before"

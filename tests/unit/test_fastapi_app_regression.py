@@ -10,7 +10,10 @@ Each test targets a specific beads issue to prevent regression.
 """
 
 import os
+from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
+
+from fastapi.routing import iter_route_contexts
 
 # ---------------------------------------------------------------------------
 # [P0]: Async receive callable in messageId middleware
@@ -164,7 +167,7 @@ class TestDebugEndpointGate:
         from src.routes.health import debug_router
 
         declared = {route.path for route in debug_router.routes}
-        mounted = {getattr(route, "path", None) for route in app.routes}
+        mounted = {route.path for route in iter_route_contexts(app.routes)}
 
         if settings.debug_routes_enabled:
             assert declared and declared <= mounted, (
@@ -236,6 +239,17 @@ class TestFormatResolverNoEventLoopCreation:
         assert result == mock_format
 
 
+def _schema_refs(node: object) -> Iterator[str]:
+    if isinstance(node, dict):
+        if isinstance(node.get("$ref"), str):
+            yield node["$ref"]
+        for value in node.values():
+            yield from _schema_refs(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _schema_refs(value)
+
+
 class TestAdminCompatibilityMount:
     """Admin UI should be reachable through both /admin and the root fallback mount."""
 
@@ -251,14 +265,50 @@ class TestAdminCompatibilityMount:
             if isinstance(route, Mount) and route.app.__class__.__name__ == "WSGIMiddleware"
         ]
 
-        assert "/admin" in admin_mounts
-        assert "" in admin_mounts
-        assert "/tenant" not in admin_mounts
-        assert "/auth" not in admin_mounts
-        assert "/login" not in admin_mounts
-        assert "/logout" not in admin_mounts
-        assert "/signup" not in admin_mounts
-        assert "/test" not in admin_mounts
+        assert [route.path for route in app.routes[:2]] == ["/", "/landing"]
+        assert admin_mounts == ["/admin", ""]
+        assert [route.path for route in app.routes[-2:]] == admin_mounts
+
+    def test_openapi_includes_every_rest_binding(self):
+        """The served document must resolve request DTOs and their nested models after mounting Flask."""
+        from starlette.testclient import TestClient
+
+        from src.app import _install_admin_mounts, app
+        from src.core.tools.registry import TOOLS
+
+        _install_admin_mounts()
+        response = TestClient(app).get("/openapi.json")
+        assert response.status_code == 200
+        document = response.json()
+        published = {f"#/components/schemas/{name}" for name in document["components"]["schemas"]}
+        paths = document["paths"]
+        for spec in TOOLS.values():
+            if spec.rest is not None:
+                operation = paths[f"/api/v1{spec.rest.path}"][spec.rest.verb.lower()]
+                assert operation["requestBody"]["content"]["application/json"]["schema"]["$ref"] in published
+        assert set(_schema_refs(document)) - published == set()
+
+    def test_ai_tracing_does_not_capture_oidc_callback(self, monkeypatch):
+        """A global tracer provider must not opt HTTP requests into tracing."""
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.sdk.trace.sampling import ALWAYS_ON
+        from starlette.testclient import TestClient
+
+        from src.app import _install_admin_mounts, app
+
+        _install_admin_mounts()
+        # The suite disables the SDK by default. Enable only this in-memory provider.
+        monkeypatch.setenv("OTEL_SDK_DISABLED", "false")
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider(sampler=ALWAYS_ON, shutdown_on_exit=False)
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        with patch("opentelemetry.trace.get_tracer_provider", return_value=provider):
+            provider.get_tracer("test").start_span("control").end()
+            response = TestClient(app).get("/admin/auth/oidc/callback?code=test&state=test", follow_redirects=False)
+        assert response.is_redirect
+        assert [span.name for span in exporter.get_finished_spans()] == ["control"]
 
     def test_root_login_path_is_exposed_by_root_fallback_mount(self):
         from starlette.testclient import TestClient

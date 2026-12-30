@@ -58,9 +58,6 @@ updates:
       # The following ranges match upper bounds in pyproject.toml. Each range breaks CI
       # and needs a migration of its own; without these entries the weekly group
       # widens the cap and fails. Remove an entry in the PR that lifts its cap.
-      # TODO(#2917): FastAPI 0.137+ nests included routers in app.routes.
-      - dependency-name: "fastapi"
-        versions: [">=0.137"]
       # TODO(#2918): pytest 9.2 breaks pytest-bdd 8.1; 9.1 changes the handlers test_log_safe inspects.
       - dependency-name: "pytest"
         versions: [">=9.1"]
