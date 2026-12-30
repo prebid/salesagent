@@ -723,7 +723,7 @@ def _drain_grading_replay_rows() -> None:
 def _collect_checks(protocol: str) -> list[dict[str, Any]]:
     """One entry per (protocol, track, storyboard_id, step_id): a failure or a skip.
 
-    Check the runner's full record against the named baseline from run 52322600410.
+    Check the runner's full record against the named baseline from run 52826123945.
     Keep the independent count floor because the runner includes aggregate checks
     without individually addressable step records.
     """
