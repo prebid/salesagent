@@ -24,7 +24,7 @@ from unittest.mock import MagicMock
 from src.core.schemas import AdapterGetMediaBuyDeliveryResponse, GetMediaBuyDeliveryResponse
 from tests.factories.media_buy import default_request_packages
 from tests.harness._base import BaseTestEnv
-from tests.harness._mixins import DeliveryPollMixin
+from tests.harness._mixins import DeliveryPollMixin, buys_on_one_adapter
 from tests.harness._mock_uow import make_mock_uow
 from tests.harness.delivery_poll import DeliveryDispatchMixin
 
@@ -65,6 +65,11 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
 
         # Adapter: default happy path (from mixin)
         self._configure_adapter_mock()
+        # Every stored buy reaches that adapter: the mocked repositories hold no products to
+        # group the buys by (buys_on_one_adapter).
+        grouping = buys_on_one_adapter(lambda: self.mock["adapter"].return_value)
+        grouping.start()
+        self._guard("patch:buy_grouping", grouping.stop)
 
         # Circuit breaker: CLOSED. A bare MagicMock return value is TRUTHY, so leaving it
         # unset runs every test in this env with the breaker OPEN — which rewrites an

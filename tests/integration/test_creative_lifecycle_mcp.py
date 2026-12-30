@@ -41,6 +41,7 @@ from src.core.schemas.creative import ListCreativesRequest
 from tests.factories import PricingOptionFactory, stamp_format_identity
 from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
 from tests.factories.creative_asset import build_assets, format_manifest, image_spec
+from tests.factories.media_buy import booked_on
 from tests.factories.principal import plaintext_token_for
 from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.credentials import credential_headers
@@ -272,34 +273,12 @@ class TestCreativeLifecycleMCP:
             session.add(media_buy)
             session.commit()  # Commit media_buy first so foreign key exists
 
-            # Create test media packages for creative assignments
-            from src.core.database.models import MediaPackage
-            from src.core.database.models import Product as DBProduct
-
-            package_1 = MediaPackage(
-                media_buy_id="test_media_buy_1",
-                package_id="package_1",
-                package_config={"package_id": "package_1", "name": "Package 1", "status": "active"},
-            )
-            package_2 = MediaPackage(
-                media_buy_id="test_media_buy_1",
-                package_id="package_2",
-                package_config={"package_id": "package_2", "name": "Package 2", "status": "active"},
-            )
-            package_buyer_ref = MediaPackage(
-                media_buy_id="test_media_buy_1",
-                package_id="package_buyer_ref",
-                package_config={"package_id": "package_buyer_ref", "name": "Package Buyer Ref", "status": "active"},
-            )
-            session.add(package_1)
-            session.add(package_2)
-            session.add(package_buyer_ref)
-
             # Create test product for create_media_buy tests, offered because the publisher it
             # names authorizes the seller in its stored adagents.json (create_media_buy reads
             # offered products only, #1845). Include all formats from sample_creatives fixture.
             from scripts.setup.seed_products import seed_verified_website
-            from src.core.database.models import ProductPublisherSelection
+            from src.core.database.models import MediaPackage, ProductPublisherSelection
+            from src.core.database.models import Product as DBProduct
 
             session.flush()
             seed_verified_website(session, "creative_test", "test.com")
@@ -331,6 +310,23 @@ class TestCreativeLifecycleMCP:
                 price_guidance={"floor": 5.0, "p50": 10.0, "p75": 12.0, "p90": 15.0},
             )
             session.add(pricing_option)
+            # The media packages for creative assignments book prod_1 (fk_media_packages_product),
+            # so it is stored first, and each is booked on its contract.
+            session.flush()
+            for package_id, name in (
+                ("package_1", "Package 1"),
+                ("package_2", "Package 2"),
+                ("package_buyer_ref", "Package Buyer Ref"),
+            ):
+                config = {"package_id": package_id, "product_id": "prod_1", "name": name, "status": "active"}
+                session.add(
+                    MediaPackage(
+                        media_buy_id="test_media_buy_1",
+                        package_id=package_id,
+                        tenant_id="creative_test",
+                        package_config=booked_on(config, test_product),
+                    )
+                )
             session.commit()  # Commit media_packages and product
 
         # Store test data for easy access

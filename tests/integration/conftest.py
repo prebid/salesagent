@@ -69,17 +69,41 @@ def make_media_buy(tenant_id: str, principal_id: str, media_buy_id: str, **kwarg
     )
 
 
-def make_package(media_buy_id: str, package_id: str, **kwargs) -> MediaPackage:
-    """Helper to construct a MediaPackage ORM object."""
-    defaults = {
-        "package_config": {"name": f"Package {package_id}", "test": True},
-    }
-    defaults.update(kwargs)
+def make_package(
+    media_buy_id: str,
+    package_id: str,
+    *,
+    tenant_id: str | None = None,
+    package_config: dict | None = None,
+    **kwargs,
+) -> MediaPackage:
+    """Helper to construct a MediaPackage ORM object booking ``FIXTURE_PRODUCT_ID``.
+
+    The tenant must hold that product (:func:`hold_fixture_product`): a package books a product
+    its tenant holds (``fk_media_packages_product``). A row appended to ``MediaBuy.packages``
+    takes its buy's tenant; a row added on its own names it with *tenant_id*. *package_config*
+    adds to the stored document, which always names the product.
+    """
+    from tests.factories.media_buy import FIXTURE_PRODUCT_ID
+
+    config = {"name": f"Package {package_id}", "test": True} if package_config is None else dict(package_config)
+    if tenant_id is not None:
+        kwargs["tenant_id"] = tenant_id
     return MediaPackage(
         media_buy_id=media_buy_id,
         package_id=package_id,
-        **defaults,
+        package_config={"product_id": FIXTURE_PRODUCT_ID, **config},
+        **kwargs,
     )
+
+
+def hold_fixture_product(session, tenant_id: str) -> None:
+    """The tenant holds ``FIXTURE_PRODUCT_ID``, which :func:`make_package` rows book."""
+    from tests.factories.media_buy import FIXTURE_PRODUCT_ID, ensure_booked_product
+    from tests.utils.database_helpers import bind_factories_to_session
+
+    with bind_factories_to_session(session):
+        ensure_booked_product(session, session.get(Tenant, tenant_id), FIXTURE_PRODUCT_ID)
 
 
 @pytest.fixture

@@ -861,6 +861,29 @@ def ad_server_stand_in(adapter: Any = None) -> Iterator[MagicMock]:
         yield patcher.stand_in_builder
 
 
+def buys_on_one_adapter(adapter_of: Callable[[], Any]) -> Any:
+    """For a unit test with no database: every stored buy the caller groups reaches the adapter *adapter_of* answers.
+
+    Production groups a buy through the products its packages book, which a unit test's
+    mocked repositories cannot read. Every stored buy reaches its adapter (each package books
+    a product its tenant holds, ``fk_media_packages_product``), so the stand-in puts the buys
+    ``BuyAdapters.of`` is handed in one group on that adapter, read when the buys are grouped,
+    for the caller it was built with. Not started: the caller starts and stops it.
+    """
+    from unittest.mock import patch
+
+    from src.core.adapter_factory import BuyAdapters, BuyGroup, ConnectionKey, StoredBuys
+
+    def of(self: BuyAdapters, buys: Any) -> StoredBuys:
+        media_buy_ids = tuple(dict.fromkeys(buy.media_buy_id for buy in buys))
+        group = BuyGroup(
+            key=ConnectionKey("stand-in"), identity=self._identity, adapter=adapter_of(), media_buy_ids=media_buy_ids
+        )
+        return StoredBuys(groups=(group,) if media_buy_ids else (), requested=media_buy_ids)
+
+    return patch.object(BuyAdapters, "of", of)
+
+
 class AdServerRecordMixin:
     """An env whose scenario sets the tenant's ``adapter_config`` record: the ad server the factory reads.
 

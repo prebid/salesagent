@@ -208,7 +208,7 @@ def _create_media_buy(
 
     # Also create the MediaPackage rows, which are the buy's packages: each carries the
     # pricing_info create stores with it, the terms the delivery report prices it from.
-    session.add_all(package_rows_for(media_buy_id, raw_request.get("packages", [])))
+    session.add_all(package_rows_for(media_buy_id, raw_request.get("packages", []), tenant_id=tenant_id))
 
     return buy
 

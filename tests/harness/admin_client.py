@@ -279,9 +279,12 @@ def guarded_admin_client(
 def request_product_deletion(client: AdminClient, tenant_id: str, product_id: str) -> AdminResponse:
     """The seller asks the Admin UI's product delete route to delete *product_id* of *tenant_id*, on *client*.
 
-    Returns the route's answer: a product a media buy books is refused (``ProductBooked``).
+    Returns the route's answer: a product a media buy books is refused (``ProductBooked``). The
+    products page's fetch sends a JSON content type, so the app answers a refusal as JSON.
     """
-    return client.request("DELETE", f"/tenant/{tenant_id}/products/{product_id}/delete")
+    return client.request(
+        "DELETE", f"/tenant/{tenant_id}/products/{product_id}/delete", headers={"Content-Type": "application/json"}
+    )
 
 
 class AdminOperatorMixin:

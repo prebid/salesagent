@@ -313,10 +313,11 @@ def test_every_precheck_handles_the_index_verdict():
 #: boundary, and ``SigningKey.uq_signing_keys_tenant_kid`` on ``(tenant_id, kid)``
 #: — a real UNIQUE constraint (``e7a2c40b91d5_add_signing_keys_table``), not a PK
 #: subset: ``signing_keys`` keys on a surrogate ``id``, so the natural key is
-#: separately declared and separately enforced.
-EXPECTED_DECLARED_TUPLES = 20
+#: separately declared and separately enforced. ``MediaBuy.uq_media_buys_media_buy_tenant``
+#: is the key a package names its buy by (``fk_media_packages_media_buy``, #2964).
+EXPECTED_DECLARED_TUPLES = 21
 EXPECTED_DECLARED_MODELS = 17
-EXPECTED_FORM_COUNTS = {"unique-constraint": 12, "unique-index": 5, "column-unique": 3}
+EXPECTED_FORM_COUNTS = {"unique-constraint": 13, "unique-index": 5, "column-unique": 3}
 
 #: Excluded, never truncated — the column subset these name is NOT unique in the DB.
 EXPECTED_UNUSABLE = {

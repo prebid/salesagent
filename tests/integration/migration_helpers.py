@@ -224,6 +224,32 @@ def seed_account(
         )
 
 
+def seed_principal(engine, *, tenant_id: str, principal_id: str) -> None:
+    """Insert a principals row directly, with no platform mappings and a placeholder token hash."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO principals (tenant_id, principal_id, name, platform_mappings, token_hash, token_prefix) "
+                "VALUES (:tid, :pid, 'Migration Principal', '{}'::jsonb, :hash, 'mig')"
+            ),
+            {"tid": tenant_id, "pid": principal_id, "hash": "0" * 64},
+        )
+
+
+def seed_media_buy(engine, *, media_buy_id: str, tenant_id: str, principal_id: str, account_id: str | None) -> None:
+    """Insert an active media_buys row directly, with an empty stored request; *account_id* None writes SQL NULL."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO media_buys (media_buy_id, tenant_id, principal_id, order_name, advertiser_name, "
+                "start_date, end_date, status, raw_request, account_id) "
+                "VALUES (:mbid, :tid, :pid, 'Order', 'Advertiser', DATE '2026-01-10', DATE '2026-01-20', "
+                "'active', '{}'::jsonb, :aid)"
+            ),
+            {"mbid": media_buy_id, "tid": tenant_id, "pid": principal_id, "aid": account_id},
+        )
+
+
 def seed_product(
     engine, *, tenant_id: str, product_id: str, inventory_profile_id: int | None = None, **jsonb_columns: Any
 ) -> None:

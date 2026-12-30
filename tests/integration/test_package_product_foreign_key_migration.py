@@ -17,6 +17,8 @@ from tests.integration.migration_helpers import (
     run_alembic_downgrade,
     run_alembic_upgrade,
     seed_account,
+    seed_media_buy,
+    seed_principal,
     seed_product,
 )
 
@@ -42,29 +44,14 @@ def at_previous(migration_db):
     )
     seed_account(engine, tenant_id=_TENANT, account_id=_ACCOUNT, domain=None, operator=None)
     seed_product(engine, tenant_id=_TENANT, product_id=_PRODUCT)
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                "INSERT INTO principals (tenant_id, principal_id, name, platform_mappings, token_hash, token_prefix) "
-                "VALUES (:tid, :pid, 'Migration Principal', '{}'::jsonb, :hash, 'mig')"
-            ),
-            {"tid": _TENANT, "pid": _PRINCIPAL, "hash": "0" * 64},
-        )
+    seed_principal(engine, tenant_id=_TENANT, principal_id=_PRINCIPAL)
     return engine, db_url
 
 
 def _seed_buy(engine, media_buy_id: str, *product_ids: str) -> None:
     """A buy with one package per *product_ids* entry, each booking that product."""
+    seed_media_buy(engine, media_buy_id=media_buy_id, tenant_id=_TENANT, principal_id=_PRINCIPAL, account_id=_ACCOUNT)
     with engine.begin() as conn:
-        conn.execute(
-            text(
-                "INSERT INTO media_buys (media_buy_id, tenant_id, principal_id, order_name, advertiser_name, "
-                "start_date, end_date, status, raw_request, account_id) "
-                "VALUES (:mbid, :tid, :pid, 'Order', 'Advertiser', DATE '2026-01-10', DATE '2026-01-20', "
-                "'active', '{}'::jsonb, :aid)"
-            ),
-            {"mbid": media_buy_id, "tid": _TENANT, "pid": _PRINCIPAL, "aid": _ACCOUNT},
-        )
         for index, product_id in enumerate(product_ids):
             conn.execute(
                 text(

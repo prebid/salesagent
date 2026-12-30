@@ -9,6 +9,7 @@ adapter factory's grouping (``BuyAdapters.of``) reads no package again. Whether 
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -42,7 +43,9 @@ def _statements() -> Iterator[list[str]]:
 
 
 def _package_reads(statements: list[str]) -> list[str]:
-    return [statement for statement in statements if "FROM media_packages" in statement]
+    # The composite key (media_buy_id, tenant_id) is not the buy's primary key, so selectinload
+    # reads the packages JOINed to media_buys rather than FROM media_packages alone.
+    return [statement for statement in statements if re.search(r"\b(FROM|JOIN) media_packages\b", statement)]
 
 
 def _read_the_buys(buy_count: int, *, one_held_first: bool = False) -> tuple[list[str], dict[str, list[str]], int]:
