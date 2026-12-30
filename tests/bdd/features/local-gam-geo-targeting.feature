@@ -38,7 +38,7 @@
 # `PRODUCT_UNAVAILABLE`", which names another code. Graded for every adapter by BR-UC-002
 # @T-UC-002-ext-f-geo-disjoint and BR-UC-003 @T-UC-003-ext-geo-disjoint.
 #
-# Storyboards at the pin do grade regions: dist/compliance/3.2.7/domains/media-buy/scenarios/
+# Storyboards at the pin do grade regions: dist/compliance/3.2.14/domains/media-buy/scenarios/
 # geo_region_targeting.yaml, geo_region_all_values_support.yaml and
 # geo_region_exclusion_support.yaml. Each requires a structured declaration (for example
 # media_buy.execution.targeting.geo_regions.countries.FR.values), so none applies to a seller
@@ -60,7 +60,7 @@
 # @source repo=adcp ref=v3.2.7 path=docs/media-buy/advanced-topics/targeting.mdx
 # @source repo=adcp ref=v3.2.7 path=docs/protocol/get_adcp_capabilities.mdx
 # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L3/error-handling.mdx
-# @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/domains/media-buy/scenarios/geo_region_targeting.yaml
+# @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/domains/media-buy/scenarios/geo_region_targeting.yaml
 Feature: A Google Ad Manager seller books exactly the geo the buyer's targeting overlay names (local)
 
   @T-UC-002-local-gam-geo-booked @extension
