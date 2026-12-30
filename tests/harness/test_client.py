@@ -848,7 +848,12 @@ class TestA2AHttpResultContract:
             origin.respond_in_sequence([(200, json.dumps(frame).encode()) for frame in frames])
             env = _origin_env(origin, env_cls=A2ATaskOwnershipEnv)
             env.skill = "update_media_buy"
-            env.parameters = {"media_buy_id": "existing-buy", "context": {"trace": "native-receipt"}}
+            account = {"account_id": "receipt-account"}
+            env.parameters = {
+                "account": account,
+                "media_buy_id": "existing-buy",
+                "context": {"trace": "native-receipt"},
+            }
             declared_skill = env.A2A_SKILL
 
             expected_reads = []
@@ -879,7 +884,9 @@ class TestA2AHttpResultContract:
                 assert request.path == "/a2a"
                 assert request.json()["params"]["message"]["parts"][0]["data"] == {
                     "skill": "update_media_buy" if action == "invoke" else "get_task_status",
-                    "parameters": env.parameters if action == "invoke" else {"task_id": "durable-adcp-handle"},
+                    "parameters": env.parameters
+                    if action == "invoke"
+                    else {"task_id": "durable-adcp-handle", "account": account},
                 }
 
     @pytest.mark.parametrize("entrypoint", ["reader", "deliver_a2a"])

@@ -13,15 +13,9 @@ host names nothing on the compose network errors every check with ``getaddrinfo 
 while MCP is unaffected, because it reads no card. One tenant per front keeps each card true
 about the agent that served it, and ``virtual_host`` is unique, so the two cannot collide.
 
-WHY THE INVENTORY IS READ, NOT WRITTEN HERE. 49 of the 52 pinned storyboards name
-``test-kits/acme-outdoor.yaml`` as their ``prerequisites.test_kit``; it is the seller-side
-fixture contract, and it is data in the bundle. A copy of it in this file would be wrong
-the day the pin moves, and wrong SILENTLY: the rows would still seed, the storyboard would
-still run, and only the match it grades would stop matching. So the domains come out of the
-kit, and the version of the kit is the same pin the runner grades against —
-``storyboard_spec.pinned_version`` is ``adcp.get_adcp_spec_version()`` (the installed
-wheel's own answer) and ``adcp_home`` prefers the published, sha256-verified release bundle
-the conformance job downloads. One artifact, both sides.
+Read inventory from the same release kit the runner grades. Both use
+``storyboard_spec.pinned_version`` and the published bundle resolved by
+``adcp_home``. The Python SDK can target a different patch release.
 
 SCOPE: THIS TENANT ONLY. Nothing here touches the CI tenant, the isolation tenant or the
 demo tenant. The kit describes one buyer against one seller, and its inventory is seeded
@@ -64,7 +58,7 @@ STORYBOARD_VIRTUAL_HOST = "storyboard.adcp.test:8443"
 #: import a Python constant — the two must move together.
 STORYBOARD_TOKEN = "storyboard-test-token"
 
-#: The test kit 49 of the 52 pinned storyboards name as their ``prerequisites.test_kit``,
+#: The inventory kit named by storyboard ``prerequisites.test_kit``,
 #: relative to the bundle's ``compliance/`` root.
 STORYBOARD_TEST_KIT = "test-kits/acme-outdoor.yaml"
 
@@ -72,6 +66,14 @@ STORYBOARD_TEST_KIT = "test-kits/acme-outdoor.yaml"
 #: the per-buyer-agent billing gate. Its ``commercial_relationship`` is the onboarding state
 #: the seller records for the calling agent before the storyboard runs.
 BILLING_GATE_TEST_KIT = "test-kits/billing-gate-runner.yaml"
+
+
+def grading_compliance_root() -> Path:
+    """Resolve the test tenant's fixtures only when seeding, after bundle setup."""
+    from scripts.audit import storyboard_spec
+
+    version = storyboard_spec.pinned_version(project_root)
+    return storyboard_spec.dist_root(storyboard_spec.adcp_home(project_root, version), version)
 
 
 def _kit(name: str) -> dict:
@@ -83,10 +85,7 @@ def _kit(name: str) -> dict:
     """
     import yaml
 
-    from scripts.audit import storyboard_spec
-
-    version = storyboard_spec.pinned_version(project_root)
-    kit_path = storyboard_spec.adcp_home(project_root, version) / "compliance" / name
+    kit_path = grading_compliance_root() / name
     if not kit_path.is_file():
         raise FileNotFoundError(
             f"pinned test kit not found at {kit_path}. The storyboard tenant is READ from the bundle, "
@@ -175,10 +174,7 @@ def _kit_accounts() -> tuple[tuple[tuple[str, str, bool], ...], tuple[str, ...]]
     """
     import yaml
 
-    from scripts.audit import storyboard_spec
-
-    version = storyboard_spec.pinned_version(project_root)
-    compliance = storyboard_spec.adcp_home(project_root, version) / "compliance"
+    compliance = grading_compliance_root()
     if not compliance.is_dir():
         raise FileNotFoundError(
             f"pinned compliance bundle not found at {compliance}. The storyboard tenant's accounts are READ "

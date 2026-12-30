@@ -48,7 +48,7 @@ Feature: Canonical format options a seller stores are announced to buyers on the
   # @source repo=adcp ref=v3.2.7 path=docs/creative/canonical-formats.mdx
   # @source repo=adcp ref=v3.2.7 path=docs/creative/canonical-formats-migration.mdx
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/registries/v1-canonical-mapping.json
-  # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/canonical_formats.yaml
+  # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/protocols/media-buy/scenarios/canonical_formats.yaml
 
   Background:
     Given a tenant is configured for product discovery

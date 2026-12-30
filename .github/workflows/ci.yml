@@ -588,9 +588,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: ./.github/actions/_free-runner-disk
-      # The report generators below import `adcp` and `pyyaml`, and the bundle
-      # action resolves the pin from that same installed SDK, so this job needs
-      # the project venv. It did not before: it only ever drove docker compose.
+      # Bundle resolution and report generation use the project venv.
       - uses: ./.github/actions/_setup-env
       # The pinned compliance/schema bundle is a GitHub release asset, not an npm
       # dependency, so it is fetched host-side into the bind-mounted tree that the
@@ -598,12 +596,13 @@ jobs:
       # `storyboard` tox env's commands_pre runs `npm ci` inside that container,
       # where the Node that executes the runner actually lives.
       #
-      # Same action as the unit job, so both take the version from ONE source —
-      # the installed SDK. This job hardcoded v3.1.1 while the unit job
-      # regex-parsed it out of the prose of docs/adcp-spec-version.md; the two
-      # could disagree with each other and both could disagree with the wheel.
+      # The unit guards and the live runner share .storyboard-version.
       - id: bundle
         uses: ./.github/actions/_adcp-bundle
+      - name: Check BDD sources, snapshot and signing kit against the downloaded release
+        env:
+          ADCP_HOME: ${{ steps.bundle.outputs.bundle-dir }}
+        run: uv run pytest -q tests/unit/test_storyboard_compliance_pin.py
       # No host Postgres / host ports: run_all_tests.sh builds the pinned
       # creative agent, brings the stack up, waits for health, and executes tox
       # inside the compose network — the runner reaches the agent at
@@ -613,9 +612,8 @@ jobs:
       # storyboard grades a deployed seller, so it needs the forward-compatible request
       # boundary, and a grading deployment is not a production one
       # (docker-compose.e2e.yml says why). The shared adcp-server behind proxy:8000
-      # stays on development strictness for the BDD In-Network job above. (_setup-env IS
-      # present above, but only so the report-publishing step below has a venv;
-      # the conformance run itself uses none of it.)
+      # stays on development strictness for the BDD In-Network job above. The host
+      # venv runs the bundle guards and reports. Conformance itself runs in compose.
       # Identical shape to the BDD In-Network job above; hand-rolling a compose
       # lifecycle here is what made this job fail on every earlier attempt.
       - name: Run storyboard conformance in-network
@@ -656,6 +654,7 @@ jobs:
         if: always()
         env:
           ADCP_BUNDLE: ${{ steps.bundle.outputs.bundle-dir }}
+          GRADING_VERSION: ${{ steps.bundle.outputs.version }}
         # tee, not >>: the summary is readable by a person in the web UI and by
         # nothing else — GitHub exposes no API for a step summary. Sending the
         # table to stdout as well puts it in the job LOG, where `gh run view
@@ -676,6 +675,7 @@ jobs:
         # fail the job; a protocol below its pass floor does (test_storyboard_check).
         run: |
           set -o pipefail
+          echo "Grading bundle: AdCP $GRADING_VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
           uv run python scripts/audit/storyboard_runner_score.py --repo . --adcp "$ADCP_BUNDLE" --markdown | tee -a "$GITHUB_STEP_SUMMARY"
           uv run python scripts/audit/storyboard_runner_score.py --repo . --adcp "$ADCP_BUNDLE" --jsonl \
             | jq -rs 'if length > 0 then "::warning title=Storyboard conformance gaps::\(length) failing checks in \(map(.storyboard_id) | unique | length) storyboards. Reported, not a regression: see the job summary." else empty end'

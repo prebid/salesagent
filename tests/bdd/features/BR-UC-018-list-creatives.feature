@@ -998,7 +998,7 @@ Feature: BR-UC-018 List Creatives
     # supported_protocols=[media_buy] only, so this behavior is schema-grounded for us,
     # not storyboard-graded (matches the sibling scenarios in this file already tagged
     # @schema-v3.1 for the same undeclared-protocol reason).
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/creative/index.yaml phase=list_and_filter step=list_all
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/creative/index.yaml phase=list_and_filter step=list_all
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/creative/list-creatives-response.json pointer=/properties/creatives/items/oneOf
 
   @T-UC-018-storyboard-filter-by-format-id-object @schema-v3.1 @v3-1 @list-filter @format-id-object

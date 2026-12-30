@@ -10,7 +10,7 @@ Closes #
 
 ## Spec
 
-<!-- Protocol-behavior changes: spec section, pinned version (`adcp.get_adcp_spec_version()`), and storyboard step or "ungraded". Otherwise: "N/A, no protocol behavior". -->
+<!-- Protocol-behavior changes: cite the spec section at `adcp.get_adcp_spec_version()` and the storyboard step at `.storyboard-version`, or say "ungraded". Otherwise: "N/A, no protocol behavior". -->
 
 ## Verification
 
