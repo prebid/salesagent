@@ -89,9 +89,10 @@ def live_db_env(live_server: dict):
     from sqlalchemy.orm import Session
 
     from src.core.database.database_session import _pydantic_json_serializer
+    from src.core.database.db_config import sqlalchemy_url
     from tests.factories import ALL_FACTORIES
 
-    engine = create_engine(live_server["postgres"], json_serializer=_pydantic_json_serializer)
+    engine = create_engine(sqlalchemy_url(live_server["postgres"]), json_serializer=_pydantic_json_serializer)
     session = Session(engine)
     for f in ALL_FACTORIES:
         assert f._meta.sqlalchemy_session is None, (
@@ -130,8 +131,9 @@ def live_repo_session(live_server: dict):
     from sqlalchemy.orm import Session
 
     from src.core.database.database_session import _pydantic_json_serializer
+    from src.core.database.db_config import sqlalchemy_url
 
-    engine = create_engine(live_server["postgres"], json_serializer=_pydantic_json_serializer)
+    engine = create_engine(sqlalchemy_url(live_server["postgres"]), json_serializer=_pydantic_json_serializer)
     session = Session(engine)
     try:
         yield _LiveDBEnv(session)

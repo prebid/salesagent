@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from src.admin.blueprints.principals import _platform_mappings_from_form
+from src.admin.blueprints.principals import _platform_mappings_from_form, _with_stored_settings
 
 
 @pytest.mark.parametrize(
@@ -27,10 +27,14 @@ from src.admin.blueprints.principals import _platform_mappings_from_form
 def test_edit_preserves_adapter_settings(platform, form, settings, expected_id):
     stored = {platform: {"advertiser_id": "old", "enabled": False, **settings}}
     before = deepcopy(stored)
-    mappings, refusal = _platform_mappings_from_form("buyer", form, stored_mappings=stored)
+    mappings, refusal = _platform_mappings_from_form("buyer", form)
 
     assert refusal is None
-    assert mappings[platform] == {**settings, "advertiser_id": expected_id, "enabled": True}
+    assert _with_stored_settings(mappings, stored)[platform] == {
+        **settings,
+        "advertiser_id": expected_id,
+        "enabled": True,
+    }
     assert stored == before
 
 

@@ -533,6 +533,20 @@ def when_script_asks_for_gam_request(ctx: dict, request: str) -> None:
     ctx["admin_page"] = _env(ctx).fetch(method, path.format(tenant=_other_tenant_id(ctx)), body)
 
 
+@when(parsers.parse('the advertisers page saves advertiser "{principal_id}"\'s platform mappings as {posted}'))
+def when_advertisers_page_saves_mappings(ctx: dict, principal_id: str, posted: str) -> None:
+    env = _env(ctx)
+    ctx["admin_page"] = env.fetch_tenant_route(
+        env.tenant_id, f"principal/{principal_id}/update_mappings", {"platform_mappings": json.loads(posted)}
+    )
+
+
+@then(parsers.parse('advertiser "{principal_id}" is still registered with the platform mappings {mappings}'))
+def then_advertiser_keeps_mappings(ctx: dict, principal_id: str, mappings: str) -> None:
+    stored = _env(ctx).platform_mappings_of(principal_id)
+    assert stored == json.loads(mappings), f"advertiser {principal_id} is registered with {stored}"
+
+
 @when("the settings page starts an orders sync of this tenant")
 def when_script_starts_own_orders_sync(ctx: dict) -> None:
     method, path, body = _AD_SERVER_REQUESTS["an orders sync"]
