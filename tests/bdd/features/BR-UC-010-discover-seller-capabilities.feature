@@ -223,7 +223,7 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # Observable set pinned (was "system state should be unchanged"): the storyboard
     # defines the read-only obligation (stateful: false); the exact tables snapshot is
     # the local observable — the four mutable tables a capabilities call could touch.
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/capability-discovery.yaml pointer=/phases/0/steps (stateful: false on both storyboard steps)
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/capability-discovery.yaml pointer=/phases/0/steps (stateful: false on both storyboard steps)
     # Step definition must pin a concrete state snapshot (row counts / updated-at) — spec
     # defines the read-only obligation, the observable set is a local choice.
 
@@ -356,7 +356,7 @@ Feature: BR-UC-010 Discover Seller Capabilities
   # storyboard's own narrative calls an agent that 200s a bad credential one that "is
   # ignoring credentials entirely".
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enumDescriptions/AUTH_INVALID
-  # @source repo=adcp ref=v3.2.7 path=static/compliance/source/universal/security.yaml pointer=/prerequisites/description
+  # @source repo=adcp ref=v3.2.14 path=static/compliance/source/universal/security.yaml pointer=/prerequisites/description
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/required
   @T-UC-010-auth @auth @invariant @partition @boundary @post-s1 @post-s2
   Scenario Outline: Authentication policy for capabilities discovery
@@ -439,7 +439,7 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # is unknown"), never a guessed display-only allowlist; that omission is graded by
     # @T-UC-010-degradation-partitions and the no-cascade rule by
     # @T-UC-010-degradation-no-cascade.
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/capability-discovery.yaml pointer=/phases/0/steps/0/validations (check: response_schema)
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/capability-discovery.yaml pointer=/phases/0/steps/0/validations (check: response_schema)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/portfolio/properties/publisher_domains (required, minItems 1)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/portfolio/properties/primary_channels
     # LOCAL EDIT (2026-12-20): the rows whose adapter is unavailable moved to
@@ -477,7 +477,7 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # seller's own host is never a stand-in: a tenant is a sales agent, its host is not a
     # publisher, and a buyer that fetches that host's adagents.json finds no authorization
     # (authorized-properties.mdx "Missing adagents.json: Treat as unauthorized (fail closed)").
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/capability-discovery.yaml pointer=/phases/0/steps/0/validations (check: response_schema)
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/capability-discovery.yaml pointer=/phases/0/steps/0/validations (check: response_schema)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/portfolio/properties/publisher_domains (required, minItems 1)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/protocol-envelope.json pointer=/properties/adcp_error (envelope error-signal for fatal failures — absent on a successful degraded response)
     # @source repo=adcp ref=v3.2.7 path=docs/governance/property/authorized-properties.mdx section="Error Handling"
@@ -719,7 +719,7 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # machine validations grade response_schema + context echo — note: partially graded).
     # @bva protocols: media_buy (first enum value)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-request.json pointer=/properties/protocols
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/capability-discovery.yaml pointer=/phases/0/steps (get_capabilities_filtered)
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/capability-discovery.yaml pointer=/phases/0/steps (get_capabilities_filtered)
 
   @T-UC-010-ext-d-all-protocols @extension @ext-d @boundary @partition
   Scenario: signals governance sponsored_intelligence creative (last enum value) — filter naming all protocols returns full response
@@ -809,7 +809,7 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # machine-graded by capability-discovery.yaml on both storyboard steps.
     # POST-S9: Application context echoed unchanged
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/protocol-envelope.json pointer=/properties/context
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/universal/capability-discovery.yaml pointer=/phases/0/steps/0/validations (field_value context.correlation_id)
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/universal/capability-discovery.yaml pointer=/phases/0/steps/0/validations (field_value context.correlation_id)
 
   @T-UC-010-ext-e-absent @context @invariant @partition @boundary
   Scenario: context_absent — no context in request means no context in response
@@ -1181,7 +1181,7 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # It still catches a seller that echoes the ADVERTISED version, stops truncating to
     # MAJOR.MINOR, or drops the stamp — which is what this assertion is for.
     # POST-S16: Buyer knows which release answered its call
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/version-negotiation.yaml pointer=/phases/0/steps/0/validations
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/version-negotiation.yaml pointer=/phases/0/steps/0/validations
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/version-envelope.json pointer=/properties/adcp_version/pattern
 
   @T-UC-010-v31-build-version @v31 @main-flow @post-s17 @boundary
@@ -2174,7 +2174,7 @@ Feature: BR-UC-010 Discover Seller Capabilities
     # and takes the require_human ceiling ("ai_assisted is intentionally not part of the
     # enum"). Mirror upstream.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/creative_approval_mode
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml
 
     Examples:
       | partition_boundary                                              | configured    | expected                  |

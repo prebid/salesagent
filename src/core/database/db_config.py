@@ -9,6 +9,18 @@ from urllib.parse import urlparse
 
 from src.core.config import get_settings
 
+_SQLALCHEMY_SCHEME = "postgresql+psycopg2"
+_POSTGRES_SCHEMES = {"postgres", "postgresql", _SQLALCHEMY_SCHEME}
+
+
+def sqlalchemy_url(dsn: str) -> str:
+    """Select psycopg2 for SQLAlchemy 2.1 while keeping libpq DSNs driver-neutral."""
+    scheme, separator, address = dsn.partition("://")
+    if not separator or scheme not in _POSTGRES_SCHEMES:
+        raise ValueError("Expected a PostgreSQL connection URL")
+    # Preserve percent-encoded credentials, socket paths and connection options verbatim.
+    return f"{_SQLALCHEMY_SCHEME}://{address}"
+
 
 class DatabaseConfig:
     """PostgreSQL database configuration, read off the settings."""
@@ -42,7 +54,7 @@ class DatabaseConfig:
 
         parsed = urlparse(url)
 
-        if parsed.scheme not in ["postgres", "postgresql"]:
+        if parsed.scheme not in _POSTGRES_SCHEMES:
             raise ValueError(
                 f"Unsupported database scheme: {parsed.scheme}. Only PostgreSQL is supported. Use 'postgresql://' URLs."
             )
@@ -78,8 +90,8 @@ class DatabaseConfig:
         """Get connection string for SQLAlchemy.
 
         Handles both TCP and Unix socket connections:
-        - TCP: postgresql://user:pass@host:port/dbname?sslmode=...
-        - Unix socket: postgresql://user:pass@/dbname?host=/path/to/socket
+        - TCP: postgresql+psycopg2://user:pass@host:port/dbname?sslmode=...
+        - Unix socket: postgresql+psycopg2://user:pass@/dbname?host=/path/to/socket
         """
         config = DatabaseConfig.get_db_config()
 
@@ -94,10 +106,11 @@ class DatabaseConfig:
         # Check if host is a Unix socket path (starts with /)
         if host.startswith("/"):
             # Unix socket: put path in query string, not in authority
-            return f"postgresql://{auth}@/{config['database']}?host={host}"
+            address = f"{auth}@/{config['database']}?host={host}"
         else:
             # TCP connection: standard format
-            return f"postgresql://{auth}@{host}:{config['port']}/{config['database']}?sslmode={config['sslmode']}"
+            address = f"{auth}@{host}:{config['port']}/{config['database']}?sslmode={config['sslmode']}"
+        return sqlalchemy_url(f"postgresql://{address}")
 
 
 class DatabaseConnection:

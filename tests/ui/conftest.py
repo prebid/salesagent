@@ -111,6 +111,7 @@ def _ensure_test_auth_enabled(server_db_url):
     # and its absence afterwards fails loud. (#1418)
     from scripts.setup.setup_tenant import TenantAlreadyExistsError, TenantSetup, create_tenant
     from src.adapters import mock
+    from src.core.database.db_config import sqlalchemy_url
 
     try:
         create_tenant(
@@ -119,7 +120,7 @@ def _ensure_test_auth_enabled(server_db_url):
     except TenantAlreadyExistsError:
         pass  # a previous session created it; the check below still runs
 
-    engine = create_engine(db_url)
+    engine = create_engine(sqlalchemy_url(db_url))
     with engine.connect() as conn:
         missing = conn.execute(text("SELECT 1 FROM tenants WHERE tenant_id = 'default'")).first() is None
         if missing:

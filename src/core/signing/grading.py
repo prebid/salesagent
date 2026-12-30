@@ -30,11 +30,12 @@ class SignedRequestsGrading(BaseModel):
     does not declare.
 
     ``replay_cap`` and ``replay_ttl_seconds`` tune the replay store for this counterparty's
-    requests.
+    requests. Set ``replay_cap_keyid`` to limit the override to one signing key.
     """
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     jwks: dict[str, Any]
     replay_cap: int | None = Field(default=None, gt=0)
+    replay_cap_keyid: str | None = Field(default=None, min_length=1)
     replay_ttl_seconds: float | None = Field(default=None, gt=0)

@@ -207,6 +207,9 @@ def _run_storyboard_session(
         tmp_path,
         env={
             **stub_env,
+            # A stubbed run must collect even on a machine without grading keys.
+            # Hide any downloaded bundle or developer checkout from this session.
+            "ADCP_HOME": str(tmp_path / "no-bundle-here"),
             **fetch_env,
             **ledger_env,
             # These two are the overrides that make the bundle resolve, so the

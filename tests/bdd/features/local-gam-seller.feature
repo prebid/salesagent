@@ -42,7 +42,7 @@
 # declares that with its own reason (GamSellerMixin).
 #
 # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx
-# @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/specialisms/sales-non-guaranteed/index.yaml pointer=/phases/create_buy
+# @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/specialisms/sales-non-guaranteed/index.yaml pointer=/phases/create_buy
 # @source repo=adcp ref=v3.2.7 path=docs/snippets/compliance-error-codes.mdx
 # @source repo=adcp ref=v3.2.7 path=docs/building/operating/transport-errors.mdx
 # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
@@ -212,7 +212,7 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
   # "Wire placement"). error.field names the stored setting: core/error.json @ 3.2.7 defines
   # field as the "Field path associated with the error in JSONPath-lite format" and does not
   # say which document the path is in. The seller refuses before it writes anything to GAM.
-  # Ungraded at 3.2.7: no storyboard under dist/compliance/3.2.7/ grades a seller emitting it.
+  # Ungraded at 3.2.14: no storyboard under dist/compliance/3.2.14/ grades a seller emitting it.
   @T-UC-002-local-gam-native-template-refused @extension
   Scenario: A product whose native_style_id is not a GAM id refuses the buy, and nothing is written to GAM
     Given a valid create_media_buy request

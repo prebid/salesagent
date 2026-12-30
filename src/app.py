@@ -47,6 +47,7 @@ from src.core.tools._boundary import failure_response
 from src.core.tools._wire import to_wire
 from src.landing import generate_tenant_landing_page
 from src.landing.landing_page import generate_fallback_landing_page
+from src.routes.api_v1 import REST_COMPONENT_SCHEMAS
 from src.routes.api_v1 import router as api_v1_router
 from src.routes.health import debug_router as health_debug_router
 from src.routes.health import router as health_router
@@ -117,14 +118,29 @@ async def app_lifespan(app: FastAPI):
 # here is in the creative-agent CLIENT, consuming another agent's stream, and is untouched.
 mcp_app = mcp.http_app(path="/", json_response=True, stateless_http=True)
 
+
+class _SalesAgentAPI(FastAPI):
+    def openapi(self) -> dict[str, Any]:
+        # FastAPI can rebuild the document when routes change, including at startup.
+        # Each new document needs the DTOs referenced by openapi_extra because
+        # serve validates REST bodies outside FastAPI.
+        previous = self.openapi_schema
+        schema = super().openapi()
+        if schema is not previous:
+            schema.setdefault("components", {}).setdefault("schemas", {}).update(REST_COMPONENT_SCHEMAS)
+        return schema
+
+
 # Create the root FastAPI app with combined lifespans so that both
 # the MCP schedulers (delivery webhooks, media-buy status) and any
 # future app-level startup/shutdown hooks fire correctly.
-app = FastAPI(
+app = _SalesAgentAPI(
     title="AdCP Sales Agent",
     description="Unified REST API for the AdCP Sales Agent. Also serves MCP at /mcp and A2A at /a2a.",
     version="1.0.0",
     lifespan=combine_lifespans(app_lifespan, mcp_app.lifespan),
+    # Logfire is for AI spans. HTTP spans would also export OAuth callback query strings.
+    telemetry={"tracing": False, "metrics": False, "logs": False},
 )
 
 # Mount MCP at /mcp behind NOTHING.
@@ -540,24 +556,6 @@ async def a2a_messageid_compatibility_middleware(request: Request, call_next):
 app.include_router(api_v1_router)
 
 
-def _openapi_with_rest_components() -> dict[str, Any]:
-    """The generated OpenAPI document, with every REST request body's nested models resolvable.
-
-    The REST routes advertise their DTOs through ``openapi_extra`` with ``$ref``s aimed at
-    ``#/components/schemas/<Model>``; FastAPI only populates ``components/schemas`` for models
-    it validates itself, and it does not validate those bodies (``serve`` does). So the
-    models the refs name are merged in here, once, from the same DTOs -- one declaration,
-    published in one place, resolvable from the document root.
-    """
-    from fastapi.openapi.utils import get_openapi
-
-    from src.routes.api_v1 import REST_COMPONENT_SCHEMAS
-
-    schema = get_openapi(title=app.title, version=app.version, description=app.description, routes=app.routes)
-    schema.setdefault("components", {}).setdefault("schemas", {}).update(REST_COMPONENT_SCHEMAS)
-    return schema
-
-
 def include_optional_routers(target: FastAPI, deployment: Settings) -> None:
     """Mount the routes a deployment opts into, and no others.
 
@@ -690,9 +688,5 @@ app.router.routes.insert(1, Route("/landing", _handle_landing_page, methods=["GE
 logger.info("FastAPI app created: MCP at /mcp, A2A at /a2a, Admin at /admin")
 
 
-# Assembled LAST, after every route this module registers. ``get_openapi`` reads ``app.routes``
-# at the moment it is called, so assigning this ahead of a router drops that router's paths from
-# the document -- measured at 15 published against 23 eligible when it sat between two routers.
-# The A2A, landing and agent-card routes are plain Starlette ``Route``s, which FastAPI never
-# documents, so 23 ``APIRoute`` paths is the whole document and their absence is by design.
-app.openapi_schema = _openapi_with_rest_components()
+# Populate the schema cache after registering all routes.
+app.openapi()

@@ -99,7 +99,7 @@ def test_setup_tenant_creates_exactly_what_it_says(bound_factory_session):
     principal = find_principal_by_token_hash(session, hash_token(created.token))
     assert principal is not None, "the printed token does not resolve to a principal"
     assert (principal.tenant_id, principal.principal_id) == ("acme", created.principal_id)
-    assert principal.platform_mappings == {"mock": {"advertiser_id": "mock_acme"}}
+    assert principal.platform_mappings == {mock.ID: {"advertiser_id": ""}}
 
 
 def test_the_setup_commands_flags_are_the_chosen_ad_servers_settings(bound_factory_session, capsys):
@@ -129,6 +129,18 @@ def test_the_setup_command_refuses_a_flag_its_ad_server_has_no_setting_for(bound
     refusal = capsys.readouterr().err
     assert "error: --gam-refresh-token: This field is not accepted here." in refusal
     assert "cli-token" not in refusal
+    assert _counts(bound_factory_session) == before
+
+
+def test_the_setup_command_refuses_an_ad_server_this_seller_doesnt_run(bound_factory_session, capsys):
+    """The command lists no ids: the settings store refuses the one it doesn't hold, and nothing is written."""
+    before = _counts(bound_factory_session)
+
+    with pytest.raises(SystemExit) as exited:
+        setup_main(["Unknown", "--virtual-host", "unknown.adcp.test", "--adapter", "__no_such_ad_server__"])
+
+    assert exited.value.code == 2
+    assert "error: --adapter: names no ad server this seller runs" in capsys.readouterr().err
     assert _counts(bound_factory_session) == before
 
 

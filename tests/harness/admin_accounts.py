@@ -532,6 +532,24 @@ class AdminAccountEnv(AdServerRecordMixin):
             headers={"Accept": "application/json"},
         )
 
+    def principal_mappings_of(self, tenant_id: str) -> list[dict[str, Any]]:
+        """The platform mapping of each principal of *tenant_id*, as stored."""
+        from src.core.database.repositories.principal import PrincipalRepository
+
+        with get_db_session() as session:
+            return [
+                dict(principal.platform_mappings) for principal in PrincipalRepository(session, tenant_id).list_all()
+            ]
+
+    def platform_mappings_of(self, principal_id: str) -> dict[str, Any]:
+        """The platform mappings of this tenant's principal *principal_id*, as stored."""
+        from src.core.database.repositories.principal import PrincipalRepository
+
+        with get_db_session() as session:
+            principal = PrincipalRepository(session, self._tenant_id).get(principal_id)
+            assert principal is not None, f"this tenant has no principal {principal_id!r}"
+            return dict(principal.platform_mappings)
+
     def ad_server_record_of(self, tenant_id: str) -> tuple[str, dict[str, Any]] | None:
         """*tenant_id*'s ``adapter_config`` record as stored, its ad-server id and its settings document; None when it chose none."""
         from src.core.database.repositories.adapter_config import read_adapter_config
@@ -790,6 +808,15 @@ class AdminAccountEnv(AdServerRecordMixin):
         product_id = f"bdd_own_{uuid.uuid4().hex[:10]}"
         self.seed_product(product_id, tenant_id=self._tenant_id)
         return product_id
+
+    def seed_principal(
+        self, principal_id: str, *, platform_mappings: dict[str, Any], tenant_id: str | None = None
+    ) -> None:
+        """Store an advertiser *principal_id* of *tenant_id* (this env's by default), registered with *platform_mappings*."""
+        from tests.factories import PrincipalFactory
+
+        with self._seeding(tenant_id) as (_, tenant):
+            PrincipalFactory(tenant=tenant, principal_id=principal_id, platform_mappings=platform_mappings)
 
     def seed_media_buy_package(
         self, media_buy_id: str, package_id: str, *, budget: Decimal, created_budget: float

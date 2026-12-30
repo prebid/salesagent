@@ -34,8 +34,8 @@
 # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L1/security.mdx pointer=L1357
 # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L1/security.mdx pointer=L1452
 # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L1/security.mdx pointer=L1456
-# @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/test-kits/signed-requests-runner.yaml pointer=L48-L69
-# @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/test-kits/signed-requests-runner.yaml pointer=L146-L164
+# @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/test-kits/signed-requests-runner.yaml pointer=L48-L79
+# @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/test-kits/signed-requests-runner.yaml pointer=L156-L185
 # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L1/security.mdx pointer=L1481
 # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L1/security.mdx pointer=L1162
 # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L1/security.mdx pointer=L1172-L1174
@@ -335,8 +335,8 @@ Feature: Inbound request-signature enforcement on an AdCP operation (local)
     When the Buyer Agent syncs the creative
     Then the creative should be processed successfully
     And the seller verified exactly 1 request under the Buyer Agent's published key
-    # signed-requests-runner.yaml @ v3.2.7 L64-69: the agent "MUST treat these keyids as a
-    # registered test counterparty whose JWKS contains the corresponding public keys".
+    # signed-requests-runner.yaml @ v3.2.14 L64-79 requires the seller to register
+    # the test counterparty with the public keys corresponding to the runner keyids.
     # The Buyer is that counterparty: its keyid is onboarded for it, its agent URL publishes
     # nothing, so only the accepted JWKS on its own record can verify the signature.
 
@@ -352,9 +352,9 @@ Feature: Inbound request-signature enforcement on an AdCP operation (local)
     When the Buyer Agent syncs the creative
     Then the seller answers with the request-signature challenge "request_signature_rate_abuse" and recovery "terminal"
     And the seller verified exactly 1 request under the Buyer Agent's published key
-    # runner.yaml @ v3.2.7 L146-164: the agent MUST reject the (N+1)th distinct-nonce request
-    # with request_signature_rate_abuse once the per-keyid cap is hit, and MAY lower the cap
-    # for the test-kit counterparty only. Each signature carries a fresh nonce, and the shared
+    # signed-requests-runner.yaml @ v3.2.14 L156-185 limits the lower grading cap to
+    # vector 020's test-ed25519-2026 key. This single-key fixture models that boundary
+    # with a cap of one. Each signature carries a fresh nonce, and the shared
     # idempotency_key only makes the second sync a retry that the verifier runs ahead of. The
     # first sync leaves one live replay entry, so the second meets the record's cap of 1 at
     # checklist step 9a (security.mdx L1481; "No (block new)" at L1637). A verifier that kept
@@ -374,8 +374,8 @@ Feature: Inbound request-signature enforcement on an AdCP operation (local)
     And the seller verified exactly 1 request under the Buyer Agent's published key
     # ONE variable apart from "a request signed by an onboarded counterparty is served
     # without a bearer": another principal of the same tenant carries a grading record.
-    # runner.yaml @ v3.2.7 L64-69 and L146-164 scope the accepted JWKS and the replay
-    # relaxations to the test-kit counterparty. The Buyer is not it, so its keys come from its
+    # signed-requests-runner.yaml @ v3.2.14 L64-79 scopes the accepted JWKS to
+    # the test-kit counterparty. The Buyer is not it, so its keys come from its
     # own agent URL (security.mdx L1326-1327); a verifier that used the record's JWKS for it
     # would find no key and answer request_signature_key_unknown.
 
@@ -396,8 +396,8 @@ Feature: Inbound request-signature enforcement on an AdCP operation (local)
     # request, so one live replay entry exists for its keyid when the second arrives. Each
     # signature carries a fresh nonce; the shared idempotency_key only makes the second sync
     # a retry, and the verifier runs ahead of it, so both requests reach checklist step 9a.
-    # runner.yaml @ v3.2.7 L154-155 allows the lower cap "for the test-kit counterparty only",
-    # and every other keyid keeps the production floor of 1,000,000 (L158). A verifier that
+    # signed-requests-runner.yaml @ v3.2.14 L164-185 allows only the vector 020 key
+    # to use the lower cap. Other keys keep the production floor of 1,000,000. A verifier that
     # applied the record's cap of 1 to the Buyer would refuse the second request with
     # request_signature_rate_abuse.
 
