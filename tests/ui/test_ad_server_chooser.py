@@ -2,13 +2,17 @@
 
 The chooser renders one card per registered ad server (``templates/adapters/<id>/chooser_card.html``),
 and one click handler selects the clicked card's ``data-ad-server``, which the page renders from
-the registry. This clicks every card the page shows and reads the id each click posts, so a card
+the registry. The page must show each registered ad server's card once, in id order, with only the
+seller's own marked current. This clicks every card and reads the id each click posts, so a card
 that selects another ad server's id, as one copied for a returning adapter could, fails here. The
-cards come from the page, so a returning adapter's card is clicked without editing this test.
+ids come from the registry, so a returning adapter's card is checked without editing this test.
 """
 
 import pytest
 from playwright.sync_api import Page, Route
+
+from src.adapters import mock
+from src.core.adapter_factory import registered_adapter_ids
 
 pytestmark = pytest.mark.ui
 
@@ -43,7 +47,10 @@ def test_each_ad_server_card_selects_the_ad_server_it_names(seller_on_the_mock, 
 
     cards = page.locator("#adserver .adapter-cards [data-ad-server]")
     shown = [cards.nth(i).get_attribute("data-ad-server") for i in range(cards.count())]
-    assert len(shown) >= 2, f"the settings page shows the ad-server cards {shown}"
+    assert shown == sorted(registered_adapter_ids()), f"the settings page shows the ad-server cards {shown}"
+    marked = page.locator("#adserver .adapter-cards [data-ad-server].current")
+    current = [marked.nth(i).get_attribute("data-ad-server") for i in range(marked.count())]
+    assert current == [mock.ID], f"the cards marked current are {current}"
     for i in range(len(shown)):
         with page.expect_response("**/settings/adapter"):
             cards.nth(i).click()

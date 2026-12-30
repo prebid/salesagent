@@ -15,6 +15,7 @@ from bs4 import BeautifulSoup
 from pytest_bdd import given, parsers, then, when
 
 from src.adapters import ADAPTERS
+from src.core.adapter_factory import registered_adapter_ids
 from src.core.utils.encryption import Secret
 from tests.bdd.steps.domain.admin_accounts import _datatable_to_form, _env, _require_admin_page
 from tests.bdd.steps.domain.admin_inventory_profiles import IMAGE_300X250
@@ -485,11 +486,16 @@ def given_advertiser_with_mappings(ctx: dict, principal_id: str, mappings: str) 
     _env(ctx).seed_principal(principal_id, platform_mappings=json.loads(mappings))
 
 
-@then(parsers.parse('the settings page shows the ad-server cards "{ad_servers}", marking "{current}" current'))
-def then_settings_page_ad_server_cards(ctx: dict, ad_servers: str, current: str) -> None:
-    """The chooser's cards name exactly *ad_servers*, in order, and only *current*'s carries ``current``."""
+@then(parsers.parse('the settings page shows one card for each registered ad server, marking "{current}" current'))
+def then_settings_page_ad_server_cards(ctx: dict, current: str) -> None:
+    """The chooser's cards name each registered ad server once, in id order, and only *current*'s carries ``current``.
+
+    The ids come from the registry, so an ad server that returns to it is expected here without
+    editing the scenario, and a registered one whose card the page leaves out fails.
+    """
     cards = _settings_page(ctx).select("#adserver .adapter-cards .adapter-card")
-    assert [card.get("data-ad-server") for card in cards] == [name.strip() for name in ad_servers.split(",")]
+    shown = [card.get("data-ad-server") for card in cards]
+    assert shown == sorted(registered_adapter_ids()), f"the settings page shows the ad-server cards {shown!r}"
     marked = [card.get("data-ad-server") for card in cards if "current" in card.get("class", [])]
     assert marked == [current], f"the cards marked current are {marked!r}"
 

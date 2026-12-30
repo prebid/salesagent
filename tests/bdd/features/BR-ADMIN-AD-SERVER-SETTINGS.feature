@@ -600,7 +600,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     Given the seller runs the "<ad_server>" ad server
     When the operator opens the seller's settings page
     Then the page returns status 200
-    And the settings page shows the ad-server cards "google_ad_manager, mock", marking "<ad_server>" current
+    And the settings page shows one card for each registered ad server, marking "<ad_server>" current
 
     Examples:
       | ad_server         |
