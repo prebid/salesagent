@@ -486,8 +486,6 @@ class GoogleAdManager(AdServerAdapter):
         with get_db_session() as db_session:
             from sqlalchemy import select
 
-            adapter_config = AdapterConfigRepository(db_session, self.tenant_id).find_by_tenant()
-            targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
             for package in packages:
                 # Extract product_id from package (not package_id!)
                 # package.package_id is like "pkg_prod_610fbb8b_08dec6ae_1"
@@ -511,6 +509,8 @@ class GoogleAdManager(AdServerAdapter):
                         # Guard against stale persisted variants that predate signal targeting:
                         # merge the current audience criterion when booking, and refuse the
                         # variant when the tenant can no longer map its activation key.
+                        adapter_config = AdapterConfigRepository(db_session, self.tenant_id).find_by_tenant()
+                        targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
                         if not activation_key_can_target(activation_key, targeting_key_ids, axe_include_key):
                             logger.error(
                                 f"Dynamic variant {product.product_id} cannot target its activation key "

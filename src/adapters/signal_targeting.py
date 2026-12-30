@@ -23,13 +23,16 @@ def targeting_settings_from_adapter_config(adapter_config: object | None) -> tup
         return {}, None
 
     settings = getattr(adapter_config, "config_json", None) or {}
-    if hasattr(settings, "model_dump"):
-        settings = settings.model_dump()
     mapping: object = None
     axe_include_key: object = None
     if isinstance(settings, dict):
         mapping = settings.get("custom_targeting_key_ids") or settings.get("custom_targeting_keys")
         axe_include_key = settings.get("axe_include_key")
+    else:
+        mapping = getattr(settings, "custom_targeting_key_ids", None) or getattr(
+            settings, "custom_targeting_keys", None
+        )
+        axe_include_key = getattr(settings, "axe_include_key", None)
 
     if not mapping:
         legacy_mapping = getattr(adapter_config, "custom_targeting_keys", None)
