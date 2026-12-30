@@ -148,7 +148,7 @@ class CircuitBreakerEnv(WebhookOutcomeRowsMixin, CircuitBreakerMixin, Integratio
             "leave zero rows)."
         )
         statuses = [getattr(r, "http_status_code", None) for r in rows]
-        assert http_status in statuses, (
+        assert [status for status in statuses if status == http_status], (
             f"the recorded rejection must carry http_status_code={http_status}; the "
             f"{len(rows)} failed row(s) carry {statuses}. The status code is the whole "
             "content of this assertion -- a row recorded with no code, or with the wrong one, "

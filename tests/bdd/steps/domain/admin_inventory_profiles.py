@@ -487,7 +487,7 @@ def when_product_form_declares_agent_host_option(ctx: dict, product_id: str, opt
 def then_refusal_names_agent_host(ctx: dict) -> None:
     response = ctx["admin_response"]
     body = response.data.decode()
-    assert response.status_code in (200, 400), f"{response.status_code}: {body[:200]!r}"
+    assert response.status_code == 400, f"{response.status_code}: {body[:200]!r}"
     host = ctx["env"].agent_host()
     assert f"of {host} is not in the format catalog of a publisher" in body, (
         f"the refusal does not name {host}: {body[:2000]}"
@@ -504,7 +504,7 @@ def when_inventory_page_opened(ctx: dict) -> None:
 def then_modal_answer_redirect_to_page(ctx: dict) -> None:
     """A success is the redirect ``fetch`` follows, where a refusal is a 400 (next scenario)."""
     response = ctx["admin_response"]
-    assert response.status_code in (301, 302, 303), f"{response.status_code}: {response.data[:200]!r}"
+    assert response.status_code == 302, f"{response.status_code}: {response.data[:200]!r}"
 
 
 @then("the modal is answered 400 with the reason as JSON")

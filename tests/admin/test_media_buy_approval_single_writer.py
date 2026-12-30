@@ -77,7 +77,7 @@ class TestOnePostAdapterWriter:
                 f"/tenant/{seeded.tenant_id}/media-buy/{seeded.media_buy_id}/approve",
                 data={"action": "approve"},
             )
-        assert response.status_code in (200, 302), response.data
+        assert response.status_code == 302, response.data
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         assert after.status == "scheduled", (
@@ -110,7 +110,7 @@ class TestOnePostAdapterWriter:
                 f"/tenant/{seeded.tenant_id}/media-buy/{seeded.media_buy_id}/approve",
                 data={"action": "approve"},
             )
-        assert response.status_code in (200, 302), response.data
+        assert response.status_code == 302, response.data
 
         after = read_media_buy_state(seeded.tenant_id, seeded.media_buy_id, session=factory_session)
         assert after.status == "failed", (

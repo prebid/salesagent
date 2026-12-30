@@ -193,7 +193,7 @@ class TestA2AEndpointsActual:
             )
 
         # Should handle OPTIONS requests
-        assert response.status_code in [200, 204], "OPTIONS request should be handled"
+        assert response.status_code == 200, "OPTIONS request should be handled"
 
 
 class TestAgentCardDiscoveryPathsLive:
