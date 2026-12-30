@@ -25,6 +25,7 @@ from src.services.tenant_provisioning import (
     build_admin_user,
     build_currency_limits,
     build_tenant,
+    default_platform_mappings,
 )
 
 logger = logging.getLogger(__name__)
@@ -273,12 +274,8 @@ def provision_tenant():
         default_principal, demo_token = PrincipalRepository(db_session, tenant_id).issue(
             principal_id=f"{tenant_id}_default",
             name=f"{publisher_name} Demo Principal",
-            platform_mappings={
-                mock.ID: {
-                    "advertiser_id": f"default_{tenant_id[:8]}",
-                    "advertiser_name": f"{publisher_name} Demo",
-                }
-            },
+            # Mapped to the ad server the tenant runs, under the key its adapter reads.
+            platform_mappings=default_platform_mappings(settings),
             created_at=now,
         )
 

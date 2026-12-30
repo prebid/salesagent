@@ -211,7 +211,7 @@ class Adapter(AdServerAdapter[Settings]):
             operation=operation,
             principal_name=self.buyer.name,
             principal_id=self.buyer.principal_id,
-            adapter_id=self.buyer.get_adapter_id(ID) or "unknown",
+            adapter_id=self.buyer.advertiser_id_on(ID) or "unknown",
             success=True,
             details=details,
         )
@@ -1434,6 +1434,9 @@ class Adapter(AdServerAdapter[Settings]):
 
         from src.core.schemas import DeliveryStatus, Snapshot
 
+        # The ad server's own record of the read, as for create and update: what the live stack
+        # shows of how many reads a get_media_buys made, and of which packages.
+        self._record_call("get_packages_snapshot", {"package_refs": [list(ref) for ref in package_refs]})
         result: dict[str, dict[str, Snapshot | None]] = {}
         now = datetime.now(UTC)
 

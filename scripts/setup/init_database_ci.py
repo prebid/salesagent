@@ -210,7 +210,7 @@ def init_db_ci():
                         CI_TEST_TOKEN,
                         principal_id=principal_id,
                         name="CI Test Principal",
-                        platform_mappings={"mock": {"advertiser_id": "test-advertiser"}},
+                        platform_mappings={mock.ID: {"advertiser_id": "test-advertiser"}},
                     )
                     print(f"Created principal (ID: {principal_id}) for existing tenant")
                 elif existing_principal.tenant_id != tenant_id:
@@ -341,7 +341,7 @@ def init_db_ci():
                         CI_TEST_TOKEN,
                         principal_id=principal_id,
                         name="CI Test Principal",
-                        platform_mappings={"mock": {"advertiser_id": "test-advertiser"}},
+                        platform_mappings={mock.ID: {"advertiser_id": "test-advertiser"}},
                     )
 
                     try:
@@ -626,7 +626,7 @@ def init_db_ci():
                     "iso-test-token",
                     principal_id=iso_principal_id,
                     name="Isolation Test Principal",
-                    platform_mappings={"mock": {"advertiser_id": "iso-test-advertiser"}},
+                    platform_mappings={mock.ID: {"advertiser_id": "iso-test-advertiser"}},
                 )
                 try:
                     iso_session.commit()
