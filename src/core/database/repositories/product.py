@@ -114,12 +114,17 @@ class ProductRepository(Repository):
         ).first()
 
     def booked_by(self, package: MediaPackage) -> Product:
-        """The product a stored *package* books.
+        """The product a stored *package* books, with its pricing options loaded.
 
         Every package books a product its tenant holds (``fk_media_packages_product``, which
-        refuses deleting a booked product), so the row is always there.
+        refuses deleting a booked product), so the row is always there. The pricing options come
+        with it: the media buy page renders them after the product's session has let it go.
         """
-        product = self.get_by_id(package.product_id)
+        product = self._session.scalars(
+            select(Product)
+            .options(selectinload(Product.pricing_options))
+            .where(Product.tenant_id == self._tenant_id, Product.product_id == package.product_id)
+        ).first()
         assert product is not None, "fk_media_packages_product keeps a package's product"
         return product
 

@@ -499,12 +499,13 @@ def _read_for_packages(
         package = packages[index]
         if cid not in (_get_creative_ids(package) or []):
             continue
-        # Every package naming the creative is paired: it books a product its tenant holds
-        # (fk_media_packages_product), and the existence gate refused a creative with no row.
-        verdict = verdict_at[(index, cid)]
-        if not verdict:
+        # A stored package is always paired: it books a product its tenant holds
+        # (fk_media_packages_product). Create's carrier may name no product, or one deleted
+        # while the create runs (``_package_creatives``), and is then read with no declaration.
+        verdict = verdict_at.get((index, cid))
+        if verdict is not None and not verdict:
             continue
-        declaration = verdict.declaration
+        declaration = verdict.declaration if verdict is not None else None
         read = read_creative_to_traffic(
             cid,
             creative.data or {},

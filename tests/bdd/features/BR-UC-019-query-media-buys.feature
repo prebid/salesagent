@@ -1494,10 +1494,13 @@ Feature: BR-UC-019 Query Media Buys
     # requires transport failure under AdCP 3.2.7 L3/error-handling.mdx; this result
     # remains usable. core/error.json permits a platform code and positional field.
     # Every other blob field has a valid seeded value, so collateral degradation fails.
+    #
+    # The product_id row (legacy value 123) is gone (LOCAL EDIT, #2964): the package's product
+    # is read off its product_id column, a key into the tenant's products
+    # (fk_media_packages_product), so no stored value can be unrenderable.
 
     Examples:
       | field             | legacy_value          |
-      | product_id        | 123                   |
       | start_time        | "2026-01-01T00:00:00" |
       | end_time          | "2026-01-31T00:00:00" |
       | paused            | "maybe"               |

@@ -315,7 +315,8 @@ def _get_media_buys_impl(
                     package_id=pkg_id,
                     budget=float(pkg.budget) if pkg.budget is not None else None,
                     bid_price=float(pkg.bid_price) if pkg.bid_price is not None else None,
-                    product_id=_blob("product_id"),
+                    # The column: a key into the tenant's products (fk_media_packages_product).
+                    product_id=pkg.product_id,
                     start_time=_blob("start_time"),
                     end_time=_blob("end_time"),
                     paused=_blob("paused"),

@@ -50,12 +50,19 @@ def test_the_adapter_names_the_creative_the_builder_named(bound_factory_session)
     bound_factory_session.commit()
 
     # Read as the retroactive push reads it, off the buy's package row and the creative's
-    # assignment to it. A legacy creative on a package with no stored product: its format
-    # spec states its size, and no product declaration narrows it.
-    from tests.factories import CreativeAssignmentFactory
-    from tests.factories.media_buy import bare_package_row
+    # assignment to it. A legacy creative on a package booked on a product that names its
+    # format: the format spec states its size.
+    from tests.factories import CreativeAssignmentFactory, ProductFactory
+    from tests.factories.creative import DEFAULT_CREATIVE_AGENT_URL
+    from tests.factories.creative_asset import LIBRARY_IMAGE_FORMAT
+    from tests.factories.media_buy import bare_package_row, booked_on
 
-    package = bare_package_row("mb_asset_contract", PACKAGE_ID)
+    product = ProductFactory(
+        tenant=tenant, format_ids=[{"agent_url": DEFAULT_CREATIVE_AGENT_URL, "id": LIBRARY_IMAGE_FORMAT}]
+    )
+    bound_factory_session.commit()
+    package = bare_package_row("mb_asset_contract", PACKAGE_ID, product.product_id)
+    package.package_config = booked_on(package.package_config, product)
     assignment = CreativeAssignmentFactory.build(
         creative=creative, media_buy_id="mb_asset_contract", package_id=PACKAGE_ID
     )
