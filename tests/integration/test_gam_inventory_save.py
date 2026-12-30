@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
-from src.adapters.gam_inventory_discovery import (
+from src.adapters.gam.inventory_discovery import (
     AdUnit,
     AdUnitStatus,
     AudienceSegment,

@@ -20,7 +20,7 @@ full campaign lifecycle in minutes.
 
 ## How it works
 
-When `MockAdServer` creates a media buy (not in dry-run mode), it calls
+When `mock.Adapter` creates a media buy (not in dry-run mode), it calls
 `DeliverySimulator.start_simulation()` in
 [`src/services/delivery_simulator.py`](../../../src/services/delivery_simulator.py).
 The simulator runs one background thread per media buy. On every update
@@ -36,7 +36,7 @@ webhook.
 ```mermaid
 sequenceDiagram
     participant Buyer
-    participant Adapter as MockAdServer
+    participant Adapter as mock.Adapter
     participant Sim as DeliverySimulator thread
     participant WDS as webhook_delivery_service
     participant EP as Webhook endpoint
@@ -71,7 +71,7 @@ The `delivery_simulation` block holds three keys.
 
 The block lives in two places:
 
-- **Adapter configuration.** `MockAdServer._start_delivery_simulation()` reads
+- **Adapter configuration.** `mock.Adapter._start_delivery_simulation()` reads
   `delivery_simulation` from the adapter's own config dict when a media buy is
   created. Constructing the adapter with this block in its config — as the
   integration tests do — is what starts a simulation automatically.

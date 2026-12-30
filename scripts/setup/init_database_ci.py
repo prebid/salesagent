@@ -12,6 +12,7 @@ sys.path.insert(0, str(project_root))
 from adcp.types import DeliveryType as LibraryDeliveryType
 from adcp.types import PricingModel as LibraryPricingModel
 
+from src.adapters import mock
 from src.services.tenant_provisioning import (
     CurrencyLimitSetup,
     ProductSpec,
@@ -208,7 +209,7 @@ def init_db_ci():
                         CI_TEST_TOKEN,
                         principal_id=principal_id,
                         name="CI Test Principal",
-                        platform_mappings={"mock": {"advertiser_id": "test-advertiser"}},
+                        platform_mappings={mock.ID: {"advertiser_id": "test-advertiser"}},
                     )
                     print(f"Created principal (ID: {principal_id}) for existing tenant")
                 elif existing_principal.tenant_id != tenant_id:
@@ -276,7 +277,7 @@ def init_db_ci():
                         auto_approve_format_ids=["display_300x250_image", "display_728x90_image"],
                         human_review_required=False,
                         auth_setup_mode=False,
-                        adapter="mock",
+                        adapter=mock.ID,
                         principal_token=CI_TEST_TOKEN,
                         currency_limits=CI_CURRENCY_LIMITS,
                     ),
@@ -341,7 +342,7 @@ def init_db_ci():
                         CI_TEST_TOKEN,
                         principal_id=principal_id,
                         name="CI Test Principal",
-                        platform_mappings={"mock": {"advertiser_id": "test-advertiser"}},
+                        platform_mappings={mock.ID: {"advertiser_id": "test-advertiser"}},
                     )
 
                     try:
@@ -599,7 +600,7 @@ def init_db_ci():
                         auto_approve_format_ids=["display_300x250_image"],
                         human_review_required=False,
                         auth_setup_mode=False,
-                        adapter="mock",
+                        adapter=mock.ID,
                         principal_token="iso-test-token",
                         currency_limits=ISO_CURRENCY_LIMITS,
                     ),
@@ -627,7 +628,7 @@ def init_db_ci():
                     "iso-test-token",
                     principal_id=iso_principal_id,
                     name="Isolation Test Principal",
-                    platform_mappings={"mock": {"advertiser_id": "iso-test-advertiser"}},
+                    platform_mappings={mock.ID: {"advertiser_id": "iso-test-advertiser"}},
                 )
                 try:
                     iso_session.commit()

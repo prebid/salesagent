@@ -483,7 +483,7 @@ except GoogleAdsError as e:
     raise AdCPAdapterError(internal_detail=f"GAM rejected order {order_id}: {e}")
 
 # CORRECT: the exception itself, with the facts on the details class
-# (GAMReportingService._run_report in src/adapters/gam_reporting_service.py is the bare form of this)
+# (GAMReportingService._run_report in src/adapters/gam/reporting_service.py is the bare form of this)
 except GoogleAdsError as e:
     raise AdCPAdapterError(
         details=AdapterFailureDetails(line_item_id=order_id),

@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from src.adapters.mock_ad_server import MockAdServer
+from src.adapters import mock
 from src.core.database.repositories.product import ProductRepository
 from src.core.schemas import Principal
 from src.core.tools._creative_trafficking import _read_for_push
@@ -75,7 +75,7 @@ def test_the_adapter_names_the_creative_the_builder_named(bound_factory_session)
         ],
     )
 
-    adapter = MockAdServer(
+    adapter = mock.Adapter(
         config={},
         principal=Principal(
             principal_id=principal_row.principal_id,

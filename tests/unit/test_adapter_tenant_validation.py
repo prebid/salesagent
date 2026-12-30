@@ -47,21 +47,21 @@ class TestAdapterTenantIdValidation:
     """
 
     def test_gam_adapter_rejects_none_tenant_id(self):
-        """GoogleAdManager with tenant_id=None must raise, not silently use ''."""
+        """gam.Adapter with tenant_id=None must raise, not silently use ''."""
         with pytest.raises(AdCPConfigurationError):
             build_gam_adapter(MagicMock(), tenant_id=None)
 
     def test_gam_adapter_rejects_empty_tenant_id(self):
-        """GoogleAdManager with tenant_id='' must raise, not proceed silently."""
+        """gam.Adapter with tenant_id='' must raise, not proceed silently."""
         with pytest.raises(AdCPConfigurationError):
             build_gam_adapter(MagicMock(), tenant_id="")
 
     def test_mock_adapter_rejects_none_tenant_id(self):
-        """MockAdServer with tenant_id=None must raise, not silently use ''."""
-        from src.adapters.mock_ad_server import MockAdServer
+        """mock.Adapter with tenant_id=None must raise, not silently use ''."""
+        from src.adapters import mock
 
         with pytest.raises(AdCPConfigurationError):
-            MockAdServer(
+            mock.Adapter(
                 config={},
                 principal=_make_principal(),
                 tenant_id=None,
@@ -70,11 +70,11 @@ class TestAdapterTenantIdValidation:
             )
 
     def test_mock_adapter_rejects_empty_tenant_id(self):
-        """MockAdServer with tenant_id='' must raise, not proceed silently."""
-        from src.adapters.mock_ad_server import MockAdServer
+        """mock.Adapter with tenant_id='' must raise, not proceed silently."""
+        from src.adapters import mock
 
         with pytest.raises(AdCPConfigurationError):
-            MockAdServer(
+            mock.Adapter(
                 config={},
                 principal=_make_principal(),
                 tenant_id="",
@@ -83,15 +83,15 @@ class TestAdapterTenantIdValidation:
             )
 
     def test_gam_adapter_accepts_valid_tenant_id(self):
-        """GoogleAdManager with valid tenant_id should initialize without error."""
+        """gam.Adapter with valid tenant_id should initialize without error."""
         adapter = build_gam_adapter(MagicMock(), tenant_id="valid_tenant")
         assert adapter.tenant_id == "valid_tenant"
 
     def test_mock_adapter_accepts_valid_tenant_id(self):
-        """MockAdServer with valid tenant_id should initialize without error."""
-        from src.adapters.mock_ad_server import MockAdServer
+        """mock.Adapter with valid tenant_id should initialize without error."""
+        from src.adapters import mock
 
-        adapter = MockAdServer(
+        adapter = mock.Adapter(
             config={},
             principal=_make_principal(),
             tenant_id="valid_tenant",

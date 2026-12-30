@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import Engine, String, and_, delete, func, or_, select, text
 from sqlalchemy.orm import Session, scoped_session, sessionmaker
 
-from src.adapters.gam_inventory_discovery import (
+from src.adapters.gam.inventory_discovery import (
     GAMInventoryDiscovery,
 )
 from src.core.database.database_session import get_engine
@@ -67,7 +67,7 @@ class GAMInventoryService:
         logger.info(f"Starting streaming inventory sync for tenant {tenant_id}")
 
         # Create discovery instance for streaming sync
-        from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
+        from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
 
         discovery = GAMInventoryDiscovery(gam_client, tenant_id)
 

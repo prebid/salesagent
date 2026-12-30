@@ -24,8 +24,7 @@ if TYPE_CHECKING:
     TenantLike = DBTenant | IdentityTenant
 
 
-from src.adapters.google_ad_manager import GoogleAdManager
-from src.adapters.mock_ad_server import MockAdServer as MockAdServerAdapter
+from src.adapters import gam, mock
 from src.core.exceptions import AdCPConfigurationError
 
 logger = logging.getLogger(__name__)
@@ -175,7 +174,7 @@ def _resolve_tenant_id_and_fallback_adapter(tenant: TenantLike) -> tuple[str, st
     two columns. This is the pre-AdapterConfig fallback only — callers needing the
     authoritative adapter type must go through ``resolve_tenant_adapter_type``.
     """
-    return tenant.tenant_id, tenant.ad_server or "mock"
+    return tenant.tenant_id, tenant.ad_server or mock.ID
 
 
 def resolve_tenant_adapter_type(tenant: TenantLike) -> str:
@@ -233,7 +232,7 @@ def adapter_context_of(tenant: TenantLike, config_row: DBAdapterConfig | None) -
     if config_row and config_row.adapter_type:
         selected_adapter = config_row.adapter_type
         logger.info(f"[ADAPTER_SELECT] Using AdapterConfig.adapter_type: {selected_adapter}")
-    return AdapterContext(tenant=tenant, adapter_type=selected_adapter or "mock", tenant_id=tenant_id)
+    return AdapterContext(tenant=tenant, adapter_type=selected_adapter or mock.ID, tenant_id=tenant_id)
 
 
 def get_adapter_class_for_tenant(tenant: TenantLike) -> type[AdServerAdapter]:
@@ -350,7 +349,7 @@ def _simulating_adapter_config(config_row: DBAdapterConfig) -> dict[str, object]
     }
 
 
-def get_adapter(identity: ResolvedIdentity) -> MockAdServerAdapter | GoogleAdManager:
+def get_adapter(identity: ResolvedIdentity) -> mock.Adapter | gam.Adapter:
     """The ad-server adapter that acts for *identity*.
 
     The tenant decides which ad server answers and with what configuration; the
@@ -397,9 +396,7 @@ def get_adapter(identity: ResolvedIdentity) -> MockAdServerAdapter | GoogleAdMan
     return build_adapter(identity, read_adapter_config(tenant_id))
 
 
-def build_adapter(
-    identity: ResolvedIdentity, config_row: DBAdapterConfig | None
-) -> MockAdServerAdapter | GoogleAdManager:
+def build_adapter(identity: ResolvedIdentity, config_row: DBAdapterConfig | None) -> mock.Adapter | gam.Adapter:
     """The ad-server adapter that acts for *identity*, built from the *config_row* the caller read.
 
     :func:`get_adapter` states the selection rules. This opens no database session:
@@ -438,9 +435,9 @@ def build_adapter(
     if config_row:
         adapter_type = config_row.adapter_type
         logger.info(f"[ADAPTER_SELECT] adapter_type from AdapterConfig: {adapter_type}")
-        if adapter_type == "mock":
+        if adapter_type == mock.ID:
             adapter_config = _simulating_adapter_config(config_row)
-        elif adapter_type == "google_ad_manager":
+        elif adapter_type == gam.ID:
             adapter_config = AdapterConfigRepository.get_gam_config(config_row)
             targeting_config = AdapterConfigRepository.get_gam_targeting_config(config_row)
             naming_templates = AdapterConfigRepository.get_gam_naming_templates(config_row)
@@ -450,7 +447,7 @@ def build_adapter(
             advertiser_id: str | None = None
             if principal.platform_mappings:
                 # Try nested format first
-                gam_mappings = principal.platform_mappings.get("google_ad_manager", {})
+                gam_mappings = principal.platform_mappings.get(gam.ID, {})
                 advertiser_id = gam_mappings.get("advertiser_id")
                 logger.info(
                     f"[ADAPTER_CONFIG] principal_id={principal.principal_id}, platform_mappings={principal.platform_mappings}, gam_mappings={gam_mappings}, advertiser_id={advertiser_id}"
@@ -469,30 +466,30 @@ def build_adapter(
 
     if not selected_adapter:
         # Default to mock if no adapter specified
-        selected_adapter = "mock"
+        selected_adapter = mock.ID
         if not adapter_config:
             adapter_config = {"enabled": True}
 
     logger.info(f"[ADAPTER_SELECT] FINAL selected_adapter: {selected_adapter}")
-    if selected_adapter == "mock":
+    if selected_adapter == mock.ID:
         logger.info("[ADAPTER_SELECT] Instantiating MockAdServerAdapter")
         return _mock_adapter(adapter_config, principal, tenant)
-    elif selected_adapter == "google_ad_manager":
-        # network_code is required for GoogleAdManager
+    elif selected_adapter == gam.ID:
+        # network_code is required for gam.Adapter
         network_code = adapter_config.get("network_code")
         if not network_code or not isinstance(network_code, str):
-            raise ValueError("network_code is required for GoogleAdManager adapter")
+            raise ValueError("network_code is required for gam.Adapter adapter")
 
         company_id = adapter_config.get("company_id")
         advertiser_id = company_id if isinstance(company_id, str) else None
         trafficker_id_val = adapter_config.get("trafficker_id")
         trafficker_id = trafficker_id_val if isinstance(trafficker_id_val, str) else None
 
-        logger.info("[ADAPTER_SELECT] Instantiating GoogleAdManager")
+        logger.info("[ADAPTER_SELECT] Instantiating gam.Adapter")
         logger.info(
             f"[ADAPTER_SELECT] GAM params: network_code={network_code}, advertiser_id={advertiser_id}, trafficker_id={trafficker_id}"
         )
-        return GoogleAdManager(
+        return gam.Adapter(
             adapter_config,
             principal,
             network_code=network_code,
@@ -511,11 +508,9 @@ def build_adapter(
     )
 
 
-def _mock_adapter(
-    adapter_config: dict[str, object], principal: Principal, tenant: TenantContext
-) -> MockAdServerAdapter:
+def _mock_adapter(adapter_config: dict[str, object], principal: Principal, tenant: TenantContext) -> mock.Adapter:
     """The mock adapter for ``tenant``, with the tenant's order-name template and AI configuration."""
-    return MockAdServerAdapter(
+    return mock.Adapter(
         adapter_config,
         principal,
         tenant_id=tenant.tenant_id,

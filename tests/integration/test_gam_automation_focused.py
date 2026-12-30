@@ -12,7 +12,7 @@ from datetime import datetime
 import pytest
 from sqlalchemy import delete, select
 
-from src.adapters.google_ad_manager import GUARANTEED_LINE_ITEM_TYPES, NON_GUARANTEED_LINE_ITEM_TYPES
+from src.adapters.gam.adapter import GUARANTEED_LINE_ITEM_TYPES, NON_GUARANTEED_LINE_ITEM_TYPES
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Product, Tenant
 from src.core.schemas import FormatId, MediaPackage, Principal

@@ -18,7 +18,7 @@
 # end_time "2099-06-30T23:59:59Z" and carries the `upstream_traffic` check, which this repo's
 # storyboard runner cannot observe from the buyer's wire
 # (docs/test-obligations/storyboard-wireability.yaml). These scenarios grade that booking
-# in-process: the real GoogleAdManager adapter runs, and only Google's SOAP client is stood in.
+# in-process: the real gam.Adapter adapter runs, and only Google's SOAP client is stood in.
 #
 # The scheduled dates are fixed and lie in the future until 2035.
 #

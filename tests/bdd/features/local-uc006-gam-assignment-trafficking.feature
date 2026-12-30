@@ -20,7 +20,7 @@
 #   of the listed sizes; the seller picks which size to request at impression time."
 # Ungraded by the storyboard runner.
 #
-# Transports: a2a, mcp and rest with the real GoogleAdManager adapter over a stand-in SOAP
+# Transports: a2a, mcp and rest with the real gam.Adapter adapter over a stand-in SOAP
 # client. On e2e the tenant
 # sells on the GAM network the environment configures, and each GAM Then reads it back
 # (tests/harness/gam_network.py); a Given the configured network cannot be made into

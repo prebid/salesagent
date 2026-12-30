@@ -20,6 +20,7 @@ from flask import Blueprint, abort, current_app, flash, redirect, render_templat
 from sqlalchemy import select
 from werkzeug.wrappers import Response
 
+from src.adapters import gam
 from src.admin.auth_utils import OAUTH_CALLBACK_ERRORS, extract_user_info
 from src.admin.blueprints.core import get_tenant_from_hostname
 from src.admin.gam_utils import GAMOAuthNotConfigured
@@ -874,14 +875,14 @@ def gam_callback():
         # Get or create adapter config
         adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).first()
         if not adapter_config:
-            adapter_config = AdapterConfig(tenant_id=tenant_id, adapter_type="google_ad_manager")
+            adapter_config = AdapterConfig(tenant_id=tenant_id, adapter_type=gam.ID)
             db_session.add(adapter_config)
 
         # Store the refresh token
         adapter_config.gam_refresh_token = refresh_token
 
         # Also update tenant's ad_server field
-        tenant.ad_server = "google_ad_manager"
+        tenant.ad_server = gam.ID
 
         db_session.commit()
 

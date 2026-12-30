@@ -21,6 +21,7 @@ from adcp.types import PricingModel as LibraryPricingModel
 from scripts.setup.seed_advertising_policy import unchecked_advertising_policy
 from scripts.setup.seed_products import canonical_declaration
 from scripts.setup.setup_tenant import print_created
+from src.adapters import mock
 from src.services.tenant_provisioning import CreatedTenant, DemoCatalogue, ProductSpec, TenantSetup
 from src.services.tenant_provisioning import provision_demo as provision_demo_tenant
 
@@ -57,7 +58,7 @@ def demo_setup(virtual_host: str) -> TenantSetup:
         name="Demo Sales Agent",
         virtual_host=virtual_host,
         tenant_id=DEMO_TENANT_ID,
-        adapter="mock",
+        adapter=mock.ID,
         human_review_required=False,
         advertising_policy=unchecked_advertising_policy(),
     )

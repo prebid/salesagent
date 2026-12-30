@@ -11,6 +11,7 @@ from adcp.types import AuthenticationScheme
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from sqlalchemy import String, func, select
 
+from src.adapters import gam, mock
 from src.admin.form_validation import form_number, json_object_body
 from src.admin.services import DashboardService
 from src.admin.utils import require_tenant_access
@@ -164,9 +165,9 @@ def _platform_mappings_from_form(
             int(gam_id)
         except ValueError:
             return {}, "GAM Advertiser ID must be numeric"
-        mappings["google_ad_manager"] = {"advertiser_id": gam_id, "enabled": True}
+        mappings[gam.ID] = {"advertiser_id": gam_id, "enabled": True}
     if form.get("enable_mock"):
-        mappings["mock"] = mock_platform_mapping(principal_id)
+        mappings[mock.ID] = mock_platform_mapping(principal_id)
     if stored_mappings:
         mappings = {
             platform: {**stored_mappings.get(platform, {}), **mapping} for platform, mapping in mappings.items()
@@ -269,7 +270,7 @@ def edit_principal_form(tenant_id, principal_id):
         existing_gam_id = None
         if principal.platform_mappings:
             mappings = principal.platform_mappings if isinstance(principal.platform_mappings, dict) else {}
-            gam_mapping = mappings.get("google_ad_manager", {})
+            gam_mapping = mappings.get(gam.ID, {})
             existing_gam_id = gam_mapping.get("advertiser_id")
 
         return render_template(
@@ -388,8 +389,8 @@ def update_mappings(tenant_id, principal_id):
     platform_mappings = data.get("platform_mappings", {})
 
     # Validate GAM advertiser_id if present
-    if "google_ad_manager" in platform_mappings:
-        gam_config = platform_mappings["google_ad_manager"]
+    if gam.ID in platform_mappings:
+        gam_config = platform_mappings[gam.ID]
         advertiser_id = gam_config.get("advertiser_id") or gam_config.get("company_id")
 
         if advertiser_id:
@@ -430,7 +431,7 @@ def get_gam_advertisers(tenant_id):
         - fetch_all=true can take 5-10 seconds for networks with thousands of advertisers
         - Default behavior (limit=500) is fast but may not return all advertisers
     """
-    from src.adapters.google_ad_manager import GoogleAdManager
+    from src.adapters import gam
 
     # Get request parameters
     data = json_object_body()
@@ -460,7 +461,7 @@ def get_gam_advertisers(tenant_id):
             principal_id="system",
             name="System",
             platform_mappings={
-                "google_ad_manager": {
+                gam.ID: {
                     "advertiser_id": "system_temp_advertiser_id",  # Dummy ID for validation only
                     "advertiser_name": "System (temp)",
                 }
@@ -472,7 +473,7 @@ def get_gam_advertisers(tenant_id):
 
         gam_config = build_gam_config_from_adapter(adapter_config)
 
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=gam_config,
             principal=mock_principal,
             network_code=adapter_config.gam_network_code,
@@ -549,11 +550,11 @@ def save_testing_config(tenant_id, principal_id):
         )
 
         # Ensure mock adapter exists
-        if "mock" not in platform_mappings:
-            platform_mappings["mock"] = mock_platform_mapping(principal_id)
+        if mock.ID not in platform_mappings:
+            platform_mappings[mock.ID] = mock_platform_mapping(principal_id)
 
         # Update hitl_config
-        platform_mappings["mock"]["hitl_config"] = hitl_config
+        platform_mappings[mock.ID]["hitl_config"] = hitl_config
 
         # Save back to database - JSONType handles serialization
         principal.platform_mappings = platform_mappings

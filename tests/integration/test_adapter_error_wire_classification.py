@@ -27,7 +27,7 @@ the real ``GAMOrdersManager`` over a mocked GAM client, so the fault travels the
 production path. A mocked adapter cannot grade this: mocking the adapter replaces
 the very code that must do the classifying.
 
-The seam ABOVE the manager -- ``GoogleAdManager.create_media_buy`` -- is pinned by
+The seam ABOVE the manager -- ``gam.Adapter.create_media_buy`` -- is pinned by
 ``TestGAMAdapterSeamPreservesClassification`` in
 tests/unit/test_gam_workflow_packages.py, which reuses that file's adapter wiring
 instead of duplicating it here.

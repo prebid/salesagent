@@ -10,7 +10,7 @@ Covers:
 
 from unittest.mock import MagicMock
 
-from src.adapters.mock_ad_server import simulate_breakdowns
+from src.adapters.mock.adapter import simulate_breakdowns
 from src.core.schemas.delivery import (
     DeviceTypeBreakdown,
     GeoBreakdown,

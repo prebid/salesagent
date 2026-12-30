@@ -15,7 +15,7 @@ import pytz
 from flask import Blueprint, Response, jsonify, request
 
 from scripts.ops.gam_helper import get_ad_manager_client_for_tenant
-from src.adapters.gam_reporting_service import GAMReportingService
+from src.adapters.gam.reporting_service import GAMReportingService
 from src.admin.utils import require_tenant_access
 from src.core.database.repositories.uow import PrincipalUoW, TenantConfigUoW
 from src.core.principal_ids import PRINCIPAL_ID_CHARACTERS

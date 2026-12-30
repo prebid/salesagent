@@ -30,7 +30,7 @@
 # requires html5Asset, whose assetByteArray "must be a zip bundle" and fileName "must have a zip
 # extension"; LineItemCreativeAssociation.sizes "Overrides the value set for Creative.size".
 #
-# Transports: a2a, mcp and rest with the real GoogleAdManager adapter over a stand-in SOAP
+# Transports: a2a, mcp and rest with the real gam.Adapter adapter over a stand-in SOAP
 # client. On e2e the tenant
 # sells on the GAM network the environment configures, and each GAM Then reads it back
 # (tests/harness/gam_network.py); a Given the configured network cannot be made into

@@ -15,7 +15,7 @@ import re
 
 import pytest
 
-from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.adapters.gam.implementation_config_schema import CustomTargeting
 from src.core.database.repositories.uow import ProductUoW
 from tests.factories import ProductFactory, TenantFactory
 from tests.factories.core import seed_property_tag_selection
