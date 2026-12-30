@@ -286,7 +286,7 @@ class WorkflowRepository(Repository):
             conditions.append(DBContext.principal_id == principal_id)
         return self._session.scalars(select(WorkflowStep).join(DBContext).where(*conditions)).first()
 
-    def _scoped_steps(self, principal_id: str | None, account_id: str | None) -> Select[tuple[WorkflowStep]]:
+    def _scoped_steps(self, principal_id: str | None, account_id: str | None) -> Select[WorkflowStep]:
         """Scope all buyer reads before counting, pagination or id lookup.
 
         Accountless tasks remain accessible only without an account.
