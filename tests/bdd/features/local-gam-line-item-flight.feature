@@ -35,7 +35,7 @@
 # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx
 # @source repo=adcp ref=v3.2.7 path=docs/media-buy/advanced-topics/pricing-models.mdx
 # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/start-timing.json
-# @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/specialisms/sales-non-guaranteed/index.yaml pointer=/phases/create_buy
+# @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/specialisms/sales-non-guaranteed/index.yaml pointer=/phases/create_buy
 # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
 Feature: A Google Ad Manager seller books the buyer's flight in the network's time zone (local)
 
