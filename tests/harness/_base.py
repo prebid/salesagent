@@ -3041,7 +3041,12 @@ class IntegrationEnv(BaseTestEnv):
         from src.core.database.models import Account, AgentAccountAccess
         from tests.factories.account import AccountFactory, AgentAccountAccessFactory
 
-        account = self._session.scalars(select(Account).filter_by(tenant_id=self._tenant_id)).first()
+        # The default account first: a tenant may hold others (a buy moved onto an account of
+        # its own, put_buy_on_account), and an unordered first row is any of them -- on e2e,
+        # whichever the shared database's heap returned, so a request named a suspended account.
+        account = self._session.scalars(
+            select(Account).filter_by(tenant_id=self._tenant_id).order_by(Account.account_id != DEFAULT_TEST_ACCOUNT_ID)
+        ).first()
         if account is None:
             # A DETERMINISTIC id, not the factory Sequence: tests name this account by
             # literal (``{"account_id": "acct_test"}``) in ~120 request constructions, and a
@@ -3074,6 +3079,41 @@ class IntegrationEnv(BaseTestEnv):
             )
         self._commit_factory_data()
         return account
+
+    def put_buy_on_account(self, media_buy_id: str, *, status: str = "active", sandbox: bool | None = None) -> None:
+        """The buy *media_buy_id* is on a new account of its principal's, in *status*, sandbox if *sandbox*.
+
+        The account is granted to the principal as any of its accounts is; the buy row and its
+        stored request name it. The same rows on e2e: the live server reads the shared database.
+        """
+        from src.core.database.models import MediaBuy
+        from tests.helpers.account_seeding import put_buy_on_new_account
+
+        tenant, _principal = self.setup_default_data()
+        media_buy = self.get_one(MediaBuy, media_buy_id=media_buy_id)
+        put_buy_on_new_account(tenant, media_buy.principal, media_buy, status=status, sandbox=sandbox)
+        self._commit_factory_data()
+
+    def revoke_buy_account_access(self, media_buy_id: str) -> None:
+        """The principal of the buy *media_buy_id* loses its grant to the account the buy is on.
+
+        The same rows on e2e: the live server reads the shared database.
+        """
+        from src.core.database.models import MediaBuy
+        from src.core.database.repositories.account import AccountRepository
+
+        media_buy = self.get_one(MediaBuy, media_buy_id=media_buy_id)
+        revoked = AccountRepository(self._session, media_buy.tenant_id).revoke_access(
+            media_buy.principal_id, media_buy.account_id
+        )
+        assert revoked, f"the principal of {media_buy_id!r} held no grant to account {media_buy.account_id!r}"
+        self._commit_factory_data()
+
+    def buy_account_reference(self, media_buy_id: str) -> dict[str, str]:
+        """The account the buy *media_buy_id* is on, as a request's ``account`` names it."""
+        from src.core.database.models import MediaBuy
+
+        return {"account_id": self.get_one(MediaBuy, media_buy_id=media_buy_id).account_id}
 
     def default_account_reference(self) -> Any:
         """The seeded account as the AccountReference a request field wants.

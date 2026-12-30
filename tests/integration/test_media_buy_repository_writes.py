@@ -17,7 +17,7 @@ from src.core.database.models import Principal, Tenant
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from tests.factories.principal import plaintext_token_for
 from tests.integration.conftest import make_media_buy, make_package
-from tests.utils.database_helpers import delete_tenant
+from tests.utils.database_helpers import delete_tenant, seed_buyer_account
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -78,6 +78,7 @@ def principal_a(tenant_a):
             platform_mappings={"mock": {"advertiser_id": "adv_write_a"}},
         )
         session.add(principal)
+        seed_buyer_account(session, tenant_a, principal_id)
         session.commit()
     yield principal_id
 
@@ -95,6 +96,7 @@ def principal_b(tenant_b):
             platform_mappings={"mock": {"advertiser_id": "adv_write_b"}},
         )
         session.add(principal)
+        seed_buyer_account(session, tenant_b, principal_id)
         session.commit()
     yield principal_id
 

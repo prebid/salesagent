@@ -319,7 +319,7 @@ class TestDeliveryStatusFilter:
         mock_repo = MagicMock()
         mock_repo.get_by_principal.return_value = [buy_ready, buy_active, buy_completed]
 
-        result = _get_target_media_buys(mock_req, "test_principal", mock_repo, ref_date)
+        result = _get_target_media_buys(mock_req, PrincipalFactory.make_identity(), mock_repo, ref_date)
 
         assert len(result) == 3
         returned_ids = {buy_id for buy_id, _ in result}
@@ -378,7 +378,7 @@ class TestDeliveryStatusFilter:
         mock_repo = MagicMock()
         mock_repo.get_by_principal.return_value = [buy_active, buy_completed]
 
-        result = _get_target_media_buys(mock_req, "test_principal", mock_repo, ref_date)
+        result = _get_target_media_buys(mock_req, PrincipalFactory.make_identity(), mock_repo, ref_date)
 
         assert len(result) == 1
         assert result[0][0] == "mb_active"
@@ -413,7 +413,7 @@ class TestDeliveryStatusFilter:
         mock_repo = MagicMock()
         mock_repo.get_by_principal.return_value = [buy_active, buy_completed]
 
-        result = _get_target_media_buys(mock_req, "test_principal", mock_repo, ref_date)
+        result = _get_target_media_buys(mock_req, PrincipalFactory.make_identity(), mock_repo, ref_date)
 
         assert len(result) == 1
         assert result[0][0] == "mb_done"
@@ -444,7 +444,7 @@ class TestDeliveryStatusFilter:
         mock_repo = MagicMock()
         mock_repo.get_by_principal.return_value = [buy_active]
 
-        result = _get_target_media_buys(mock_req, "test_principal", mock_repo, ref_date)
+        result = _get_target_media_buys(mock_req, PrincipalFactory.make_identity(), mock_repo, ref_date)
 
         # paused is in valid_internal_statuses but no buy has paused status from dates
         assert len(result) == 0
@@ -474,7 +474,7 @@ class TestDeliveryStatusFilter:
         mock_repo = MagicMock()
         mock_repo.get_by_principal.return_value = [buy_active]
 
-        result = _get_target_media_buys(mock_req, "test_principal", mock_repo, ref_date)
+        result = _get_target_media_buys(mock_req, PrincipalFactory.make_identity(), mock_repo, ref_date)
 
         assert len(result) == 0
 

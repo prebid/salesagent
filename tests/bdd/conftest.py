@@ -83,6 +83,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc002_invariants",
     "tests.bdd.steps.domain.uc002_creative_kind",
     "tests.bdd.steps.domain.gam_seller",
+    "tests.bdd.steps.domain.request_account_scope",
     "tests.bdd.steps.domain.uc003_update_media_buy",
     "tests.bdd.steps.domain.uc003_ext_error_scenarios",
     "tests.bdd.steps.domain.uc003_storyboard_generic_client",
@@ -119,6 +120,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc_get_products_format_options",
     "tests.bdd.steps.domain.uc_get_products_format_id_filter",
     "tests.bdd.steps.domain.uc_get_products_canonical_format_filters",
+    "tests.bdd.steps.domain.ad_server_factory",
     "tests.bdd.steps.domain.uc_format_satisfaction",
     "tests.bdd.steps.domain.egress_ssrf",
     "tests.bdd.steps.domain.local_constraint_relaxations",
@@ -6760,6 +6762,15 @@ ENV_ROUTES: list[EnvRoute] = [
         tag="local-buy-readback",
         when=lambda m: any(t.startswith(("T-UC-002-local-initial-status-", "T-UC-004-local-gam-readback-")) for t in m),
         env_builder=_build_media_buy_create_list_env,
+        seed=_seed_buy_readback,
+    ),
+    # local-request-account-scope: a created buy, updated and read, on the env that serves all three.
+    EnvRoute(
+        tag="request-account-scope",
+        when=lambda m: "request_account_scope" in m,
+        env_builder=_env(
+            "tests.harness.media_buy_create_update_list.MediaBuyCreateUpdateListEnv", principal_id="buyer-001"
+        ),
         seed=_seed_buy_readback,
     ),
     # ── @tenantid (local tenant-identification-routes feature) ──────────────

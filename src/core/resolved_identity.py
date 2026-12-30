@@ -172,8 +172,13 @@ class ResolvedIdentity(PublicIdentity):
         # natural-key spelling (models.py), so NULL and False are one answer.
         return self.account is not None and bool(self.account.sandbox)
 
+    @property
+    def account_id(self) -> str | None:
+        """The account the request named, or None when it named none."""
+        return self.account.account_id if self.account is not None else None
+
     def replay_scope(self) -> tuple[str, str, str | None]:
-        return self.tenant_id, self.principal_id, self.account.account_id if self.account is not None else None
+        return self.tenant_id, self.principal_id, self.account_id
 
 
 class AccountIdentity(ResolvedIdentity):

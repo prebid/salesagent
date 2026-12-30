@@ -143,6 +143,7 @@ def _create_from_request(repo: MediaBuyRepository, media_buy: MediaBuy) -> Media
         end_time=datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=8),
         status="active",
         created_at=_PAST,
+        account_id=media_buy.account_id,
     )
 
 
@@ -454,6 +455,7 @@ class TestConfirmedAtStamp:
                     start_time=datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=1),
                     end_time=datetime.datetime.now(datetime.UTC) + datetime.timedelta(days=8),
                     status=_UNRECOGNISED_STATUS,
+                    account_id=media_buy.account_id,
                 )
             else:
                 from tests.factories import MediaBuyFactory

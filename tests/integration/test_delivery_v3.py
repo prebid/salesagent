@@ -32,7 +32,7 @@ from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
 from tests.factories import PricingOptionFactory
 from tests.factories.media_buy import package_rows_for, request_package
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
-from tests.utils.database_helpers import add_product_prerequisites, create_tenant_with_timestamps
+from tests.utils.database_helpers import add_product_prerequisites, create_tenant_with_timestamps, seed_buyer_account
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -191,6 +191,7 @@ def _create_media_buy(
         media_buy_id=media_buy_id,
         tenant_id=tenant_id,
         principal_id=principal_id,
+        account_id=seed_buyer_account(session, tenant_id, principal_id),
         order_name=f"Order {media_buy_id}",
         advertiser_name="Test Advertiser",
         budget=budget,
