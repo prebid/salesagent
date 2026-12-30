@@ -32,9 +32,11 @@ record, other than the currencies) was read by nothing for that record and is no
 The same upgrade folds each principal's flat ``<x>_advertiser_id`` keys, which an older form
 wrote, under the adapter's id: ``{"gam_advertiser_id": "9"}`` becomes
 ``{"google_ad_manager": {"advertiser_id": "9"}}``, the one form every reader looks at
-(``src/core/platform_mappings.py``). Main's reader preferred a nested advertiser to a flat key,
-so a mapping that has both keeps the nested one, unless the nested one is empty or null, where
-main's GAM booking fell back to the flat key. A flat key that names no advertiser goes.
+(``src/core/platform_mappings.py``). The advertiser main booked with is the one kept: main
+preferred a nested advertiser to a flat key, but GAM's booking read only the nested
+``advertiser_id``, so an empty or null one, or a nested ``id`` or ``company_id`` beside the flat
+key, books with the flat key, which becomes the nested ``advertiser_id``. A flat key that names
+no advertiser goes.
 
 The upgrade stops before any write when a record names an ``adapter_type`` outside the two
 registered adapters and the removed ones, listing each such tenant (``_refuse_unplaced_ids``).
@@ -131,12 +133,20 @@ _FLAT_ADVERTISER_KEYS = {
     "mock_advertiser_id": _MOCK,
 }
 
-#: The fields main's reader took a nested advertiser from, in its order.
+#: The nested fields main booked an adapter's advertiser from, before it fell back to the flat key.
+#: GAM's booking path read ``advertiser_id`` alone (``adapter_helpers.py`` at fef4bfa4d), so a
+#: nested ``id`` or ``company_id`` beside a flat ``gam_advertiser_id`` never booked; every other
+#: adapter read through main's resolver, which took the first of these three.
+_BOOKED_FIELDS = {_GAM: ("advertiser_id",)}
 _ADVERTISER_FIELDS = ("advertiser_id", "id", "company_id")
 
 
 def _folded_mappings(mappings: dict[str, Any]) -> dict[str, Any]:
-    """*mappings* with each flat advertiser key moved under its adapter's id, as main read it."""
+    """*mappings* with each flat advertiser key moved to the nested ``advertiser_id``, as main booked it.
+
+    The reader after the fold takes ``advertiser_id`` first, so the advertiser main booked with is
+    the one it answers.
+    """
     folded = dict(mappings)
     for flat_key, adapter_id in _FLAT_ADVERTISER_KEYS.items():
         if flat_key not in folded:
@@ -144,7 +154,7 @@ def _folded_mappings(mappings: dict[str, Any]) -> dict[str, Any]:
         value = folded.pop(flat_key)
         nested = folded.get(adapter_id)
         nested = nested if isinstance(nested, dict) else {}
-        if any(nested.get(field) for field in _ADVERTISER_FIELDS) or not value:
+        if any(nested.get(field) for field in _BOOKED_FIELDS.get(adapter_id, _ADVERTISER_FIELDS)) or not value:
             continue  # main booked with the nested advertiser, or the flat key named none
         folded[adapter_id] = {**nested, "advertiser_id": value}
     return folded
