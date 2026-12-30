@@ -178,7 +178,9 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
   # The setup checklist asks for AXE segment keys only of an ad server that carries them
   # (AdapterSettings.axe_keys() answers None for one that carries none). A seller running the mock
   # has nothing to set, so it sees no AXE task; it saw one at 0/3 that no page could complete. A
-  # seller running Google Ad Manager with no keys set still sees the task, incomplete.
+  # seller running Google Ad Manager with no keys set still sees the task, incomplete. Its ad server
+  # is not configured yet, and the targeting browser refuses it (T-ADMIN-ADSETTINGS-006), so the
+  # task's Configure link opens the ad-server settings instead.
   @T-ADMIN-ADSETTINGS-048
   Scenario Outline: The setup checklist asks for AXE keys only of an ad server that carries them - <ad_server>
     Given the seller runs the "<ad_server>" ad server
@@ -187,9 +189,32 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     And the setup checklist's "AXE Segment Keys" task is <axe_task>
 
     Examples:
-      | ad_server         | axe_task                                                                                 |
-      | mock              | absent                                                                                   |
-      | google_ad_manager | incomplete, reading "Configure all three keys: include, exclude, macro (0/3 configured)" |
+      | ad_server         | axe_task                                                                                                                                             |
+      | mock              | absent                                                                                                                                               |
+      | google_ad_manager | incomplete, reading "Configure all three keys: include, exclude, macro (0/3 configured)", its Configure link opening the seller's ad-server settings |
+
+  # A seller whose Google Ad Manager is configured and holds two of the three AXE keys still has the
+  # task to finish, and its Configure link opens the targeting browser, where the keys are set.
+  @T-ADMIN-ADSETTINGS-050
+  Scenario: A configured Google Ad Manager missing one AXE key is asked for it in the targeting browser
+    Given the seller runs the "google_ad_manager" ad server with:
+      | field           | value             |
+      | network_code    | 12345678          |
+      | auth            | bdd-refresh-token |
+      | axe_include_key | bdd_axe_i         |
+      | axe_exclude_key | bdd_axe_e         |
+    When the operator opens the seller's setup checklist
+    Then the page returns status 200
+    And the setup checklist's "AXE Segment Keys" task is incomplete, reading "Configure all three keys: include, exclude, macro (2/3 configured)", its Configure link opening the seller's targeting browser
+
+  # The targeting browser of a seller whose ad server carries no AXE keys (the mock) shows its synced
+  # targeting and nothing of AXE: no configuration card, no save actions, no keys for its script.
+  @T-ADMIN-ADSETTINGS-051
+  Scenario: The targeting browser of an ad server that carries no AXE keys shows no AXE configuration
+    Given the seller runs the "mock" ad server
+    When the operator opens the seller's targeting browser
+    Then the page returns status 200
+    And the targeting browser shows no AXE configuration
 
   # The reporting page is Google Ad Manager's, so a seller running another ad server is refused as
   # GAM's other routes refuse it (T-ADMIN-REFUSAL-070): its ad server doesn't report this way. Its

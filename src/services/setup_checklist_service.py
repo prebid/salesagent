@@ -48,6 +48,11 @@ def _axe_key_lines(axe: AxeKeys) -> list[str]:
     return [f"{label}: {key}" for label, key in keys.items() if key]
 
 
+def _ad_server_settings_url(tenant_id: str) -> str:
+    """The ad-server section of the seller's settings: where its ad server is configured."""
+    return f"/tenant/{tenant_id}/settings#adserver"
+
+
 def _axe_keys_task(tenant_id: str, connections: tuple[AdServerConnection, ...]) -> "SetupTask | None":
     """The AXE segment keys task: complete when each connection whose ad server carries AXE keys holds all three.
 
@@ -55,6 +60,10 @@ def _axe_keys_task(tenant_id: str, connections: tuple[AdServerConnection, ...]) 
     the seller has nothing to set, so the checklist asks nothing. AXE (Audience Exchange)
     targeting is part of the AdCP protocol specification; it is recommended, not required, so
     media buys can be created without it.
+
+    The keys are set in the targeting browser, which refuses a seller whose ad server is not
+    configured (``route_connection``). The task links there by the same rule
+    (``connections_configured``), and to the ad-server settings until then.
     """
     carried = [axe for connection in connections if (axe := connection.settings.axe_keys()) is not None]
     if not carried:
@@ -66,7 +75,11 @@ def _axe_keys_task(tenant_id: str, connections: tuple[AdServerConnection, ...]) 
         name="AXE Segment Keys",
         description="Configure custom targeting keys for AXE audience segments (recommended for AdCP compliance)",
         is_complete=axe_keys_configured,
-        action_url=f"/tenant/{tenant_id}/targeting",
+        action_url=(
+            f"/tenant/{tenant_id}/targeting"
+            if connections_configured(connections)
+            else _ad_server_settings_url(tenant_id)
+        ),
         details="; ".join(
             ", ".join(lines)
             if axe_keys_configured
@@ -426,7 +439,7 @@ class SetupChecklistService:
             name="⚠️ Ad Server Configuration",
             description="BLOCKER: Configure and test ad server connection before proceeding with other setup",
             is_complete=ad_server_fully_configured,
-            action_url=f"/tenant/{self.tenant_id}/settings#adserver",
+            action_url=_ad_server_settings_url(self.tenant_id),
             details=config_details,
         )
 

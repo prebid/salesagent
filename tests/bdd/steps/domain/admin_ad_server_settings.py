@@ -349,6 +349,16 @@ def then_targeting_browser_shows_axe_keys(ctx: dict, datatable: list) -> None:
     assert shown == expected, f"the targeting browser shows the AXE keys {shown}"
 
 
+@then("the targeting browser shows no AXE configuration")
+def then_targeting_browser_shows_no_axe(ctx: dict) -> None:
+    """No AXE element: no key inputs for the script, no configuration card with its selects and save
+    buttons, no help modal. Every one of them carries an ``axe`` id."""
+    soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+    assert soup.select_one("#keys-list") is not None, "the page is not the targeting browser"
+    axe = [element.get("id") for element in soup.select('[id^="axe"]')]
+    assert axe == [], f"the targeting browser shows AXE elements {axe}"
+
+
 def _checklist_tasks(ctx: dict) -> dict[str, Any]:
     """The setup checklist page's tasks, by the name each shows, as rendered (``.task-item``)."""
     soup = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
@@ -359,20 +369,36 @@ def _checklist_tasks(ctx: dict) -> dict[str, Any]:
     }
 
 
-@then(parsers.re(r'the setup checklist\'s "(?P<task>[^"]+)" task is (?:absent|incomplete, reading "(?P<details>.*)")$'))
-def then_setup_checklist_task(ctx: dict, task: str, details: str | None) -> None:
-    """*task* is not on the checklist at all, or it is there, incomplete, with *details* as its details line."""
+#: The pages a setup checklist task's Configure link leads to, by their path under ``/tenant/<id>``.
+_TASK_LINK_PAGES = {"targeting browser": "/targeting", "ad-server settings": "/settings#adserver"}
+
+
+@then(
+    parsers.re(
+        r'the setup checklist\'s "(?P<task>[^"]+)" task is (?:absent|incomplete, reading "(?P<details>.*)", '
+        rf"its Configure link opening the seller's (?P<page>{'|'.join(_TASK_LINK_PAGES)}))$"
+    )
+)
+def then_setup_checklist_task(ctx: dict, task: str, details: str | None, page: str | None) -> None:
+    """*task* is not on the checklist at all, or it is there, incomplete, with *details* as its details
+    line and a Configure link to *page*, which opens (200) for the operator who follows it."""
     tasks = _checklist_tasks(ctx)
     assert tasks, "the setup checklist page shows no tasks at all"
     item = tasks.get(task)
     if details is None:
         assert item is None, f"the setup checklist shows the {task!r} task"
-    else:
-        assert item is not None, f"the setup checklist has no {task!r} task"
-        assert "incomplete" in item.get("class", []), f"the {task!r} task is marked {item.get('class')}"
-        shown = item.select_one(".task-details")
-        assert shown is not None, f"the {task!r} task renders no details"
-        assert " ".join(shown.get_text().split()) == details, f"the {task!r} task reads {shown.get_text()!r}"
+        return
+    assert item is not None, f"the setup checklist has no {task!r} task"
+    assert "incomplete" in item.get("class", []), f"the {task!r} task is marked {item.get('class')}"
+    shown = item.select_one(".task-details")
+    assert shown is not None, f"the {task!r} task renders no details"
+    assert " ".join(shown.get_text().split()) == details, f"the {task!r} task reads {shown.get_text()!r}"
+    env = _env(ctx)
+    links = [a.get("href") for a in item.select(".task-action a")]
+    path = _TASK_LINK_PAGES[str(page)]
+    assert links == [f"/tenant/{env.tenant_id}{path}"], f"the {task!r} task links to {links}"
+    opened = env.open_tenant_page(path.partition("#")[0])
+    assert opened.status_code == 200, f"the {task!r} task's link {links[0]} answers {opened.status_code}"
 
 
 @when(parsers.parse('the operator submits the add product form for "{selection}" with:'))
