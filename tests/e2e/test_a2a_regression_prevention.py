@@ -21,6 +21,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from src.a2a_server.adcp_a2a_server import AdCPRequestHandler
 from src.core.tools.registry import TOOLS
+from tests.e2e.conftest import e2e_ca_bundle
+from tests.e2e.utils import declare_tenant_front
 
 logger = logging.getLogger(__name__)
 
@@ -173,23 +175,31 @@ class TestHTTPBehaviorRegression:
             "/.well-known/agent-card.json",
         ]
 
+        # A card fetch carries no tenant header, so the tenant is resolved from the Host: the
+        # test declares the front it fetches from (the stack's TLS front when it has one), as
+        # test_a2a_endpoints_working does. Without it the card is refused, and this test used to
+        # pass on that refusal because it checked the card only when the answer was 200.
+        origin = live_server.get("tls") or live_server["a2a"]
         for endpoint in endpoints_to_test:
             # Use allow_redirects=False to catch any redirects
-            response = requests.get(f"{live_server['a2a']}{endpoint}", allow_redirects=False, timeout=2)
+            with declare_tenant_front(live_server, origin):
+                response = requests.get(f"{origin}{endpoint}", allow_redirects=False, verify=e2e_ca_bundle(), timeout=5)
 
-            if response.status_code == 200:
-                # Should return JSON
-                assert response.headers.get("content-type", "").startswith("application/json")
+            assert response.status_code == 200, (
+                f"Endpoint {endpoint} answered {response.status_code}, not the card: {response.text[:300]!r}"
+            )
+            # Should return JSON
+            assert response.headers.get("content-type", "").startswith("application/json")
 
-                # Should have agent card data
-                data = response.json()
-                assert "name" in data
-                # a2a-sdk 1.0 (protobuf): URL is in supportedInterfaces, not top-level
-                assert "supportedInterfaces" in data
+            # Should have agent card data
+            data = response.json()
+            assert "name" in data
+            # a2a-sdk 1.0 (protobuf): URL is in supportedInterfaces, not top-level
+            assert "supportedInterfaces" in data
 
-                # URL should not have trailing slash
-                url = data["supportedInterfaces"][0]["url"]
-                assert not url.endswith("/"), f"Agent card URL has trailing slash: {url}"
+            # URL should not have trailing slash
+            url = data["supportedInterfaces"][0]["url"]
+            assert not url.endswith("/"), f"Agent card URL has trailing slash: {url}"
 
 
 # Summary test to run all regression checks
