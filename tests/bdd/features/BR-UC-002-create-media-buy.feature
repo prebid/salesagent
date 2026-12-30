@@ -470,7 +470,7 @@ Feature: BR-UC-002 Create Media Buy
   # states the general rule for a fresh request, "applied exactly or rejected".
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/create-media-buy-request.json pointer=/properties/frequency_cap
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/create-media-buy-request.json pointer=/properties/daily_budget_cap
-  # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/budget_cap_timezone_override_rejected.yaml
+  # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/protocols/media-buy/scenarios/budget_cap_timezone_override_rejected.yaml
   @T-UC-002-unapplied-request-member @extension
   Scenario Outline: A request field this seller does not apply is refused before any write - <member>
     Given a valid create_media_buy request
@@ -531,7 +531,7 @@ Feature: BR-UC-002 Create Media Buy
     # media-buy/create-media-buy-request.json budget_allocation: omission means fixed, so a
     # fixed allocation is what this seller applies; seller_optimized needs
     # media_buy.features.seller_optimized_budget, which it does not advertise.
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/seller_optimized_budget.yaml
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/protocols/media-buy/scenarios/seller_optimized_budget.yaml
 
   @T-UC-002-applied-budget-allocation @extension
   Scenario: A fixed budget allocation is what this seller applies
@@ -938,7 +938,7 @@ Feature: BR-UC-002 Create Media Buy
   #
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/assets/url-asset.json pointer=/description
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/asset-group-vocabulary.json
-  # @source repo=adcp ref=v3.2.7 path=static/compliance/source/universal/canonical-format-validate-input.yaml
+  # @source repo=adcp ref=v3.2.14 path=static/compliance/source/universal/canonical-format-validate-input.yaml
 
   # The tag carries the `T-UC-002-ext-` prefix because this IS an extension scenario and it
   # needs exactly what the other ext scenarios need: the create chain plus
@@ -1765,7 +1765,7 @@ Feature: BR-UC-002 Create Media Buy
     # TERMS_REJECTED identifying the incompatible package -- the second, since the first
     # package's option sets the buy's currency.
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/domains/media-buy/scenarios/seller_optimized_budget.yaml
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/domains/media-buy/scenarios/seller_optimized_budget.yaml
     Examples: Invalid partitions
       | partition                  | outcome                                   |
       | mixed_currencies           | error TERMS_REJECTED on packages[1].pricing_option_id with suggestion |
@@ -3895,7 +3895,7 @@ Feature: BR-UC-002 Create Media Buy
     # that fabricate a fresh task_id break the buyer's polling contract -- buyers
     # cannot tell whether the buy is queued or confirmed.
     # create_media_buy_async: deterministic task_id roundtrips through registered controller directive
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/create_media_buy_async.yaml phase=submitted_arm_response step=create_media_buy_submitted
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/create_media_buy_async.yaml phase=submitted_arm_response step=create_media_buy_submitted
 
   @T-UC-002-storyboard-governance-approved @schema-v3.1 @v3-1 @governance @governance-decision
   Scenario: Governance approved -- seller verifies the approved governance_context and commits the buy
@@ -3925,8 +3925,8 @@ Feature: BR-UC-002 Create Media Buy
     # buy pending_creatives ("approved by the seller and has no creatives assigned").
     # The lifecycle value is the wire media_buy_status; the wire status is the envelope
     # task status. The Given now states the creative-less shape the storyboard sends.
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/governance_approved.yaml phase=buy_approved step=create_media_buy
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/governance_approved.yaml phase=committed_state_and_evidence step=get_media_buys_readback
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/governance_approved.yaml phase=buy_approved step=create_media_buy
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/governance_approved.yaml phase=committed_state_and_evidence step=get_media_buys_readback
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/media-buy-status.json pointer=/enumDescriptions/pending_creatives
 
   @T-UC-002-storyboard-governance-with-conditions @schema-v3.1 @v3-1 @governance @governance-decision @conditions
@@ -3950,8 +3950,8 @@ Feature: BR-UC-002 Create Media Buy
     # conditions array on the response. The pin has no such verdict or request field,
     # the seller never receives a conditions verdict, and "The create response need not
     # echo governance conditions or governance_context".
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/governance_conditions.yaml phase=governed_execution step=create_media_buy_after_approval
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/governance_conditions.yaml phase=committed_state_and_outcome step=get_plan_audit_logs_execution
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/governance_conditions.yaml phase=governed_execution step=create_media_buy_after_approval
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/governance_conditions.yaml phase=committed_state_and_outcome step=get_plan_audit_logs_execution
 
   @T-UC-002-storyboard-governance-denied @schema-v3.1 @v3-1 @governance @governance-decision @rejection
   Scenario: Governance denied -- the seller's execution check is denied, so it rejects the buy with GOVERNANCE_DENIED and propagates the findings
@@ -3976,7 +3976,7 @@ Feature: BR-UC-002 Create Media Buy
     # governance_context to attach, and a request without one is PERMISSION_DENIED
     # "without consulting governance" -- so GOVERNANCE_DENIED is reachable only through
     # the seller's own execution check, which is what this scenario now drives.
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/governance_denied.yaml phase=buy_denied step=create_media_buy_denied
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/governance_denied.yaml phase=buy_denied step=create_media_buy_denied
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json (enumDescriptions.GOVERNANCE_DENIED)
 
   # STORYBOARD CLAIM WITHDRAWN at the pin — RESTORABLE BY DECLARING.
@@ -4009,7 +4009,7 @@ Feature: BR-UC-002 Create Media Buy
     # governance_context. The Then `the response should carry status "active" or
     # "pending_start"` is removed: the top-level status is the task status ("completed" on
     # synchronous success), and the storyboard grades only media_buy_id on the retry.
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/governance_denied_recovery.yaml phase=buy_retried step=create_media_buy_retry
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/protocols/media-buy/scenarios/governance_denied_recovery.yaml phase=buy_retried step=create_media_buy_retry
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/create-media-buy-request.json pointer=/properties/governance_context
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx (L1523)
 
@@ -4032,14 +4032,10 @@ Feature: BR-UC-002 Create Media Buy
     | outcome              | required behavior                                                                       |
     | zero_forecast_accept | buy accepted with packages reporting zero deliverable inventory and a mismatch message  |
     | informative_error    | error code "PRODUCT_UNAVAILABLE" or "INVALID_REQUEST" with findings identifying lists |
-    # inventory_list_no_match storyboard: the buyer references a PropertyListReference
-    # and CollectionListReference that resolve to nothing in the seller's catalog.
-    # The seller MUST either (a) accept the buy with zero-forecast reporting OR
-    # (b) reject with PRODUCT_UNAVAILABLE/INVALID_REQUEST carrying findings
-    # identifying which list matched nothing. Silently-successful buys with normal
-    # forecast numbers, crashes, or non-AdCP error shapes are compliance failures.
-    # inventory_list_no_match: empty intersection MUST be surfaced truthfully
-    # @source repo=adcp ref=v3.2.3 path=static/compliance/source/protocols/media-buy/scenarios/inventory_list_no_match.yaml phase=no_match_attempt step=create_buy_no_match
+    # Local fallback coverage. The gated inventory_list_no_match storyboard uses
+    # only property_list and requires PRODUCT_UNAVAILABLE. The zero-forecast and
+    # INVALID_REQUEST alternatives here do not satisfy that storyboard.
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/inventory_list_no_match.yaml phase=no_match_attempt step=reject_buy_no_match
 
   # STORYBOARD CLAIM WITHDRAWN at the AdCP 3.2.1 pin — RESTORABLE BY DECLARING.
     # Gated upstream by `requires_capability media_buy.execution.targeting.property_list`, which this seller does not declare, so the claim that an AdCP storyboard grades this scenario is FALSE at 3.2.1
@@ -4057,13 +4053,9 @@ Feature: BR-UC-002 Create Media Buy
     Then the response is compliant with the create_media_buy success spec
     And the response should carry the media_buy_id
     And the persisted package targeting should reflect the property_list and collection_list references
-    # inventory_list_targeting storyboard: the seller MUST accept
-    # PropertyListReference (agent_url+list_id) and CollectionListReference
-    # (agent_url+list_id) in package targeting_overlay on create_media_buy. The
-    # storyboard also asserts parity with update_media_buy (covered in UC-003)
-    # so the buyer can manage list-bound buys post-creation.
-    # inventory_list_targeting: list-based targeting honored on create
-    # @source repo=adcp ref=v3.2.3 path=static/compliance/source/protocols/media-buy/scenarios/inventory_list_targeting.yaml phase=create_with_both_lists step=create_buy_with_lists
+    # The gated inventory_list_targeting storyboard uses property_list only.
+    # The collection_list assertion is additional local coverage.
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/inventory_list_targeting.yaml phase=create_with_property_list step=create_buy_with_lists
 
   @T-UC-002-storyboard-measurement-terms-rejected @storyboard-v3.1 @v3-1 @measurement-terms @rejection
   Scenario: Measurement terms unworkable for the seller -- TERMS_REJECTED with terms identified in error details
@@ -4080,7 +4072,7 @@ Feature: BR-UC-002 Create Media Buy
     # committed_metrics references not in product available_metrics; this storyboard
     # tests the measurement_terms field specifically.
     # measurement_terms_rejected: seller refuses unworkable measurement_terms with structured error
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/measurement_terms_rejected.yaml phase=reject_terms step=create_media_buy_aggressive_terms
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/measurement_terms_rejected.yaml phase=reject_terms step=create_media_buy_aggressive_terms
 
   @T-UC-002-storyboard-pending-creatives-state-transition @schema-v3.1 @v3-1 @lifecycle @pending-creatives @pending-start
   Scenario: Media buy created without creatives sits in pending_creatives until sync_creatives completes, then transitions to pending_start
@@ -4109,6 +4101,6 @@ Feature: BR-UC-002 Create Media Buy
     # keeps the create synchronous. The buyer's one update carries the creative inline, which
     # package-update.json `creatives` defines as entering the library and assigning to the
     # package. The flight is in the future, so the transition lands on pending_start.
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=create_without_creatives step=create_buy_no_creatives
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=supply_creatives step=assign_creative_to_package
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=create_without_creatives step=create_buy_no_creatives
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=supply_creatives step=assign_creative_to_package
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/specification.mdx section="Media Buy State Transitions"

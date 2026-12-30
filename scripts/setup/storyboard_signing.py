@@ -87,7 +87,7 @@ COUNTERPARTY_PRINCIPAL_TOKEN = "storyboard-conformance-runner-token-not-presente
 
 #: The ``agent_url`` recorded on the principal the runner's BEARER resolves.
 #:
-#: The runner signs ordinary storyboard calls with ``test-ed25519-2026`` and still sends its
+#: The runner signs ordinary storyboard calls with the kit’s functional key and sends its
 #: bearer (the kit's ``functional_dispatch``: ``preserve_transport_auth: true``). When a
 #: bearer resolves a principal, the verifier treats that principal as the signer
 #: (security.mdx "agent_url derivation"), so the keys have to be on that principal, and a
@@ -138,7 +138,8 @@ REVOKED_KEYID = "test-revoked-2026"
 #: Test-kit ``stateful_vector_contract.rate_abuse.grading_target_per_keyid_cap_requests``.
 #: The runner sends this many requests and expects the NEXT one refused. It is a GRADING
 #: target and explicitly not a production recommendation — ``SigningSettings`` refuses it
-#: as a global cap; the test counterparty's record applies it to that counterparty only.
+#: as a global cap. Only vector 020's key gets this override, never functional dispatch.
+GRADING_RATE_ABUSE_KEYID = "test-ed25519-2026"
 GRADING_PER_KEYID_CAP = 100
 
 #: The replay-row lifetime for the runner's keyids, in seconds.
@@ -159,18 +160,8 @@ GRADING_PER_KEYID_CAP = 100
 GRADING_REPLAY_TTL_SECONDS = 70
 
 
-#: Where the runner's keypairs are published. The VENDORED snapshot, not the downloaded
-#: bundle: this module is read by ``scripts/test-stack.sh`` at compose time, before
-#: anything has materialized a bundle, and the vendored tree is committed and sha256-pinned
-#: by ``MANIFEST.json`` — so it is both always present and not a second copy of the keys.
-#:
-#: The version segment is never spelled here, and it is not read from the SDK either: this
-#: module runs under a bare ``python3`` on the in-network job, which has no ``adcp`` installed.
-#: The vendored vector tree holds exactly ONE version directory, and
-#: ``tests/unit/test_adcp_conformance_vectors_pin.py`` keeps that directory equal to the SDK's
-#: pin, so the one directory present IS the pin. More or fewer than one is refused rather than
-#: guessed: a stale second tree is how the 3.2.1 re-vendor once left this path pointing at the
-#: wrong version.
+# Standalone signing tests run against the SDK's vendored vectors without a
+# downloaded bundle. The live seed uses grading_jwks() after bundle setup.
 def _vendored_vectors_dir() -> Path:
     root = _PROJECT_ROOT / "tests" / "fixtures" / "adcp_conformance_vectors"
     versions = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(("_", ".")))
@@ -181,15 +172,21 @@ def _vendored_vectors_dir() -> Path:
 
 _KEYS_JSON = _vendored_vectors_dir() / "request-signing" / "keys.json"
 
-#: Members of a published JWK that are not part of the public key.
-_PRIVATE_MEMBERS = ("_private_d_for_test_only", "$comment")
+_PUBLIC_MEMBERS = {"kid", "kty", "alg", "use", "key_ops", "adcp_use", "crv", "x", "y", "n", "e", "revoked_at"}
 
 
-def counterparty_jwks() -> dict[str, Any]:
+def grading_jwks() -> dict[str, Any]:
+    """Use the same test keys as the runner, including its functional-dispatch key."""
+    from scripts.setup.seed_storyboard_tenant import grading_compliance_root
+
+    return counterparty_jwks(grading_compliance_root() / "test-vectors/request-signing/keys.json")
+
+
+def counterparty_jwks(keys_json: Path = _KEYS_JSON) -> dict[str, Any]:
     """The runner's published keys, as a JWKS a verifier may trust.
 
-    Every key in ``keys.json`` is included, and that is deliberate rather than lax: three
-    of the four are there so a vector can be refused on its MERITS instead of on a missing
+    Every key in ``keys.json`` is included, and that is deliberate rather than lax: some
+    keys are there so a vector can be refused on its MERITS instead of on a missing
     key. ``negative/009`` presents ``test-gov-2026`` and must reach step 8 to be refused
     for its ``adcp_use``; ``negative/017`` presents ``test-revoked-2026`` and must reach
     step 9 to be refused as revoked. Omit either and both are refused at step 7 with
@@ -203,10 +200,10 @@ def counterparty_jwks() -> dict[str, Any]:
     private key installed in a verifier's TRUST STORE is the wrong shape regardless of who
     else can read it.
     """
-    published = json.loads(_KEYS_JSON.read_text(encoding="utf-8"))
+    published = json.loads(keys_json.read_text(encoding="utf-8"))
     return {
         "keys": [
-            {name: value for name, value in key.items() if name not in _PRIVATE_MEMBERS}
+            {name: value for name, value in key.items() if name in _PUBLIC_MEMBERS}
             for key in published["keys"]
             if "kid" in key
         ]
@@ -217,7 +214,7 @@ def counterparty_kids(jwks: dict[str, Any] | None = None) -> list[str]:
     """The kit's keyids: the ``kid`` of every key in *jwks* (default :func:`counterparty_jwks`).
 
     :func:`seed` passes the JWKS it writes into the counterparty's record, so the record and
-    the onboarded keyids come from one value; the storyboard replay drain takes the default.
+    the onboarded keyids come from one value; the replay drain uses the same grading bundle.
     """
     return [key["kid"] for key in (jwks if jwks is not None else counterparty_jwks())["keys"]]
 
@@ -362,9 +359,12 @@ def seed() -> None:
         else:
             counterparty.billing_passthrough_only = passthrough_only
             print(f"   counterparty principal already at {COUNTERPARTY_AGENT_URL}")
-        jwks = counterparty_jwks()
+        jwks = grading_jwks()
         counterparty.signed_requests_grading = SignedRequestsGrading(
-            jwks=jwks, replay_cap=GRADING_PER_KEYID_CAP, replay_ttl_seconds=GRADING_REPLAY_TTL_SECONDS
+            jwks=jwks,
+            replay_cap=GRADING_PER_KEYID_CAP,
+            replay_cap_keyid=GRADING_RATE_ABUSE_KEYID,
+            replay_ttl_seconds=GRADING_REPLAY_TTL_SECONDS,
         )
         kids = counterparty_kids(jwks)
         principals.onboard_signing_keyids(counterparty.principal_id, kids)
@@ -379,7 +379,7 @@ def seed() -> None:
 def trust_kit_at_bearer(principals: PrincipalRepository, jwks: dict[str, Any]) -> str:
     """Make the principal the runner's bearer resolves verify the kit's signatures.
 
-    Ordinary storyboard calls carry both the bearer and a ``test-ed25519-2026`` signature,
+    Ordinary storyboard calls carry both the bearer and a functional-dispatch signature,
     and the verifier checks such a call against the BEARER's principal (#2875). That
     principal gets :data:`BEARER_AGENT_URL` and a grading record holding *jwks*; without
     them every signed ``create_media_buy`` is refused ``request_signature_key_unknown``.
