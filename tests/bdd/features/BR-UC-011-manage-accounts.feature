@@ -134,7 +134,7 @@ Feature: BR-UC-011 Manage Accounts
     # omitted (not null) on the wire — the invariant now holds on a2a/mcp/rest.
     # cursor is "Only present when has_more is true" — has_more=false MUST NOT carry a cursor
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/pagination-response.json pointer=/properties/cursor/description
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/pagination-integrity-list-accounts.yaml pointer=/narrative
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/pagination-integrity-list-accounts.yaml pointer=/narrative
 
   @T-UC-011-list-account-filter @list @account-filter @partition @boundary
   Scenario Outline: List accounts with exact account filter -- <key_shape>
@@ -654,7 +654,7 @@ Feature: BR-UC-011 Manage Accounts
     # POST-F2: Buyer knows what failed and the specific error code
     # details.supported_billing is optional: "Sellers MAY omit this field"; the storyboard
     # leaves it "intentionally not required". When sent it is an echoed copy of the capability.
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/universal/billing-gate-dispatch.yaml phase=capability_gate_operator step=sync_accounts_unsupported_operator_billing
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/universal/billing-gate-dispatch.yaml phase=capability_gate_operator step=sync_accounts_unsupported_operator_billing
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/error-details/billing-not-supported.json
 
   @T-UC-011-billing-gate-recover @sync @ext-c @billing @recovery @partition
@@ -679,7 +679,7 @@ Feature: BR-UC-011 Manage Accounts
     # keyless re-dispatch this note used to describe would be refused at the boundary before
     # reaching the recovery. (It also claimed REST rejects the field as extra; SyncAccountsBody
     # derives from the DTO and declares it, so that was never true.)
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/universal/billing-gate-dispatch.yaml pointer=phases/per_agent_gate_recover (recover-leg mechanics; capability-gate recovery narrative in the storyboard header)
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/universal/billing-gate-dispatch.yaml pointer=phases/per_agent_gate_recover (recover-leg mechanics; capability-gate recovery narrative in the storyboard header)
 
   @T-UC-011-billing-agent-gate-reject @sync @billing @per-agent-gate @error @partition
   Scenario: Passthrough-only buyer agent submitting billing "agent" is rejected with BILLING_NOT_PERMITTED_FOR_AGENT
@@ -707,7 +707,7 @@ Feature: BR-UC-011 Manage Accounts
     # invoiced through the operator alone, so suggested_billing is "operator" when the seller's
     # supported_billing includes it and is omitted otherwise (terminal-pending-onboarding).
     # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L3/error-handling.mdx (Billing and account setup)
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/universal/billing-gate-dispatch.yaml pointer=phases/per_agent_gate_reject/steps/sync_accounts_passthrough_rejects_agent
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/universal/billing-gate-dispatch.yaml pointer=phases/per_agent_gate_reject/steps/sync_accounts_passthrough_rejects_agent
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/error-details/billing-not-permitted-for-agent.json
 
   @T-UC-011-billing-agent-gate-recover @sync @billing @per-agent-gate @recovery @partition
@@ -725,7 +725,7 @@ Feature: BR-UC-011 Manage Accounts
     # Graduated (#1772): the retry carries the suggested_billing value read off the rejection,
     # as the storyboard's context_outputs capture it, not a value typed into the step.
     # The recover phase is NOT a replay: different payload requires a fresh idempotency_key
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/billing-gate-dispatch.yaml pointer=phases/per_agent_gate_recover/steps/sync_accounts_recover_with_suggested
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/billing-gate-dispatch.yaml pointer=phases/per_agent_gate_recover/steps/sync_accounts_recover_with_suggested
 
   @T-UC-011-ext-c-mixed @sync @ext-c @billing @partial-failure @partition
   Scenario: Billing rejection is per-account -- other accounts still succeed
@@ -846,7 +846,7 @@ Feature: BR-UC-011 Manage Accounts
     # persist and echo applied state on sync_accounts AND list_accounts, credentials write-only
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/account/sync-accounts-request.json pointer=/properties/accounts/items/properties/notification_configs
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/account/sync-accounts-response.json pointer=/oneOf/0/properties/accounts/items/properties/notification_configs
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/notification-config-lifecycle.yaml pointer=phases/register_and_echo_paused_subscriber
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/notification-config-lifecycle.yaml pointer=phases/register_and_echo_paused_subscriber
 
   @T-UC-011-notif-sandbox-register-paused @sync @notification-configs @sandbox @partition @boundary
   Scenario: A sandbox account provisioned with a paused subscriber returns its account_id and echoes the subscriber
@@ -864,7 +864,7 @@ Feature: BR-UC-011 Manage Accounts
     # follow-up addresses the account by, so it is graded here, not assumed.
     # A seller that declares account.sandbox accepts the entry; one that does not refuses it
     # (T-UC-011-sandbox-capability-not-declared), which is a seller posture, not a defect.
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/notification-config-lifecycle.yaml pointer=phases/register_and_echo_paused_subscriber/steps/sync_accounts_create_paused_notification_config
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/notification-config-lifecycle.yaml pointer=phases/register_and_echo_paused_subscriber/steps/sync_accounts_create_paused_notification_config
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/account/properties/sandbox
 
   @T-UC-011-notif-replace-clear @sync @notification-configs @partition @boundary
@@ -883,7 +883,7 @@ Feature: BR-UC-011 Manage Accounts
     # Declarative replace: full desired array replaces the persisted set; re-sending an existing
     # subscriber_id replaces (never duplicates); [] removes all subscribers; seller MUST NOT merge
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/account/sync-accounts-request.json pointer=/properties/accounts/items/properties/notification_configs/description
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/universal/notification-config-lifecycle.yaml pointer=phases/replace_pause_and_clear
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/universal/notification-config-lifecycle.yaml pointer=phases/replace_pause_and_clear
 
   @T-UC-011-notif-omit-preserves @sync @notification-configs @partition @boundary
   Scenario: Omitting notification_configs leaves persisted subscribers unchanged
@@ -929,7 +929,7 @@ Feature: BR-UC-011 Manage Accounts
     # event_types $ref'd the wide enums/notification-type.json, and false since 3.2 narrowed
     # the field to an inline account-anchored enum that declares both.)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/account/sync-accounts-request.json pointer=/properties/accounts/items/properties/notification_configs/description
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/notification-config-event-scope.yaml pointer=phases/reject_media_buy_anchored_event_type/steps/sync_accounts_rejects_scheduled_account_notification
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/notification-config-event-scope.yaml pointer=phases/reject_media_buy_anchored_event_type/steps/sync_accounts_rejects_scheduled_account_notification
 
   @T-UC-011-notif-duplicate-subscriber @sync @notification-configs @error @post-f2 @partition @boundary
   Scenario: Duplicate subscriber_id values within one submitted array are rejected
@@ -945,7 +945,7 @@ Feature: BR-UC-011 Manage Accounts
     # "Duplicate subscriber_id values within one submitted array are rejected" — no
     # last-write-wins merging, no duplicate subscriptions
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/account/sync-accounts-request.json pointer=/properties/accounts/items/properties/notification_configs/description
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/notification-config-rejections.yaml pointer=steps/sync_accounts_rejects_duplicate_subscriber_id
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/notification-config-rejections.yaml phase=reject_duplicate_subscriber_id step=sync_accounts_rejects_duplicate_subscriber_id
 
   @T-UC-011-notif-activation-proof-fail @sync @notification-configs @error @post-f1 @post-f2 @partition @boundary
   Scenario: Active subscriber whose proof-of-control challenge fails is rejected and prior state kept
@@ -1050,7 +1050,7 @@ Feature: BR-UC-011 Manage Accounts
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/account/sync-accounts-request.json pointer=/properties/accounts/items/properties/billing_entity/description
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/account/sync-accounts-response.json pointer=/oneOf/0/properties/accounts/items/properties/billing_entity
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/account.json pointer=/properties/billing_entity
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/billing-gate-dispatch.yaml pointer=phases/per_agent_gate_reject/steps/sync_accounts_passthrough_rejects_agent (non-leak leg only)
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/billing-gate-dispatch.yaml pointer=phases/per_agent_gate_reject/steps/sync_accounts_passthrough_rejects_agent (non-leak leg only)
 
   @T-UC-011-preferred-reporting-protocol-noop @sync @partition @boundary
   Scenario: preferred_reporting_protocol is accepted as a declared no-op, never a rejection
@@ -1612,6 +1612,6 @@ Feature: BR-UC-011 Manage Accounts
     # POST-F3: recovery suggestion (use a fresh idempotency_key or re-read current state)
     # accompanies the conflict; recovery=correctable per enums/error-code.json enumMetadata.
     # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L1/security.mdx pointer=L535-L555
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/idempotency.yaml pointer=/invariants
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/idempotency.yaml pointer=/invariants
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/account/sync-accounts-request.json pointer=/properties/idempotency_key
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enumMetadata/IDEMPOTENCY_CONFLICT

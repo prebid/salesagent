@@ -278,11 +278,7 @@ def _bundle_gate() -> tuple[str, dict[str, Any]] | None:
     Two dispositions, and what separates them is whether this environment could have
     graded at all:
 
-    * **skip** -- the PIN itself does not resolve. ``pinned_version()`` reads
-      ``docs/adcp-spec-version.md`` and raises ``StoryboardAuditError`` when the doc has
-      drifted from the installed SDK (``OSError`` when the file is absent). A contributor
-      in a drifted or incomplete checkout has no version to fetch a bundle FOR, so there
-      is nothing to grade and nothing to blame -- a skip, never a collection error.
+    * **skip** -- the checkout lacks a readable, valid .storyboard-version.
     * **fail** -- the pin resolves, so the bundle is obtainable: already extracted, a
       tarball beside the runner, or the pinned release asset (:func:`_materialize_bundle`).
       If the paths still do not resolve after that, the run would grade zero conformance
@@ -443,7 +439,10 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
     ``protocol`` so the SAME compliance checks grade both of the agent's
     protocol surfaces.
     """
-    _drain_grading_replay_rows()
+    version = storyboard_spec.pinned_version(_REPO_ROOT)
+    for name in (_COMPLIANCE_DIR_ENV, _SCHEMA_ROOT_ENV):
+        storyboard_spec.verify_bundle_version(Path(_bundle_path(name)), version)
+
     agent_url = os.environ.get(_agent_url_env(protocol), _DEFAULT_AGENT_URLS[protocol])
     auth_token = os.environ.get(_AUTH_TOKEN_ENV, STORYBOARD_TOKEN)
     summary_path = _summary_path(protocol)
@@ -461,7 +460,7 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
         f"x-adcp-tenant={tenant_id}",
         "--allow-http",
         "--compliance-version",
-        storyboard_spec.pinned_version(_REPO_ROOT),
+        version,
         "--compliance-dir",
         _graded_compliance_dir(),
         "--schema-root",
@@ -485,6 +484,8 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
     # empty directory surviving in git.
     summary_path.parent.mkdir(parents=True, exist_ok=True)
     summary_path.unlink(missing_ok=True)
+    # Only a live run needs the bundle's signing keys and shared replay store.
+    _drain_grading_replay_rows()
     with catalog.catalog_boundaries(catalog.storyboard_reset(tenant_id, auth_token)) as boundary:
         fd = boundary.fileno()
         result = subprocess.run(  # noqa: S603
@@ -710,12 +711,12 @@ def _drain_grading_replay_rows() -> None:
     """
     from sqlalchemy import delete
 
-    from scripts.setup.storyboard_signing import counterparty_kids
+    from scripts.setup.storyboard_signing import counterparty_kids, grading_jwks
     from src.core.database.database_session import get_db_session
     from src.core.database.models import ReplayNonce
 
     with get_db_session() as session:
-        session.execute(delete(ReplayNonce).where(ReplayNonce.keyid.in_(counterparty_kids())))
+        session.execute(delete(ReplayNonce).where(ReplayNonce.keyid.in_(counterparty_kids(grading_jwks()))))
         session.commit()
 
 
