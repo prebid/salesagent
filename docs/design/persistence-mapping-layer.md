@@ -139,7 +139,7 @@ no write path and no wire output.
   `format_option_ref` (via `CreativeFormatIdentity` — the existing `_identity_columns`
   becomes the mapper's identity override), and the twelve blob-held pinned fields.
 - **repository-owned**: `tenant_id`, `principal_id`, `status`, `group_id`, `strategy_id`,
-  `created_at`, `updated_at`, `approved_at`, `approved_by`.
+  `created_at`, `updated_at`, `approved_at`, `approved_by`, `archived_at`.
 
 `Creative.principal_id` is currently declared on the DOMAIN model as an added field
 (1 of the 51) and is simultaneously an ORM column. Under this layer it is repository-owned
@@ -166,8 +166,8 @@ and leaves the domain model — which is the shape the whole exercise is for.
    live table and the unchanged mapper refuses, which is what proves the omission set is
    derived and not a snapshot.
 2. `src/core/database/mapping/creative.py` — the `CreativeAsset` ↔ `Creative` mapper,
-   absorbing `_identity_columns`. **Landed** (`0e1433115`). Accounting: 2 domain + 8
-   repository_owned + 6 override = 16 columns, zero unaccounted.
+   absorbing `_identity_columns`. **Landed** (`0e1433115`). Accounting: 2 domain + 9
+   repository_owned + 6 override = 17 columns, zero unaccounted.
 
 **Step 3 is CANCELLED. Step 4 is NOT** — an earlier version of this section said both were,
 and that was wrong.
