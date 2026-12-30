@@ -133,3 +133,24 @@ Feature: get_media_buy_delivery reports a Google Ad Manager buy while GAM has no
     And the response should include "mb-002" with 1200 impressions and 4.8 spend
     And the response should include "mb-003" with 640 impressions and 2.56 spend
     And Google Ad Manager was asked to run 2 delivery reports, each for the buyer's advertiser "3000001"
+    And Google Ad Manager read delivery for ["mb-001", "mb-002"] and the simulator for ["mb-003"], each acting for the owner of media buy "mb-001" on no account
+
+  # The same read after the buyer lost its grant to mb-002's account: a read naming no account
+  # reaches only the accounts the buyer can use now (get_media_buy_delivery.mdx, AdCP 3.2.7, :58
+  # "When omitted, returns data across all accessible accounts"). mb-002 is not returned, and no
+  # adapter is asked about it. In process, as its sibling above.
+  @T-UC-004-local-gam-mixed-accounts-grant-revoked @extension
+  Scenario: A delivery read naming no account after the buyer lost one live account's grant asks no adapter about that account's buy
+    Given the seller reports delivery from Google Ad Manager, which has reported 1200 impressions and 4.80 spend so far for the buyer's advertiser "3000001"
+    And a media buy "mb-001" owned by "buyer-001" with status "active"
+    And a media buy "mb-002" owned by "buyer-001" with status "active"
+    And the media buy "mb-002" is on another active account of its buyer's
+    And the buyer no longer holds a grant to the account of media buy "mb-002"
+    And a media buy "mb-003" owned by "buyer-001" with status "active"
+    And the media buy "mb-003" is on a sandbox account of its buyer's
+    And the seller's simulator has delivered 640 impressions and 2.56 spend for media buy "mb-003"
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001", "mb-002", "mb-003"]
+    Then the response should include "mb-001" with 1200 impressions and 4.8 spend
+    And the response should not include delivery data for "mb-002"
+    And the response should include "mb-003" with 640 impressions and 2.56 spend
+    And Google Ad Manager read delivery for ["mb-001"] and the simulator for ["mb-003"], each acting for the owner of media buy "mb-001" on no account

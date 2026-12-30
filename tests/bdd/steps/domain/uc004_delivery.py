@@ -254,6 +254,12 @@ def given_media_buy_on_own_account(ctx: dict, mb_id: str, account: str) -> None:
     ctx["env"].put_buy_on_account(mb_id, sandbox=account == "a sandbox")
 
 
+@given(parsers.parse('the buyer no longer holds a grant to the account of media buy "{mb_id}"'))
+def given_buy_account_grant_revoked(ctx: dict, mb_id: str) -> None:
+    """The principal of *mb_id* loses its grant to the account the buy is on."""
+    ctx["env"].revoke_buy_account_access(mb_id)
+
+
 @given(
     parsers.parse(
         'the seller\'s simulator has delivered {impressions:d} impressions and {spend:g} spend for media buy "{mb_id}"'
