@@ -115,8 +115,7 @@ dev = [
     "pytest-cov>=6.2.1",
     "pytest-mock>=3.14.1",
     "pytest-timeout>=2.3.1",
-    # Keep the known-green 0.15.x formatter until its formatting changes are migrated.
-    "ruff>=0.8.0,<0.16",
+    "ruff>=0.17.8",
     "jsonref>=1.1.0",
     "types-psycopg2>=2.9.21.20251012",
     "types-requests>=2.32.4.20250913",
@@ -175,6 +174,10 @@ exclude = [
     "alembic/versions",  # Never format migration files
 ]
 
+[tool.ruff.format]
+# Keep intentionally aligned comments in Markdown examples and archived snippets.
+exclude = ["*.md"]
+
 [tool.ruff.lint]
 select = [
     "E",      # pycodestyle errors
@@ -202,6 +205,7 @@ ignore = [
     # --- Permanently accepted (low-signal style; ADR-009) ---
     "PLR0911", # too-many-return-statements — guard-clause returns; low signal
     "PLR0913", # too-many-arguments — wide spec-mirroring signatures; low signal
+    "PLR0917", # too-many-positional-parameters — same wide signatures as PLR0913
     "PLR2004", # magic-value comparisons — inline constants often readable
     #
     # --- Justified keep / boy-scout debt (not gated; clean up when touching) ---
