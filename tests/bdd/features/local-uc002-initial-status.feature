@@ -55,7 +55,7 @@
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/media-buy/create-media-buy-response.json
 # @source repo=adcp ref=v3.2.7 path=docs/media-buy/media-buys/lifecycle.mdx
 # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx
-# @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/domains/media-buy/state-machine.yaml pointer=/phases/setup/steps/create_buy
+# @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/domains/media-buy/state-machine.yaml pointer=/phases/setup/steps/create_buy
 Feature: A media buy created with approved creatives starts in its flight state (local)
 
   @T-UC-002-local-initial-status-approved-creatives @extension

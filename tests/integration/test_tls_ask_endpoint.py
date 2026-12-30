@@ -25,7 +25,11 @@ APEX = "agent.example.com"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 #: Prints whether the app ``src/app.py`` composed at import carries the route.
-_ROUTE_IS_MOUNTED = "import src.app as m; print('/tls/ask' in {getattr(r, 'path', None) for r in m.app.routes})"
+_ROUTE_IS_MOUNTED = """
+from fastapi.routing import iter_route_contexts
+from src.app import app
+print('/tls/ask' in {route.path for route in iter_route_contexts(app.routes)})
+"""
 
 
 def _ask(monkeypatch, domain: str, **runtime: str | None) -> int:

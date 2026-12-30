@@ -65,8 +65,7 @@ against the real pin, and it passed as long as the copies agreed.
 
 **There are no copies left to grade.** The version has exactly two sources:
 the ``adcp==`` entry in ``pyproject.toml`` for the SDK, and
-``adcp.get_adcp_spec_version()`` — reached through
-``scripts.audit.storyboard_spec.pinned_version`` — for the spec version it
+``adcp.get_adcp_spec_version()`` for the spec version it
 targets, read off the wheel the code actually runs against. No document states
 either number. A prose copy is not a second source of truth, it is drift
 waiting to happen, and a guard keeping four copies agreeing was machinery that

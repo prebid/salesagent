@@ -25,7 +25,7 @@
 # declares that with its own reason (GamSellerMixin).
 #
 # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/get_media_buy_delivery.mdx
-# @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/delivery_reporting.yaml pointer=/phases/simulate_and_verify
+# @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/protocols/media-buy/scenarios/delivery_reporting.yaml pointer=/phases/simulate_and_verify
 Feature: get_media_buy_delivery reports a Google Ad Manager buy while GAM has not finalised the period (local)
 
   # The requests name no dates, so their window ends now: a period GAM has not finalised.
