@@ -424,6 +424,8 @@ def repair_variant_from_template(
         return variant
     template_acl = template.allowed_principal_ids or []
     needs_acl = not variant.allowed_principal_ids and bool(template_acl)
+    template_channels = getattr(template, "channels", None)
+    needs_channels = not getattr(variant, "channels", None) and bool(template_channels)
     needs_targeting, _ = _variant_targeting_needs_repair(variant, template, targeting_key_ids, axe_include_key)
     template_inventory = _template_inventory_config(template)
     needs_inventory = (
@@ -431,13 +433,15 @@ def repair_variant_from_template(
         and not _has_gam_inventory(variant.implementation_config)
         and _has_gam_inventory(template_inventory)
     )
-    if not needs_acl and variant.pricing_options and not needs_targeting and not needs_inventory:
+    if not needs_acl and not needs_channels and variant.pricing_options and not needs_targeting and not needs_inventory:
         return variant
     locked = products.lock_for_pricing_repair(variant.product_id)
     if locked is None:
         return variant
     if needs_acl and not locked.allowed_principal_ids:
         locked.allowed_principal_ids = list(template_acl)
+    if needs_channels and not getattr(locked, "channels", None):
+        locked.channels = list(template_channels)
     if (
         not locked.inventory_profile_id
         and not _has_gam_inventory(locked.implementation_config)
@@ -550,6 +554,10 @@ def create_variant_from_template(
         "price_guidance": template.price_guidance,
         "is_custom": False,  # Variants are generated, not custom
         "countries": template.countries,
+        # A template that declares channels (for example only `ctv`) restricts what the
+        # variant can serve; without this copy the variant looks undeclared and the
+        # get_products channel filter falls back to the adapter's default channels.
+        "channels": list(template.channels) if template.channels else None,
         # The policies the template enforces hold for every variant; without them a
         # get_products required_policies filter drops the variant (core/product.json).
         "enforced_policies": template.enforced_policies,

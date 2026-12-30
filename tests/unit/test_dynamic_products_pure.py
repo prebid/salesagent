@@ -453,3 +453,30 @@ class TestRepairVariantInventory:
 
         assert repaired is variant
         assert repaired.implementation_config == {"targeted_ad_unit_ids": ["999"]}
+
+    def test_repair_backfills_template_channels(self):
+        class _Template:
+            allowed_principal_ids = None
+            effective_implementation_config = {}
+            channels = ["ctv"]
+
+        class _Variant:
+            product_id = "tmpl_1__variant_legacy_channels"
+            activation_key = None
+            allowed_principal_ids = None
+            inventory_profile_id = None
+            implementation_config = {}
+            pricing_options = [object()]
+            channels = None
+
+        class _Repo:
+            def __init__(self, variant):
+                self.variant = variant
+
+            def lock_for_pricing_repair(self, variant_id):
+                return self.variant
+
+        variant = _Variant()
+        repaired = repair_variant_from_template(variant, _Template(), _Repo(variant))
+
+        assert repaired.channels == ["ctv"]

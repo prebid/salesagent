@@ -510,6 +510,57 @@ class TestGenerateVariantsForBrief:
 
         assert result == [generate_variant_id("tmpl_001", targetable_signal["deployments"][0]["activation_key"])]
 
+    @pytest.mark.asyncio
+    async def test_variant_preserves_template_channels_in_channel_filter(self, integration_db):
+        """A variant copies its template's declared channels and is filtered by them."""
+        from decimal import Decimal
+
+        from tests.factories import AdapterConfigFactory, PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2993-channels"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            AdapterConfigFactory(tenant=tenant, custom_targeting_keys={"interest": "123"})
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_2993_channels",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=None,
+                max_signals=5,
+                channels=["ctv"],
+                implementation_config={"targeted_ad_unit_ids": ["111"]},
+            )
+            PricingOptionFactory(
+                product=template,
+                pricing_model="cpm",
+                currency="USD",
+                is_fixed=True,
+                rate=Decimal("12.50"),
+            )
+            signal = _make_signal(
+                segment_id="seg_2993_channels",
+                key="interest",
+                value="sports",
+                agent_url=tenant.agent_url,
+            )
+
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=[signal])
+                mock_get.return_value = registry
+
+                generated = await generate_variants_for_brief(tenant_id, "brief", tenant.agent_url)
+
+            assert len(generated) == 1
+            env.mock["dynamic_variants"].return_value = []
+            display = await env.call_impl(brief="test brief", filters={"channels": ["display"]})
+            ctv = await env.call_impl(brief="test brief", filters={"channels": ["ctv"]})
+
+        assert generated[0] not in [product.product_id for product in display.products]
+        assert generated[0] in [product.product_id for product in ctv.products]
+
 
 # ---------------------------------------------------------------------------
 # archive_expired_variants
