@@ -361,18 +361,41 @@ def given_legacy_only_product_without_configuration(
     env.seed_product(
         product_id,
         tenant_id=env.tenant_id,
-        format_ids=[
-            {"agent_url": "https://creative.adcontextprotocol.org", "id": format_id, "width": width, "height": height}
-        ],
+        format_ids=[_sized_legacy_format(format_id, width, height)],
         format_options=None,
         implementation_config=None,
     )
+    ctx["admin_edit_form_fields"] = {}
+
+
+@given(
+    parsers.parse(
+        'the seller has a product "{product_id}" linked to an inventory profile whose only format is the legacy '
+        '"{format_id}" at {width:d}x{height:d}, with no ad-server configuration'
+    )
+)
+def given_profile_linked_product_without_configuration(
+    ctx: dict, product_id: str, format_id: str, width: int, height: int
+) -> None:
+    """The product keeps ``ProductFactory``'s own legacy 300x250 format; the profile it links states *width*x*height*."""
+    env = _env(ctx)
+    profile_row_id = env.seed_legacy_inventory_profile([_sized_legacy_format(format_id, width, height)])
+    env.seed_product(
+        product_id, tenant_id=env.tenant_id, inventory_profile_id=profile_row_id, implementation_config=None
+    )
+    ctx["admin_edit_form_fields"] = {"inventory_profile_id": str(profile_row_id)}
+
+
+def _sized_legacy_format(format_id: str, width: int, height: int) -> dict[str, object]:
+    return {"agent_url": "https://creative.adcontextprotocol.org", "id": format_id, "width": width, "height": height}
 
 
 @when(parsers.parse('the operator saves product "{product_id}" through its edit form'))
 def when_save_product_through_edit_form(ctx: dict, product_id: str) -> None:
+    """The edit form at its minimum, carrying the fields its page shows for this product (its linked profile)."""
     env = _env(ctx)
-    ctx["admin_page"] = env.submit_product_edit(env.tenant_id, product_id, minimal_product_edit_form())
+    form = minimal_product_edit_form(**ctx["admin_edit_form_fields"])
+    ctx["admin_page"] = env.submit_product_edit(env.tenant_id, product_id, form)
 
 
 @then(parsers.parse('product "{product_id}" is stored with no ad-server configuration'))

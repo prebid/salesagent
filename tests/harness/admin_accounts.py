@@ -765,6 +765,13 @@ class AdminAccountEnv(AdServerRecordMixin):
         with self._seeding() as (_, tenant):
             ProductFactory(tenant=tenant, product_id=product_id, inventory_profile_id=row_id)
 
+    def seed_legacy_inventory_profile(self, format_ids: list[dict[str, Any]]) -> int:
+        """Store an inventory profile of this tenant whose only formats are the legacy *format_ids*; its row id."""
+        from tests.factories import InventoryProfileFactory
+
+        with self._seeding() as (_, tenant):
+            return InventoryProfileFactory(tenant=tenant, format_ids=format_ids, format_options=None).id
+
     def seed_product(self, product_id: str, *, tenant_id: str, **columns: Any) -> None:
         """Store a product *product_id* of *tenant_id* with one fixed CPM pricing option, as its edit form shows it.
 
