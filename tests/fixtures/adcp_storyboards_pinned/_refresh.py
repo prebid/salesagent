@@ -1,29 +1,10 @@
 #!/usr/bin/env python3
-"""Refresh the pinned AdCP storyboard index used by test_architecture_storyboard_binding.
+"""Refresh the offline storyboard index from the release in .storyboard-version.
 
-Source of truth: adcontextprotocol/adcp, the compliance tree for the spec version
-this repo pins in ``docs/adcp-spec-version.md`` (``dist/compliance/<version>/``).
-
-Why an index rather than the storyboards themselves: the guard only needs to answer
-three questions offline — does a cited storyboard path exist at the pin, does a named
-phase live in that file, and what gates that storyboard. Vendoring the full YAML tree
-(hundreds of files, most of them narrative prose) to answer three structural questions
-would be noise. The index is a few KB and diffs legibly when the pin advances.
-
-This deliberately mirrors the ``adcp_schemas_pinned`` fixture next door, with one
-difference worth knowing: that fixture is frozen at commit 04f59d2d5 as an intentional
-reference point for "AdCP 3.1 semantics", which is now OLDER than the 3.1.1 the repo
-actually pins. This index tracks ``docs/adcp-spec-version.md`` instead, so the two can
-disagree — and when they do, that disagreement is the finding.
-
-To refresh (a deliberate, reviewed change — normally only when the pin advances):
+Set ADCP_HOME to the extracted release root or a local adcp clone and run
     uv run python tests/fixtures/adcp_storyboards_pinned/_refresh.py
 
-Reads from a local clone at ~/projects/adcp. Parsing primitives (the storyboard
-universe filter, required_tools/requires_capability/requires_scenarios extraction,
-phase-id parsing) come from scripts/audit/storyboard_spec.py — the shared L0 module
-also used by storyboard_coverage_map.py and storyboard_binding_sweep.py, so this
-index's universe and gate fields agree with theirs by construction.
+The SDK's vendored production schemas and signing vectors move separately.
 """
 
 from __future__ import annotations
@@ -59,6 +40,8 @@ def build() -> dict[str, object]:
             # `contains` or `present` and were transcribed as ungated.
             path, matcher, value = capability
             entry["requires_capability"] = {"path": path, matcher: value}
+        if gates := storyboard_spec.requires_all_capabilities(sb.text):
+            entry["requires_all_capabilities"] = [{"path": path, matcher: value} for path, matcher, value in gates]
         if tools := storyboard_spec.required_tools(sb.text):
             entry["required_tools"] = sorted(tools)
         if owners := required_by.get(sb.stem):
