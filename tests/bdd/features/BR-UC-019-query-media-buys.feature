@@ -624,7 +624,27 @@ Feature: BR-UC-019 Query Media Buys
     Then the response is compliant with the get_media_buys spec
     And package "pkg-001" should not have a snapshot field
     And package "pkg-001" should not have a snapshot_unavailable_reason field
+    And the ad server received no snapshot read
     # BR-RULE-153 INV-1: Snapshot not requested means no snapshot fields
+    # LOCAL EDIT (2026-12-31): the ad server that exists would answer a snapshot, so "no snapshot
+    # fields" alone passes a seller that reads one and drops it; the last Then grades the read itself.
+
+  # LOCAL EDIT (2026-12-31): the seller reads the snapshots of every buy on one ad-server connection
+  # in one call, naming each package's buy and stored line item. Every product of a seller sits on
+  # its one connection until #2890 gives products their own, so the three buys share one read.
+  @T-UC-019-inv-153-batch @invariant @BR-RULE-153
+  Scenario: BR-RULE-153 - the snapshots of every buy on one ad-server connection are one read
+    Given the principal "buyer-001" owns media buy "mb-001" with packages "pkg-001" and "pkg-002"
+    And the principal "buyer-001" owns media buy "mb-002" with package "pkg-003"
+    And the principal "buyer-001" owns media buy "mb-003" with package "pkg-004"
+    And package "pkg-001" is booked on the ad server as line item "li-001"
+    And package "pkg-002" is booked on the ad server as line item "li-002"
+    And package "pkg-003" is booked on the ad server as line item "li-003"
+    And package "pkg-004" is booked on the ad server as line item "li-004"
+    And the ad platform adapter supports realtime reporting
+    When the Buyer Agent sends a get_media_buys request with include_snapshot true
+    Then the response is compliant with the get_media_buys spec
+    And the ad server received one snapshot read, for packages "mb-001/pkg-001/li-001, mb-001/pkg-002/li-002, mb-002/pkg-003/li-003, mb-003/pkg-004/li-004"
 
   # LOCAL EDIT (2026-12-22): no registered adapter declares supports_realtime_reporting false: GAM and
   # the mock both report in real time, and Kevel, the adapter that did not, was removed with the other
@@ -1843,8 +1863,8 @@ Feature: BR-UC-019 Query Media Buys
     # the synchronous post-create poll pattern -- the buy MUST be findable by
     # media_buy_id immediately on the same account; sellers that have eventual
     # consistency without a documented retry contract fail.
-    # check_buy_status: post-create get_media_buys must resolve the freshly-created buy synchronously
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/index.yaml phase=create_buy step=check_buy_status
+    # media-buy: post-create get_media_buys must resolve the freshly-created buy synchronously
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/index.yaml phase=create_buy step=check_buy_status
 
   @T-UC-019-manual-approval-keeps-creative-deadline @hand-edited @post-create-poll @creative_deadline @schema-v3.1
   Scenario: a manually approved buy reports the creative_deadline its ad server set

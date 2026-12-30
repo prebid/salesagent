@@ -12,8 +12,8 @@ Answers, per scenario, the questions that decide whether its tag is honest:
 
 Read-only. Emits JSON on stdout; ``--markdown`` renders the checked-in baseline.
 
-The pinned version comes from docs/adcp-spec-version.md, never hardcoded here --
-a sweep that hardcodes the version rots the same way the pins it audits did.
+Storyboard refs follow .storyboard-version. Schema refs follow the seller SDK's
+spec version and are outside this sweep's step verification.
 
 Parsing primitives (pinned version, declared capabilities, phase/check grading,
 @source footer parsing, path normalization, tier classification) come from
@@ -31,6 +31,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from adcp import get_adcp_spec_version
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -126,6 +128,7 @@ class Binding:
 
 def audit(repo: Path, adcp: Path) -> dict[str, Any]:
     version = storyboard_spec.pinned_version(repo)
+    seller_version = get_adcp_spec_version()
     dist = storyboard_spec.dist_root(adcp, version)
     if not dist.is_dir():
         raise storyboard_spec.StoryboardAuditError(f"pinned compliance tree missing: {dist}")
@@ -178,7 +181,9 @@ def audit(repo: Path, adcp: Path) -> dict[str, Any]:
             )
         )
         cited_files = {
-            storyboard_spec.normalize_cited_path(s["path"]) for s in binding.sources if "schemas" not in s["path"]
+            storyboard_spec.normalize_cited_path(s["path"])
+            for s in binding.sources
+            if "schemas" not in Path(s["path"]).parts
         }
         # Scenarios name their own storyboard in a summary line ("# <name>: <claim>")
         # immediately above the @source footer. When that self-declared name does not
@@ -221,12 +226,13 @@ def audit(repo: Path, adcp: Path) -> dict[str, Any]:
         for source in binding.sources:
             raw_path, ref, phase, step = source["path"], source["ref"], source["phase"], source["step"]
 
-            if version not in ref:
-                binding.findings.append(f"stale ref {ref!r} — pinned version is {version}")
+            is_schema = "schemas" in Path(raw_path).parts
+            expected = seller_version if is_schema else version
+            if ref not in {expected, f"v{expected}"}:
+                binding.findings.append(f"stale ref {ref!r} — pinned version is {expected}")
                 binding.flag(BUCKET_WRONG_SOURCE)
 
             rel = storyboard_spec.normalize_cited_path(raw_path)
-            is_schema = "schemas" in raw_path
             if is_schema:
                 # No storyboard check can run against a schema path. Recorded as a
                 # measurement that did not happen, so a scenario citing ONLY schema

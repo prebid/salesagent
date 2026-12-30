@@ -83,6 +83,19 @@ def refused(ctx, operation, message):
     assert row.error_message == message
 
 
+@then(parsers.parse('the advertiser create is refused on the error page with "{message}"'))
+def refused_on_error_page(ctx, message):
+    """The admin error handler's answer to a refusal posted from no page: the error page, 400, with *message*."""
+    env = ctx["env"]
+    response = _require_admin_page(ctx)
+    assert response.status_code == 400, f"the form post answered {response.status_code}"
+    assert message in html.unescape(response.data.decode()), "the error page does not show the refusal"
+    assert b"shown only now:" not in response.data
+    assert env.principals(name="Created Advertiser") == []
+    (row,) = env.audit_rows("AdminUI.create_principal", method="POST")
+    assert not row.success
+
+
 @then("the original advertiser credential is unchanged")
 def unchanged(ctx):
     assert ctx["env"].token_hash("buyer") == ctx["original_token_hash"]
