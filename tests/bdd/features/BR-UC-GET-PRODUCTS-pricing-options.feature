@@ -34,7 +34,7 @@ Feature: Pricing options a seller stores are announced to buyers on the wire
     When the buyer requests products
     Then the buyer receives the dynamic variant "tmpl_dyn_1__variant_79bce2c0" with the pricing option "cpm_usd_fixed"
 
-  @T-UC-GET-PRODUCTS-dynamic-variant-pricing @pricing_option_announcement @requires_db
+  @T-UC-GET-PRODUCTS-dynamic-variant-all-agents @pricing_option_announcement @requires_db
   Scenario: a dynamic variant from an all-agents template reaches the buyer under the template's pricing
     # The admin form's recommended "All Agents" option stores signals_agent_ids=None.
     Given the seller stores a dynamic product template for all signals agents with a fixed "cpm" pricing option at 12.50 "USD"

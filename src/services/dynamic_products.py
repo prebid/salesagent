@@ -131,19 +131,18 @@ async def generate_variants_for_brief(tenant_id: str, brief: str, our_agent_url:
                 continue
 
             try:
-                # Filter signals to only those we want for this template
-                # (up to max_signals limit)
-                template_signals = all_signals[: template.max_signals]
-
-                # Generate variants from signals
+                # Generate variants from signals. max_signals limits the variants
+                # that are generated, so signals that cannot target this tenant do
+                # not consume the allowance.
                 template_variants = generate_variants_from_signals(
                     uow.products,
                     template,
-                    template_signals,
+                    all_signals,
                     brief,
                     our_agent_url,
                     targeting_key_ids=targeting_key_ids,
                     axe_include_key=axe_include_key,
+                    max_variants=template.max_signals,
                 )
                 variants.extend(template_variants)
 
@@ -163,6 +162,7 @@ def generate_variants_from_signals(
     our_agent_url: str | None = None,
     targeting_key_ids: dict | None = None,
     axe_include_key: str | None = None,
+    max_variants: int | None = None,
 ) -> list[Product]:
     """Generate product variants from template and signals.
 
@@ -181,6 +181,7 @@ def generate_variants_from_signals(
         signals: List of signal dicts from signals agent
         brief: Buyer's brief (for variant customization)
         our_agent_url: Our sales agent URL to match deployment (optional)
+        max_variants: Stop after this many variants are generated or updated (optional)
 
     Returns:
         List of generated/updated Product variants
@@ -188,6 +189,8 @@ def generate_variants_from_signals(
     variants = []
 
     for signal in signals:
+        if max_variants is not None and len(variants) >= max_variants:
+            break
         try:
             # Extract activation key from signal for our deployment
             activation_key = extract_activation_key(signal, our_agent_url)

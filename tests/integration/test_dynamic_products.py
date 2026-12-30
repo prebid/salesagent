@@ -437,20 +437,78 @@ class TestGenerateVariantsForBrief:
 
     def test_template_with_all_agents_generates_variants(self, integration_db):
         """signals_agent_ids=None (the default All Agents choice) still generates variants."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant", signals_agent_ids=None)
+        from decimal import Decimal
 
-        signals = [_make_signal()]
+        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
 
-        with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
-            registry = AsyncMock()
-            registry.get_signals = AsyncMock(return_value=signals)
-            mock_get.return_value = registry
+        tenant_id = "dyn-2291-all-agents"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1"):
+            tenant = TenantFactory(tenant_id=tenant_id)
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_001",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=None,
+                max_signals=5,
+            )
+            PricingOptionFactory(
+                product=template,
+                pricing_model="cpm",
+                currency="USD",
+                is_fixed=True,
+                rate=Decimal("12.50"),
+            )
+            signals = [_make_signal()]
 
-            result = asyncio.run(generate_variants_for_brief("test_tenant", "brief", OUR_AGENT_URL))
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=signals)
+                mock_get.return_value = registry
+
+                result = asyncio.run(generate_variants_for_brief(tenant_id, "brief", OUR_AGENT_URL))
 
         assert len(result) == 1
         assert result[0].startswith("tmpl_001__variant_")
+
+    def test_max_signals_ignores_ineligible_signals(self, integration_db):
+        """Signals that cannot target this tenant do not consume the max_signals allowance."""
+        from decimal import Decimal
+
+        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2291-max-signals-eligible"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1"):
+            tenant = TenantFactory(tenant_id=tenant_id)
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_001",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=None,
+                max_signals=1,
+            )
+            PricingOptionFactory(
+                product=template,
+                pricing_model="cpm",
+                currency="USD",
+                is_fixed=True,
+                rate=Decimal("12.50"),
+            )
+            unmapped_signal = _make_signal(segment_id="seg_unmapped", key="named_key_not_in_mapping", value="val_0")
+            targetable_signal = _make_signal(segment_id="seg_targetable", value="val_1")
+            signals = [unmapped_signal, targetable_signal]
+
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=signals)
+                mock_get.return_value = registry
+
+                result = asyncio.run(generate_variants_for_brief(tenant_id, "brief", OUR_AGENT_URL))
+
+        assert result == [generate_variant_id("tmpl_001", targetable_signal["deployments"][0]["activation_key"])]
 
 
 # ---------------------------------------------------------------------------
