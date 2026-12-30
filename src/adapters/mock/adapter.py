@@ -1482,7 +1482,13 @@ class Adapter(AdServerAdapter):
             principal_id=self.principal.principal_id,
             adapter_id=self.adapter_principal_id or "unknown",
             success=True,
-            details={"media_buy_id": media_buy_id, "action": action, "package_id": package_id},
+            details={
+                "media_buy_id": media_buy_id,
+                "action": action,
+                "package_id": package_id,
+                "budget": budget,
+                "packages": sorted(package.package_id for package in packages),
+            },
         )
         # Check DB-driven test_behavior (injected by BDD Given steps for E2E)
         self._raise_injected_failure("fail_on_update", update_action=action)
