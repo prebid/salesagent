@@ -97,6 +97,8 @@ class _PackageData:
 
     media_buy_id: str
     package_id: str
+    # A key into the tenant's products (fk_media_packages_product).
+    product_id: str
     package_config: dict | None
     budget: Decimal | None
     bid_price: Decimal | None
@@ -315,7 +317,6 @@ def _get_media_buys_impl(
                     package_id=pkg_id,
                     budget=float(pkg.budget) if pkg.budget is not None else None,
                     bid_price=float(pkg.bid_price) if pkg.bid_price is not None else None,
-                    # The column: a key into the tenant's products (fk_media_packages_product).
                     product_id=pkg.product_id,
                     start_time=_blob("start_time"),
                     end_time=_blob("end_time"),
@@ -532,6 +533,7 @@ def _fetch_target_media_buys(
                         _PackageData(
                             media_buy_id=pkg.media_buy_id,
                             package_id=pkg.package_id,
+                            product_id=pkg.product_id,
                             package_config=pkg.package_config,
                             budget=pkg.budget,
                             bid_price=pkg.bid_price,
