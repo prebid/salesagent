@@ -82,7 +82,7 @@ Feature: BR-ADMIN-REPORTING-LINKS A link to a reporting page is shown only when 
   # (Creative.wire_status, the mapping list_creatives uses): a creative the buyer archived reads
   # Archived, though archive is archived_at beside its review state, which stays approved. Before
   # archive moved out of the status column the page read the stored status, archived.
-  @T-ADMIN-REPORTLINK-005 @main-flow
+  @T-ADMIN-REPORTLINK-006 @main-flow
   Scenario: The creative review page shows a creative the buyer archived as Archived
     Given the target tenant's media buy has an archived creative assigned
     And the caller is an active member of the target tenant
