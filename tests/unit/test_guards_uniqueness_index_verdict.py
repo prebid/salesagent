@@ -307,16 +307,17 @@ def test_every_precheck_handles_the_index_verdict():
 # ── Inventory non-vacuity ───────────────────────────────────────────
 
 #: Measured against models.py. Counts, not just presence: a silently emptied
-#: inventory makes every scan below vacuously green. Three of the 21 declared
+#: inventory makes every scan below vacuously green. Four of the 21 declared
 #: tuples postdate the guard: ``PricingOption.uq_pricing_options_option_id`` and
 #: ``Principal.uq_principals_tenant_agent_url`` from the rewritten request
 #: boundary, and ``SigningKey.uq_signing_keys_tenant_kid`` on ``(tenant_id, kid)``
 #: — a real UNIQUE constraint (``e7a2c40b91d5_add_signing_keys_table``), not a PK
 #: subset: ``signing_keys`` keys on a surrogate ``id``, so the natural key is
-#: separately declared and separately enforced.
-EXPECTED_DECLARED_TUPLES = 20
-EXPECTED_DECLARED_MODELS = 17
-EXPECTED_FORM_COUNTS = {"unique-constraint": 12, "unique-index": 5, "column-unique": 3}
+#: separately declared and separately enforced. Context.uq_context_task_owner
+#: scopes a public task ID to a tenant, principal and account.
+EXPECTED_DECLARED_TUPLES = 21
+EXPECTED_DECLARED_MODELS = 18
+EXPECTED_FORM_COUNTS = {"unique-constraint": 13, "unique-index": 5, "column-unique": 3}
 
 #: Excluded, never truncated — the column subset these name is NOT unique in the DB.
 EXPECTED_UNUSABLE = {
@@ -352,6 +353,7 @@ def test_unique_key_inventory_is_complete_and_untruncated():
     assert unusable == EXPECTED_UNUSABLE, "expression/partial indexes must be recorded and excluded, never truncated"
 
     by_model = usable_unique_keys_by_model()
+    assert frozenset({"tenant_id", "principal_id", "account_id", "task_id"}) in by_model["Context"]
     for model, columns in EXPECTED_PK_ADDITIONS:
         assert columns in by_model.get(model, frozenset()), f"{model}'s composite PK must be in the inventory"
 

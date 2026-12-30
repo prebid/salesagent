@@ -29,12 +29,14 @@ from src.core.tools.registry import TOOLS
 #: Ratcheting: this may only shrink. A new entry needs a reason a contributor can check.
 ALLOWED_ADDITIONS: dict[str, dict[str, str]] = {
     "complete_task": {
-        "task_id": "the pinned 3.1.1 tree describes no complete_task at all, so this DTO has "
+        "task_id": "the pinned 3.2.7 tree describes no complete_task at all, so this DTO has "
         "no SDK parent to inherit from -- every field is 'added' by construction",
         "status": "ditto",
         "response_data": "ditto",
         "error_message": "ditto",
         "context": "ditto",
+        "account": "Scope this local tool to the same account as get_task_status. See "
+        "test_get_task_principal_scope.py::test_sibling_account_cannot_reconcile_a_task.",
     },
 }
 

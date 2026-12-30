@@ -6,6 +6,9 @@ from urllib.parse import urlsplit
 import pytest
 from pytest_bdd import given, parsers, scenario, then, when
 
+from tests.bdd.steps._outcome_helpers import wire_field
+from tests.bdd.steps.generic._dispatch import dispatch_request
+
 pytestmark = [pytest.mark.requires_db, pytest.mark.usefixtures("installed_controller")]
 FEATURE = "features/BR-UC-032-compliance-test-controller.feature"
 CONTEXT = {"correlation_id": "opaque", "nested": {"case": "AsSent"}}
@@ -79,9 +82,7 @@ def invoke(ctx, scenario, **params):
         payload["account"] = ctx["account"]
     if params:
         payload["params"] = params
-    result = ctx["env"].call_via(ctx["transport"], **payload)
-    assert result.wire_response is not None, result.error
-    ctx["response"] = result.wire_response
+    dispatch_request(ctx, **payload)
 
 
 @when(parsers.re(r'the Runner invokes comply_test_controller with scenario "(?P<name>[^"]+)"(?P<suffix>.*)'))
@@ -92,7 +93,7 @@ def dispatch(ctx, name, suffix, _pytest_bdd_example):
         if not suffix:
             return complete_boundary(ctx, _pytest_bdd_example["boundary"])
         assert f'task_id "{ctx["task_id"]}"' in suffix
-        invoke(ctx, name, task_id=ctx["task_id"], result=ctx["result"])
+        invoke(ctx, name, task_id=ctx["task_id"], result=ctx["completion_payload"])
     elif name == "seed_product":
         invoke(
             ctx,
@@ -106,18 +107,18 @@ def dispatch(ctx, name, suffix, _pytest_bdd_example):
 
 @then(parsers.parse("the response has success {expected}"))
 def success(ctx, expected):
-    assert ctx["response"]["success"] is (expected == "true"), ctx["response"]
+    assert wire_field(ctx, "success") is (expected == "true")
 
 
 @then(parsers.parse('the response has error "{error}"'))
 def refused(ctx, error):
-    assert ctx["response"]["error"] == error
+    assert wire_field(ctx, "error") == error
 
 
 @then("the response has error_detail mentioning that the account is not a sandbox account")
 @then("the seller verified the persisted record rather than trusting the caller's omitted declaration")
 def sandbox_only(ctx):
-    assert "sandbox" in ctx["response"]["error_detail"]
+    assert "sandbox" in wire_field(ctx, "error_detail")
 
 
 @then("the persisted state of the targeted entity is unchanged")
@@ -131,17 +132,17 @@ def unchanged(ctx):
 def scenarios(ctx):
     from src.compliance_testing import SCENARIOS
 
-    assert ctx["response"]["scenarios"] == list(SCENARIOS)
+    assert wire_field(ctx, "scenarios") == list(SCENARIOS)
 
 
 @then("the request context is echoed unchanged in the response")
 def echoed(ctx):
-    assert ctx["response"]["context"] == CONTEXT
+    assert wire_field(ctx, "context") == CONTEXT
 
 
 @then(parsers.parse('the product "{product_id}" is available for reference by ID in subsequent storyboard steps'))
 def priced(ctx, product_id):
-    assert ctx["response"]["success"]
+    assert wire_field(ctx, "success")
     invoke(
         ctx,
         "seed_pricing_option",
@@ -149,7 +150,7 @@ def priced(ctx, product_id):
         pricing_option_id="price",
         fixture={"pricing_model": "cpm", "currency": "USD", "floor_price": 22.0},
     )
-    assert ctx["response"]["success"]
+    assert wire_field(ctx, "success")
     assert ctx["env"].is_offered(product_id)
     from src.core.database.repositories.uow import ProductUoW
 
@@ -173,7 +174,7 @@ def test_invalid_completion():
 @given(parsers.parse('a task "{task_id}" is registered in state "submitted"'))
 def pending_completion(ctx, task_id):
     ctx["task_id"] = task_id
-    ctx["result"] = {
+    ctx["completion_payload"] = {
         "media_buy_id": "mb-async",
         "media_buy_status": "active",
         "confirmed_at": "2026-08-15T12:00:00Z",
@@ -197,19 +198,21 @@ def register_receiver(ctx, url):
     # buyer.example stands for the local TLS buyer in this scenario.
     assert urlsplit(url).path == urlsplit(ctx["env"].webhook_url).path
     ctx["registered_url"] = url
-    ctx["step_id"] = ctx["env"].open_registered_task(task_id=ctx["task_id"], media_buy_id=ctx["result"]["media_buy_id"])
+    ctx["step_id"] = ctx["env"].open_registered_task(
+        task_id=ctx["task_id"], media_buy_id=ctx["completion_payload"]["media_buy_id"]
+    )
 
 
 @given(parsers.parse('a task "{task_id}" is registered as a create_media_buy task'))
 def invalid_payload(ctx, task_id):
     ctx["task_id"] = task_id
     ctx["step_id"] = ctx["env"].open_task(task_id=task_id)
-    ctx["result"] = {"status": "completed", "products": [], "cache_scope": "account"}
+    ctx["completion_payload"] = {"status": "completed", "products": [], "cache_scope": "account"}
 
 
 @then('the task transitions to status "completed"')
 def completed(ctx):
-    assert ctx["env"].task_row(ctx["step_id"]) == ("completed", ctx["result"])
+    assert ctx["env"].task_row(ctx["step_id"]) == ("completed", ctx["completion_payload"])
 
 
 @then(parsers.parse('the seller delivers the result payload to "{url}"'))
@@ -218,8 +221,8 @@ def received(ctx, url):
     (request,) = ctx["env"].delivered_requests
     assert request.path == urlsplit(url).path
     ctx["delivered"] = json.loads(request.body)["result"]
-    invoke(ctx, "force_task_completion", task_id=ctx["task_id"], result=ctx["result"])
-    assert ctx["response"]["success"], ctx["response"]
+    invoke(ctx, "force_task_completion", task_id=ctx["task_id"], result=ctx["completion_payload"])
+    assert wire_field(ctx, "success")
     assert len(ctx["env"].delivered_requests) == 1
 
 
@@ -227,14 +230,14 @@ def received(ctx, url):
 @then("the seller MAY augment with seller-controlled fields like created_at or dsp_* IDs")
 @then("the seller MUST NOT overwrite caller-supplied values")
 def unchanged_payload(ctx):
-    assert {key: ctx["delivered"][key] for key in ctx["result"]} == ctx["result"]
+    assert {key: ctx["delivered"][key] for key in ctx["completion_payload"]} == ctx["completion_payload"]
 
 
 @then(
     "the response error_detail explains that the payload did not validate against the response branch for the task's original method"
 )
 def invalid_result_refused(ctx):
-    assert "create_media_buy" in ctx["response"]["error_detail"]
+    assert "create_media_buy" in wire_field(ctx, "error_detail")
     assert ctx["env"].task_row(ctx["step_id"]) == ("pending", None)
 
 
@@ -256,8 +259,8 @@ def complete_boundary(ctx, boundary):
     if sized:
         # A2A represents numbers as doubles. Use a response without numeric fields
         # so re-encoding it in the dispatcher cannot add bytes at the limit.
-        ctx["result"] = {"status": "completed", "products": [], "cache_scope": "account"}
-    params = {"task_id": ctx["task_id"], "result": ctx["result"]}
+        ctx["completion_payload"] = {"status": "completed", "products": [], "cache_scope": "account"}
+    params = {"task_id": ctx["task_id"], "result": ctx["completion_payload"]}
     if boundary.startswith("force_task_completion succeeded") and "NOT registered" not in boundary:
         register_receiver(ctx, "https://buyer.example/webhook")
     else:
@@ -282,20 +285,19 @@ def complete_boundary(ctx, boundary):
 
 @then(parsers.parse('the params.result validation satisfies the boundary case "{boundary}"'))
 def result_boundary(ctx, boundary):
-    response = ctx["response"]
     if boundary.startswith(("params.", "result shape", "task_id refers", "result payload size == 262145")):
         expected = "NOT_FOUND" if boundary.startswith("task_id") else "INVALID_PARAMS"
-        assert response["error"] == expected, response
+        assert wire_field(ctx, "error") == expected
         assert ctx["env"].task_row(ctx["step_id"]) == ("pending", None)
     else:
-        assert response["success"], response
-        assert ctx["env"].task_row(ctx["step_id"]) == ("completed", ctx["result"])
+        assert wire_field(ctx, "success")
+        assert ctx["env"].task_row(ctx["step_id"]) == ("completed", ctx["completion_payload"])
 
 
 @then(parsers.parse('the verbatim-delivery contract satisfies the boundary case "{boundary}"'))
 def delivery_boundary(ctx, boundary):
-    assert ctx["response"]["success"], ctx["response"]
-    assert ctx["env"].task_row(ctx["step_id"]) == ("completed", ctx["result"])
+    assert wire_field(ctx, "success")
+    assert ctx["env"].task_row(ctx["step_id"]) == ("completed", ctx["completion_payload"])
     if "NOT registered" in boundary:
         assert not ctx["env"].delivered_requests
         return

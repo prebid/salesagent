@@ -20,7 +20,7 @@ from pydantic import TypeAdapter
 
 from src.core.audit_logger import get_audit_logger
 from src.core.database.repositories.uow import WorkflowUoW
-from src.core.database.repositories.workflow import StepOrder
+from src.core.database.repositories.workflow import StepOrder, has_stored_webhook
 from src.core.errors.details import ConflictDetails, ValidationDetails
 from src.core.exceptions import (
     AdCPConflictError,
@@ -196,7 +196,7 @@ def _task_fields(task: Any) -> dict[str, Any]:
     request = getattr(task, "request_data", None)
     return {
         "task_id": public_id if isinstance(public_id, str) else task.step_id,
-        "has_webhook": isinstance(request, dict) and request.get("push_notification_config") is not None,
+        "has_webhook": has_stored_webhook(request),
     }
 
 

@@ -21,8 +21,10 @@ from src.core.exceptions import AdCPMediaBuyNotFoundError
 from src.core.schemas import ListCreativesResponse, UpdateMediaBuyRequest
 from src.core.schemas.creative import ListCreativesRequest
 from tests.factories import stamp_format_identity
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.integration.media_buy_helpers import make_media_buy_identity
+from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -69,6 +71,11 @@ class TestCrossPrincipalSecurity:
             # Commit principals before creating dependent data (FK constraint)
             session.commit()
 
+            # Give both principals access to the same account so only buy ownership separates them.
+            with bind_factories_to_session(session):
+                for principal_id in ("advertiser_a", "advertiser_b"):
+                    seed_default_account("security_test_tenant", principal_id)
+
             # Create creative owned by Advertiser A
             creative_a = DBCreative(
                 tenant_id="security_test_tenant",
@@ -91,6 +98,7 @@ class TestCrossPrincipalSecurity:
             media_buy_a = MediaBuy(
                 tenant_id="security_test_tenant",
                 media_buy_id="media_buy_a",
+                account_id=DEFAULT_TEST_ACCOUNT_ID,
                 principal_id="advertiser_a",
                 order_name="Security Test Order A",
                 advertiser_name="Advertiser A",
@@ -153,18 +161,14 @@ class TestCrossPrincipalSecurity:
 
         from src.core.tools.media_buy_update import _update_media_buy_impl
 
-        identity_b = PrincipalFactory.make_identity(
-            principal_id="advertiser_b",
-            tenant_id="security_test_tenant",
-            tenant={"tenant_id": "security_test_tenant"},
-        )
+        identity_b = make_media_buy_identity("advertiser_b", "security_test_tenant")
 
         # Principal B tries to update Principal A's media buy
         # _verify_principal answers as if the buy were absent: L1/security.mdx (3.2.7)
         # forbids a body that distinguishes "unauthorized" from "not found".
         with pytest.raises(AdCPMediaBuyNotFoundError):
             req = UpdateMediaBuyRequest(
-                account={"account_id": "acct_test"},
+                account={"account_id": DEFAULT_TEST_ACCOUNT_ID},
                 idempotency_key="test-idem-key-0001",
                 media_buy_id="media_buy_a",  # Owned by Principal A!
             )
