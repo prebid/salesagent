@@ -116,7 +116,7 @@ def _build_store(session: SASession, config, tuning=None):
 def _tuning(**fields):
     """A grading record carrying the replay *fields*, to hand a store as its tuning.
 
-    The store reads only ``replay_cap`` and ``replay_ttl_seconds``; the record's JWKS is a
+    The store reads only replay tuning; the record's JWKS is a
     placeholder the model requires.
     """
     from src.core.signing.grading import SignedRequestsGrading
@@ -365,6 +365,19 @@ class TestPerKeyidCap:
         assert exc_info.value.code == "request_signature_rate_abuse"
         assert exc_info.value.step == "9a"
         assert _live_row_count(replay_session, keyid, "second") == 0, "a refused request must not claim its nonce"
+
+    def test_grading_cap_only_limits_the_rate_abuse_key(self, replay_session, keyid):
+        """Exercise both the verifier precheck and the atomic claim on one counterparty."""
+        functional = f"{keyid}-functional"
+        tuning = _tuning(replay_cap=1, replay_cap_keyid=keyid)
+        store = _build_store(replay_session, _signing_config(), tuning)
+
+        for kid in (keyid, functional):
+            assert store.claim(kid, "first", 60) == "claimed"
+        assert store.at_capacity(keyid) is True
+        assert store.claim(keyid, "second", 60) == "capacity"
+        assert store.at_capacity(functional) is False
+        assert store.claim(functional, "second", 60) == "claimed"
 
     def test_uncapped_keyid_is_unaffected_by_another_keyids_cap(self, replay_session, keyid):
         """The cap is per keyid: one signer at its cap must not reject another.

@@ -40,9 +40,7 @@ def materialize_bundle() -> str | None:
     1. The extracted tree. Nothing to do.
     2. A tarball already beside the runner -- what the CI action leaves behind, and what a
        second run in the same container reuses.
-    3. The pinned release asset, over plain https. The version comes from the installed SDK,
-       so the asset cannot disagree with the code under audit, and the archive is public: no
-       ``gh``, no token, no environment variable pointing anywhere.
+    3. The public release asset selected by ``.storyboard-version`` over HTTPS.
 
     The checksum is verified BEFORE extracting. A corrupt or truncated archive that unpacks
     far enough to look like a tree would otherwise grade a buyer contract against whatever it

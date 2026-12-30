@@ -5759,7 +5759,9 @@ def _reset_e2e_db(e2e_config) -> None:
     """
     from sqlalchemy import create_engine, text
 
-    engine = create_engine(e2e_config.postgres_url)
+    from src.core.database.db_config import sqlalchemy_url
+
+    engine = create_engine(sqlalchemy_url(e2e_config.postgres_url))
     try:
         with engine.begin() as conn:
             tables = [
