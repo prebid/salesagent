@@ -1120,7 +1120,7 @@ Feature: BR-UC-008 Manage Audience Signals
     # The signals_baseline storyboard requires only get_signals and tests "those calls and
     # nothing beyond them"; activation obligations live in specialisms such as signal_marketplace.
     # signal_marketplace: signal IDs roundtrip from discovery to activation without modification
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/specialisms/signal-marketplace/index.yaml phase=discovery step=search_by_spec
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/specialisms/signal-marketplace/index.yaml phase=discovery step=search_by_spec
 
   @T-UC-008-storyboard-activate-agent-destination @schema-v3.1 @v3-1 @activation @agent-destination
   Scenario: Signal marketplace activation -- agent destination type returns schema-valid deployment
@@ -1136,7 +1136,7 @@ Feature: BR-UC-008 Manage Audience Signals
     # media-buy calls. Deployment may be live (carries activation_key) or async
     # (is_live: false with estimated_activation_duration_minutes).
     # signal_marketplace: agent-destination activation contract
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/specialisms/signal-marketplace/index.yaml phase=agent_activation step=activate_on_agent
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/specialisms/signal-marketplace/index.yaml phase=agent_activation step=activate_on_agent
     # @source repo=adcp ref=v3.2.7 path=docs/signals/specification.mdx
 
   @T-UC-008-storyboard-activate-platform-destination @schema-v3.1 @v3-1 @activation @platform-destination
@@ -1152,5 +1152,5 @@ Feature: BR-UC-008 Manage Audience Signals
     # The agent pushes the segment to the platform and returns a deployment record.
     # When live, the activation_key carries type "segment_id".
     # signal_marketplace: platform-destination activation contract
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/specialisms/signal-marketplace/index.yaml phase=platform_activation step=activate_on_platform
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/specialisms/signal-marketplace/index.yaml phase=platform_activation step=activate_on_platform
     # @source repo=adcp ref=v3.2.7 path=docs/signals/specification.mdx
