@@ -16,6 +16,7 @@ from sqlalchemy import create_engine
 
 from scripts.setup.seed_products import seed_verified_website, whole_publisher_selections
 from src.admin.app import create_app
+from src.core.database.db_config import sqlalchemy_url
 
 # Registers the ci-test tenant/principal fixture for this package. Imported by
 # name rather than star-imported: the one star import in tests/conftest.py is an
@@ -708,7 +709,7 @@ def migration_db():
     conn.close()
 
     db_url = f"postgresql://{user}:{password}@{host}:{port}/{db_name}"
-    engine = create_engine(db_url, echo=False)
+    engine = create_engine(sqlalchemy_url(db_url), echo=False)
 
     yield engine, db_url
 

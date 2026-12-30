@@ -418,7 +418,7 @@ class WorkflowRepository(Repository):
         object_type: str | None,
         object_id: str | None,
         principal_id: str | None,
-    ) -> Select[tuple[WorkflowStep]]:
+    ) -> Select[WorkflowStep]:
         """The tenant-scoped step selection both :meth:`list_by_tenant` and :meth:`count_by_tenant` read."""
         stmt = self._scoped_steps(principal_id, account_id)
         if has_webhook is not None:
@@ -497,7 +497,7 @@ class WorkflowRepository(Repository):
     # The pending policy review queue (admin policy page)
     # ------------------------------------------------------------------
 
-    def _pending_policy_reviews(self) -> Select[tuple[WorkflowStep]]:
+    def _pending_policy_reviews(self) -> Select[WorkflowStep]:
         """The one definition of the queue: this tenant's ``policy_review`` steps still ``pending``.
 
         The policy page lists exactly these and the review route settles exactly these, so
