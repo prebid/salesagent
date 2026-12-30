@@ -5,7 +5,7 @@ import json
 import logging
 import uuid
 from collections.abc import Sequence
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -14,7 +14,7 @@ from adcp.exceptions import ADCPConnectionError, ADCPError, ADCPTimeoutError
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from pydantic import ValidationError
 from sqlalchemy import func, inspect, select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import joinedload
 
 from src.adapters import gam
 
@@ -771,15 +771,6 @@ def _selectors_from_product_form(
     return selectors_or_refusal(field, id_selection(choices, authorized))
 
 
-def _form_session(session: Session | None) -> AbstractContextManager[Session]:
-    """The caller's open *session*, left open on exit, or a session of the form's own when it holds none.
-
-    ``get_db_session()`` hands out the thread's scoped session, so opening one inside the caller's
-    would close the caller's on exit (#1644).
-    """
-    return nullcontext(session) if session is not None else get_db_session()
-
-
 def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None, *, session=None):
     """Helper to render add product form with optional preserved form data.
 
@@ -803,7 +794,11 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
         SignalsAgent,
     )
 
-    with _form_session(session) as db_session:
+    with ExitStack() as stack:
+        # The caller's open session when it holds one, else a session of the form's own:
+        # get_db_session() hands out the thread's scoped session, so opening one inside the
+        # caller's would close the caller's on exit (#1644).
+        db_session = session if session is not None else stack.enter_context(get_db_session())
         # The properties the publishers authorize now; nothing else can be selected.
         catalog = _publisher_catalog(db_session, tenant_id)
         properties_list = catalog.refs
