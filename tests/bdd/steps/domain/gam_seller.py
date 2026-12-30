@@ -917,6 +917,38 @@ def given_pre_2417_assignment_to_other_buyers_package(ctx: dict, creative_id: st
     )
 
 
+_ARCHIVES_CREATIVE = r'the Buyer Agent archives creative "(?P<creative_id>[^"]+)", replacing the library without it$'
+
+
+def _archive_by_library_replace(ctx: dict, creative_id: str) -> None:
+    """Send sync_creatives with ``delete_missing``, naming one other creative: *creative_id* is archived.
+
+    sync_creatives.mdx (AdCP 3.2.7) :150, ``delete_missing``: "When true, creatives not in this sync
+    are archived". The request's one creative is a new one, assigned nowhere.
+    """
+    kwargs: dict[str, Any] = {
+        "creatives": [_image_creative(f"{creative_id}-kept", "https://example.com/kept.png")],
+        "delete_missing": True,
+    }
+    if "account_ref" in ctx:
+        kwargs["account"] = ctx["account_ref"]
+    dispatch_request(ctx, **kwargs)
+
+
+@given(parsers.re(_ARCHIVES_CREATIVE))
+def given_buyer_archived_creative(ctx: dict, creative_id: str) -> None:
+    """The buyer archived *creative_id* through sync_creatives, and the seller accepted it."""
+    _archive_by_library_replace(ctx, creative_id)
+    assert ctx.get("error") is None, f"the buyer's archive of {creative_id!r} failed: {ctx.get('error')!r}"
+    ctx.pop("result", None)
+
+
+@when(parsers.re(_ARCHIVES_CREATIVE))
+def when_buyer_archives_creative(ctx: dict, creative_id: str) -> None:
+    """The buyer archives *creative_id* through sync_creatives, on the scenario's transport."""
+    _archive_by_library_replace(ctx, creative_id)
+
+
 _REFERENCES_LIBRARY_CREATIVE = (
     r'references library creative "(?P<creative_id>[^"]+)", without resending it, '
     r'assigned to packages? "(?P<packages>[^"]+)"$'

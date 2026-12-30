@@ -1116,6 +1116,7 @@ Feature: BR-UC-003 Update Media Buy
     And the package update references creatives "<creatives>" via creative_ids
     And creative "cr_error" is in "error" state
     And creative "cr_rejected" is in "rejected" state
+    And creative "cr_archived" is in "archived" state
     And the package "pkg_001" exists in the media buy
     When the Buyer Agent sends the update_media_buy request
     Then the operation should fail
@@ -1123,11 +1124,15 @@ Feature: BR-UC-003 Update Media Buy
     And the error details should name each rejected creative with its state
     And the ad server received no update call
 
+    # An archived creative takes no new assignment: enums/creative-status.json (AdCP 3.2.7),
+    # archived "is excluded from default queries", and the buyer unarchives it through
+    # sync_creatives before using it again. It keeps serving where it was already assigned.
     Examples:
-      | case                        | creatives             |
-      | creative in error state     | cr_error              |
-      | creative in rejected state  | cr_rejected           |
-      | every unassignable creative | cr_error, cr_rejected |
+      | case                        | creatives                          |
+      | creative in error state     | cr_error                           |
+      | creative in rejected state  | cr_rejected                        |
+      | archived creative           | cr_archived                        |
+      | every unassignable creative | cr_error, cr_rejected, cr_archived |
 
   # LOCAL ADDITION: a creative_ids list naming one creative the buyer holds and one it does not
   # is refused for the missing one, CREATIVE_NOT_FOUND on the array, as @T-UC-003-ext-i.
