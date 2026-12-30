@@ -2111,7 +2111,7 @@ Feature: BR-UC-001 Discover Available Inventory
     # The finalize action is the protocol's commitment trigger -- before this, pricing
     # is indicative; after, the seller holds inventory until expires_at.
     # proposal_finalize: action=finalize is the commitment trigger; pricing transitions from indicative to firm
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/proposal_finalize.yaml
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/proposal_finalize.yaml
 
   @T-UC-001-storyboard-finalize-uses-refine-vocabulary @schema-v3.1 @v3.1 @proposal @refine @finalize-action
   Scenario: Finalize action is encoded as a refine entry with action "finalize" (vocabulary lock)

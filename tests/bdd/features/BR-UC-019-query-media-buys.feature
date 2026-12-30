@@ -1827,8 +1827,8 @@ Feature: BR-UC-019 Query Media Buys
     # the synchronous post-create poll pattern -- the buy MUST be findable by
     # media_buy_id immediately on the same account; sellers that have eventual
     # consistency without a documented retry contract fail.
-    # check_buy_status: post-create get_media_buys must resolve the freshly-created buy synchronously
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/index.yaml phase=create_buy step=check_buy_status
+    # media-buy: post-create get_media_buys must resolve the freshly-created buy synchronously
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/index.yaml phase=create_buy step=check_buy_status
 
   @T-UC-019-manual-approval-keeps-creative-deadline @hand-edited @post-create-poll @creative_deadline @schema-v3.1
   Scenario: a manually approved buy reports the creative_deadline its ad server set

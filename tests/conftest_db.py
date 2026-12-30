@@ -16,6 +16,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.orm import Session as SASession
 
+from src.core.database.db_config import sqlalchemy_url
 from tests.helpers.postgres_admin import drop_database
 from tests.utils.database_helpers import seed_buyer_account
 
@@ -125,7 +126,7 @@ def test_database(test_database_url):
 
     # Create a new engine for the test database (don't use get_engine())
     # This ensures we use the correct DATABASE_URL set above
-    engine = create_engine(test_database_url, echo=False)
+    engine = create_engine(sqlalchemy_url(test_database_url), echo=False)
 
     # Run migrations for PostgreSQL
     import subprocess
@@ -408,7 +409,7 @@ def _build_schema(url: str) -> None:
     from src.core.database.database_session import _pydantic_json_serializer
     from src.core.database.models import Base
 
-    eng = create_engine(url, echo=False, json_serializer=_pydantic_json_serializer)
+    eng = create_engine(sqlalchemy_url(url), echo=False, json_serializer=_pydantic_json_serializer)
     try:
         Base.metadata.create_all(bind=eng, checkfirst=True)
     finally:
@@ -572,7 +573,8 @@ def integration_db():
         cur.close()
         conn.close()
 
-    os.environ["DATABASE_URL"] = f"postgresql://{user}:{password}@{host}:{postgres_port}/{unique_db_name}"
+    database_url = f"{_engine_url_base}/{unique_db_name}"
+    os.environ["DATABASE_URL"] = database_url
     os.environ["DB_TYPE"] = "postgresql"
     db_path = unique_db_name  # For cleanup reference
 
@@ -593,7 +595,7 @@ def integration_db():
     from src.core.database.database_session import _pydantic_json_serializer
 
     engine = create_engine(
-        f"postgresql://{user}:{password}@{host}:{postgres_port}/{unique_db_name}",
+        sqlalchemy_url(database_url),
         echo=False,
         json_serializer=_pydantic_json_serializer,
         # As production's get_engine() does for a direct connection: a pooled connection
