@@ -459,14 +459,6 @@ steps:
     verdict: wireable
     axes: {given: yes, when: yes, then: yes}
     evidence: "prerequisites: \"No special prerequisites. The storyboard sends intentionally invalid requests to test error handling.\" `stateful: false`; WHEN is `task: get_adcp_capabilities` with `sample_request: context: correlation_id: \"error_compliance_signals--get_capabilities\"`. The 4 validations are response-side only \u2014 `response_schema`, `field_present path: \"supported_protocols\"`, `field_present path: \"context\"`, `field_value path: \"context.correlation_id\"`. Note the narrower `expected:` prose (\"Return capabilities declaring signals in supported_protocols\") is not graded by any validation, so an agen"
-  "universal/error-compliance-signals.yaml::missing_required_field":
-    verdict: wireable
-    axes: {given: yes, when: yes, then: yes}
-    evidence: "'stateful: false' with storyboard prerequisites 'No special prerequisites. The storyboard sends intentionally invalid requests to test error handling.' \u2014 nothing to seed. WHEN is a single client call: 'task: activate_signal' with 'negative_path: schema_invalid' and 'sample_request_skip_schema: true' (the sample_request deliberately omits signal_agent_segment_id) \u2014 a deliberately malformed request the harness constructs and puts on the wire; fiddliness of building it is test work, not a blocker. THEN is entirely on the wire: '- check: error_code / allowed_values: [\"INVALID_REQUEST\", \"VALIDATION"
-  "universal/error-compliance-signals.yaml::nonexistent_signal":
-    verdict: wireable
-    axes: {given: yes, when: yes, then: yes}
-    evidence: "GIVEN needs nothing seeded \u2014 the whole point is an id that does NOT exist: 'signal_agent_segment_id: \"nonexistent-signal-id-xyz\"', with 'stateful: false'. WHEN is 'task: activate_signal' / 'negative_path: payload_well_formed' \u2014 a well-formed AdCP tool call. THEN reads only the error envelope and context echo: '- check: error_code / allowed_values: [\"REFERENCE_NOT_FOUND\", \"INVALID_REQUEST\"]' and '- check: field_value / path: \"context.correlation_id\" / value: \"error_compliance_signals--nonexistent_signal\"'. No upstream_traffic, log or DB assertion."
   "universal/error-compliance-signals.yaml::supported_major_version":
     verdict: wireable
     axes: {given: yes, when: yes, then: yes}
