@@ -44,13 +44,27 @@ def _seed_buy_with_creatives(
 
 
 def _stored_assignments(env: MediaBuyDualEnv, media_buy_id: str) -> list[tuple[str, int]]:
-    """The package's stored assignments as sorted ``(creative_id, weight)`` pairs, one per row.
+    """The package's current assignments as sorted ``(creative_id, weight)`` pairs, one per row.
 
-    The test's session is expired first, so a row the update rewrote is read as stored.
+    The test's session is expired first, so a row the update rewrote is read as stored. A removed
+    assignment is archived (``removed_at``), not deleted, and is not current.
     """
     env.get_session().expire_all()
-    rows = env.query(DBAssignment, tenant_id=env.identity.tenant_id, media_buy_id=media_buy_id, package_id=PACKAGE_ID)
+    rows = env.query(
+        DBAssignment,
+        tenant_id=env.identity.tenant_id,
+        media_buy_id=media_buy_id,
+        package_id=PACKAGE_ID,
+        removed_at=None,
+    )
     return sorted((row.creative_id, row.weight) for row in rows)
+
+
+def _archived_assignments(env: MediaBuyDualEnv, media_buy_id: str) -> list[str]:
+    """The creative ids of the package's removed assignments, which stay archived with ``removed_at``."""
+    env.get_session().expire_all()
+    rows = env.query(DBAssignment, tenant_id=env.identity.tenant_id, media_buy_id=media_buy_id, package_id=PACKAGE_ID)
+    return sorted(row.creative_id for row in rows if row.removed_at is not None)
 
 
 def _update_package(env: MediaBuyDualEnv, media_buy_id: str, package_id: str, **package_update: Any) -> Any:
@@ -152,6 +166,7 @@ def test_creative_assignments_replaces_all(integration_db):
 
         # BR-RULE-024 INV-2: creative_assignments REPLACES ALL
         assert _stored_assignments(env, "test_buy_replace") == [("c2", 70), ("c3", 30)], "c1 was not removed"
+        assert _archived_assignments(env, "test_buy_replace") == ["c1"], "c1's removal was not archived"
 
 
 # =============================================================================
