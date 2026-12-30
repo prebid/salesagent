@@ -1328,6 +1328,13 @@ def _setup_ad_server_currencies(ctx: dict, currency: str, *, secondary: list[str
     _select_currency_option(ctx, currency)
 
 
+@given(parsers.parse('the buyer buys in "{currency}", a currency the seller accepts'))
+def given_buyer_buys_in_accepted_currency(ctx: dict, currency: str) -> None:
+    """The tenant accepts *currency* (a ``CurrencyLimit`` row), and the request's package selects a fixed CPM option in it."""
+    CurrencyLimitFactory(tenant=ctx["tenant"], currency_code=currency)
+    _select_currency_option(ctx, currency)
+
+
 @given(parsers.parse("the currency scenario is {partition}"))
 def given_currency_scenario(ctx: dict, partition: str) -> None:
     """Set up currency configuration for partition scenarios (BR-RULE-009).
@@ -1351,8 +1358,7 @@ def given_currency_scenario(ctx: dict, partition: str) -> None:
         _setup_multi_package_request(ctx, ["USD", "USD"])
 
     elif partition == "currency_in_tenant_table":
-        CurrencyLimitFactory(tenant=ctx["tenant"], currency_code="EUR")
-        _select_currency_option(ctx, "EUR")
+        given_buyer_buys_in_accepted_currency(ctx, "EUR")
 
     elif partition == "currency_in_ad_server":
         _setup_ad_server_currencies(ctx, "JPY", secondary=["JPY"])

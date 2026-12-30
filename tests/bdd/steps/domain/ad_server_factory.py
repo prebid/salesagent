@@ -111,12 +111,10 @@ def then_scheduled_report_interim(ctx: dict) -> None:
     ``result`` (UC-004's reader). The advisory is the terminal persisted-value one, at the buy's
     row in ``media_buy_deliveries``.
     """
-    from tests.bdd.steps.domain.uc004_delivery import _assert_impressions_and_spend, _get_last_webhook_result
+    from tests.bdd.steps.domain.uc004_delivery import _assert_impressions_and_spend
 
     media_buy_id = ctx["created_media_buy_id"]
-    report = _get_last_webhook_result(ctx)
-    deliveries = report.get("media_buy_deliveries") or []
-    delivery = deliveries[wire_entry_position(deliveries, "media_buy_deliveries", media_buy_id=media_buy_id)]
+    report, delivery = _scheduled_report_of_created_buy(ctx)
     _assert_impressions_and_spend(
         delivery.get("totals") or {}, impressions=0, spend=0.0, subject=f"the scheduled report of {media_buy_id!r}"
     )
@@ -128,6 +126,64 @@ def then_scheduled_report_interim(ctx: dict) -> None:
         field="media_buy_deliveries[0]",
         **{"details.media_buy_id": media_buy_id},
     )
+
+
+def _scheduled_report_of_created_buy(ctx: dict) -> tuple[dict, dict]:
+    """The report the endpoint received last (UC-004's reader), and its row for the created buy."""
+    from tests.bdd.steps.domain.uc004_delivery import _get_last_webhook_result
+
+    report = _get_last_webhook_result(ctx)
+    deliveries = report.get("media_buy_deliveries") or []
+    position = wire_entry_position(deliveries, "media_buy_deliveries", media_buy_id=ctx["created_media_buy_id"])
+    return report, deliveries[position]
+
+
+@given(
+    parsers.parse(
+        "the ad server reports {impressions:d} impressions, {spend:g} spend and {clicks:d} clicks "
+        "for the media buy it just created"
+    )
+)
+def given_ad_server_reports_created_buy(ctx: dict, impressions: int, spend: float, clicks: int) -> None:
+    """The seller's simulating ad server answers the created buy's delivery read with these figures, in USD.
+
+    The seeded row the tenant's own ``mock.Adapter`` reads, on every transport (``simulate_delivery``).
+    """
+    ctx["env"].simulate_delivery(capture_created_media_buy(ctx), impressions=impressions, spend=spend, clicks=clicks)
+
+
+@then(
+    parsers.parse(
+        'the scheduled report of the media buy it just created is denominated in "{currency}" and reports '
+        "{clicks:d} clicks over {impressions:d} impressions, a ctr of {ctr:g}"
+    )
+)
+def then_scheduled_report_row_currency_and_clicks(
+    ctx: dict, currency: str, clicks: int, impressions: int, ctr: float
+) -> None:
+    """The created buy's row in the delivered report: its currency, the ad server's clicks, and ctr derived from them.
+
+    get-media-buy-delivery-response.json (3.2.7), media_buy_deliveries[].currency: "For AdCP-authored
+    buys it MUST equal the media-buy currency"; core/delivery-metrics.json: ``ctr`` is "Click-through
+    rate (clicks/impressions)", maximum 1.
+    """
+    from tests.bdd.steps.domain.uc004_delivery import _assert_clicks_and_ctr
+
+    _, delivery = _scheduled_report_of_created_buy(ctx)
+    subject = f"the scheduled report of {ctx['created_media_buy_id']!r}"
+    assert delivery.get("currency") == currency, f"{subject} is denominated in {delivery.get('currency')!r}"
+    _assert_clicks_and_ctr(
+        delivery.get("totals") or {}, clicks=clicks, impressions=impressions, ctr=ctr, subject=subject
+    )
+
+
+@then(parsers.parse('the scheduled report is denominated in "{currency}"'))
+def then_scheduled_report_currency(ctx: dict, currency: str) -> None:
+    """The delivered report's response-wide ``currency``: every row of the report shares it."""
+    from tests.bdd.steps.domain.uc004_delivery import _get_last_webhook_result
+
+    actual = _get_last_webhook_result(ctx).get("currency")
+    assert actual == currency, f"the scheduled report is denominated in {actual!r}"
 
 
 @then("the refusal names the media buy it just created")

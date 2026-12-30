@@ -2230,9 +2230,16 @@ def then_delivery_clicks_and_ctr(ctx: dict, mb_id: str, clicks: int, impressions
     core/delivery-metrics.json (3.2.7): ``ctr`` is "Click-through rate (clicks/impressions)", maximum 1.
     """
     totals = wire_entry(ctx, "media_buy_deliveries", media_buy_id=mb_id)["totals"]
+    _assert_clicks_and_ctr(
+        totals, clicks=clicks, impressions=impressions, ctr=ctr, subject=f"the delivery of {mb_id!r}"
+    )
+
+
+def _assert_clicks_and_ctr(totals: dict, *, clicks: int, impressions: int, ctr: float, subject: str) -> None:
+    """A wire totals object carries exactly these clicks and impressions, and this ctr."""
     reported = (totals.get("clicks"), totals.get("impressions"), totals.get("ctr"))
     assert reported == (clicks, impressions, pytest.approx(ctr)), (
-        f"the delivery of {mb_id!r} reports (clicks, impressions, ctr) {reported}"
+        f"{subject} reports (clicks, impressions, ctr) {reported}"
     )
 
 
