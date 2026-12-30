@@ -186,7 +186,7 @@ def generate_variants_from_signals(
     Returns:
         List of generated/updated Product variants
     """
-    variants = []
+    variants: list[Product] = []
 
     for signal in signals:
         if max_variants is not None and len(variants) >= max_variants:
@@ -424,7 +424,7 @@ def repair_variant_from_template(
         return variant
     template_acl = template.allowed_principal_ids or []
     needs_acl = not variant.allowed_principal_ids and bool(template_acl)
-    template_channels = getattr(template, "channels", None)
+    template_channels: list[str] = getattr(template, "channels", None) or []
     needs_channels = not getattr(variant, "channels", None) and bool(template_channels)
     needs_targeting, _ = _variant_targeting_needs_repair(variant, template, targeting_key_ids, axe_include_key)
     template_inventory = _template_inventory_config(template)
