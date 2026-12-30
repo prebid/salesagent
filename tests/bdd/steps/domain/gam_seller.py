@@ -1722,14 +1722,53 @@ def given_buyer_webhook_answers(ctx: dict) -> None:
 
 @then("the buyer was told by webhook that the approval of the order it created failed")
 def then_buyer_told_approval_failed(ctx: dict) -> None:
-    """Exactly one order-approval webhook reached the buyer, saying the order's approval failed."""
+    """Exactly one order-approval webhook reached the buyer, saying the order's approval failed.
+
+    It names the order GAM created and the media buy the create answered the buyer with.
+    """
     (order,) = _orders_created(ctx)
+    media_buy_id = capture_created_media_buy(ctx)
     told = [
-        (body.get("status"), body.get("order_id"))
+        (body.get("status"), body.get("order_id"), body.get("media_buy_id"))
         for body in ctx["env"].buyer_webhooks()
         if body.get("event") == "order_approval_update"
     ]
-    assert told == [("failed", str(order["id"]))], f"expected one failed approval webhook; the buyer got {told}"
+    assert told == [("failed", str(order["id"]), media_buy_id)], (
+        f"expected one failed approval webhook of order {order['id']} and media buy {media_buy_id}; "
+        f"the buyer got {told}"
+    )
+
+
+@given(
+    parsers.parse('the seller already stores a buy under "{order_id}", the id Google Ad Manager gives its next order')
+)
+def given_buy_under_next_gam_order_id(ctx: dict, order_id: str) -> None:
+    ctx["env"].hold_buy_under_next_gam_order_id(order_id, product=ctx["default_product"])
+
+
+@then(parsers.parse('Google Ad Manager created one order, "{order_id}"'))
+def then_gam_created_one_order(ctx: dict, order_id: str) -> None:
+    """The seller booked exactly one order in GAM, the one with *order_id*."""
+    created = [str(order["id"]) for order in _orders_created(ctx)]
+    assert created == [order_id], f"expected GAM to create order {order_id} alone; it created {created}"
+
+
+@then("Google Ad Manager was asked to approve no order")
+def then_gam_asked_to_approve_no_order(ctx: dict) -> None:
+    """The seller sent GAM no approval action at all."""
+    approvals = [
+        action["xsi_type"]
+        for action, _statement in ctx["env"].gam_actions_performed("OrderService", "performOrderAction")
+        if action["xsi_type"].startswith("Approve")
+    ]
+    assert approvals == [], f"expected no order approval; GAM got {approvals}"
+
+
+@then("the buyer was told nothing by webhook about the approval of an order")
+def then_buyer_told_nothing_about_approval(ctx: dict) -> None:
+    """No order-approval webhook reached the buyer's endpoint."""
+    told = [body for body in ctx["env"].buyer_webhooks() if body.get("event") == "order_approval_update"]
+    assert told == [], f"expected no approval webhook; the buyer got {told}"
 
 
 @then(parsers.parse("the seller recorded the approval of the order it created as failed after {attempts:d} attempts"))

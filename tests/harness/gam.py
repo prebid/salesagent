@@ -708,6 +708,17 @@ class GamSellerMixin:
         self._commit_factory_data()
         return media_buy
 
+    @realize_e2e(e2e_unsupported("a real network numbers its own orders: a scenario cannot state the next one's id"))
+    def hold_buy_under_next_gam_order_id(self, order_id: str, *, product: Any) -> None:
+        """The seller already stores a buy under *order_id*, the id the stand-in GAM network gives its next order.
+
+        The GAM adapter answers the order id as the media buy id, so a create that books that
+        order cannot store its buy: the id is taken, and the create's unit rolls back.
+        """
+        self.mock["gam_client"].return_value.next_order_ids.append(int(order_id))
+        self._seed_buy(package_ids=["pkg_taken"], product=product, media_buy_id=order_id)
+        self._commit_factory_data()
+
     def _seed_buy(
         self,
         *,

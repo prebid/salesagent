@@ -257,7 +257,8 @@ def stub_gam_client(
       ``str(created[0]["id"])`` and the approval path then does ``int(order_id)``. The sent
       objects are not mutated. GAM keys a line item creative association by its line item
       and creative and gives it no id; the id this stand-in adds to one is its own, and
-      nothing should read it. A line item in ``client.refused_line_items`` (line item id ->
+      nothing should read it. The next orders take the ids in ``client.next_order_ids``, in
+      order, when a test states them. A line item in ``client.refused_line_items`` (line item id ->
       ``ApiError`` reason; a test adds them) refuses its association with ``gam_fault``.
     * ``CreativeService.updateCreatives`` replaces each sent creative in
       ``client.created_objects``, by the ``id`` GAM requires on an update, and answers it. An id
@@ -300,10 +301,16 @@ def stub_gam_client(
     client.order_approval_faults = []
     client.order_approvals_unchanged = 0
     client.order_approval_replies_lost = 0
+    client.next_order_ids = []
 
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
+        def _next_id() -> int:
+            if service == "OrderService" and client.next_order_ids:
+                return int(client.next_order_ids.pop(0))
+            return next(ids)
+
         def _answer(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
-            answered = [SoapObject(obj, id=next(ids)) for obj in objects]
+            answered = [SoapObject(obj, id=_next_id()) for obj in objects]
             created.setdefault((service, method), []).extend(answered)
             return answered
 

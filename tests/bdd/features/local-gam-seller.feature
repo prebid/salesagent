@@ -224,6 +224,24 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     When the Buyer Agent calls get_media_buys for the media buy it just created
     Then the included entry should expose the same media_buy_id and status "rejected"
 
+  # The booking's approval runs only on a stored buy. A create that books its order and then
+  # cannot store the buy rolls back, so the seller neither asks GAM to approve that order nor
+  # tells the buyer anything about its approval. GAM would refuse the approval if asked, which
+  # would send the failed approval webhook. On e2e the configured network numbers its own orders.
+  @T-UC-002-local-gam-order-approval-not-asked-on-rollback @extension
+  Scenario: A create that books its GAM order but cannot store the buy asks no approval and sends no approval webhook
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the buyer registers a webhook with the create, and its endpoint answers
+    And Google Ad Manager refuses the first approval of an order with "OrderActionError.CANNOT_APPROVE_COMPANY_CREDIT_STATUS_NOT_ACTIVE"
+    And the seller already stores a buy under "9100001", the id Google Ad Manager gives its next order
+    When the Buyer Agent sends the create_media_buy request
+    Then the operation should fail with error code "INTERNAL_ERROR"
+    And Google Ad Manager created one order, "9100001"
+    And Google Ad Manager was asked to approve no order
+    And the buyer was told nothing by webhook about the approval of an order
+
   # A refusal GAM will not change by being asked again (any reason but one it may clear, such as
   # NO_FORECAST_YET) ends the seller's approval of a held buy at the first ask: the approval fails,
   # and no background approval asks again. The seller's approval rule is ungraded by the
