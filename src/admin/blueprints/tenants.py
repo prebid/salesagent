@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 from babel import numbers as babel_numbers
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, session, url_for
+from flask.typing import ResponseReturnValue
 from sqlalchemy import func, select
 
 from src.adapters import gam
@@ -61,7 +62,7 @@ def get_available_currencies():
 
 @tenants_bp.route("/<tenant_id>")
 @require_tenant_access()
-def dashboard(tenant_id):
+def dashboard(tenant_id: str) -> ResponseReturnValue:
     """Show tenant dashboard using single data source pattern."""
     # Use DashboardService for all dashboard data (SINGLE DATA SOURCE PATTERN)
     dashboard_service = DashboardService(tenant_id)

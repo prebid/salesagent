@@ -5,10 +5,11 @@ import logging
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import cast
+from typing import Any, cast
 
 from adcp.types import AuthenticationScheme
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
+from flask.typing import ResponseReturnValue
 from sqlalchemy import String, func, select
 
 from src.adapters import gam, mock
@@ -42,7 +43,7 @@ principals_bp = Blueprint("principals", __name__)
 
 @principals_bp.route("/principals")
 @require_tenant_access()
-def list_principals(tenant_id):
+def list_principals(tenant_id: str) -> ResponseReturnValue:
     """List all principals (advertisers) for a tenant."""
     dashboard_service = DashboardService(tenant_id)
     if dashboard_service.get_tenant() is None:
@@ -53,7 +54,7 @@ def list_principals(tenant_id):
         principals = PrincipalRepository(db_session, tenant_id).list_all()
 
         # Convert to dict format for template
-        principals_list = []
+        principals_list: list[dict[str, Any]] = []
         for principal in principals:
             # Count media buys for this principal
             stmt = (

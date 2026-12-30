@@ -6,6 +6,7 @@ from typing import Any
 
 from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from flask import Blueprint, request, url_for
+from flask.typing import ResponseReturnValue
 from sqlalchemy import select
 
 from src.adapters import gam
@@ -301,7 +302,7 @@ def _notify_buyer(
 
 @operations_bp.route("/media-buy/<media_buy_id>/approve", methods=["POST"])
 @require_tenant_access()
-def approve_media_buy(tenant_id, media_buy_id, **kwargs):
+def approve_media_buy(tenant_id: str, media_buy_id: str, **kwargs: Any) -> ResponseReturnValue:
     """Approve a media buy by approving its workflow step."""
     from datetime import UTC, datetime
 
@@ -354,7 +355,10 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
         media_buy = approve_repo.get_by_id(media_buy_id)
 
         # Extract media_buy data to dict to avoid detached instance errors after commit
-        media_buy_data = None
+        media_buy_data: dict[str, Any] | None = None
+        # What the buyer's webhook needs, read before this session closes.
+        webhook_config: PushNotificationConfig | None = None
+        package_ids: list[str] = []
         if media_buy:
             # Get push_notification_config from workflow step request_data (same pattern as sync_creatives)
             push_config = request_data.get("push_notification_config") or {}
@@ -388,7 +392,6 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
             # What the buyer's webhook needs, read now: the writer runs after this session
             # closes. The config is the buyer's, and the packages are the ones the buy was
             # stored with, which the approval does not change.
-            webhook_config = None
             if media_buy_data and media_buy_data["push_notification_url"]:
                 stmt_webhook = (
                     select(PushNotificationConfig)
@@ -427,7 +430,6 @@ def approve_media_buy(tenant_id, media_buy_id, **kwargs):
             db_session.commit()
 
             # Send webhook notification to buyer
-            webhook_config = None
             if media_buy_data and media_buy_data["push_notification_url"]:
                 stmt_webhook = (
                     select(PushNotificationConfig)

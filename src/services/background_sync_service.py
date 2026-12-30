@@ -208,7 +208,7 @@ def _run_sync_thread(
         start_time = datetime.now(UTC)
 
         # Helper function to update progress, on *session* when the caller holds one open
-        def update_progress(phase: str, phase_num: int, count: int = 0, *, session: Session | None = None):
+        def update_progress(phase: str, phase_num: int, count: int = 0, *, session: Session | None = None) -> None:
             _update_sync_progress(
                 sync_id,
                 {
@@ -421,7 +421,7 @@ def _run_sync_thread(
             logger.warning(f"[{sync_id}] Failed to invalidate cache: {cache_error}")
 
 
-def _update_sync_progress(sync_id: str, progress_data: dict[str, Any], *, session: Session | None = None):
+def _update_sync_progress(sync_id: str, progress_data: dict[str, Any], *, session: Session | None = None) -> None:
     """Update sync job progress in database, on *session* when the caller holds one open.
 
     ``get_db_session()`` hands out the thread's scoped session, so one opened here inside the

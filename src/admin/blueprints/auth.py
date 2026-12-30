@@ -17,6 +17,7 @@ import secrets
 
 from authlib.integrations.flask_client import OAuth
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, session, url_for
+from flask.typing import ResponseReturnValue
 from sqlalchemy import select
 from werkzeug.wrappers import Response
 
@@ -266,7 +267,7 @@ def login():
 
 
 @auth_bp.route("/tenant/<tenant_id>/login")
-def tenant_login(tenant_id):
+def tenant_login(tenant_id: str) -> ResponseReturnValue:
     """Show tenant-specific login page or redirect to OAuth provider."""
     # Don't auto-redirect if user just logged out
     just_logged_out = request.args.get("logged_out") == "1"
