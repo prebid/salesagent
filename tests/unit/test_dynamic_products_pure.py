@@ -16,7 +16,7 @@ and customize_description — all pure functions with no DB or HTTP deps.
 #
 # CHARACTERIZATION (21 tests):
 #   extract_activation_key:
-#     test_no_matching_deployment_url — locks: fallback to first live deployment
+#     test_no_matching_deployment_url — known URL refuses another destination's key
 #     test_no_deployments — locks: None for empty deployments
 #     test_missing_deployments_key — locks: None for missing key
 #     test_no_agent_url_uses_first_live — locks: first live used when no URL
@@ -96,7 +96,7 @@ class TestExtractActivationKey:
         assert result["segment_id"] == "seg_456"
 
     def test_no_matching_deployment_url(self):
-        """Returns None when no deployment matches our agent_url."""
+        """A known agent_url requires a matching deployment; another destination's key is not used."""
         signal = {
             "deployments": [
                 {
@@ -106,10 +106,8 @@ class TestExtractActivationKey:
                 }
             ]
         }
-        # With specific URL that doesn't match, falls back to first live
         result = extract_activation_key(signal, OUR_AGENT_URL)
-        # Fallback: uses first live deployment even without URL match
-        assert result is not None
+        assert result is None
 
     def test_not_live_deployment_skipped(self):
         """Deployment with is_live=False is not used."""

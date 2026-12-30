@@ -254,7 +254,7 @@ def _make_signal(
     name: str = "Test Signal",
     our_url: str = "https://our.example.com/mcp",
     key_type: str = "key_value",
-    key: str = "audience",
+    key: str = "11001",
     value: str = "premium",
 ) -> dict:
     """Create a realistic signal dict matching signals agent response format."""
@@ -646,13 +646,7 @@ class TestActivationKeyTargeting:
             "priority": 8,
             "targeted_ad_unit_ids": ["111"],
             "custom_targeting_keys": {
-                "groups": [
-                    {
-                        "criteria": [
-                            {"keyId": "11001", "values": [{"name": "premium"}], "exclude": False}
-                        ]
-                    }
-                ]
+                "groups": [{"criteria": [{"keyId": "11001", "values": [{"name": "premium"}], "exclude": False}]}]
             },
         }
 
@@ -675,7 +669,5 @@ class TestActivationKeyTargeting:
         )
 
         assert variant.implementation_config["custom_targeting_keys"] == {
-            "groups": [
-                {"criteria": [{"keyId": "12002", "values": [{"name": "seg_42"}], "exclude": False}]}
-            ]
+            "groups": [{"criteria": [{"keyId": "12002", "values": [{"name": "seg_42"}], "exclude": False}]}]
         }

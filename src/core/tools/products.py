@@ -90,6 +90,7 @@ def get_recommended_cpm(product: Product) -> float | None:
 
 
 # Import conversion utilities from dedicated module to avoid circular imports
+from src.adapters.signal_targeting import activation_key_can_target, targeting_settings_from_adapter_config
 from src.core.database.repositories.product import offered_products
 from src.core.product_conversion import convert_product_model_to_schema
 
@@ -438,6 +439,8 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         assert uow.products is not None
         # Once per request: dynamic variants resolve their selectors against these too (#1845).
         publisher_catalog = uow.publishers.catalog(datetime.now(UTC))
+        adapter_config = uow.adapter_configs.find_by_tenant() if uow.adapter_configs else None
+        targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
 
         # Convert the offered database Product models to AdCP Product schema
         from src.services.dynamic_products import repair_variant_from_template
@@ -457,12 +460,25 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             # conversion, or the initial catalogue read fails on the old row and the
             # generator that would repair it is never called.
             if getattr(product_obj, "is_dynamic_variant", False) and product_obj.parent_product_id:
-                if not product_obj.pricing_options or not product_obj.allowed_principal_ids:
+                activation_key = getattr(product_obj, "activation_key", None)
+                if activation_key and not activation_key_can_target(activation_key, targeting_key_ids, axe_include_key):
+                    logger.warning(
+                        f"Dynamic variant {product_obj.product_id} activation key cannot be applied to GAM "
+                        "targeting for this tenant; omitting it from the catalogue"
+                    )
+                    continue
+                if not product_obj.pricing_options or not product_obj.allowed_principal_ids or activation_key:
                     template = templates_by_id.get(product_obj.parent_product_id)
                     if template is None:
                         template = uow.products.get_by_id_with_pricing(product_obj.parent_product_id)
                     if template is not None:
-                        product_obj = repair_variant_from_template(product_obj, template, uow.products)
+                        product_obj = repair_variant_from_template(
+                            product_obj,
+                            template,
+                            uow.products,
+                            targeting_key_ids=targeting_key_ids,
+                            axe_include_key=axe_include_key,
+                        )
             try:
                 validated_product = convert_product_model_to_schema(
                     product_obj, adapter_type=tenant_adapter_type, publisher_properties=offered.publisher_properties

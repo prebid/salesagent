@@ -53,6 +53,11 @@ from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
 from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.adapters.signal_targeting import (
+    activation_key_can_target,
+    merge_activation_key_targeting,
+    targeting_settings_from_adapter_config,
+)
 from src.core.audit_logger import AuditLogger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
@@ -474,10 +479,14 @@ class GoogleAdManager(AdServerAdapter):
         # Get products to access implementation_config
 
         from src.core.database.database_session import get_db_session
-        from src.core.database.models import GAMInventory, Product, ProductInventoryMapping
+        from src.core.database.models import AdapterConfig, GAMInventory, Product, ProductInventoryMapping
 
         products_map = {}
         with get_db_session() as db_session:
+            from sqlalchemy import select
+
+            adapter_config = db_session.scalars(select(AdapterConfig).filter_by(tenant_id=self.tenant_id)).first()
+            targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
             for package in packages:
                 from sqlalchemy import select
 
@@ -498,6 +507,20 @@ class GoogleAdManager(AdServerAdapter):
                     # with its inventory profile's inventory overlaid when one is set. Reading the
                     # raw column dropped the profile's inventory.
                     impl_config = dict(product.effective_implementation_config)
+                    activation_key = getattr(product, "activation_key", None)
+                    if getattr(product, "is_dynamic_variant", False) and activation_key:
+                        # Guard against stale persisted variants that predate signal targeting:
+                        # merge the current audience criterion when booking, and refuse the
+                        # variant when the tenant can no longer map its activation key.
+                        if not activation_key_can_target(activation_key, targeting_key_ids, axe_include_key):
+                            logger.error(
+                                f"Dynamic variant {product.product_id} cannot target its activation key "
+                                "with the tenant's GAM targeting settings; refusing booking"
+                            )
+                            raise AdCPProductUnavailableError()
+                        impl_config = merge_activation_key_targeting(
+                            impl_config, activation_key, targeting_key_ids, axe_include_key
+                        )
                     logger.info(
                         f"Effective implementation_config (inventory_profile_id={product.inventory_profile_id}): "
                         f"{impl_config}"
