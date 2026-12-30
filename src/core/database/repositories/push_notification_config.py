@@ -61,7 +61,7 @@ class PushNotificationConfigRepository:
     # Lookups
     # ------------------------------------------------------------------
 
-    def _scoped(self, principal_id: str, *, active_only: bool) -> Select[tuple[PushNotificationConfig]]:
+    def _scoped(self, principal_id: str, *, active_only: bool) -> Select[PushNotificationConfig]:
         """The (tenant, principal) scope every lookup here shares, in ONE place.
 
         This module's core invariant -- every query is scoped by tenant AND

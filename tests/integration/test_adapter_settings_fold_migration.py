@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import inspect, text
 
 from src.adapters import gam, mock
+from src.core.platform_mappings import resolve_advertiser_id
 from src.core.utils.encryption import decrypt_api_key, encrypt_api_key
 from tests.integration.migration_helpers import (
     reset_to_revision,
@@ -187,8 +188,8 @@ def test_the_downgrade_restores_the_columns(at_previous):
 
 #: Principals at the revision before, each mapping as stored, and the mapping the upgrade leaves.
 #: A flat ``<short>_advertiser_id`` key is the form main's reader fell back to; the upgrade moves
-#: it under the adapter's id, where every reader looks, unless that id already names an
-#: advertiser, which the reader preferred. A nested advertiser that is empty or null names none:
+#: it under the adapter's id, where every reader looks, unless that id already names the
+#: advertiser main booked with. A nested advertiser that is empty or null names none:
 #: main's GAM booking fell back to the flat key, so the flat key moves. An empty flat key named no
 #: advertiser and goes.
 _PRINCIPAL_MAPPINGS = {
@@ -204,6 +205,20 @@ _PRINCIPAL_MAPPINGS = {
     "p_null_nested": (
         {"google_ad_manager": {"advertiser_id": None}, "gam_advertiser_id": "678"},
         {"google_ad_manager": {"advertiser_id": "678"}},
+    ),
+    # GAM's booking read the nested advertiser_id alone, so a nested id or company_id beside the
+    # flat key never booked: the flat key becomes the advertiser_id, and the alias stays as it was.
+    "p_gam_company": (
+        {"google_ad_manager": {"company_id": "456"}, "gam_advertiser_id": "123"},
+        {"google_ad_manager": {"company_id": "456", "advertiser_id": "123"}},
+    ),
+    "p_gam_empty_company": (
+        {"google_ad_manager": {"advertiser_id": "", "company_id": "456"}, "gam_advertiser_id": "123"},
+        {"google_ad_manager": {"advertiser_id": "123", "company_id": "456"}},
+    ),
+    "p_gam_null_id": (
+        {"google_ad_manager": {"advertiser_id": None, "id": "456"}, "gam_advertiser_id": "123"},
+        {"google_ad_manager": {"advertiser_id": "123", "id": "456"}},
     ),
     "p_nested": ({"mock": {"advertiser_id": "m1"}}, {"mock": {"advertiser_id": "m1"}}),
     "p_removed_adapter": (
@@ -246,6 +261,26 @@ def test_the_upgrade_folds_flat_advertiser_keys_under_the_adapter_id_and_the_dow
     # The nested form is what main's reader looks at first, so the downgrade leaves it.
     run_alembic_downgrade(db_url, _PREVIOUS)
     assert {pid: m for pid, m in _principal_mappings(engine).items() if pid in folded} == folded
+
+
+def test_after_the_upgrade_each_principal_books_on_gam_with_the_advertiser_main_booked_with(at_previous):
+    """Main's GAM booking took the nested ``advertiser_id``, else the flat ``gam_advertiser_id``."""
+    engine, db_url, _token, _key = at_previous
+    _insert_principals(engine)
+
+    run_alembic_upgrade(db_url, _REVISION)
+
+    booked_on_main = {
+        "p_flat_gam": "123",
+        "p_both": "nested",
+        "p_empty_nested": "12345",
+        "p_null_nested": "678",
+        "p_gam_company": "123",
+        "p_gam_empty_company": "123",
+        "p_gam_null_id": "123",
+    }
+    rows = _principal_mappings(engine)
+    assert {pid: resolve_advertiser_id(rows[pid], "google_ad_manager") for pid in booked_on_main} == booked_on_main
 
 
 def test_the_upgrade_stops_on_a_record_naming_an_ad_server_it_cannot_place_and_changes_nothing(at_previous):

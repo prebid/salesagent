@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, cast
 
 from src.core.schemas._base import GetMediaBuysRequest, GetMediaBuysResponse
@@ -26,6 +26,7 @@ from tests.harness._base import IntegrationEnv, rest_body_from_kwargs
 from tests.harness._mixins import AdServerStandInMixin
 from tests.harness._realize import E2EUnsupportedSetup, realize_e2e
 from tests.harness.database_faults import DatabaseFaultMixin
+from tests.harness.media_buy_create import _adapter_operation_receipts
 from tests.helpers.scheduler_isolation import run_status_tick
 
 
@@ -167,6 +168,22 @@ def _snapshot_adapter_on_the_live_stack(
     )
 
 
+#: One package an ad server read is asked for: ``(media_buy_id, package_id, line_item_id)``.
+type PackageRef = tuple[str, str, str | None]
+
+
+def _package_refs(refs: Iterable[Sequence[Any]]) -> list[PackageRef]:
+    """*refs* as ``PackageRef`` tuples, from the call's tuples or the receipt's JSON lists."""
+    return [(media_buy_id, package_id, line_item_id) for media_buy_id, package_id, line_item_id in refs]
+
+
+def _snapshot_reads_on_the_live_stack(self: MediaBuyListEnv) -> list[list[PackageRef]]:
+    """``snapshot_reads`` on the live stack: the SERVER's ad server's receipts, one per read."""
+    return [
+        _package_refs(details["package_refs"]) for details in _adapter_operation_receipts(self, "get_packages_snapshot")
+    ]
+
+
 class MediaBuyListEnv(AdServerStandInMixin, DatabaseFaultMixin, MediaBuyListDispatchMixin, IntegrationEnv):
     """Integration test environment for _get_media_buys_impl.
 
@@ -224,6 +241,12 @@ class MediaBuyListEnv(AdServerStandInMixin, DatabaseFaultMixin, MediaBuyListDisp
             self._snapshot_adapter = self._stand_in_for_the_ad_server().return_value
         self._snapshot_adapter.capabilities.supports_realtime_reporting = realtime
         self._snapshot_adapter.get_packages_snapshot.return_value = snapshots
+
+    @realize_e2e(_snapshot_reads_on_the_live_stack)
+    def snapshot_reads(self) -> list[list[PackageRef]]:
+        """The ``(media_buy_id, package_id, line_item_id)`` refs of each snapshot read the ad server was handed."""
+        assert self._snapshot_adapter is not None, "no ad server stands in, so this process saw no read to count"
+        return [_package_refs(call.args[0]) for call in self._snapshot_adapter.get_packages_snapshot.call_args_list]
 
     def call_impl(self, **kwargs: Any) -> GetMediaBuysResponse:
         return self._call_list_impl(**kwargs)
