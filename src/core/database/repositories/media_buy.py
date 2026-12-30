@@ -322,6 +322,7 @@ class MediaBuyRepository(SessionEffectsMixin):
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
                 CreativeAssignment.creative_id == creative_id,
+                CreativeAssignment.current(),
                 _on_account(account_id),
             )
             .options(selectinload(MediaBuy.packages))

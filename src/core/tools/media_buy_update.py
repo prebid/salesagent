@@ -508,9 +508,11 @@ def _replace_package_assignments(
     *,
     inline: bool = False,
 ) -> set[str]:
-    """Drop each assignment of *package_id* that *keep* does not name, within the set replaced.
+    """Remove each assignment of *package_id* that *keep* does not name, within the set replaced.
 
-    Returns the creative ids the package was assigned before the drop. The three package
+    A removed assignment is archived (``CreativeAssignmentRepository.remove`` stamps
+    ``removed_at``), never deleted, so what the creative delivered on the package stays
+    answerable. Returns the creative ids the package was assigned before the drop. The three package
     fields that set a package's creatives each REPLACE a set (package-update.json):
     ``creative_ids`` and ``creative_assignments`` ("Replace creative assignments for this
     package ... Uses replacement semantics") replace every assignment; the inline
@@ -537,7 +539,7 @@ def _replace_package_assignments(
             if inline:
                 assignment.inline = True
         elif assignment.inline or not inline:
-            uow.assignments.delete_row(assignment)
+            uow.assignments.remove(assignment)
             creative = uow.creatives.get_by_id(assignment.creative_id, assignment.principal_id)
             ad_server_creative_id = (creative.data or {}).get("ad_server_creative_id") if creative else None
             if ad_server_creative_id:

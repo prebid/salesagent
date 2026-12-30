@@ -314,7 +314,11 @@ class MediaBuyStatusScheduler:
             True if no creatives assigned OR all creatives are approved.
         """
         # Get creative assignments for this media buy
-        stmt = select(CreativeAssignment).filter_by(tenant_id=media_buy.tenant_id, media_buy_id=media_buy.media_buy_id)
+        stmt = (
+            select(CreativeAssignment)
+            .filter_by(tenant_id=media_buy.tenant_id, media_buy_id=media_buy.media_buy_id)
+            .where(CreativeAssignment.current())
+        )
         assignments = session.scalars(stmt).all()
 
         if not assignments:

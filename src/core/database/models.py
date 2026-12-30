@@ -23,6 +23,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    ColumnElement,
     Date,
     DateTime,
     Float,
@@ -1162,9 +1163,18 @@ class CreativeAssignment(Base):
     # creatives", so the inline replacement drops only rows marked here.
     inline: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    # When the buyer removed the creative from the package (update_media_buy.mdx v3.2.7,
+    # ``remove_creative``). A removed assignment is archived, never deleted, so what the creative
+    # delivered on the package stays answerable; ``None`` is an assignment in force.
+    removed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Relationships
     tenant = relationship("Tenant")
+
+    @classmethod
+    def current(cls) -> ColumnElement[bool]:
+        """The assignments in force: the clause every read of a package's current creatives applies."""
+        return cls.removed_at.is_(None)
 
     __table_args__ = (
         ForeignKeyConstraint(
@@ -1181,7 +1191,16 @@ class CreativeAssignment(Base):
         Index("idx_creative_assignments_tenant", "tenant_id"),
         Index("idx_creative_assignments_creative", "creative_id"),
         Index("idx_creative_assignments_media_buy", "media_buy_id"),
-        UniqueConstraint("tenant_id", "creative_id", "media_buy_id", "package_id", name="uq_creative_assignment"),
+        # One assignment in force per creative and package; removed ones beside it are the archive.
+        Index(
+            "uq_creative_assignment_current",
+            "tenant_id",
+            "creative_id",
+            "media_buy_id",
+            "package_id",
+            unique=True,
+            postgresql_where=text("removed_at IS NULL"),
+        ),
     )
 
 

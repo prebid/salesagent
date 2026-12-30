@@ -1369,7 +1369,9 @@ def execute_approved_media_buy(
             from src.core.database.models import CreativeAssignment
 
             # Get all creative assignments for this media buy
-            stmt_assignments = select(CreativeAssignment).filter_by(media_buy_id=media_buy_id)
+            stmt_assignments = (
+                select(CreativeAssignment).filter_by(media_buy_id=media_buy_id).where(CreativeAssignment.current())
+            )
             assignments = session.scalars(stmt_assignments).all()
 
             if assignments:

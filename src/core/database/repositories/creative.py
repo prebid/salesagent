@@ -76,6 +76,7 @@ def _assignment_count_of(creative: type[Creative]) -> SQLColumnExpression[int]:
         .where(
             CreativeAssignment.tenant_id == creative.tenant_id,
             CreativeAssignment.creative_id == creative.creative_id,
+            CreativeAssignment.current(),
         )
         .scalar_subquery()
     )
@@ -210,7 +211,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
             stmt = stmt.join(
                 CreativeAssignment,
                 Creative.creative_id == CreativeAssignment.creative_id,
-            ).where(CreativeAssignment.media_buy_id.in_(media_buy_ids))
+            ).where(CreativeAssignment.media_buy_id.in_(media_buy_ids), CreativeAssignment.current())
 
         # core/creative-filters.json, on the filter object itself: "By default,
         # archived creatives are excluded from results. To include archived creatives,
@@ -352,6 +353,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         rows = self._session.scalars(
             select(CreativeAssignment).where(
                 CreativeAssignment.tenant_id == self._tenant_id,
+                CreativeAssignment.current(),
                 CreativeAssignment.principal_id == principal_id,
                 CreativeAssignment.creative_id.in_(creative_ids),
             )
@@ -571,6 +573,7 @@ class CreativeAssignmentRepository:
             self._session.scalars(
                 select(CreativeAssignment).where(
                     CreativeAssignment.tenant_id == self._tenant_id,
+                    CreativeAssignment.current(),
                     CreativeAssignment.creative_id == creative_id,
                 )
             ).all()
@@ -582,6 +585,7 @@ class CreativeAssignmentRepository:
             self._session.scalars(
                 select(CreativeAssignment).where(
                     CreativeAssignment.tenant_id == self._tenant_id,
+                    CreativeAssignment.current(),
                     CreativeAssignment.media_buy_id == media_buy_id,
                 )
             ).all()
@@ -618,6 +622,7 @@ class CreativeAssignmentRepository:
             self._session.scalars(
                 select(CreativeAssignment).where(
                     CreativeAssignment.tenant_id == self._tenant_id,
+                    CreativeAssignment.current(),
                     CreativeAssignment.package_id == package_id,
                 )
             ).all()
@@ -636,6 +641,7 @@ class CreativeAssignmentRepository:
             self._session.scalars(
                 select(CreativeAssignment).where(
                     CreativeAssignment.tenant_id == self._tenant_id,
+                    CreativeAssignment.current(),
                     CreativeAssignment.media_buy_id == media_buy_id,
                     CreativeAssignment.package_id == package_id,
                 )
@@ -663,6 +669,7 @@ class CreativeAssignmentRepository:
             )
             .where(
                 CreativeAssignment.tenant_id == self._tenant_id,
+                CreativeAssignment.current(),
                 CreativeAssignment.media_buy_id == media_buy_id,
                 CreativeAssignment.package_id == package_id,
             )
@@ -676,20 +683,23 @@ class CreativeAssignmentRepository:
         creative_id: str,
         principal_id: str,
     ) -> CreativeAssignment | None:
-        """Get an existing assignment by its unique composite key.
+        """The assignment in force for this key, unique among the current ones.
 
         principal_id is part of the key: the same creative_id can exist under
         two principals in one tenant (composite creatives PK), so an assignment
-        match must pin the owning principal.
+        match must pin the owning principal. A removed assignment of the same key is
+        archive, not a match: assigning the creative again makes a new row.
         """
         return self._session.scalars(
-            select(CreativeAssignment).filter_by(
+            select(CreativeAssignment)
+            .filter_by(
                 tenant_id=self._tenant_id,
                 media_buy_id=media_buy_id,
                 package_id=package_id,
                 creative_id=creative_id,
                 principal_id=principal_id,
             )
+            .where(CreativeAssignment.current())
         ).first()
 
     # ------------------------------------------------------------------
@@ -743,14 +753,35 @@ class CreativeAssignmentRepository:
         self._session.add(assignment)
         return assignment
 
-    def delete_row(self, assignment: CreativeAssignment) -> None:
-        """Delete an assignment this repository already handed the caller.
+    def remove(self, assignment: CreativeAssignment) -> None:
+        """Archive an assignment this repository already handed the caller: stamp ``removed_at``.
 
-        The one way an assignment is removed. Its one caller is update_media_buy's drop rule
-        (``_replace_package_assignments``), which also stops the creative on the package's
-        line item at the ad server.
+        The one way an assignment is removed, and the row stays, so what the creative delivered
+        on the package remains answerable (:meth:`package_history`). Every read of a package's
+        current creatives excludes it (``CreativeAssignment.current``). Its one caller is
+        update_media_buy's drop rule (``_replace_package_assignments``), which also stops the
+        creative on the package's line item at the ad server.
         """
-        self._session.delete(assignment)
+        assignment.removed_at = datetime.now(UTC)
+
+    def package_history(self, media_buy_id: str, package_id: str) -> list[CreativeAssignment]:
+        """Every assignment ever made on one package of one buy, removed ones included, oldest first.
+
+        The read for what a creative delivered on a package and when: a removed assignment
+        carries the time it was removed, and a creative assigned again after a removal has a
+        row for each period.
+        """
+        return list(
+            self._session.scalars(
+                select(CreativeAssignment)
+                .where(
+                    CreativeAssignment.tenant_id == self._tenant_id,
+                    CreativeAssignment.media_buy_id == media_buy_id,
+                    CreativeAssignment.package_id == package_id,
+                )
+                .order_by(CreativeAssignment.created_at)
+            ).all()
+        )
 
     # ------------------------------------------------------------------
     # Cross-model lookups (for assignment workflow)

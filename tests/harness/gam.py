@@ -696,7 +696,9 @@ class GamSellerMixin:
         media_buy_id = self.booked_buy_id(package_id)
         kept = [
             {"creative_id": assignment.creative_id}
-            for assignment in self.query(CreativeAssignment, media_buy_id=media_buy_id, package_id=package_id)
+            for assignment in self.query(
+                CreativeAssignment, media_buy_id=media_buy_id, package_id=package_id, removed_at=None
+            )
             if assignment.creative_id != creative_id
         ]
         body = {

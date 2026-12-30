@@ -110,7 +110,11 @@ class MediaBuyReadinessService:
             # Get creative assignments for this media buy
             from typing import cast
 
-            assignments_stmt = select(CreativeAssignment).filter_by(tenant_id=tenant_id, media_buy_id=media_buy_id)
+            assignments_stmt = (
+                select(CreativeAssignment)
+                .filter_by(tenant_id=tenant_id, media_buy_id=media_buy_id)
+                .where(CreativeAssignment.current())
+            )
             assignments = cast(list, session.scalars(assignments_stmt).all())
 
             # Get unique package IDs that have creative assignments
