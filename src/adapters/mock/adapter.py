@@ -1432,6 +1432,9 @@ class Adapter(AdServerAdapter[Settings]):
 
         from src.core.schemas import DeliveryStatus, Snapshot
 
+        # The ad server's own record of the read, as for create and update: what the live stack
+        # shows of how many reads a get_media_buys made, and of which packages.
+        self._record_call("get_packages_snapshot", {"package_refs": [list(ref) for ref in package_refs]})
         result: dict[str, dict[str, Snapshot | None]] = {}
         now = datetime.now(UTC)
 
