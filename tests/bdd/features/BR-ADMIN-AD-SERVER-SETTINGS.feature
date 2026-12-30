@@ -219,7 +219,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
   # seeds, from the formats the product is served: both lists, so a product authored before
   # format_options[] seeds the sizes its legacy format_ids state. Google Ad Manager seeds a creative
   # placeholder per size; with only format_options[] read it would seed its 300x250 fallback.
-  @T-ADMIN-ADSETTINGS-047
+  @T-ADMIN-ADSETTINGS-049
   Scenario: An edited product with only legacy formats and no configuration is stored with the sizes those formats state
     Given the seller runs the "google_ad_manager" ad server
     And the seller has a product "bdd_legacy_sized" whose only format is the legacy "display_image" at 970x250, with no ad-server configuration
