@@ -305,29 +305,43 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
 
   # An operator writes only the settings the adapter declares (AdapterSettings.posted_setting): a
   # name in POSTED_NAMES, the setting it names, or a setting in POSTED_AS_NAMED. GAM's
-  # custom_targeting_key_ids is the cache the inventory sync writes, so it is not one. Two names
-  # for one setting that carry different values are refused for the later name, whichever order
-  # they arrive in, so the stored value never depends on key order. Nothing is stored.
+  # custom_targeting_key_ids is the cache the inventory sync writes, so it is not one. Nothing is
+  # stored.
   @T-ADMIN-ADSETTINGS-044 @json @adapter-config
-  Scenario Outline: An adapter settings save naming a setting no operator writes, or one setting twice with two values, is refused - <posted>
+  Scenario: An adapter settings save naming a setting no operator writes is refused, and nothing is stored
+    Given the tenant is onboarded to Google Ad Manager
+    When the adapter settings save the body {"adapter_type": "google_ad_manager", "config": {"custom_targeting_key_ids": {"sports": "101"}}}
+    Then the page returns status 400
+    And the JSON error is the "InvalidFormInput" refusal
+    And the JSON issues are:
+      | field  | text                                                       |
+      | config | config.custom_targeting_key_ids: This field is not accepted here. |
+    And the seller's ad server is built as "google_ad_manager" with:
+      | field                    | value |
+      | custom_targeting_key_ids | {}    |
+
+  # Names posted for one setting with different values are each refused, in name order, so the
+  # answer is the same whichever order they arrive in (a JSON client may reorder an object's keys).
+  # Nothing is stored.
+  @T-ADMIN-ADSETTINGS-047 @json @adapter-config
+  Scenario Outline: An adapter settings save naming one setting twice with two values refuses both names, in either order - <posted>
     Given the tenant is onboarded to Google Ad Manager
     When the adapter settings save the body {"adapter_type": "google_ad_manager", "config": <posted>}
     Then the page returns status 400
     And the JSON error is the "InvalidFormInput" refusal
     And the JSON issues are:
-      | field  | text                    |
-      | config | config.<name>: <reason> |
+      | field  | text                                                   |
+      | config | config.<first>: This field matches a shape the schema forbids.  |
+      | config | config.<second>: This field matches a shape the schema forbids. |
     And the seller's ad server is built as "google_ad_manager" with:
       | field                    | value |
       | manual_approval_required | false |
-      | custom_targeting_key_ids | {}    |
 
     Examples:
-      | posted                                                                  | name                         | reason                                          |
-      | {"custom_targeting_key_ids": {"sports": "101"}}                         | custom_targeting_key_ids     | This field is not accepted here.                |
-      | {"gam_manual_approval_required": true, "gam_manual_approval": false}    | gam_manual_approval          | This field matches a shape the schema forbids. |
-      | {"gam_manual_approval": false, "gam_manual_approval_required": true}    | gam_manual_approval_required | This field matches a shape the schema forbids. |
-      | {"manual_approval_required": true, "gam_manual_approval_required": false} | gam_manual_approval_required | This field matches a shape the schema forbids. |
+      | posted                                                                    | first                        | second                       |
+      | {"gam_manual_approval_required": true, "gam_manual_approval": false}      | gam_manual_approval          | gam_manual_approval_required |
+      | {"gam_manual_approval": false, "gam_manual_approval_required": true}      | gam_manual_approval          | gam_manual_approval_required |
+      | {"manual_approval_required": true, "gam_manual_approval_required": false} | gam_manual_approval_required | manual_approval_required     |
 
   # The admin app prints a None as nothing (jinja_env.finalize in src/admin/app.py), so a page
   # carries an unset optional setting back empty. The GAM connection card's hidden trafficker id is
