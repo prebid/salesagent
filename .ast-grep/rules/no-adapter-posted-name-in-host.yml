@@ -19,7 +19,8 @@
 # API answer fields that host code names legitimately, so a literal ban cannot tell a hand-written
 # settings list from those uses. The declaration is what keeps those lists out.
 #
-# No site is allowlisted, and none may be.
+# No site is allowlisted, and none may be: an `ast-grep-ignore` naming this rule is counted by
+# .pre-commit-hooks/check_ad_server_id_branch_count.py (`unlisted_ignores`, baseline 0).
 #
 # Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
 id: no-adapter-posted-name-in-host

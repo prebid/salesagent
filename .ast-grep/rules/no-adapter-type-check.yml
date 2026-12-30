@@ -5,9 +5,10 @@
 # question as comparing the id, asked another way.
 #
 # WHAT THIS BANS, in src/ and scripts/ outside src/adapters/ and the factory:
-#   - an adapter module's class as the class side of isinstance / issubclass, alone or in a
-#     tuple, or compared with type(x): `gam.Adapter`, `mock.Settings`, or a name the file imports
-#     from src.adapters.gam or src.adapters.mock (`from src.adapters.gam.settings import OAuth`);
+#   - an adapter module's class as the class side of isinstance / issubclass, alone, in a
+#     tuple or in a union (`gam.Settings | mock.Settings`), or compared with type(x):
+#     `gam.Adapter`, `mock.Settings`, or a name the file imports from src.adapters.gam or
+#     src.adapters.mock (`from src.adapters.gam.settings import OAuth`);
 #   - hasattr / getattr on an adapter (`adapter`, `self.adapter`, `adapter_class`,
 #     `seller_connections`, `type(adapter)`, `gam.Adapter`), or for a member only an ad server's
 #     own code has (GAM's managers, a `supports_*` capability). A capability is declared on the
@@ -45,6 +46,17 @@ utils:
       - inside:
           kind: tuple
           inside:
+            matches: class-test-arguments
+      # A union operand, `gam.Settings | mock.Settings`, however many members it joins.
+      - inside:
+          kind: binary_operator
+          has:
+            field: operator
+            regex: ^\|$
+          inside:
+            stopBy:
+              not:
+                kind: binary_operator
             matches: class-test-arguments
       - inside:
           kind: comparison_operator
