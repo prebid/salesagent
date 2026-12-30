@@ -7,7 +7,7 @@ import pytest
 
 from scripts.audit import storyboard_coverage_map as coverage
 from scripts.audit import storyboard_spec as spec
-from tests.unit._storyboard_guard_env import REPO_ROOT, requires_pinned_bundle
+from tests.unit._storyboard_guard_env import ADCP_HOME, REPO_ROOT, requires_pinned_bundle
 
 _INDEX = REPO_ROOT / "tests/fixtures/adcp_storyboards_pinned/index.json"
 
@@ -73,6 +73,21 @@ def test_snapshot_matches_storyboard_version() -> None:
 
 
 @requires_pinned_bundle
+def test_storyboard_bindings_follow_their_respective_releases() -> None:
+    from scripts.audit import storyboard_binding_sweep as sweep
+
+    assert ADCP_HOME is not None
+    result = sweep.audit(REPO_ROOT, ADCP_HOME)
+    assert result["scenario_count"] > 0
+    broken = {
+        row["identifier"]: row["findings"]
+        for row in result["bindings"]
+        if row["bucket"] in (sweep.BUCKET_WRONG_SOURCE, sweep.BUCKET_TAG_UNJUSTIFIED)
+    }
+    assert not broken
+
+
+@requires_pinned_bundle
 def test_snapshot_matches_published_storyboards() -> None:
     from tests.fixtures.adcp_storyboards_pinned import _refresh
 
@@ -84,11 +99,13 @@ def test_grading_trusts_the_kits_public_signing_keys() -> None:
     import yaml
 
     from scripts.setup.seed_storyboard_tenant import grading_compliance_root
-    from scripts.setup.storyboard_signing import counterparty_kids, grading_jwks
+    from scripts.setup.storyboard_signing import GRADING_RATE_ABUSE_KEYID, counterparty_kids, grading_jwks
 
     kit = yaml.safe_load((grading_compliance_root() / "test-kits/signed-requests-runner.yaml").read_text())
     jwks = grading_jwks()
     trusted = set(counterparty_kids(jwks))
+    assert GRADING_RATE_ABUSE_KEYID in trusted
+    assert kit["functional_dispatch"]["signing_keyid"] != GRADING_RATE_ABUSE_KEYID
     assert kit["functional_dispatch"]["signing_keyid"] in trusted
     assert {entry["keyid"] for entry in kit["runner_signing_keys"]} <= trusted
     for key in jwks["keys"]:

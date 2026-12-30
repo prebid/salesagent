@@ -33,11 +33,15 @@ Spec prose lives in the root `docs/` tree at the corresponding tag.
 3. Run `uv run python tests/fixtures/adcp_storyboards_pinned/_refresh.py`.
    Review the gate and phase changes and commit the refreshed index.
    `tests/unit/test_storyboard_compliance_pin.py` checks it against the bundle.
-4. Run storyboard conformance on both MCP and A2A. Compare the named checks
+4. Compare the cited steps in both releases before updating the storyboard
+   `@source` refs in `tests/bdd/features/`. Schema refs follow the seller SDK.
+   Check moved steps in `docs/test-obligations/storyboard-wireability.yaml`.
+   Run `uv run python scripts/audit/storyboard_binding_sweep.py --markdown`.
+5. Run storyboard conformance on both MCP and A2A. Compare the named checks
    and skips as well as pass counts. A capability gate can change which
    checks are eligible. The runner verifies both release indexes before grading.
-   The installed TypeScript and Python SDKs must target the same spec, and
-   grading stays on their major.minor line. Review runner support for any new
+   The runner, seller SDK and grading bundle may target different patches
+   on the same major.minor line. Review runner support for any new
    gate or check type before accepting a patch bump.
 
 ## `status` vs `media_buy_status` on media-buy responses
@@ -109,7 +113,7 @@ Review its changelog and update the SDK fixtures when that target changes.
    `SPEC_REV`, which followed the wheel on their own. `tests/unit/test_adcp_conformance_vectors_pin.py`
    ties the vendored snapshot to the pin, so skipping the re-vendor fails CI rather
    than silently grading the verifier against the previous version's conformance data.
-6. If the SDK target changes, align the runner's `@adcp/sdk` dependency
+6. If the SDK changes major.minor lines, align the runner's `@adcp/sdk` dependency
    and lockfile in `tests/storyboard/runner/`. Run `npm ci` there and verify
    the CLI options and A2A signing support with `tests/storyboard/test_runner_sdk_pin.py`
    and the live suite.
@@ -209,5 +213,5 @@ bump must still consider it separately from the schema-shape pin above.
 - `tests/fixtures/adcp_schemas_pinned/<version>/` — the spec repo's own trust-root documents at the SDK's spec tag, selected by a version-prefixed ref; consumer `tests/integration/test_trust_root_documents.py`. Pin-coupled: `test_the_vendored_schema_tree_matches_the_pin`
 - `tests/fixtures/adcp_schemas_pinned/enums/error-code.json` — SHA-pinned `enumMetadata` `suggestion` text with no content reader left (see "Pinned schema sources"); retired by the #1883 reconciliation — NOT a general schema-shape source
 - `.storyboard-version` and `tests/fixtures/adcp_storyboards_pinned/index.json` — grading release and offline snapshot
-- `tests/storyboard/runner/package.json` — the TS conformance runner's `@adcp/sdk` pin; its spec target follows the seller SDK. Guarded by `tests/storyboard/test_runner_sdk_pin.py`
+- `tests/storyboard/runner/package.json` — the TS conformance runner's `@adcp/sdk` pin; its spec target must share the seller and grading major.minor line. Guarded by `tests/storyboard/test_runner_sdk_pin.py`
 - `docs/adcp-spec-version.md` — this document

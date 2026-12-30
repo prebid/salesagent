@@ -2919,7 +2919,7 @@ Feature: BR-UC-003 Update Media Buy
     # media_buy_id. The seller MUST return MEDIA_BUY_NOT_FOUND with recovery=correctable
     # and context echoed unchanged. Sellers returning 500s or silent successes fail.
     # invalid_transitions: unknown media_buy_id surfaces as structured MEDIA_BUY_NOT_FOUND
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=unknown_media_buy step=update_unknown_media_buy
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=unknown_media_buy step=update_unknown_media_buy
 
   @T-UC-003-storyboard-package-not-found @storyboard-v3.1 @v3-1 @structured-errors @package-not-found
   Scenario: update_media_buy with known media_buy_id but unknown package_id returns PACKAGE_NOT_FOUND
@@ -2935,7 +2935,7 @@ Feature: BR-UC-003 Update Media Buy
     # PACKAGE_NOT_FOUND, distinguishing from MEDIA_BUY_NOT_FOUND so the buyer knows
     # whether to retry against the buy or fix the package reference.
     # invalid_transitions: distinct PACKAGE_NOT_FOUND error code separates buy-level from package-level lookup failure
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=unknown_package step=update_unknown_package
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=unknown_package step=update_unknown_package
 
   @T-UC-003-storyboard-not-cancellable-on-recancel @storyboard-v3.1 @v3-1 @structured-errors @not-cancellable @terminal-state
   Scenario: Re-cancel of a canceled media buy returns NOT_CANCELLABLE, not silent success
@@ -2960,7 +2960,7 @@ Feature: BR-UC-003 Update Media Buy
     # the existing terminal_canceled INVALID_STATE scenario which targets non-cancel
     # updates; NOT_CANCELLABLE is reserved for re-cancel attempts specifically.
     # invalid_transitions: re-cancel of terminal canceled buy is NOT_CANCELLABLE, not silent success
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=double_cancel step=second_cancel
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=double_cancel step=second_cancel
 
   @T-UC-003-storyboard-creative-fate-after-cancellation @v3-1 @cancellation @creatives
   Scenario: Canceling a media buy releases its package-creative assignments from the get_media_buys readback

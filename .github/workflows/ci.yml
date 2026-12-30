@@ -599,6 +599,10 @@ jobs:
       # The unit guards and the live runner share .storyboard-version.
       - id: bundle
         uses: ./.github/actions/_adcp-bundle
+      - name: Check BDD sources, snapshot and signing kit against the downloaded release
+        env:
+          ADCP_HOME: ${{ steps.bundle.outputs.bundle-dir }}
+        run: uv run pytest -q tests/unit/test_storyboard_compliance_pin.py
       # No host Postgres / host ports: run_all_tests.sh builds the pinned
       # creative agent, brings the stack up, waits for health, and executes tox
       # inside the compose network — the runner reaches the agent at
@@ -608,9 +612,8 @@ jobs:
       # storyboard grades a deployed seller, so it needs the forward-compatible request
       # boundary, and a grading deployment is not a production one
       # (docker-compose.e2e.yml says why). The shared adcp-server behind proxy:8000
-      # stays on development strictness for the BDD In-Network job above. (_setup-env IS
-      # present above, but only so the report-publishing step below has a venv;
-      # the conformance run itself uses none of it.)
+      # stays on development strictness for the BDD In-Network job above. The host
+      # venv runs the bundle guards and reports. Conformance itself runs in compose.
       # Identical shape to the BDD In-Network job above; hand-rolling a compose
       # lifecycle here is what made this job fail on every earlier attempt.
       - name: Run storyboard conformance in-network

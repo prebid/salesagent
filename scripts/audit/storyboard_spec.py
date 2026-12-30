@@ -893,7 +893,7 @@ _IDENT_TAG_RE = re.compile(r"@?(T-[A-Za-z0-9_\-]+)")
 _SOURCE_LINE_RE = re.compile(r"^\s*#?\s*@source[ \t]+(?P<rest>.+)$", re.M)
 _KV_TOKEN_RE = re.compile(r"^(\w+)=(\S+)$")
 _CITED_PATH_PREFIX_RE = re.compile(r"^(?:dist/compliance/[^/]+/|static/compliance/source/)")
-_SELF_DECLARED_NAME_RE = re.compile(r"^\s*#\s*([a-z][a-z0-9_]{3,}):\s", re.M)
+_SELF_DECLARED_NAME_RE = re.compile(r"^\s*#\s*([a-z][a-z0-9_-]{3,}):\s", re.M)
 
 # The closed @source footer grammar. Any key outside this set (a `phases=`
 # pluralization typo) or a bare `key=value` token that fails to parse (trailing

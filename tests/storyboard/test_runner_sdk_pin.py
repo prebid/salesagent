@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -31,13 +32,30 @@ def test_runner_sdk_targets_the_pinned_adcp_version() -> None:
     sdk_targets = sdk.get("adcp_version")
     seller = adcp.get_adcp_spec_version()
     grading = storyboard_spec.pinned_version(_REPO_ROOT)
-    assert sdk_targets == seller, (
-        f"@adcp/sdk@{sdk['version']} targets {sdk_targets}, seller SDK targets {seller}. "
-        "See docs/adcp-spec-version.md before changing SDKs."
+    _assert_compatible_targets(sdk_targets, seller, grading)
+
+
+def _assert_compatible_targets(runner: str, seller: str, grading: str) -> None:
+    for target in (runner, seller, grading):
+        assert isinstance(target, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", target), (
+            f"Invalid AdCP target {target!r}"
+        )
+    assert len({target.rsplit(".", 1)[0] for target in (runner, seller, grading)}) == 1, (
+        f"Runner targets AdCP {runner}, seller SDK {seller}, grading {grading}. "
+        "Review protocol compatibility before mixing major.minor lines."
     )
-    assert grading.split(".")[:2] == seller.split(".")[:2], (
-        f"Review protocol compatibility before grading AdCP {seller} against {grading}"
-    )
+
+
+def test_runner_allows_independent_patch_releases_only() -> None:
+    _assert_compatible_targets("3.2.10", "3.2.7", "3.2.14")
+    for runner, seller, grading in [
+        ("3.3.0", "3.2.7", "3.2.14"),
+        ("3.2.10", "4.2.7", "3.2.14"),
+        ("3.2.10", "3.2.7", "3.3.0"),
+        ("3.2", "3.2.7", "3.2.14"),
+    ]:
+        with pytest.raises(AssertionError):
+            _assert_compatible_targets(runner, seller, grading)
 
 
 def test_runner_supports_a2a_signing_dispatch() -> None:

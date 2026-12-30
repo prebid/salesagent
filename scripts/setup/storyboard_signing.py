@@ -138,7 +138,8 @@ REVOKED_KEYID = "test-revoked-2026"
 #: Test-kit ``stateful_vector_contract.rate_abuse.grading_target_per_keyid_cap_requests``.
 #: The runner sends this many requests and expects the NEXT one refused. It is a GRADING
 #: target and explicitly not a production recommendation — ``SigningSettings`` refuses it
-#: as a global cap; the test counterparty's record applies it to that counterparty only.
+#: as a global cap. Only vector 020's key gets this override, never functional dispatch.
+GRADING_RATE_ABUSE_KEYID = "test-ed25519-2026"
 GRADING_PER_KEYID_CAP = 100
 
 #: The replay-row lifetime for the runner's keyids, in seconds.
@@ -360,7 +361,10 @@ def seed() -> None:
             print(f"   counterparty principal already at {COUNTERPARTY_AGENT_URL}")
         jwks = grading_jwks()
         counterparty.signed_requests_grading = SignedRequestsGrading(
-            jwks=jwks, replay_cap=GRADING_PER_KEYID_CAP, replay_ttl_seconds=GRADING_REPLAY_TTL_SECONDS
+            jwks=jwks,
+            replay_cap=GRADING_PER_KEYID_CAP,
+            replay_cap_keyid=GRADING_RATE_ABUSE_KEYID,
+            replay_ttl_seconds=GRADING_REPLAY_TTL_SECONDS,
         )
         kids = counterparty_kids(jwks)
         principals.onboard_signing_keyids(counterparty.principal_id, kids)
