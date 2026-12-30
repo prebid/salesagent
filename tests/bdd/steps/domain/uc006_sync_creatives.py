@@ -1361,14 +1361,31 @@ def given_library_creative_on_buy(ctx: dict, creative_id: str, status: str, paus
 
 @then(parsers.parse('the library creative "{creative_id}" is {state}'))
 def then_library_creative_state(ctx: dict, creative_id: str, state: str) -> None:
-    """The stored creative is ``archived``, or kept in any other status ("not archived")."""
+    """The stored creative is ``archived`` (``archived_at`` set, its review state kept), or not ("not archived")."""
     from src.core.database.models import Creative
 
     env = ctx["env"]
     env.get_session().expire_all()  # the row this test seeded is re-read, not served from the session
     (row,) = env.query(Creative, creative_id=creative_id, tenant_id=ctx["tenant"].tenant_id)
-    archived = row.status == "archived"
-    assert archived == (state == "archived"), f"expected the creative to be {state}; its status is {row.status!r}"
+    archived = row.archived_at is not None
+    assert archived == (state == "archived"), (
+        f"expected the creative to be {state}; archived_at is {row.archived_at!r}, review state {row.status!r}"
+    )
+
+
+@then(parsers.parse('the library creative "{creative_id}" keeps its review state "{review_state}"'))
+def then_library_creative_review_state(ctx: dict, creative_id: str, review_state: str) -> None:
+    """The stored review state is *review_state*: archive is ``archived_at``, beside it, and leaves it as it was.
+
+    The delivery gates (the buy's approval, readiness, the status scheduler, the push) read the
+    review state, so an approved creative archived where it is assigned stays cleared to serve.
+    """
+    from src.core.database.models import Creative
+
+    env = ctx["env"]
+    env.get_session().expire_all()  # the row this test seeded is re-read, not served from the session
+    (row,) = env.query(Creative, creative_id=creative_id, tenant_id=ctx["tenant"].tenant_id)
+    assert row.status == review_state, f"expected review state {review_state!r}; it is {row.status!r}"
 
 
 @given(parsers.parse("a sync request whose scope is {scope_setup}"))

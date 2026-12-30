@@ -820,6 +820,7 @@ class TestCreateMediaBuyCreativeValidation:
 
         # Build a creative in DB that has no URL in its data
         mock_creative = MagicMock()
+        mock_creative.archived_at = None  # not archived: archive refuses new use (creative_use.refuse_use)
         mock_creative.creative_id = "c_1"
         stamp_format_identity(mock_creative, format_id="display_300x250")
         mock_creative.data = {}  # no media_url
@@ -858,6 +859,7 @@ class TestCreateMediaBuyCreativeValidation:
         from src.core.tools._creative_trafficking import _validate_creatives_before_adapter_call
 
         mock_creative = MagicMock()
+        mock_creative.archived_at = None  # not archived: archive refuses new use (creative_use.refuse_use)
         mock_creative.creative_id = "c_err"
         stamp_format_identity(mock_creative, format_id="display_300x250")
         mock_creative.data = {}
@@ -896,6 +898,7 @@ class TestCreateMediaBuyCreativeValidation:
         from src.core.tools._creative_trafficking import _validate_creatives_before_adapter_call
 
         mock_creative = MagicMock()
+        mock_creative.archived_at = None  # not archived: archive refuses new use (creative_use.refuse_use)
         mock_creative.creative_id = "c_rej"
         stamp_format_identity(mock_creative, format_id="display_300x250")
         mock_creative.data = {}
@@ -935,11 +938,13 @@ class TestCreateMediaBuyCreativeValidation:
 
         # Two reference creatives, both missing URL
         mock_creative_1 = MagicMock()
+        mock_creative_1.archived_at = None  # not archived: archive refuses new use (creative_use.refuse_use)
         mock_creative_1.creative_id = "c_1"
         stamp_format_identity(mock_creative_1, format_id="display_300x250")
         mock_creative_1.data = {}
 
         mock_creative_2 = MagicMock()
+        mock_creative_2.archived_at = None  # not archived: archive refuses new use (creative_use.refuse_use)
         mock_creative_2.creative_id = "c_2"
         stamp_format_identity(mock_creative_2, format_id="display_728x90")
         mock_creative_2.data = {}

@@ -1,0 +1,36 @@
+# Whether a creative can be used for new work, or trafficked at all, is decided in one place:
+# `refuse_use` in src/core/creative_use.py (#2523).
+#
+# Two states refuse any use (`error`, `rejected`), and archive refuses new use only: an archived
+# creative keeps serving where it is already assigned (enums/creative-status.json, AdCP 3.2.7,
+# makes no archived creative ineligible for delivery). Create, update and sync assignments each
+# kept their own copy of the terminal-state tuple, and none refused an archived creative.
+#
+# WHAT THIS BANS, in src/ and scripts/ outside src/core/creative_use.py: testing an object's
+# `status` for membership in a literal collection that names `rejected` or `error`, the form
+# the two removed copies took (`creative.status in ("error", "rejected")`). Call
+# `refuse_use(creatives, field=..., kept=...)` instead. Known limit: an equality test
+# (`status == "rejected"`) is not matched; the readiness counts use that form to report, not to
+# gate.
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: creative-use-decided-in-one-place
+language: Python
+severity: error
+message: >-
+  Whether a creative can be used is decided in one place: refuse_use in src/core/creative_use.py.
+  Call it instead of testing the creative's status against a set of refused states here.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/core/creative_use.py"
+rule:
+  all:
+    - any:
+        - pattern: $OBJ.status in $STATES
+        - pattern: $OBJ.status not in $STATES
+    - has:
+        stopBy: end
+        kind: string
+        regex: (rejected|error)

@@ -8,7 +8,7 @@ from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from adcp.types import BrandReference
+from adcp.types import BrandReference, CreativeStatus
 from adcp.types.domains.core.account import (
     CreditLimit,
     GovernanceAgent,
@@ -1004,6 +1004,10 @@ class TenantAuthConfig(Base):
             self.oidc_client_secret_encrypted = encrypt_api_key(value)
 
 
+#: The wire value of an archived creative's ``status`` (enums/creative-status.json, AdCP 3.2.7).
+CREATIVE_ARCHIVED_STATUS = CreativeStatus.archived.value
+
+
 class Creative(Base):
     """Creative database model matching the actual creatives table schema."""
 
@@ -1063,14 +1067,28 @@ class Creative(Base):
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     approved_by: Mapped[str | None] = mapped_column(String(255), nullable=True)
     strategy_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # When the buyer archived the creative (sync_creatives ``delete_missing``). Archive is a
+    # lifecycle fact beside the review state, never a value of ``status``: an archived creative
+    # takes no new work (``src/core/creative_use.py``), keeps serving where it is already assigned
+    # with the review state it had, and reads ``archived`` on the wire (:attr:`wire_status`).
+    # enums/creative-status.json (AdCP 3.2.7): "Archived creatives retain their data and may be
+    # unarchived back to approved by the buyer."
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # Relationships
     tenant = relationship("Tenant", backref="creatives")
     reviews = relationship("CreativeReview", back_populates="creative", cascade="all, delete-orphan")
 
+    @property
+    def wire_status(self) -> str:
+        """The creative's ``status`` as the buyer reads it: ``archived`` once archived, else its review state."""
+        return CREATIVE_ARCHIVED_STATUS if self.archived_at is not None else self.status
+
     __table_args__ = (
         ForeignKeyConstraint(["tenant_id"], ["tenants.tenant_id"], ondelete="CASCADE"),
         ForeignKeyConstraint(["tenant_id", "principal_id"], ["principals.tenant_id", "principals.principal_id"]),
+        # Archive lives in ``archived_at``; the review state never takes the archived value.
+        CheckConstraint("status <> 'archived'", name="ck_creatives_status_not_archived"),
         Index("idx_creatives_tenant", "tenant_id"),
         Index("idx_creatives_principal", "tenant_id", "principal_id"),
         Index("idx_creatives_status", "status"),

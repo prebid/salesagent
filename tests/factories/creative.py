@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import factory
 from factory.alchemy import SQLAlchemyModelFactory
 
 from src.core.creative_agent_registry import PUBLIC_DEFAULT_AGENT_URL
-from src.core.database.models import Creative, CreativeAssignment, MediaBuy
+from src.core.database.models import CREATIVE_ARCHIVED_STATUS, Creative, CreativeAssignment, MediaBuy
 from src.core.database.repositories.creative import _identity_columns
 from src.core.format_resolver import creative_identity_of, find_format
 from src.core.schemas import CreativeFormatIdentity, Format, FormatId
@@ -325,6 +326,19 @@ class CreativeFactory(SQLAlchemyModelFactory):
         """Traits for common creative configurations."""
 
         approved = factory.Trait(status="approved")
+
+    @classmethod
+    def _adjust_kwargs(cls, **kwargs: Any) -> dict[str, Any]:
+        """A creative asked for as ``archived`` is an approved one with ``archived_at`` set.
+
+        Archive is ``Creative.archived_at`` beside the review state, never a stored status (the
+        ``ck_creatives_status_not_archived`` constraint), and ``archived`` is how the buyer reads
+        it (``Creative.wire_status``).
+        """
+        if kwargs.get("status") == CREATIVE_ARCHIVED_STATUS:
+            kwargs["status"] = "approved"
+            kwargs.setdefault("archived_at", datetime.now(UTC))
+        return kwargs
 
 
 def _lowest_package_id(media_buy: MediaBuy) -> str:

@@ -6,6 +6,7 @@ from typing import Any
 
 from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 
+from src.core.creative_use import refuse_use
 from src.core.database.models import CreativeAssignment, PersistedMediaBuyStatus
 from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeAssignmentRepository
 from src.core.database.repositories.media_buy import stored_line_item_id
@@ -329,6 +330,11 @@ def _process_assignments(
                     creative_id=creative_id,
                     principal_id=principal_id,
                 )
+                if existing_assignment is None:
+                    # A new assignment is a new use of the creative: an archived one, or one in
+                    # error or rejected, is refused INVALID_STATE (``creative_use.refuse_use``),
+                    # the rule create_media_buy and update_media_buy apply too.
+                    refuse_use([creative_row], field="assignments")
 
                 # The pinned sync-creatives-request.json: weight is "Relative delivery
                 # weight (0-100) ... When omitted, the creative receives equal rotation

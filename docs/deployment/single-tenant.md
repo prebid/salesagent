@@ -181,6 +181,21 @@ ORDER BY ca.tenant_id, ca.media_buy_id, ca.package_id;
 without a `media_packages` row. Decide each listed row before you upgrade: delete the assignment,
 or add the missing `media_packages` row for a package the buy does hold.
 
+**`9c2d4e6f8a10` an archived creative keeps its review state.** The migration moves archive out of
+`creatives.status` into `creatives.archived_at`, so an archived creative keeps serving where it is
+already assigned. It applies to any data, and it chooses a review state for each creative stored as
+`archived`: `approved` when the creative has an `approved_at`, `pending_review` otherwise. A
+creative approved, later rejected and then archived comes back `approved`. This query lists the
+creatives it changes and the review state each will get:
+
+```sql
+SELECT tenant_id, principal_id, creative_id,
+       CASE WHEN approved_at IS NOT NULL THEN 'approved' ELSE 'pending_review' END AS review_state
+FROM creatives
+WHERE status = 'archived'
+ORDER BY tenant_id, principal_id, creative_id;
+```
+
 ## First-time setup
 
 Starting the server applies migrations and nothing else: it creates no tenant, credential or
