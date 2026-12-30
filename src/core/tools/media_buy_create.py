@@ -1018,18 +1018,15 @@ def execute_approved_media_buy(
             # The buy's packages, read through its one package collection
             db_packages = list(media_buy.packages)
 
-            if not db_packages:
-                logger.error(f"[APPROVAL] No packages found for media buy {media_buy_id}")
-                return ApprovalResult.failed(_stored_error(media_buy_id=media_buy_id, field="packages"))
-
             # The order the ad server already holds for this buy, when create booked it before
             # the buy was held for its creatives (#1690). Booking again would create a second order.
             stored_order_id = _stored_order_id(db_packages)
 
             # Reconstruct MediaPackage objects (what adapters expect) from database
             # We need to load Products to get name, delivery_type, format_ids, etc.
-            from src.core.database.models import Product as ProductModel
+            from src.core.database.repositories.product import ProductRepository
 
+            products = ProductRepository(session, tenant_id)
             packages: list[MediaPackage] = []
             package_pricing_info: dict[str, dict[str, Any]] = {}
 
@@ -1038,23 +1035,9 @@ def execute_approved_media_buy(
                     package_config = dict(db_pkg.package_config)
                     # package_id is stored on the MediaPackage model, not in package_config (AdCP spec)
                     package_id = db_pkg.package_id
-                    product_id = package_config.get("product_id")
-
-                    if not product_id:
-                        logger.error(f"[APPROVAL] Package {package_id} missing product_id")
-                        return ApprovalResult.failed(_stored_error(package_id=package_id, field="product_id"))
-
-                    # Load product to get name, delivery_type, format_ids
-                    stmt_product = select(ProductModel).filter_by(tenant_id=tenant_id, product_id=product_id)
-                    product = session.scalars(stmt_product).first()
-
-                    if not product:
-                        logger.error(f"[APPROVAL] Product {product_id} not found for package {package_id}")
-                        return ApprovalResult.failed(
-                            AdCPProductNotFoundError(
-                                details=ProductRefDetails(product_id=product_id, package_id=package_id)
-                            )
-                        )
+                    # The product the package books, for its name, delivery_type, format_ids
+                    product = products.booked_by(db_pkg)
+                    product_id = product.product_id
 
                     # The package's own budget (the typed column both package writers fill)
                     # at the unit price of the pricing option it selected (the pricing_info

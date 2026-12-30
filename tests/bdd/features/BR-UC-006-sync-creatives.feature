@@ -1363,11 +1363,8 @@ Feature: BR-UC-006 Sync Creative Assets
     And <expected>
     # --- authentication boundaries ---
 
-    # The last row's wire-observable outcome is the assignment itself: a package with no
-    # product_id has no product to check the format against, and the only thing the
-    # buyer can see of "the check was skipped" is that the assignment was created. The
-    # cell used to say "the format check should be skipped entirely", bound to a step
-    # whose body was byte-identical to the created-successfully one.
+    # The "no product_id on package" row is gone (LOCAL EDIT, #2964): every package books a
+    # product its tenant holds (fk_media_packages_product), so the state cannot be stored.
     #
     # The "format matches after URL normalization" row (product agent_url with a trailing
     # slash) is gone: core/format-id.json's canonicalization collapses a trailing slash

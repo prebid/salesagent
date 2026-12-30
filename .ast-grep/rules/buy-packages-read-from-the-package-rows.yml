@@ -7,7 +7,7 @@
 # product deletion check read `raw_request["product_ids"]` and so never refused a booked product.
 #
 # The package rows answer instead: `MediaBuyRepository.get_packages(media_buy_id)`, and
-# `MediaBuyRepository.product_ids_of(media_buy_id)` for the products they book.
+# `MediaBuyRepository.products_of(media_buy_id)` for the products they book.
 #
 # WHAT THIS BANS, in src/ and scripts/ outside the repositories: reading the key "packages" or
 # "product_ids" from an expression that names `raw_request`, by `.get(...)`, a subscript, or
@@ -19,7 +19,7 @@ language: Python
 severity: error
 message: >-
   A buy's packages are read from its package rows, not from its stored request. Call
-  MediaBuyRepository.get_packages(media_buy_id), or product_ids_of(media_buy_id) for the
+  MediaBuyRepository.get_packages(media_buy_id), or products_of(media_buy_id) for the
   products the packages book.
 files:
   - "src/**/*.py"

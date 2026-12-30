@@ -101,9 +101,9 @@ def media_buy_detail(tenant_id, media_buy_id):
     from src.core.database.models import (
         Creative,
         CreativeAssignment,
-        Product,
         WorkflowStep,
     )
+    from src.core.database.repositories.product import ProductRepository
 
     # Before the page's own session opens: the delivery read opens units of its own, and one opened
     # while the page holds the thread's session would close it under the page (#1644).
@@ -119,31 +119,12 @@ def media_buy_detail(tenant_id, media_buy_id):
         # The buy's owner, shown on the page. A buy whose owner row is gone renders without one.
         principal = PrincipalRepository(db_session, tenant_id).get(media_buy.principal_id)
 
-        # Get packages for this media buy from MediaPackage table
-        media_packages = repo.get_packages(media_buy_id)
-
-        packages = []
-        for media_pkg in media_packages:
-            # Extract product_id from package_config JSONB
-            product_id = media_pkg.package_config.get("product_id")
-            product = None
-            if product_id:
-                from sqlalchemy.orm import selectinload
-
-                # Eagerly load pricing_options to avoid DetachedInstanceError in template
-                stmt = (
-                    select(Product)
-                    .filter_by(tenant_id=tenant_id, product_id=product_id)
-                    .options(selectinload(Product.pricing_options))
-                )
-                product = db_session.scalars(stmt).first()
-
-            packages.append(
-                {
-                    "package": media_pkg,
-                    "product": product,
-                }
-            )
+        # Each package of the buy, with the product it books (rendered inside this session)
+        products = ProductRepository(db_session, tenant_id)
+        packages = [
+            {"package": media_pkg, "product": products.booked_by(media_pkg)}
+            for media_pkg in repo.get_packages(media_buy_id)
+        ]
 
         # Get creative assignments for this media buy
         stmt = (

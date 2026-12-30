@@ -663,9 +663,7 @@ class BuyAdapters:
 
         assert self._uow.products is not None
         product_ids_of = {
-            buy.media_buy_id: sorted(
-                {product_id for package in buy.packages if (product_id := stored_package_of(package).product_id)}
-            )
+            buy.media_buy_id: sorted({stored_package_of(package).product_id for package in buy.packages})
             for buy in buys
         }
         empty = sorted(media_buy_id for media_buy_id, product_ids in product_ids_of.items() if not product_ids)

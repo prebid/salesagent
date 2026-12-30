@@ -20,6 +20,7 @@ from src.core.database.models import (
     Creative,
     CreativeAssignment,
     CreativeReview,
+    MediaPackage,
     Principal,
     Product,
 )
@@ -788,15 +789,15 @@ class CreativeAssignmentRepository:
         """
         return CreativeRepository(self._session, self._tenant_id).get_by_id(creative_id, principal_id)
 
-    def get_product_by_id(self, product_id: str) -> Product | None:
-        """Get a product by tenant + product_id.
+    def booked_product(self, package: MediaPackage) -> Product:
+        """The product a stored *package* books.
 
         Delegates to ProductRepository — the canonical tenant-scoped Product
         lookup.
         """
         from src.core.database.repositories.product import ProductRepository
 
-        return ProductRepository(self._session, self._tenant_id).get_by_id(product_id)
+        return ProductRepository(self._session, self._tenant_id).booked_by(package)
 
     def commit(self) -> None:
         """Commit the current transaction."""

@@ -6,7 +6,7 @@ from typing import Any
 
 from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 
-from src.core.database.models import CreativeAssignment, PersistedMediaBuyStatus
+from src.core.database.models import CreativeAssignment, PersistedMediaBuyStatus, Product
 from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeAssignmentRepository
 from src.core.database.repositories.media_buy import stored_line_item_id
 from src.core.database.repositories.uow import CreativeUoW
@@ -92,8 +92,8 @@ def require_package_covered(
     assignment_repo: CreativeAssignmentRepository,
     media_buy_id: str,
     package_id: str,
-    product: Any,
-    contract: FormatContract | None,
+    product: Product,
+    contract: FormatContract,
     *,
     field: str,
 ) -> None:
@@ -106,12 +106,9 @@ def require_package_covered(
     assignments and ``update_media_buy``'s three replace-the-package's-creatives branches
     (``creative_ids``, ``creative_assignments`` and the inline ``creatives``), which is every
     gate that changes an existing package's creatives. The caller's unit of work rolls
-    back on the raise. No product means no format restriction, as at every creative gate.
-    *contract* is the one the package was booked on (``format_resolver.booked_format_contract``).
+    back on the raise. *product* is the one the package books (``ProductRepository.booked_by``),
+    and *contract* the one it was booked on (``format_resolver.booked_format_contract``).
     """
-    if product is None:
-        return
-    assert contract is not None, "a package on a product has the contract it was booked on"
     require_covered(
         assignment_repo.package_creative_set(media_buy_id, package_id),
         product,
@@ -221,7 +218,7 @@ def _process_assignments(
     # (media_buy_id, package_id) -> the package's product and the contract it was booked on, for
     # every package this request assigned to: its whole creative set is graded for placement
     # coverage once the request's assignments are in place.
-    packages_to_cover: dict[tuple[str, str], tuple[Any, FormatContract | None]] = {}
+    packages_to_cover: dict[tuple[str, str], tuple[Product, FormatContract]] = {}
     # (creative_id, media_buy_id) -> the packages to traffic into the ad server once committed
     ad_server_pushes: dict[tuple[str, str], list[str]] = {}
 
@@ -311,7 +308,7 @@ def _process_assignments(
 
                 # Every package books a product its tenant holds (fk_media_packages_product), and
                 # was booked on that product's contract.
-                product = assignment_repo.get_product_by_id(db_package.product_id)
+                product = assignment_repo.booked_product(db_package)
                 contract = booked_format_contract(db_package)
                 _refuse_format_the_product_does_not_take(creative_row, contract, creative_id, package_id)
 

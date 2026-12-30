@@ -213,9 +213,7 @@ def property_list_unsupported_advisories(
     return advisories or None
 
 
-def validate_property_targeting_allowed(
-    product: "Product | None", targeting_overlay: AnyTargeting | None
-) -> str | None:
+def validate_property_targeting_allowed(product: "Product", targeting_overlay: AnyTargeting | None) -> str | None:
     """Reject property_list targeting against products that disallow it.
 
     (core/product.json ``property_targeting_allowed``): "Sellers
@@ -227,12 +225,8 @@ def validate_property_targeting_allowed(
     ``raise_if_property_targeting_violations`` to convert collected violations
     into the wire-shape AdCPValidationError.
 
-    Returns a violation message string, or None when targeting is allowed or
-    when the product is missing (caller is responsible for surfacing the
-    not-found error via a separate path; this helper must not crash on None).
+    Returns a violation message string, or None when targeting is allowed.
     """
-    if product is None:
-        return None
     if (
         targeting_overlay is not None
         and targeting_overlay.property_list is not None

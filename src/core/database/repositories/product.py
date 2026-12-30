@@ -15,7 +15,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from src.core.database.models import InventoryProfile, Product, Publisher, Tenant
+from src.core.database.models import InventoryProfile, MediaPackage, Product, Publisher, Tenant
 from src.core.database.repositories.base import Repository
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
 from src.core.operator_errors import ProductNotFound
@@ -112,6 +112,16 @@ class ProductRepository(Repository):
                 Product.product_id == product_id,
             )
         ).first()
+
+    def booked_by(self, package: MediaPackage) -> Product:
+        """The product a stored *package* books.
+
+        Every package books a product its tenant holds (``fk_media_packages_product``, which
+        refuses deleting a booked product), so the row is always there.
+        """
+        product = self.get_by_id(package.product_id)
+        assert product is not None, "fk_media_packages_product keeps a package's product"
+        return product
 
     def get_by_id_with_pricing(self, product_id: str) -> Product | None:
         """Get a product by ID with pricing_options eagerly loaded."""

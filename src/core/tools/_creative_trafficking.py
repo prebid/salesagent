@@ -68,7 +68,7 @@ class _AssignedPackage:
     """A package as the creative gate reads it: its id, its product and the creatives assigned to it."""
 
     package_id: str
-    product_id: str | None
+    product_id: str
     creative_ids: list[str]
 
 
@@ -195,7 +195,7 @@ def _assigned_packages(
     packages: Sequence["DBMediaPackage"], assignments: Sequence["CreativeAssignment"]
 ) -> list[_AssignedPackage]:
     """One package per assignment, each with the product its stored row was booked on and the assigned creative."""
-    product_ids = {package.package_id: (package.package_config or {}).get("product_id") for package in packages}
+    product_ids = {package.package_id: package.product_id for package in packages}
     return [_AssignedPackage(a.package_id, product_ids[a.package_id], [a.creative_id]) for a in assignments]
 
 
