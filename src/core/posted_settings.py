@@ -7,6 +7,7 @@ framework, so a command-line writer uses it as a route does. A refused value is 
 :class:`~src.core.operator_errors.InvalidFormInput` naming the field the caller posted it under.
 """
 
+import json
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from typing import Any, overload
@@ -82,28 +83,38 @@ def _merged(current: AdapterSettings, posted: Mapping[str, object], *, field: st
 
     Only the names the adapter declares an operator posts are taken (``AdapterSettings.posted_setting``):
     any other, a setting the seller's own work writes included, is refused as a name the settings do
-    not accept. Two names posted for one setting with different values are refused for the later
-    name, so the answer never depends on the order the names were sent in.
+    not accept. Names posted for one setting with different values are each refused, in name order,
+    so the answer never depends on the order the names were sent in (a JSON client may reorder
+    them).
 
     Raises:
-        InvalidFormInput: A name is not taken, two names disagree, or a value is refused.
+        InvalidFormInput: A name is not taken, names disagree, or a value is refused.
     """
     settings_type = type(current)
-    issues: list[FormIssue] = []
-    posted_as: dict[str, str] = {}
-    changes: dict[str, object] = {}
+
+    def location(name: str) -> str:
+        return name if field is None else f"{field}.{name}"
+
+    unknown: list[str] = []
+    names_of: dict[str, dict[str, object]] = {}
     for name, value in posted.items():
-        location = name if field is None else f"{field}.{name}"
         setting = settings_type.posted_setting(name)
         if setting is None:
-            issues.append(FormIssue.refused_by(field or name, location, "additionalProperties"))
-        elif setting in changes and changes[setting] != value:
-            issues.append(FormIssue.refused_by(field or name, location, "not"))
+            unknown.append(name)
         else:
-            posted_as.setdefault(setting, name)
-            changes[setting] = value
+            names_of.setdefault(setting, {})[name] = value
+    disagreeing = sorted(
+        name
+        for names in names_of.values()
+        if len({json.dumps(value, sort_keys=True, default=str) for value in names.values()}) > 1
+        for name in names
+    )
+    issues = [FormIssue.refused_by(field or name, location(name), "additionalProperties") for name in unknown]
+    issues += [FormIssue.refused_by(field or name, location(name), "not") for name in disagreeing]
     if issues:
         raise InvalidFormInput(*issues)
+    posted_as = {setting: next(iter(names)) for setting, names in names_of.items()}
+    changes = {setting: next(iter(names.values())) for setting, names in names_of.items()}
     return validated_form_document(settings_type, field, {**dict(current), **changes}, posted_as=posted_as)
 
 
