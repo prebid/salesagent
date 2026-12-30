@@ -42,6 +42,7 @@ from src.services.dynamic_products import (
     customize_name,
     extract_activation_key,
     generate_variant_id,
+    repair_variant_from_template,
 )
 
 OUR_AGENT_URL = "https://sales.example.com"
@@ -111,6 +112,23 @@ class TestExtractActivationKey:
         }
         result = extract_activation_key(signal, OUR_AGENT_URL)
         assert result is None
+
+    def test_equivalent_deployment_url_spellings_match(self):
+        """Trailing slash and default port spellings match the canonical agent URL."""
+        for deployment_url in (f"{OUR_AGENT_URL}/", "https://sales.example.com:443"):
+            signal = {
+                "deployments": [
+                    {
+                        "agent_url": deployment_url,
+                        "is_live": True,
+                        "activation_key": {"type": "key_value", "key": "k", "value": "v"},
+                    }
+                ]
+            }
+            result = extract_activation_key(signal, OUR_AGENT_URL)
+            assert result is not None
+            assert result["key"] == "k"
+            assert result["value"] == "v"
 
     def test_segment_id_type_matching_deployment(self):
         """segment_id activation key is returned when matching."""
@@ -371,3 +389,67 @@ class TestCustomizeDescription:
         ak = {}
         result = customize_description("Original desc", signal, ak, "brief")
         assert result == "Original desc"
+
+
+class TestRepairVariantInventory:
+    """Repairing a legacy variant backfills inventory from the template's effective config."""
+
+    def test_repair_backfills_profile_inventory_into_legacy_config(self):
+        class _Template:
+            allowed_principal_ids = None
+            effective_implementation_config = {
+                "priority": 8,
+                "targeted_ad_unit_ids": ["111", "222"],
+                "targeted_placement_ids": ["333"],
+                "include_descendants": False,
+            }
+
+        class _Variant:
+            product_id = "tmpl_1__variant_legacy"
+            activation_key = None
+            allowed_principal_ids = None
+            inventory_profile_id = None
+            implementation_config = {"priority": 8}
+            pricing_options = [object()]
+
+        class _Repo:
+            def __init__(self, variant):
+                self.variant = variant
+
+            def lock_for_pricing_repair(self, variant_id):
+                assert variant_id == self.variant.product_id
+                return self.variant
+
+        variant = _Variant()
+        repaired = repair_variant_from_template(variant, _Template(), _Repo(variant))
+
+        assert repaired is variant
+        assert repaired.implementation_config == {
+            "priority": 8,
+            "targeted_ad_unit_ids": ["111", "222"],
+            "targeted_placement_ids": ["333"],
+            "include_descendants": False,
+        }
+
+    def test_repair_keeps_existing_inventory(self):
+        class _Template:
+            allowed_principal_ids = None
+            effective_implementation_config = {"targeted_ad_unit_ids": ["111"]}
+
+        class _Variant:
+            product_id = "tmpl_1__variant_own"
+            activation_key = None
+            allowed_principal_ids = None
+            inventory_profile_id = None
+            implementation_config = {"targeted_ad_unit_ids": ["999"]}
+            pricing_options = [object()]
+
+        class _Repo:
+            def lock_for_pricing_repair(self, variant_id):
+                raise AssertionError("nothing to repair")
+
+        variant = _Variant()
+        repaired = repair_variant_from_template(variant, _Template(), _Repo())
+
+        assert repaired is variant
+        assert repaired.implementation_config == {"targeted_ad_unit_ids": ["999"]}

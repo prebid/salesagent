@@ -27,6 +27,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import PricingOption, Product, ProductPublisherSelection
 from src.core.database.repositories.product import ProductRepository
 from src.core.publisher_format_catalog import stored_declaration
+from src.core.schemas import canonical_agent_url
 from src.core.signals_agent_registry import get_signals_agent_registry
 
 logger = logging.getLogger(__name__)
@@ -263,6 +264,16 @@ def generate_variants_from_signals(
     return variants
 
 
+def _agent_urls_match(left: object, right: object) -> bool:
+    """Compare agent URLs by the shared canonical identity rule, falling back only for malformed input."""
+    if left is None or right is None:
+        return False
+    try:
+        return canonical_agent_url(left) == canonical_agent_url(right)
+    except (TypeError, ValueError):
+        return str(left) == str(right)
+
+
 def extract_activation_key(signal: dict, our_agent_url: str | None = None) -> dict | None:
     """Extract activation key from signal response for our deployment.
 
@@ -284,7 +295,7 @@ def extract_activation_key(signal: dict, our_agent_url: str | None = None) -> di
         for deployment in deployments:
             destination = deployment.get("destination") or {}
             deployment_url = deployment.get("agent_url") or destination.get("agent_url")
-            if deployment_url == our_agent_url:
+            if _agent_urls_match(deployment_url, our_agent_url):
                 # Found our deployment
                 if deployment.get("is_live") and deployment.get("activation_key"):
                     activation_key = deployment["activation_key"]
@@ -342,6 +353,20 @@ def generate_variant_id(template_id: str, activation_key: dict) -> str:
     return f"{template_id}__variant_{hash_suffix}"
 
 
+_INVENTORY_CONFIG_KEYS = ("targeted_ad_unit_ids", "targeted_placement_ids", "include_descendants")
+
+
+def _has_gam_inventory(config: dict | None) -> bool:
+    if not config:
+        return False
+    return bool(config.get("targeted_ad_unit_ids") or config.get("targeted_placement_ids"))
+
+
+def _template_inventory_config(template: Product) -> dict:
+    effective = template.effective_implementation_config
+    return {key: effective[key] for key in _INVENTORY_CONFIG_KEYS if key in effective}
+
+
 def _variant_targeting_needs_repair(
     variant: Product,
     template: Product,
@@ -395,13 +420,25 @@ def repair_variant_from_template(
     template_acl = template.allowed_principal_ids or []
     needs_acl = not variant.allowed_principal_ids and bool(template_acl)
     needs_targeting, _ = _variant_targeting_needs_repair(variant, template, targeting_key_ids, axe_include_key)
-    if not needs_acl and variant.pricing_options and not needs_targeting:
+    template_inventory = _template_inventory_config(template)
+    needs_inventory = (
+        not variant.inventory_profile_id
+        and not _has_gam_inventory(variant.implementation_config)
+        and _has_gam_inventory(template_inventory)
+    )
+    if not needs_acl and variant.pricing_options and not needs_targeting and not needs_inventory:
         return variant
     locked = products.lock_for_pricing_repair(variant.product_id)
     if locked is None:
         return variant
     if needs_acl and not locked.allowed_principal_ids:
         locked.allowed_principal_ids = list(template_acl)
+    if (
+        not locked.inventory_profile_id
+        and not _has_gam_inventory(locked.implementation_config)
+        and _has_gam_inventory(template_inventory)
+    ):
+        locked.implementation_config = {**(locked.implementation_config or {}), **template_inventory}
     if not locked.pricing_options:
         locked.pricing_options = _pricing_options_from_template(template, locked.product_id)
     if locked.activation_key:

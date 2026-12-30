@@ -931,6 +931,83 @@ class TestDynamicVariantPricingAndResponse:
             }
             assert variant.effective_implementation_config == variant.implementation_config
 
+    def test_persisted_profile_variant_repair_backfills_inventory(self, factory_session):
+        """An upgraded profile-backed variant keeps its legacy config and gains the template inventory."""
+        from src.core.database.repositories.uow import ProductUoW
+        from src.core.signals_agent_registry import SignalsAgentRegistry
+        from src.services.dynamic_products import generate_variant_id
+        from tests.factories import (
+            InventoryProfileFactory,
+            PricingOptionFactory,
+            ProductFactory,
+            SignalsAgentFactory,
+            TenantFactory,
+        )
+
+        tenant_id = "dyn-2993-profile-inventory-repair"
+        tenant = TenantFactory(tenant_id=tenant_id, subdomain="dyn-2993-profile-inventory-repair")
+        selector = [{"publisher_domain": "publisher.psatest.com", "selection_type": "all"}]
+        profile = InventoryProfileFactory(
+            tenant=tenant,
+            publisher_properties=selector,
+            inventory_config={
+                "ad_units": ["111", "222"],
+                "placements": ["333"],
+                "include_descendants": False,
+            },
+        )
+        template = ProductFactory(
+            tenant=tenant,
+            product_id="tmpl_2993_profile_inventory_repair",
+            is_dynamic=True,
+            is_dynamic_variant=False,
+            signals_agent_ids=["sig_agent_1"],
+            max_signals=5,
+            inventory_profile_id=profile.id,
+            implementation_config={"priority": 8},
+            properties=selector,
+        )
+        PricingOptionFactory(product=template)
+        variant_id = generate_variant_id(
+            template.product_id,
+            {"type": "key_value", "key": "11001", "value": "inv_2993_repair"},
+        )
+        ProductFactory(
+            tenant=tenant,
+            product_id=variant_id,
+            is_dynamic=False,
+            is_dynamic_variant=True,
+            parent_product_id=template.product_id,
+            implementation_config={"priority": 8},
+            allowed_principal_ids=None,
+        )
+        SignalsAgentFactory(tenant=tenant, agent_url="https://signals.example.com/mcp", enabled=True)
+        signal = _make_signal(
+            segment_id="seg_2993_profile_inventory_repair",
+            name="Profile Inventory Repair",
+            value="inv_2993_repair",
+            agent_url=tenant.agent_url,
+        )
+        real_registry = SignalsAgentRegistry()
+        with (
+            patch.object(SignalsAgentRegistry, "_fetch_signals_operator", AsyncMock(return_value=[signal])),
+            patch("src.services.dynamic_products.get_signals_agent_registry", return_value=real_registry),
+        ):
+            result = asyncio.run(generate_variants_for_brief(tenant_id, "targeting brief", tenant.agent_url))
+
+        assert result == [variant_id]
+        with ProductUoW(tenant_id) as uow:
+            variant = uow.products.get_by_id_with_pricing(variant_id)
+            assert variant is not None
+            assert variant.inventory_profile_id is None
+            assert variant.implementation_config["priority"] == 8
+            assert variant.implementation_config["targeted_ad_unit_ids"] == ["111", "222"]
+            assert variant.implementation_config["targeted_placement_ids"] == ["333"]
+            assert variant.implementation_config["include_descendants"] is False
+            criteria = variant.implementation_config["custom_targeting_keys"]["groups"][0]["criteria"]
+            assert criteria == [{"keyId": "11001", "values": [{"name": "inv_2993_repair"}], "exclude": False}]
+            assert variant.effective_implementation_config == variant.implementation_config
+
     def test_concurrent_pricing_backfill_creates_one_option_per_template_option(self, factory_session):
         """Two app instances repairing the same legacy variant must not both insert pricing rows."""
         import threading
