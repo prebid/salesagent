@@ -341,13 +341,23 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 "signals_agent_id": str(SignalsAgentFactory(tenant=tenant).id),
             }
 
-    def assign_creative_to_media_buy(self) -> None:
-        """A creative assigned to the target tenant's media buy, so the creative review page links that campaign."""
+    def assign_creative_to_media_buy(self, *, status: str | None = None) -> str:
+        """A creative assigned to the target tenant's media buy, so the creative review page links that campaign.
+
+        *status* is the creative's status as the buyer reads it (``archived`` is an approved
+        creative with ``archived_at`` set, ``CreativeFactory``). Returns the creative's id.
+        """
         with bound_factory_session() as session:
             buy = session.get(MediaBuy, self.target.media_buy_id)
             assert buy is not None
-            creative = CreativeFactory(tenant=buy.tenant, principal=buy.principal, creative_id=mint_id("creative"))
+            creative = CreativeFactory(
+                tenant=buy.tenant,
+                principal=buy.principal,
+                creative_id=mint_id("creative"),
+                **({"status": status} if status is not None else {}),
+            )
             CreativeAssignmentFactory(creative=creative, media_buy=buy)
+            return str(creative.creative_id)
 
     def put_target_on_gam(self, *, configured: bool) -> None:
         """Make the target a Google Ad Manager tenant: its adapter config record names GAM.

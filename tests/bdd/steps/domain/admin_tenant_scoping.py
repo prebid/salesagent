@@ -124,6 +124,23 @@ def given_creative_on_media_buy(ctx: dict) -> None:
     _env(ctx).assign_creative_to_media_buy()
 
 
+@given("the target tenant's media buy has an archived creative assigned")
+def given_archived_creative_on_media_buy(ctx: dict) -> None:
+    """An approved creative the buyer archived, still assigned to the target tenant's media buy."""
+    ctx["creative_id"] = _env(ctx).assign_creative_to_media_buy(status="archived")
+
+
+@then(parsers.parse('the creative review page shows that creative as "{label}"'))
+def then_review_page_shows_creative_status(ctx: dict, label: str) -> None:
+    """The status badge on that creative's card reads *label*: the creative's status as the buyer reads it."""
+    page = BeautifulSoup(_require_admin_page(ctx).data, "html.parser")
+    card = page.find(id=ctx["creative_id"])
+    assert card is not None, f"the creative review page lists no card for {ctx['creative_id']!r}"
+    badge = card.find(class_="status-badge")
+    assert badge is not None, f"the card of {ctx['creative_id']!r} has no status badge"
+    assert badge.get_text(strip=True) == label, f"the card's status reads {badge.get_text(strip=True)!r}"
+
+
 @given(parsers.re(r"the target tenant is on Google Ad Manager, (?P<state>configured|not configured yet)$"))
 def given_target_on_gam(ctx: dict, state: str) -> None:
     """The tenant's adapter config record names Google Ad Manager, with a network code and a

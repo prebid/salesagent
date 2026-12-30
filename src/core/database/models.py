@@ -35,8 +35,10 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    case,
     text,
 )
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import DeclarativeBase, Mapped, backref, mapped_column, relationship, validates
 from sqlalchemy.sql import func
 
@@ -1079,10 +1081,19 @@ class Creative(Base):
     tenant = relationship("Tenant", backref="creatives")
     reviews = relationship("CreativeReview", back_populates="creative", cascade="all, delete-orphan")
 
-    @property
+    @hybrid_property
     def wire_status(self) -> str:
-        """The creative's ``status`` as the buyer reads it: ``archived`` once archived, else its review state."""
+        """The creative's ``status`` as the buyer reads it: ``archived`` once archived, else its review state.
+
+        The one mapping, on a row and in SQL (:meth:`_wire_status_expression`), for every reader
+        that shows a creative's status: ``list_creatives`` and the admin creatives page and its sort.
+        """
         return CREATIVE_ARCHIVED_STATUS if self.archived_at is not None else self.status
+
+    @wire_status.inplace.expression
+    @classmethod
+    def _wire_status_expression(cls) -> ColumnElement[str]:
+        return case((cls.archived_at.is_not(None), CREATIVE_ARCHIVED_STATUS), else_=cls.status)
 
     __table_args__ = (
         ForeignKeyConstraint(["tenant_id"], ["tenants.tenant_id"], ondelete="CASCADE"),

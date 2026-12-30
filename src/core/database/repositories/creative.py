@@ -327,7 +327,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         if sort_by == "name":
             sort_column = Creative.name
         elif sort_by == "status":
-            sort_column = Creative.status
+            sort_column = Creative.wire_status
         elif sort_by == "updated_date":
             sort_column = Creative.updated_at
         elif sort_by == "assignment_count":
@@ -545,7 +545,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
             self._session.scalars(
                 select(Creative)
                 .filter_by(tenant_id=self._tenant_id)
-                .order_by(Creative.status, Creative.created_at.desc())
+                .order_by(Creative.wire_status, Creative.created_at.desc())
             ).all()
         )
 
