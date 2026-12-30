@@ -645,14 +645,12 @@ class GamSellerMixin:
         product: Any,
         status: str,
         principal: Any = None,
-        package_products: Mapping[str, str] | None = None,
     ) -> Any:
         """A buy the seller already booked at its ad server as order *order_id*, whatever the ad server.
 
         The rows the create path leaves: one package per package id of *line_items*, whose
         ``package_config`` carries the order id and that package's line item id. Each package
-        is on *product*, unless *package_products* names another product id for it, which the
-        factory stores for the seller. The env's buyer's buy, unless *principal* names another.
+        is on *product*. The env's buyer's buy, unless *principal* names another.
         """
         from datetime import UTC, datetime
 
@@ -662,7 +660,6 @@ class GamSellerMixin:
             principal=principal,
             status=status,
             confirmed_at=datetime.now(UTC),
-            package_products=package_products,
         )
         for package in media_buy.packages:
             package.package_config = {
@@ -714,13 +711,9 @@ class GamSellerMixin:
         package_ids: Sequence[str],
         product: Any,
         principal: Any = None,
-        package_products: Mapping[str, str] | None = None,
         **buy: Any,
     ) -> Any:
-        """The rows a create stores for a buy with those packages, the env's buyer's or *principal*'s.
-
-        Each package is on *product*, or on the product id *package_products* names for it.
-        """
+        """The rows a create stores for a buy with those packages, the env's buyer's or *principal*'s, each on *product*."""
         from datetime import UTC, datetime, timedelta
 
         from tests.factories import MediaBuyFactory
@@ -748,10 +741,7 @@ class GamSellerMixin:
             end_time=ends,
             raw_request={
                 "packages": [
-                    request_package(
-                        product_id=(package_products or {}).get(package_id, product.product_id), package_id=package_id
-                    )
-                    for package_id in package_ids
+                    request_package(product_id=product.product_id, package_id=package_id) for package_id in package_ids
                 ],
                 "account": {"account_id": DEFAULT_TEST_ACCOUNT_ID},
             },

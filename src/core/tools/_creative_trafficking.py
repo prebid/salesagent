@@ -136,8 +136,7 @@ def _package_creatives(
 
     The contract is the one each package was booked on. For a buy already stored (the
     approval and the retroactive push), *stored* holds each package's row by package id, and
-    the contract is read off it (``format_resolver.booked_format_contract``),
-    only for a package whose product still exists, as only those are paired. *stored* is None
+    the contract is read off it (``format_resolver.booked_format_contract``). *stored* is None
     only on create, where the buy is being booked now, so the product's contract now IS the
     booking-time one.
     """
@@ -500,15 +499,12 @@ def _read_for_packages(
         package = packages[index]
         if cid not in (_get_creative_ids(package) or []):
             continue
-        verdict = verdict_at.get((index, cid))
-        if verdict is not None and not verdict:
+        # Every package naming the creative is paired: it books a product its tenant holds
+        # (fk_media_packages_product), and the existence gate refused a creative with no row.
+        verdict = verdict_at[(index, cid)]
+        if not verdict:
             continue
-        if verdict is None and identity.assertion is None:
-            return (
-                f"Creative {cid} (format={identity.label}): no product declaration resolved "
-                f"for package {package.package_id}"
-            )
-        declaration = verdict.declaration if verdict is not None else None
+        declaration = verdict.declaration
         read = read_creative_to_traffic(
             cid,
             creative.data or {},

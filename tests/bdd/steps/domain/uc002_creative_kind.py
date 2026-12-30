@@ -405,30 +405,20 @@ def _image_assets(width: int, height: int, url: str, *extra: AssetSpec) -> dict[
 @given(
     parsers.re(
         r'the buyer holds a live media buy booked at the ad server as order "(?P<order_id>[^"]+)" with packages? '
-        r'"(?P<package_ids>[^"]+)"(?:, and package "(?P<bare_package_id>[^"]+)" on product "(?P<bare_product_id>'
-        r'[^"]+)", which declares no format option)?$'
+        r'"(?P<package_ids>[^"]+)"$'
     )
 )
-def given_live_booked_buy(
-    ctx: dict, order_id: str, package_ids: str, bare_package_id: str | None, bare_product_id: str | None
-) -> None:
+def given_live_booked_buy(ctx: dict, order_id: str, package_ids: str) -> None:
     """An active buy, already booked at the ad server, as create leaves it, each package on its own line item.
 
-    The named packages are on the default product. The one after them, when stated, is on a
-    product the seller holds with no ``format_options``, so it resolves no declaration for a
-    canonical creative.
+    The named packages are on the default product.
     """
     line_items = {package_id: f"line-item-{package_id}" for package_id in comma_list(package_ids)}
-    package_products: dict[str, str] = {}
-    if bare_package_id is not None and bare_product_id is not None:
-        line_items[bare_package_id] = f"line-item-{bare_package_id}"
-        package_products[bare_package_id] = bare_product_id
     ctx["live_media_buy"] = ctx["env"].book_at_ad_server(
         line_items=line_items,
         order_id=order_id,
         product=ctx["default_product"],
         status="active",
-        package_products=package_products,
     )
 
 

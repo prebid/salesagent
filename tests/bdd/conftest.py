@@ -6606,7 +6606,6 @@ _UC006_WIRED_SCENARIOS = frozenset(
         "T-UC-006-rule-039-inv1",
         "T-UC-006-rule-039-inv1b",
         "T-UC-006-rule-039-inv3",
-        "T-UC-006-rule-039-inv6",
         "T-UC-006-rule-040-inv1",
         "T-UC-006-rule-040-inv2",
         "T-UC-006-rule-040-inv3",

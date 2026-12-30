@@ -1059,7 +1059,6 @@ def given_assignments_to_package_with_setup(ctx: dict, product_setup: str) -> No
     Supported phrases (from the assignment_format partition scenario):
       - ``product accepting the creative's format`` — product format_ids matches creative
       - ``product with empty format_ids`` — no restrictions
-      - ``package with no product_id`` — format check skipped entirely
       - ``product accepting only a different format`` — format mismatch
 
     The creative always carries the format its transport's agent serves (the rows used
@@ -1080,7 +1079,6 @@ def given_assignments_to_package_with_setup(ctx: dict, product_setup: str) -> No
 
     # Create media buy for the package to belong to.
     media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
-    product = None
     package_config: dict = {"budget": 1000.0}
 
     if product_setup == "product accepting the creative's format":
@@ -1089,9 +1087,6 @@ def given_assignments_to_package_with_setup(ctx: dict, product_setup: str) -> No
     elif product_setup == "product with empty format_ids":
         product = ProductFactory(tenant=tenant, format_ids=[])
         package_config["product_id"] = product.product_id
-    elif product_setup == "package with no product_id":
-        # Package has no product_id — format compatibility check is skipped.
-        pass
     elif product_setup == "product accepting only a different format":
         # Same agent, different id: identity is the (canonical agent_url, id) PAIR, so
         # this is not a match (formerly graded on its own as BR-RULE-039 INV-2).
@@ -3621,99 +3616,46 @@ def then_workflow_step_has_status(ctx: dict, expected: str) -> None:
     assert step.status == expected, f"INV-5: Expected status '{expected}', got '{step.status}'"
 
 
-# --- x1if: INV-6 no product_id on package skips format check (BR-RULE-039) ---
+# --- x1if: INV-3 empty product format_ids allows all formats (BR-RULE-039) ---
 
 
 @given("a creative with any format_id")
 def given_creative_with_any_format(ctx: dict) -> None:
     """A creative whose own format is deliberately UNCONSTRAINED.
 
-    The two scenarios on this sentence — BR-RULE-039 INV-3 (empty product
-    format_ids allows all formats) and INV-6 (no product_id skips the check) —
-    grade the PRODUCT side of format compatibility. The creative's format is the
-    part that must not matter, so the arrangement here is the plain known-format
-    creative and nothing else.
+    The scenario on this sentence — BR-RULE-039 INV-3 (empty product format_ids
+    allows all formats) — grades the PRODUCT side of format compatibility. The
+    creative's format is the part that must not matter, so the arrangement here is
+    the plain known-format creative and nothing else.
 
     Deliberately NOT registering the format with the creative agent, which is what
     separates this from its two neighbours: arranging an agent-served format would
-    establish a property these scenarios are asserting the absence of a dependence
-    on, and a later reader would not be able to tell which of the two the pass
-    depended on.
+    establish a property the scenario asserts the absence of a dependence on, and a
+    later reader would not be able to tell which of the two the pass depended on.
     """
     given_creative_with_format(ctx)
-
-
-@given("assignments to a package that has no product_id")
-def given_assignments_to_package_no_product_id(ctx: dict) -> None:
-    """Create a package with no product_id so format compatibility is skipped."""
-    from tests.factories import MediaBuyFactory, MediaPackageFactory
-
-    env = ctx["env"]
-    ensure_tenant_principal(ctx, env)
-    tenant = ctx["tenant"]
-    principal = ctx["principal"]
-    media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active")
-    package = MediaPackageFactory(
-        media_buy=media_buy,
-        package_config={"budget": 1000.0},
-    )
-    env._commit_factory_data()
-    ctx["media_buy"] = media_buy
-    ctx["package"] = package
-    creative_id = latest_creative_id(ctx)
-    ctx["assignments"] = {creative_id: [package.package_id]}
-
-
-def _assert_format_check_outcome(ctx: dict, label: str) -> None:
-    """Assert the creative was accepted past the format compatibility gate.
-
-    Shared by the ``skipped`` and ``passed`` outcomes: no error was raised, the
-    response carries at least one SyncCreativeResult, the first result's action
-    is accept-like (created/updated/unchanged), and there are no format-related
-    warnings. ``label`` tags the outcome in the failure messages.
-    """
-    assert "error" not in ctx, f"format check ({label}): expected no error, but production raised: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
-    assert results, f"format check ({label}): expected at least one SyncCreativeResult"
-    first = results[0]
-    action_str = str(getattr(getattr(first, "action", None), "value", getattr(first, "action", None)))
-    assert action_str in ("created", "updated", "unchanged"), (
-        f"format check ({label}): expected creative accepted (created/updated/unchanged), got action='{action_str}'"
-    )
-    warnings = getattr(first, "warnings", None) or []
-    format_warnings = [w for w in warnings if "format" in str(w).lower()]
-    assert not format_warnings, f"format check ({label}): expected no format warnings, got: {format_warnings}"
-
-
-@then("the format compatibility check should be skipped")
-def then_format_check_skipped(ctx: dict) -> None:
-    """Assert the format check was skipped because the package has no product_id.
-
-    Verifies: (1) the package genuinely has no product_id (precondition for skip),
-    (2) the creative was accepted despite having an arbitrary format_id that could
-    not match any product format set — proving the check was bypassed, not passed.
-    (3) No format-related warnings or errors appear on the per-creative result.
-    """
-    # Verify the skip precondition: the package has no product_id
-    package = ctx.get("package")
-    if package is not None:
-        pkg_product_id = getattr(package, "product_id", None)
-        assert pkg_product_id is None, (
-            f"INV-6: format check skip requires package with no product_id, but got '{pkg_product_id}'"
-        )
-    _assert_format_check_outcome(ctx, "skipped")
 
 
 @then("the format compatibility check should pass")
 def then_format_check_should_pass(ctx: dict) -> None:
     """Assert the format check passed (empty format_ids allows all).
 
-    The positive outcome is: the creative was accepted past the format
-    compatibility gate (action is created/updated, no format-incompatibility
-    warning in the per-creative result). Hard-asserts the happy path.
+    The positive outcome is: no error was raised, the response carries at least one
+    SyncCreativeResult, the first result's action is accept-like
+    (created/updated/unchanged), and there are no format-related warnings on it.
     """
-    _assert_format_check_outcome(ctx, "passed")
+    assert "error" not in ctx, f"format check: expected no error, but production raised: {ctx.get('error')}"
+    resp = require_payload(ctx)
+    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    assert results, "format check: expected at least one SyncCreativeResult"
+    first = results[0]
+    action_str = str(getattr(getattr(first, "action", None), "value", getattr(first, "action", None)))
+    assert action_str in ("created", "updated", "unchanged"), (
+        f"format check: expected creative accepted (created/updated/unchanged), got action='{action_str}'"
+    )
+    warnings = getattr(first, "warnings", None) or []
+    format_warnings = [w for w in warnings if "format" in str(w).lower()]
+    assert not format_warnings, f"format check: expected no format warnings, got: {format_warnings}"
 
 
 # --- pzlv: assignment format compatibility boundary (BR-RULE-039) ---
@@ -3722,14 +3664,12 @@ def then_format_check_should_pass(ctx: dict) -> None:
 def _setup_assignment_package_for_format(
     ctx: dict,
     *,
-    product_format_ids: list[dict] | None,
-    product_id_in_config: bool = True,
+    product_format_ids: list[dict],
 ) -> None:
     """Shared helper to create a media buy + package for format compatibility scenarios.
 
     Args:
-        product_format_ids: Format IDs for the product. None means no product at all.
-        product_id_in_config: Whether to include product_id in package_config.
+        product_format_ids: Format IDs for the product the package books.
     """
     from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
 
@@ -3750,10 +3690,9 @@ def _setup_assignment_package_for_format(
     media_buy = MediaBuyFactory(tenant=tenant, principal=principal, status="active", **extra_mb)
     package_config: dict = {"budget": 1000.0}
 
-    if product_id_in_config and product_format_ids is not None:
-        product = ProductFactory(tenant=tenant, format_ids=product_format_ids, **extra_prod)
-        package_config["product_id"] = product.product_id
-        ctx["product"] = product
+    product = ProductFactory(tenant=tenant, format_ids=product_format_ids, **extra_prod)
+    package_config["product_id"] = product.product_id
+    ctx["product"] = product
 
     package = MediaPackageFactory(media_buy=media_buy, package_config=package_config, **extra_pkg)
     env._commit_factory_data()
@@ -3776,15 +3715,6 @@ def given_assignment_product_accepts_format(ctx: dict) -> None:
         ctx,
         product_format_ids=[{"agent_url": agent_url, "id": format_id}],
     )
-
-
-@given("an assignment to a package with no product_id")
-def given_assignment_package_no_product_id(ctx: dict) -> None:
-    """Create a package with no product_id in its config.
-
-    Per BR-RULE-039 INV-6: format compatibility check is skipped entirely.
-    """
-    _setup_assignment_package_for_format(ctx, product_format_ids=None, product_id_in_config=False)
 
 
 @given("an assignment to a package whose product does not accept this format")
