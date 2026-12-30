@@ -1714,7 +1714,7 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
     # sellers can return arbitrary formats and still pass smoke tests; the
     # schema check is the protocol-level contract.
     # delivery_reporting: schema compliance after controller-driven delivery
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/delivery_reporting.yaml phase=simulate_and_verify step=get_delivery
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/delivery_reporting.yaml phase=simulate_and_verify step=get_delivery
 
   @T-UC-004-storyboard-required-metrics-end-to-end-accountability @storyboard-v3.1 @v3-1 @missing-metrics @accountability
   Scenario: Measurement accountability -- required_metrics declared at discovery surfaces missing_metrics in delivery
@@ -1737,7 +1737,7 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
     # scenarios target single missing entries; this storyboard anchor asserts
     # the full lifecycle (discovery -> reporting contract -> emission).
     # measurement_accountability: required_metrics at discovery -> missing_metrics in delivery
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/measurement_accountability.yaml phase=simulate_and_validate_accountability step=get_delivery_clean
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/measurement_accountability.yaml phase=simulate_and_validate_accountability step=get_delivery_clean
 
   # STORYBOARD CLAIM WITHDRAWN at the AdCP 3.2.1 pin — RESTORABLE BY DECLARING.
     # Gated upstream by `requires_capability media_buy.features.committed_metrics_supported`, which this seller does not declare, so the claim that an AdCP storyboard grades this scenario is FALSE at 3.2.1
@@ -1771,7 +1771,7 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
     #      period; the same vendor metric MAY appear in several rows only when each
     #      carries a distinct qualifier; seller MUST de-duplicate before emission.
     # vendor_metric_accountability: declaration -> filter -> emission contract
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/vendor_metric_accountability.yaml phase=simulate_and_validate_vendor_metrics step=get_delivery_with_vendor_metrics
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/vendor_metric_accountability.yaml phase=simulate_and_validate_vendor_metrics step=get_delivery_with_vendor_metrics
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/delivery-metrics.json pointer=/properties/vendor_metric_values
 
   @T-UC-004-aggr-scope-standard @invariant @BR-RULE-220 @metric-aggregates

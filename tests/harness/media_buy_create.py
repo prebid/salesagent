@@ -93,7 +93,7 @@ _CREATIVE_PUSH_OPERATION = "add_creative_assets"
 _ADAPTER_CREATE_OPERATION = "create_media_buy"
 
 
-def _adapter_operation_receipts(self: MediaBuyCreateEnv, operation: str) -> list[dict[str, Any]]:
+def _adapter_operation_receipts(self: IntegrationEnv, operation: str) -> list[dict[str, Any]]:
     """The ``details`` of every audit row the server's ad server wrote for *operation*.
 
     THE ONE e2e READBACK, parameterised by the operation rather than copied per seam. Over

@@ -14,7 +14,7 @@
 # Transports: a2a, mcp and rest on the in-process adapter double, which echoes only the
 # package id; e2e_rest on the live server's Mock adapter.
 #
-# @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/domains/media-buy/scenarios/pending_creatives_to_start.yaml
+# @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/domains/media-buy/scenarios/pending_creatives_to_start.yaml
 Feature: UC-019 get_media_buys reports the package the buyer booked (local)
 
   @T-UC-019-local-post-create-package-record @post-create-poll

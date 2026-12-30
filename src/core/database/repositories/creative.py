@@ -12,7 +12,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import SQLColumnExpression, case, func, or_, select
+from sqlalchemy import NotNullable, SQLColumnExpression, case, func, or_, select
 from sqlalchemy.orm import Session, attributes
 
 from src.core.database.mapping.creative import CREATIVE_MAPPER
@@ -370,7 +370,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         :meth:`get_by_principal`, so the page query stays one indexed ``IN``.
         """
         rows = self._session.execute(
-            select(Creative.legacy_format_key, Creative.legacy_format_id)
+            select(NotNullable(Creative.legacy_format_key), NotNullable(Creative.legacy_format_id))
             .filter_by(tenant_id=self._tenant_id, principal_id=principal_id)
             .where(Creative.legacy_format_key.isnot(None), Creative.legacy_format_id.isnot(None))
             .distinct()

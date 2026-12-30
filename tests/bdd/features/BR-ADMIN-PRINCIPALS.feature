@@ -90,6 +90,15 @@ Feature: BR-ADMIN-PRINCIPALS Advertiser identity and credentials
     Then the advertiser create is refused as a reserved audit identity
 
 
+  # The form's mappings go through the one mapping check (posted_platform_mappings), which takes
+  # the keys a seller may store from its own connections: a seller running the mock cannot store a
+  # Google Ad Manager mapping by posting a GAM advertiser id. The refusal is the admin error
+  # handler's, so a post from no page gets the error page with the field's text.
+  @T-ADMIN-PRIN-011
+  Scenario: A GAM advertiser ID is refused for a seller that doesn't run Google Ad Manager
+    When the advertiser form submits field "gam_advertiser_id" as "123"
+    Then the advertiser create is refused on the error page with "platform_mappings.google_ad_manager: names no ad server this seller runs"
+
   @T-ADMIN-PRIN-010
   Scenario: Renaming an advertiser preserves its mock simulation settings
     Given advertiser "buyer" exists in this tenant

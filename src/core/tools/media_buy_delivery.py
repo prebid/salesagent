@@ -373,7 +373,7 @@ def get_media_buy_delivery(
                 total_spend_from_adapter = 0.0
                 total_impressions_from_adapter = 0
                 # The ad server's totals for the buy; none for a buy no adapter reaches.
-                reported: DeliveryTotals | None = None
+                ad_server_totals: DeliveryTotals | None = None
                 expected_availability: datetime | None = None
 
                 if adapter is None:
@@ -410,11 +410,11 @@ def get_media_buy_delivery(
                         # `totals`, but the SDK types them optional, so a None here is a
                         # non-conformant adapter response rather than a value to coerce.
                         # `or 0` would silently report zero delivery for one.
-                        reported = adapter_response.totals
-                        if reported.spend is None or reported.impressions is None:
+                        ad_server_totals = adapter_response.totals
+                        if ad_server_totals.spend is None or ad_server_totals.impressions is None:
                             raise AdCPInternalError(details=EntityRefDetails(media_buy_id=media_buy_id))
-                        spend = float(reported.spend)
-                        impressions = int(reported.impressions)
+                        spend = float(ad_server_totals.spend)
+                        impressions = int(ad_server_totals.impressions)
 
                         # The ad server has not finished reporting the period. Any buy, not only an
                         # active one: a buy that completed yesterday still has figures to come.
@@ -496,7 +496,7 @@ def get_media_buy_delivery(
                         )
                     )
 
-                row_totals = _row_totals(spend, impressions, reported)
+                row_totals = _row_totals(spend, impressions, ad_server_totals)
 
                 # Validate the resolver's string against the library enum at the
                 # construction site (instead of casting a lie past mypy): a status
