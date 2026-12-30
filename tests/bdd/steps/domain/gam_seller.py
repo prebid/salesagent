@@ -1764,28 +1764,6 @@ def then_buy_failed_before_webhook(ctx: dict) -> None:
     )
 
 
-@then(parsers.parse('the seller stores the media buy it created as one get_media_buys reports "{status}"'))
-def then_created_buy_stored_as_reported(ctx: dict, status: str) -> None:
-    """The buy the create answered, as the seller stores it, is one get_media_buys reports as *status*.
-
-    The status get_media_buys puts on the wire comes from the stored row through
-    ``_compute_status``, the one projection its read path uses. This env serves only
-    create_media_buy, so the step reads the stored row and applies that projection.
-    """
-    from datetime import UTC, datetime
-
-    from src.core.tools.media_buy_list import _compute_status
-
-    media_buy_id = capture_created_media_buy(ctx)
-    buy = ctx["env"].stored_media_buy(media_buy_id)
-    assert buy is not None, f"the seller holds no media buy {media_buy_id!r}"
-    reported = _compute_status(buy, datetime.now(UTC).date())
-    assert reported == status, (
-        f"get_media_buys reports the created buy {media_buy_id!r}, stored as {buy.status!r}, as {reported!r}, "
-        f"not {status!r}"
-    )
-
-
 @then("Google Ad Manager associated that creative with both line items it created")
 def then_gam_associated_with_both_created_line_items(ctx: dict) -> None:
     """Two separately booked buys reuse one creative, each on its own newly created line item."""

@@ -7179,6 +7179,25 @@ ENV_ROUTES: list[EnvRoute] = [
         env_builder=_env("tests.harness.media_buy_create.MediaBuyCreateEnv"),
         seed=_seed_media_buy_chain,
     ),
+    # The refused-on-booking pair reads the created buy back with get_media_buys, so it needs
+    # the env that dispatches both: MediaBuyCreateListEnv routes a GetMediaBuysRequest to the
+    # list tool and everything else to the create. The seed is uc002-ext's, which serves every
+    # other scenario of local-gam-seller.feature, and this row sits above it.
+    EnvRoute(
+        tag="uc002-gam-refused-on-booking-readback",
+        when=_uc(
+            "UC-002",
+            lambda m: bool(
+                m
+                & {
+                    "T-UC-002-local-gam-order-approval-refused-on-booking",
+                    "T-UC-002-local-gam-order-approval-refused-on-booking-no-webhook",
+                }
+            ),
+        ),
+        env_builder=_env("tests.harness.media_buy_create_list.MediaBuyCreateListEnv"),
+        seed=_seed_media_buy_chain_create_dispatch,
+    ),
     EnvRoute(
         tag="uc002-ext",
         when=_uc(
