@@ -32,9 +32,7 @@ dependencies = [
     # the package is no longer resolved at all. Import is banned by
     # ruff-egress.toml.
     "alembic>=1.13.0",
-    # SQLAlchemy 2.1 maps postgresql:// to psycopg 3 (we ship psycopg2) and drops
-    # the sqlalchemy.ext.mypy plugin mypy.ini loads.
-    "sqlalchemy>=2.0.0,<2.1",
+    "sqlalchemy>=2.1.10",
     "waitress>=3.0.0",
     "pytz>=2024.1",
     "httpx>=0.28.1",
