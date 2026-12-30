@@ -132,6 +132,22 @@ def _patch_adapter_with_snapshot(ctx: dict, snapshot_data: dict) -> None:
     patcher.start()
     ctx.setdefault("_patchers", []).append(patcher)
     ctx["adapter_snapshot_data"] = snapshot_data
+    ctx["snapshot_adapter"] = adapter_mock
+
+
+def _stored_package_refs(ctx: dict) -> list[tuple[str, str, str | None]]:
+    """``(media_buy_id, package_id, line item)`` of every package the seeded buys store, read back."""
+    from src.core.database.repositories.media_buy import stored_line_item_id
+    from src.core.database.repositories.uow import MediaBuyUoW
+
+    buy_ids = [buy.media_buy_id for buy in ctx.get("seeded_media_buys", {}).values()]
+    with MediaBuyUoW(ctx["tenant"].tenant_id) as uow:
+        assert uow.media_buys is not None
+        return sorted(
+            (buy.media_buy_id, package.package_id, stored_line_item_id(package))
+            for buy in uow.media_buys.get_by_ids(buy_ids)
+            for package in buy.packages
+        )
 
 
 def _seed_package(ctx: dict, media_buy: Any, pkg_id: str, *, budget: float, **config: Any) -> None:
@@ -572,6 +588,23 @@ def given_principal_owns_mb_with_two_packages(ctx: dict, principal_id: str, mb_i
         _seed_package(ctx, mb, pkg_id, budget=3000.0)
     env._commit_factory_data()
     _register_media_buy(ctx, mb_id, mb)
+
+
+@given(parsers.parse('package "{pkg_id}" is booked as ad server line item "{line_item}"'))
+def given_package_booked_as_line_item(ctx: dict, pkg_id: str, line_item: str) -> None:
+    """Store *line_item* as the ad server line item package *pkg_id* was booked as."""
+    from src.core.database.repositories.uow import MediaBuyUoW
+
+    media_buy = _find_media_buy_for_package(ctx, pkg_id)
+    with MediaBuyUoW(ctx["tenant"].tenant_id) as uow:
+        assert uow.media_buys is not None
+        (stored,) = uow.media_buys.get_by_ids([media_buy.media_buy_id])
+        config = next(package.package_config for package in stored.packages if package.package_id == pkg_id)
+        config = dict(config or {})
+    MediaPackageFactory(
+        media_buy=media_buy, package_id=pkg_id, package_config={**config, "platform_line_item_id": line_item}
+    )
+    ctx["env"]._commit_factory_data()
 
 
 @given(parsers.parse('package "{pkg_id}" has a creative with internal status "{status}"'))
@@ -2397,6 +2430,23 @@ def then_all_packages_have_snapshots(ctx: dict) -> None:
     assert not missing_snapshot, (
         f"{len(missing_snapshot)} of {packages_checked} package(s) missing snapshots: {missing_snapshot}"
     )
+
+
+@then("the ad server was asked for snapshots once, for every stored package with its line item, including:")
+def then_snapshots_asked_in_one_batch(ctx: dict, datatable: list[list[str]]) -> None:
+    """One ``get_packages_snapshot`` batch: every package the buys store, each with the line item it stores.
+
+    The batch is compared with the rows read back, so a second read, a package left out or
+    named twice, and a line item dropped on the way all fail. The table names the line items
+    the scenario booked, so a batch that names none cannot match an empty expectation.
+    """
+    header, *rows = datatable
+    assert header == ["media_buy", "package", "line_item"], header
+    named = sorted((_resolve_media_buy_id(ctx, buy), package, line_item) for buy, package, line_item in rows)
+    stored = _stored_package_refs(ctx)
+    assert set(named) <= set(stored), f"the scenario's packages {named} are not among the stored {stored}"
+    batches = [sorted(call.args[0]) for call in ctx["snapshot_adapter"].get_packages_snapshot.call_args_list]
+    assert batches == [stored], f"expected one batch {stored}, the ad server was asked {batches}"
 
 
 @then(parsers.parse("{pkg1} has snapshot, {pkg2} has SNAPSHOT_TEMPORARILY_UNAVAILABLE"))

@@ -4559,6 +4559,9 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 # Adapter mock (get_adapter patch) has no effect in Docker.
                 "T-UC-019-partition-snapshot",
                 "T-UC-019-boundary-snapshot",
+                # The Then reads the calls the in-process stand-in recorded; the live
+                # server's ad server records none this process can read.
+                "T-UC-019-local-snapshot-one-batch",
             }
             if marker_names & _UC019_E2E_SUITE_DB_SEED_TAGS:
                 item.add_marker(
