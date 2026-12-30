@@ -196,14 +196,17 @@ GROUP BY mb.tenant_id, mb.media_buy_id, mb.principal_id, mb.status
 ORDER BY mb.tenant_id, mb.media_buy_id;
 ```
 
-Assign each listed buy the account it was booked for. When `granted_accounts` holds one account,
-that is the one. When it holds several, decide which billing relationship the buy belongs to; when
-it holds none, create the account and grant it to the principal first. Then set the buy's
-`account_id`:
+Verify each buy's original account against the stored booking request or billing records.
+`granted_accounts` shows current access only. A single grant may belong to a different account
+than the one used at booking. An empty list can mean access was revoked. Do not create an
+account or restore access based on this list alone.
+
+If the original account is unclear, pause the upgrade and confirm it with the seller.
+Once you have verified the account belongs to the same tenant, set the buy's `account_id`.
 
 ```sql
 UPDATE media_buys SET account_id = '<account_id>'
-WHERE tenant_id = '<tenant_id>' AND media_buy_id = '<media_buy_id>';
+WHERE tenant_id = '<tenant_id>' AND media_buy_id = '<media_buy_id>' AND account_id IS NULL;
 ```
 
 **`3cbc20ff3d72` ad-server settings live in one document.** The migration moves every per-adapter

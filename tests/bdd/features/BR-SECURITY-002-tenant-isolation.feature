@@ -61,7 +61,7 @@ Feature: A credential reaches exactly one tenant's data
   # never sends a bad credential to a public task (both its probes target the protected
   # probe task), so this is ungraded upstream and graded here, on every transport alike.
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enumDescriptions/AUTH_INVALID
-  # @source repo=adcp ref=v3.2.7 path=static/compliance/source/universal/security.yaml pointer=/prerequisites/description
+  # @source repo=adcp ref=v3.2.14 path=static/compliance/source/universal/security.yaml pointer=/prerequisites/description
   @T-SECURITY-002-rejected-credential-is-refused-on-a-public-tool
   Scenario Outline: A credential that verifies as nobody is refused with AUTH_INVALID whatever the tenant's policy
     When the buyer presents a credential no tenant issued, addressed to tenant "<target>"
