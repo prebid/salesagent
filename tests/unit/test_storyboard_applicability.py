@@ -27,8 +27,8 @@ phases:
     [
         ("path: media_buy.features.inline_creative_management, equals: true", "ON-PATH", "true"),
         ("path: media_buy.propagation_surfaces, contains: snapshot", "ON-PATH", "snapshot"),
-        ("path: media_buy.buying_modes, contains: wholesale", "OFF-PATH", "brief"),
-        ("path: media_buy.buying_modes, not_contains: wholesale", "ON-PATH", "brief"),
+        ("path: media_buy.buying_modes, contains: refine", "OFF-PATH", "brief"),
+        ("path: media_buy.buying_modes, not_contains: refine", "ON-PATH", "brief"),
         ("path: media_buy.features.catalog_management, present: true", "ON-PATH", "false"),
         ('path: media_buy.features.inline_creative_management, equals: "true"', "OFF-PATH", "declared true"),
         ("path: creative.modes, not_contains: library", "OFF-PATH", "absent"),

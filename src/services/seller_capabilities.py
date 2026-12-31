@@ -802,7 +802,7 @@ def build_media_buy_capabilities(
     # what makes webhook_signing's `must_equal_when` rule non-vacuous: a response that
     # emitted no webhook-triggering field at all would satisfy the invariant only because
     # nothing could fire it.
-    return MediaBuy(
+    media_buy = MediaBuy(
         portfolio=portfolio,
         features=features,
         execution=execution,
@@ -810,3 +810,4 @@ def build_media_buy_capabilities(
         creative_approval_mode=creative_approval_mode,
         reporting_delivery_methods=declarations.reporting_delivery_methods,
     )
+    return media_buy
