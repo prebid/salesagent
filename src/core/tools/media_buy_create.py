@@ -2553,21 +2553,6 @@ async def _create_media_buy_impl(
                 refuse_duplicate_catalog_types(package.catalogs, pkg_index)
                 _refuse_package_terms_it_cannot_honor(pkg_index, package)
 
-            # Check for duplicate product_ids across packages
-            product_id_counts: dict[str, int] = {}
-            for package in req.packages:
-                if package.product_id:
-                    product_id_counts[package.product_id] = product_id_counts.get(package.product_id, 0) + 1
-
-            duplicate_products = [pid for pid, count in product_id_counts.items() if count > 1]
-            if duplicate_products:
-                # No single package is at fault -- the collection is -- so the pointer names
-                # the array (salesagent-rfxfu).
-                raise AdCPValidationError(
-                    field=PACKAGES_FIELD,
-                    details=ValidationDetails(duplicate_product_ids=sorted(duplicate_products)),
-                )
-
         # 4. Currency-specific budget validation
         # Lazy: tests patch src.core.database.repositories.MediaBuyUoW; the call-time import binds the patched object (hoisting would bind the unpatched one at module load).
         from src.core.database.repositories import MediaBuyUoW
