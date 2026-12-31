@@ -4,7 +4,7 @@ import pytest
 from pytest_bdd import given, parsers, scenario, then, when
 
 from tests.bdd.steps._outcome_helpers import wire_field
-from tests.bdd.steps.generic._dispatch import dispatch_request
+from tests.bdd.steps.generic._dispatch import dispatch_request, gate_and_record
 
 pytestmark = [pytest.mark.requires_db, pytest.mark.usefixtures("installed_controller")]
 FEATURE = "features/BR-UC-032-compliance-test-controller.feature"
@@ -175,6 +175,7 @@ def force_discovery(ctx, arm):
             "buying_mode": "brief",
             "idempotency_key": f"brief_{transport.value}_{arm}",
         }
+        gate_and_record(body)
         first = ctx["client"].call("get_products", body, transport)
         assert first.wire_response, first.error
         ctx["reads"].append((transport, first.wire_response, body, key))
@@ -189,13 +190,20 @@ def check_discovery(ctx):
             continue
         assert first["task_id"] == key
         account = body["account"]
-        poll = ctx["client"].call("get_task_status", {"account": account, "task_id": key}, transport)
+        poll_body = {"account": account, "task_id": key}
+        gate_and_record(poll_body)
+        poll = ctx["client"].call("get_task_status", poll_body, transport)
         assert poll.wire_response["status"] == "submitted", poll.wire_response
-        listing = ctx["client"].call("list_tasks", {"account": account, "filters": {"task_ids": [key]}}, transport)
+        list_body = {"account": account, "filters": {"task_ids": [key]}}
+        gate_and_record(list_body)
+        listing = ctx["client"].call("list_tasks", list_body, transport)
         assert [t["task_id"] for t in listing.wire_response["tasks"]] == [key]
         sibling = {"account_id": ctx["env"].caller_account_id(False)}
-        refused = ctx["client"].call("get_task_status", {"account": sibling, "task_id": key}, transport)
+        sibling_body = {"account": sibling, "task_id": key}
+        gate_and_record(sibling_body)
+        refused = ctx["client"].call("get_task_status", sibling_body, transport)
         refused.assert_wire_error("REFERENCE_NOT_FOUND")
+        gate_and_record(body)
         replay = ctx["client"].call("get_products", body, transport)
         assert replay.wire_response["task_id"] == key and replay.wire_response["replayed"] is True, replay.wire_response
 
@@ -225,7 +233,11 @@ def outage(ctx):
             cache_age_seconds=60,
         )
         assert wire_field(ctx, "success")
-        ctx["pairs"].append([ctx["client"].call("get_products", body, transport) for _ in range(2)])
+        pair = []
+        for _ in range(2):
+            gate_and_record(body)
+            pair.append(ctx["client"].call("get_products", body, transport))
+        ctx["pairs"].append(pair)
 
 
 @then("only the first populated catalog has a stale response advisory")
