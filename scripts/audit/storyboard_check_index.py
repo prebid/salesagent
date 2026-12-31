@@ -54,8 +54,9 @@ from scripts.audit import (  # noqa: E402
     storyboard_spec,
 )
 
-# A check whose storyboard needs this tool can never be graded here: the tool is
-# a production test-control backdoor we will not implement.
+# A check whose storyboard needs this tool is graded only by the storyboard deployment,
+# the one deployment that wires the sandbox-only controller (src/compliance_testing), and
+# only for the scenarios the controller implements. No other suite can reach it.
 CONTROLLER = "comply_test_controller"
 
 
@@ -151,7 +152,7 @@ class CheckRecord:
 def _ledger_steps(repo: Path) -> dict[tuple[str, str], list[str]]:
     """(storyboard_id, step_id) -> protocols on which the ledger records a failure."""
     failures: dict[tuple[str, str], list[str]] = {}
-    for check_id in ledger.load(ledger.ledger_path(repo)):
+    for check_id in ledger.measured_failures(repo):
         failures.setdefault((check_id.storyboard_key, check_id.step_id), []).append(check_id.protocol)
     return failures
 
@@ -200,7 +201,7 @@ def _collected_artifact_path(repo: Path) -> Path:
 
 def _ledger_storyboards(repo: Path) -> set[str]:
     """The pre-artifact inference: storyboards the FAILURE ledger holds a row for."""
-    return {check_id.storyboard_key for check_id in ledger.load(ledger.ledger_path(repo))}
+    return {check_id.storyboard_key for check_id in ledger.measured_failures(repo)}
 
 
 def binding_buckets(repo: Path, adcp: Path) -> dict[str, str]:
@@ -229,16 +230,16 @@ def binding_buckets(repo: Path, adcp: Path) -> dict[str, str]:
 def _wire_fields(entry: dict[str, Any] | None, requires_controller: bool) -> dict[str, Any]:
     """Wireability columns for one check.
 
-    A controller-gated step needs no assessment and gets none: it is ungradable
-    by policy, so the verdict is deterministic and stating it as an assessed
-    judgement would misrepresent where it came from.
+    A controller-gated step needs no assessment and gets none: in-network BDD runs
+    against a deployment without the controller, so the verdict is deterministic and
+    stating it as an assessed judgement would misrepresent where it came from.
     """
     if requires_controller:
         return {
             "e2e_wireable": "not_wireable",
             "e2e_axes": {},
             "e2e_requires": [],
-            "e2e_blocker": "requires comply_test_controller, which will not be implemented",
+            "e2e_blocker": "requires comply_test_controller, which only the storyboard deployment wires",
             "e2e_source": "policy",
         }
     if entry is None:
@@ -312,6 +313,30 @@ def _tool_step_keys(adcp: Path) -> set[tuple[str, str]]:
     }
 
 
+def _unindexed_failures(
+    repo: Path, known_step_keys: set[tuple[str, str]], measured: dict[tuple[str, str], list[str]]
+) -> list[dict[str, Any]]:
+    """Reject stale ledger keys, but retain runtime-only failures outside the graded denominator."""
+    orphan_ledger_rows = sorted(
+        f"{storyboard_id}::{step_id}"
+        for storyboard_id, step_id in {(c.storyboard_key, c.step_id) for c in ledger.load(ledger.ledger_path(repo))}
+        if (storyboard_id, step_id) not in known_step_keys
+    )
+    if orphan_ledger_rows:
+        raise storyboard_spec.StoryboardAuditError(
+            f"{len(orphan_ledger_rows)} ledger row(s) in {ledger.LEDGER} name a step the pinned tree "
+            "does not produce — neither a graded check, nor a request-signing conformance fixture, nor "
+            "the runner synthetic. The ledger grades something the pin no longer has; re-seed it from a "
+            "measured run, or drop the rows:\n" + "\n".join(f"  {row}" for row in orphan_ledger_rows)
+        )
+
+    return [
+        {"storyboard_id": board, "step_id": step, "protocols": sorted(protocols)}
+        for (board, step), protocols in sorted(measured.items())
+        if (board, step) not in known_step_keys
+    ]
+
+
 def build(repo: Path, adcp: Path) -> dict[str, Any]:
     coverage = storyboard_coverage_map.build(repo, adcp)
     dist = storyboard_spec.dist_root(adcp, coverage["pinned_version"])
@@ -372,8 +397,8 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
             # check the real conformance run reached and did NOT measure FAILING is a
             # graduation candidate — worth taking through the xpass-graduation
             # workflow. Two exclusions, for opposite reasons: `ungradable`
-            # (comply_test_controller-gated) can never graduate regardless of BDD
-            # status, and NOT MEASURED has no run behind it — offering a check nobody
+            # (comply_test_controller-gated) cannot graduate, because no BDD suite
+            # reaches the controller, and NOT MEASURED has no run behind it — offering a check nobody
             # has been shown to run as ready to graduate is how a candidate list
             # becomes a to-do list nobody can act on.
             graduation_candidate = measured == MEASURED_NOT_FAILING and any(f.ledgered for f in live_facts.values())
@@ -494,19 +519,6 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
         | {ledger.RUNNER_SYNTHETIC_KEY}
         | _tool_step_keys(adcp)
     )
-    orphan_ledger_rows = sorted(
-        f"{storyboard_id}::{step_id}"
-        for storyboard_id, step_id in {(c.storyboard_key, c.step_id) for c in ledger.load(ledger.ledger_path(repo))}
-        if (storyboard_id, step_id) not in known_step_keys
-    )
-    if orphan_ledger_rows:
-        raise storyboard_spec.StoryboardAuditError(
-            f"{len(orphan_ledger_rows)} ledger row(s) in {ledger.LEDGER} name a step the pinned tree "
-            "does not produce — neither a graded check, nor a request-signing conformance fixture, nor "
-            "the runner synthetic. The ledger grades something the pin no longer has; re-seed it from a "
-            "measured run, or drop the rows:\n" + "\n".join(f"  {row}" for row in orphan_ledger_rows)
-        )
-
     # Every derived metric below is scoped to the GRADED surface (gate="ON-PATH").
     # A gated check has no ledger entry by construction and its BDD/wireability
     # status grades nothing, so folding it into "claimed by a scenario" or
@@ -517,6 +529,7 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
     graded = [r for r in records if r.gate == "ON-PATH"]
     gaps = [r for r in graded if not r.scenarios and not r.issues]
     return {
+        "unindexed_failures": _unindexed_failures(repo, known_step_keys, ledger_failures),
         "pinned_version": coverage["pinned_version"],
         "liveness_measured": liveness_measured,
         "totals": {
@@ -612,7 +625,7 @@ def render(result: dict[str, Any]) -> str:
         "",
         f"Measured status over the **{totals['graded_checks']}** graded checks, from the in-network "
         f"conformance ledger: **{totals['failing']}** FAILING · **{totals['not_failing']}** not failing "
-        f"(a run reached their storyboard) · **{totals['ungradable']}** permanently ungradable "
+        f"(a run reached their storyboard) · **{totals['ungradable']}** ungradable outside the storyboard deployment "
         f"(`comply_test_controller`) · **{totals['not_measured']} NOT MEASURED**. That last number is "
         "the one the old report hid: `tests/storyboard/known_failures.txt` records FAILURES only, so "
         'an empty result covers both "the run graded this and it passed" and "no run ever reached '
@@ -789,6 +802,10 @@ def render(result: dict[str, Any]) -> str:
         tools = ", ".join(f"`{t}`" for t in r["required_tools"]) or "—"
         out.append(f"| {_check_id(r)} | `{r['storyboard']}` | {tools} |")
 
+    if result.get("unindexed_failures"):
+        out.extend(["", "## Measured failures outside the check index", ""])
+        for row in result["unindexed_failures"]:
+            out.append(f"- `{row['storyboard_id']}::{row['step_id']}` ({', '.join(row['protocols'])})")
     return "\n".join(out) + "\n"
 
 

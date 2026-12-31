@@ -248,7 +248,7 @@ storyboards:
 
   # -------------------------------------------------------- protocols/media-buy
   protocols/media-buy/scenarios/get_products_async.yaml:
-    issues: [1305]
+    issues: [1305, 2873]
     coverage: partial
     note: Envelope shape only; get_products has no async path today.
 
@@ -262,7 +262,7 @@ storyboards:
       of exactly that defect.
 
   protocols/media-buy/scenarios/pricing_currency_filter.yaml:
-    issues: [1525]
+    issues: [1525, 2876]
     coverage: partial
     note: >-
       #1525 advertises supported_pricing_models. Currency filtering on
@@ -328,21 +328,21 @@ storyboards:
     note: Legacy package-correlation fallback is graded and untracked.
 
   protocols/media-buy/scenarios/provenance_audit_observation.yaml:
-    coverage: none
-    note: >-
+    issues: [2877]
+    coverage: partial
+    note: Graded on the controller deployment (#2873); provenance on sync_creatives and accepted_verifiers (#2877).
       Provenance is graded by 3.1.1 with no issue anywhere in the tracker,
       despite UC-006 scenarios asserting provenance rejection behaviour.
   protocols/media-buy/scenarios/provenance_truth_of_claim.yaml:
-    coverage: none
-    note: See provenance_audit_observation.yaml.
+    issues: [2877]
+    coverage: partial
+    note: Graded on the controller deployment (#2873); provenance on sync_creatives and accepted_verifiers (#2877).
 
 
   # ------------------------------------------------------------- specialisms
   specialisms/sales-non-guaranteed/index.yaml:
-    coverage: none
-    note: >-
-      Declared specialism with no scenario and no issue. Its index pulls in the
-      non-guaranteed buy flows.
+    coverage: partial
+    note: The non-guaranteed buy flows use the sandbox controller to seed accounts, products and pricing.
 
   # -------------------------------------------- storyboards WITH a scenario
   # The roadmap derives the scenario list itself; these rows exist so the
@@ -368,10 +368,7 @@ storyboards:
       is in the binding allowlist and gated by the UC-006 harness tag.
   protocols/media-buy/scenarios/delivery_reporting.yaml:
     coverage: partial
-    note: >-
-      Covered by one controller-driven scenario. comply_test_controller is a
-      required_tool we will not implement, so the graded injection path is
-      permanently unreachable -- see the roadmap's DETERMINISTIC INJECTION rows.
+    note: Delivery injection requires simulate_delivery in addition to the sandbox seed scenarios.
   protocols/media-buy/scenarios/measurement_accountability.yaml:
     coverage: partial
     note: Covering scenario is in the binding allowlist.
@@ -379,6 +376,7 @@ storyboards:
     coverage: partial
     note: Covering scenario is in the binding allowlist.
   protocols/media-buy/scenarios/provenance_enforcement.yaml:
+    issues: [2877]
     coverage: partial
     note: >-
       Four UC-006 scenarios, two of them in the binding allowlist. This is the
@@ -410,20 +408,24 @@ storyboards:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
   protocols/media-buy/scenarios/collection_selection.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
+    issues: [1446]
+    coverage: partial
+    note: Graded on the controller deployment (#2873); collections are not stored (#1446).
   protocols/media-buy/scenarios/external_audience_source_binding.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
   protocols/media-buy/scenarios/get_products_rejected.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
+    issues: [2873]
+    coverage: partial
+    note: Needs force_get_products_arm, slice 3b of #2873.
   protocols/media-buy/scenarios/metric_container_subsumption.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
+    issues: [2876]
+    coverage: partial
+    note: Graded on the controller deployment (#2873); wholesale buying_mode is not declared (#2876).
   protocols/media-buy/scenarios/owner_sold_channel_carriage.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
+    issues: [1446]
+    coverage: partial
+    note: Graded on the controller deployment (#2873); owner-sold scope is not stored (#1446).
   protocols/media-buy/scenarios/pending_creatives_to_start.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
@@ -431,14 +433,16 @@ storyboards:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
   protocols/media-buy/scenarios/portfolio_routing_scope.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
+    issues: [2876]
+    coverage: partial
+    note: Graded on the controller deployment (#2873); wholesale buying_mode is not declared (#2876).
   protocols/media-buy/scenarios/product_coverage_filters.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
+    issues: [2876]
+    coverage: partial
+    note: Graded on the controller deployment (#2873); wholesale buying_mode is not declared (#2876).
   protocols/media-buy/scenarios/product_filter_behavior.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
+    coverage: partial
+    note: Graded on the controller deployment (#2873); product filters that need fields this seller does not store are untracked.
   protocols/media-buy/scenarios/read_filter_behavior.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
@@ -452,11 +456,12 @@ storyboards:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
   protocols/media-buy/scenarios/targeting_aware_discovery.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
+    issues: [2876, 2879]
+    coverage: partial
+    note: Graded on the controller deployment (#2873); wholesale buying_mode (#2876) and targeting-aware discovery (#2879).
   protocols/media-buy/scenarios/total_budget_redistribution.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
+    coverage: partial
+    note: The controller seeds the products used to test redistribution across packages.
   universal/governance.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.

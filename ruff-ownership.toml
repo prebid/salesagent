@@ -52,6 +52,11 @@ select = ["TID251"]
 "src/core/tools/accounts.py" = ["TID251"]
 "src/routes/health.py" = ["TID251"]
 "src/services/setup_checklist_service.py" = ["TID251"]
+# The sandbox-only comply_test_controller's account module: seed_account creates an account
+# row by id and grants the caller access, and the gate reads which accounts a caller holds,
+# which is managing accounts as data, as src/core/tools/accounts.py does. Only that module:
+# the product and pricing seeds stay under every ban here.
+"src/compliance_testing/accounts.py" = ["TID251"]
 
 [lint.flake8-tidy-imports.banned-api]
 # The modules that can load a principal row or resolve a token or stored id to one. The ORM

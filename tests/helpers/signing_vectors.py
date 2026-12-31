@@ -231,7 +231,7 @@ def profile_document_vector_ids() -> dict[str, str]:
     document the selection drives under no id (the ungradeable orphan) is absent.
     """
     return {
-        str(source.relative_to(VECTORS_DIR).with_suffix("")): vector_id
+        source.relative_to(VECTORS_DIR).with_suffix("").as_posix(): vector_id
         for vector_id, source in _selected_vector_sources().items()
         if source.relative_to(VECTORS_DIR).parts[0] == "profile-3.2"
     }

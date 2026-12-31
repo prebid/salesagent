@@ -4399,6 +4399,7 @@ class CompleteTaskRequest(BuyerRequest, LibraryAdcpRequest, AdcpVersionEnvelope)
 
     model_config = ConfigDict(extra=get_pydantic_extra_mode())
 
+    account: LibraryAccountReference | None = None
     task_id: str = Field(..., description="The task to complete")
     # REQUIRED, and only the two values the tool acts on. The impl used to re-raise
     # AdCPValidationError(field="status") for anything else while this typed it as an

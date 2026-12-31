@@ -16,8 +16,10 @@ prefixed ``mcp::`` / ``a2a::``) — sharing any of the three would have the seco
 run silently overwrite the first.
 
 Runner-reported skips (``missing_test_controller``, ``missing_tool``,
-``prerequisite_failed``, ...) become native ``pytest.skip()`` calls — they are
-never ledger entries. Only a genuine check FAILURE is ledgered.
+``prerequisite_failed``, ...) become native ``pytest.skip()`` calls. A check the runner
+grades as failing is a conformance gap, reported (xfail, and a table in the job summary)
+rather than failed; the job fails on a regression below ``.storyboard-pass-floor``. See
+:func:`test_storyboard_check`.
 
 Requires a live in-network stack and the runner's npm deps + the pinned
 compliance/schema bundle (see ``tests/storyboard/runner/``; CI downloads it via
@@ -36,10 +38,13 @@ from typing import Any
 
 import pytest
 
-from scripts.audit import ledger, storyboard_spec
+from scripts.audit import ledger, storyboard_run_diff, storyboard_runner_score, storyboard_spec
 from scripts.setup.seed_storyboard_tenant import STORYBOARD_TOKEN, STORYBOARD_VIRTUAL_HOST
-from tests.storyboard import collected, corrected_storyboards, corrected_vectors
+from tests.storyboard import collected, corrected_vectors
 from tests.storyboard.bundle import materialize_bundle as _materialize_bundle
+from tests.storyboard.catalog import catalog_boundaries, storyboard_reset
+from tests.storyboard.sandbox_accounts import correct_sandbox_accounts
+from tests.storyboard.security_checks import require_security_checks
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RUNNER_DIR = Path(__file__).parent / "runner"
@@ -135,8 +140,8 @@ _SCHEMA_ROOT_ENV = "STORYBOARD_SCHEMA_ROOT"
 # behind a reverse proxy` (bin/adcp.js), forwarded into `AgentConfig.headers` so MCP and A2A
 # both see it. It softens no graded check: the pinned compliance tree says nothing about
 # tenant routing, so no storyboard step grades how a buyer selects a seller.
-def _tenant_routing_header() -> str:
-    """``x-adcp-tenant=<the seeded tenant's id>``, resolved when the runner is invoked.
+def _storyboard_tenant_id() -> str:
+    """Resolve the seeded tenant once for the routing header and catalogue reset.
 
     The header names a tenant by its id, literally. The seeded id is a fresh uuid4 per
     seed and the seeding runs in a separate process (tox ``commands_pre``), so it cannot
@@ -157,7 +162,7 @@ def _tenant_routing_header() -> str:
             "runner has no tenant to name. Run scripts.setup.seed_storyboard_tenant first, "
             "and check DATABASE_URL points at the stack's database rather than the suite's."
         )
-    return f"x-adcp-tenant={tenant_id}"
+    return tenant_id
 
 
 # Where each lives INSIDE the extracted bundle. The bundle root comes from
@@ -352,30 +357,10 @@ def _bundle_path(env_name: str) -> str:
 
 
 def _graded_compliance_dir() -> str:
-    """The compliance tree the runner is pointed at: the pinned one, fixtures corrected.
-
-    THE PINNED TREE IS NOT EDITED. This writes a sibling (``adcp-<version>-corrected/``,
-    covered by the runner directory's existing ``adcp-*/`` ignore) and hands the runner
-    that. Two corrections, both to fixtures rather than to anything a check grades:
-
-    * request-signing vector BODIES (``corrected_vectors``, adcp#7567). A seller
-      validates the payload before it authenticates the caller, so the corpus's stub
-      bodies (``{"plan_id":"plan_001"}``) are answered ``INVALID_REQUEST`` and the RFC
-      9421 checklist never runs — measured here as all 27 graded signed-requests checks
-      failing with ``got 200 (error="(none)")``.
-    * a product for ``webhook_emission`` to buy (``corrected_storyboards``, adcp#7609).
-      That storyboard discovers no product, so its four ``create_media_buy`` triggers
-      ship the SDK's ``"test-product"`` placeholder and are answered
-      ``PRODUCT_NOT_FOUND`` — measured as 4 of the 7 webhook_emission failures in run
-      innet_200926_0635.
-
-    Everything else is copied through byte-for-byte. Both are local stand-ins until the
-    fixes land upstream.
-    """
+    """Grade a copy so the two plan-only signing probes can reach verification."""
     source = Path(_bundle_path(_COMPLIANCE_DIR_ENV))
     dest = source.parent.parent / f"{source.parent.name}-corrected" / source.name
     tree = corrected_vectors.corrected_compliance_tree(source, dest)
-    corrected_storyboards.correct_webhook_emission(tree)
     return str(tree)
 
 
@@ -441,6 +426,9 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
     agent_url = os.environ.get(_agent_url_env(protocol), _DEFAULT_AGENT_URLS[protocol])
     auth_token = os.environ.get(_AUTH_TOKEN_ENV, STORYBOARD_TOKEN)
     summary_path = _summary_path(protocol)
+    tenant_id = _storyboard_tenant_id()
+    compliance_dir = _graded_compliance_dir()
+    correct_sandbox_accounts(Path(compliance_dir))
     cmd = [
         str(_ADCP_BIN),
         "storyboard",
@@ -451,12 +439,12 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
         "--auth",
         auth_token,
         "-H",
-        _tenant_routing_header(),
+        f"x-adcp-tenant={tenant_id}",
         "--allow-http",
         "--compliance-version",
         version,
         "--compliance-dir",
-        _graded_compliance_dir(),
+        compliance_dir,
         "--schema-root",
         _bundle_path(_SCHEMA_ROOT_ENV),
         "--timeout",
@@ -480,20 +468,23 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
     summary_path.unlink(missing_ok=True)
     # Only a live run needs the bundle's signing keys and shared replay store.
     _drain_grading_replay_rows()
-    result = subprocess.run(  # noqa: S603
-        cmd,
-        cwd=_RUNNER_DIR,
-        capture_output=True,
-        text=True,
-        timeout=700,
-        env={**os.environ, **webhook_env, **tls_env},
-    )
-    _publish_runner_record(protocol, result)
-    if not summary_path.exists():
-        pytest.fail(
-            f"storyboard runner ({protocol}) did not produce a summary (exit={result.returncode}): "
-            f"stdout={result.stdout[-2000:]!r} stderr={result.stderr[-2000:]!r}"
+    with catalog_boundaries(storyboard_reset(tenant_id, auth_token)) as boundary:
+        fd = boundary.fileno()
+        result = subprocess.run(  # noqa: S603
+            cmd,
+            cwd=_RUNNER_DIR,
+            capture_output=True,
+            text=True,
+            timeout=700,
+            pass_fds=(fd,),
+            env={**os.environ, **webhook_env, **tls_env, "STORYBOARD_RESET_FD": str(fd)},
         )
+        _publish_runner_record(protocol, result)
+        if not summary_path.exists():
+            pytest.fail(
+                f"storyboard runner ({protocol}) did not produce a summary (exit={result.returncode}): "
+                f"stdout={result.stdout[-2000:]!r} stderr={result.stderr[-2000:]!r}"
+            )
     return json.loads(summary_path.read_text(encoding="utf-8"))
 
 
@@ -515,7 +506,7 @@ def _graded_total(summary: dict[str, Any]) -> int:
 
 #: Per-protocol floor on the runner's own ``passed`` count, the one number no pytest
 #: outcome can carry. See :func:`_below_pass_floor`.
-_PASS_FLOOR_PATH = _REPO_ROOT / ".storyboard-pass-floor"
+_PASS_FLOOR_PATH = _REPO_ROOT / storyboard_runner_score.PASS_FLOOR
 
 
 def _pass_floor(protocol: str) -> int:
@@ -532,7 +523,7 @@ def _pass_floor(protocol: str) -> int:
             f"{_PASS_FLOOR_PATH} is committed and missing from this checkout, so there is no floor "
             f"to grade {protocol!r} against. A default of 0 is a floor nothing can breach."
         )
-    recorded = json.loads(_PASS_FLOOR_PATH.read_text(encoding="utf-8"))
+    recorded = storyboard_runner_score.pass_floors(_PASS_FLOOR_PATH.parent)
     if protocol not in recorded:
         raise KeyError(
             f"{_PASS_FLOOR_PATH.name} records no floor for {protocol!r} (it has {sorted(recorded)}). "
@@ -565,13 +556,6 @@ def _below_pass_floor(protocol: str, summary: dict[str, Any]) -> dict[str, Any] 
     and a ratchet that manufactures a red for GOOD news teaches people to edit the
     file without reading it.
     """
-    # Only a session that actually DIALLED an agent has a pass count worth flooring.
-    # The ledger-fitness module drives this same collection through a stub runner
-    # (``stub://`` urls, a handful of synthetic checks) to grade the fitness join; a
-    # recorded floor against a stub that grades 1 is not a regression, it is a category
-    # error, and it changed that module's expected outcome counts when this landed.
-    if not str(summary.get("agent_url", "")).startswith("http"):
-        return None
     floor = _pass_floor(protocol)
     passed = int(summary.get("passed", 0))
     if passed >= floor:
@@ -721,10 +705,9 @@ def _drain_grading_replay_rows() -> None:
 def _collect_checks(protocol: str) -> list[dict[str, Any]]:
     """One entry per (protocol, track, storyboard_id, step_id): a failure or a skip.
 
-    Passed checks are not enumerated individually — the runner's summary
-    reports a pass/fail/skip count, not a per-check pass record — so a
-    passing check has no ledger identity to track; only failures and skips
-    are gradeable per-check here.
+    Check the runner's full record against the named baseline from run 52826123945.
+    Keep the independent count floor because the runner includes aggregate checks
+    without individually addressable step records.
     """
     summary = _run_storyboard_runner(protocol)
     _publish_summary(protocol, summary)
@@ -765,8 +748,29 @@ def _collect_checks(protocol: str) -> list[dict[str, Any]]:
         # problems. The floor covers "graded FEWER than before", which only means
         # anything once the runner graded something at all.
         checks.append(_no_graded_checks(protocol, summary))
-    elif (breach := _below_pass_floor(protocol, summary)) is not None:
+        return checks
+    # The ledger-fitness harness supplies synthetic summaries and no raw run.
+    # Both pass ratchets apply only to measured runs. A missing real report must fail.
+    if str(summary.get("agent_url", "")).startswith("stub://"):
+        return checks
+    require_security_checks(protocol, summary, checks)
+    if (breach := _below_pass_floor(protocol, summary)) is not None:
         checks.append(breach)
+    required = json.loads((_REPO_ROOT / "tests/storyboard/passing_steps.json").read_text())[protocol]
+    record = _REPO_ROOT / "test-results" / f"storyboard_run_{protocol}.json"
+    for key, cause in storyboard_run_diff.lost_passes(record, required).items():
+        track, scenario, step = key.split("::", 2)
+        checks.append(
+            {
+                "protocol": protocol,
+                "track": track,
+                "storyboard_id": scenario,
+                "step_id": step,
+                "status": "fail",
+                "reason_kind": "lost_pass",
+                "reason": f"Previously passing step is now {cause}",
+            }
+        )
     return checks
 
 
@@ -839,16 +843,30 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     metafunc.parametrize("storyboard_check", checks, ids=ids)
 
 
-def test_storyboard_check(storyboard_check: dict[str, Any]) -> None:
-    """One assertion per measured (protocol, track, storyboard_id, step_id) check.
+#: The checks this module builds itself, each a REGRESSION rather than a conformance gap: a
+#: protocol that graded fewer passes than ``.storyboard-pass-floor`` (a passing check now
+#: fails, is skipped, or stopped running), a run that graded nothing, a stale ledger entry,
+#: or a missing bundle. Every other failing check is the runner grading a gap.
+_REGRESSION_KINDS = frozenset({"lost_pass", "below_pass_floor", "no_graded_checks", "ledger", "config"})
 
-    Known failures xfail(strict=False) via tests/storyboard/conftest.py's
-    ledger loader (matched on this test's nodeid) — an un-ledgered failure is
-    the regression signal this job exists to catch. The protocol is part of the
-    ledger identity: an MCP-only fix must not silently graduate its A2A twin.
+
+def test_storyboard_check(storyboard_check: dict[str, Any]) -> None:
+    """One item per measured (protocol, track, storyboard_id, step_id) check.
+
+    A check the runner grades as failing is a CONFORMANCE GAP: reported, as an xfail
+    carrying the runner's reason, and listed with its tracking issue in the job summary
+    (``scripts/audit/storyboard_runner_score.py``), but not a job failure. Gaps are closed
+    by fixing them, and a newly graded storyboard surfaces its gaps rather than turning the
+    job red. The job fails on a REGRESSION (:data:`_REGRESSION_KINDS`), above all the pass
+    floor: a protocol graded fewer passes than ``.storyboard-pass-floor`` records.
     """
     if storyboard_check["status"] == "skip":
         pytest.skip(f"{storyboard_check['reason_kind']}: {storyboard_check['reason']}")
+    if storyboard_check["status"] == "fail" and storyboard_check["reason_kind"] not in _REGRESSION_KINDS:
+        pytest.xfail(
+            f"conformance gap: {storyboard_check['protocol']}/{storyboard_check['storyboard_id']}/"
+            f"{storyboard_check['step_id']} ({storyboard_check['reason_kind']}) — {storyboard_check['reason']}"
+        )
     assert storyboard_check["status"] != "fail", (
         f"storyboard check failed: {storyboard_check['protocol']}/{storyboard_check['track']}/"
         f"{storyboard_check['storyboard_id']}/{storyboard_check['step_id']} "

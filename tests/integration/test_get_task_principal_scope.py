@@ -83,7 +83,7 @@ class _CompleteTaskEnv(TaskManagementEnv):
     MCP_TOOL = "complete_task"
 
 
-def _seed(env, tenant_id: str, principal_id: str) -> str:
+def _seed(env, tenant_id: str, principal_id: str, account_id: str | None = None) -> str:
     """Seed a task owned by *principal_id*, and both principals if not already there.
 
     IDEMPOTENT on the tenant and principals, because a test that seeds a task for each of
@@ -111,7 +111,11 @@ def _seed(env, tenant_id: str, principal_id: str) -> str:
         if existing is None:
             PrincipalFactory(tenant=tenant, principal_id=pid)
 
-    context = build_context(session, tenant_id=tenant_id, principal_id=principal_id)
+    if account_id:
+        from tests.factories.account import seed_default_account
+
+        seed_default_account(tenant_id, principal_id, account_id=account_id)
+    context = build_context(session, tenant_id=tenant_id, principal_id=principal_id, account_id=account_id)
     step = WorkflowRepository(session, tenant_id).create_step(
         persistent_context=context,
         step_type="tool_call",
@@ -377,3 +381,25 @@ class TestTaskIsScopedToItsPrincipal:
         assert "history" not in unasked.payload, (
             f"the opening request shipped on a poll that did not ask for history: {unasked.payload!r}"
         )
+
+
+@pytest.mark.parametrize("env_type", [_GetTaskEnv, _CompleteTaskEnv, TaskManagementEnv])
+def test_sibling_account_cannot_reconcile_a_task(tenant_id, env_type):
+    """The same credential holds both accounts. Only the named owner can use the task."""
+    with env_type(tenant_id=tenant_id, principal_id=OWNER_ID) as env:
+        task = _seed(env, tenant_id, OWNER_ID, "owner")
+        _seed(env, tenant_id, OWNER_ID, "sibling")
+        _become(env, OWNER_ID)
+        params = {"filters": {"task_ids": [task]}} if env_type is TaskManagementEnv else {"task_id": task}
+        if env_type is _CompleteTaskEnv:
+            params["status"] = "completed"
+        wrong = env.call_via(Transport.MCP, account={"account_id": "sibling"}, **params)
+        right = env.call_via(Transport.MCP, account={"account_id": "owner"}, **params)
+        assert right.is_success, right
+        if env_type is TaskManagementEnv:
+            assert wrong.is_success
+            assert wrong.payload["query_summary"]["total_matching"] == 0
+            assert not _body_mentions(wrong.payload, task)
+            assert _body_mentions(right.payload, task)
+        else:
+            wrong.assert_wire_error("REFERENCE_NOT_FOUND")

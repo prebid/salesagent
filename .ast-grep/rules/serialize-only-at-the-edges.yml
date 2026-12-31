@@ -68,6 +68,10 @@ ignores:
   - "src/core/json_validators.py"
   - "src/admin/**"
   - "src/core/schemas/_base.py"
+  # The sandbox-only controller's hand-off to the adcp SDK's dispatcher, which takes a JSON
+  # request: the one place the validated controller request becomes that dict. Absent
+  # from release images with the rest of src/compliance_testing.
+  - "src/compliance_testing/sdk.py"
 rule:
   any:
     - pattern: $X.model_dump($$$)

@@ -627,6 +627,16 @@ jobs:
           # The dedicated Security Audit check owns the uv-secure scan, so it
           # is skipped here even though _setup-env now provides a host uv.
           RUN_ALL_SKIP_AUDIT: 1
+      # The runner's own output, so two runs' storyboard results can be compared.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: storyboard-run
+          path: |
+            test-results/innet_*/meta.json
+            test-results/innet_*/storyboard/
+          retention-days: 14
+          if-no-files-found: warn
       # The runner's OWN score, which no pytest summary can show: a storyboard
       # check that PASSES produces no pytest item, so the suite's item list is
       # its failures. Reading the job as green therefore says the ledger covered
@@ -640,8 +650,11 @@ jobs:
       # once this has published the CI-side number often enough to know it is the
       # same population as the box's, and comparing counts across environments
       # before then is what manufactures a failure with no defect behind it.
-      - name: Publish the storyboard runner score
+      - name: Publish the storyboard runner score and conformance gaps
         if: always()
+        env:
+          ADCP_BUNDLE: ${{ steps.bundle.outputs.bundle-dir }}
+          GRADING_VERSION: ${{ steps.bundle.outputs.version }}
         # tee, not >>: the summary is readable by a person in the web UI and by
         # nothing else — GitHub exposes no API for a step summary. Sending the
         # table to stdout as well puts it in the job LOG, where `gh run view
@@ -656,12 +669,16 @@ jobs:
         # ABSENT artifact is not a crash and exits 0 by design — this catches the
         # instrument breaking, which is the one thing a reporting step must not
         # do quietly.
-        env:
-          GRADING_VERSION: ${{ steps.bundle.outputs.version }}
+        #
+        # The second command puts one warning annotation on the checks page for the
+        # conformance gaps, so they are visible without opening the summary. Gaps do not
+        # fail the job; a protocol below its pass floor does (test_storyboard_check).
         run: |
           set -o pipefail
           echo "Grading bundle: AdCP $GRADING_VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
-          uv run python scripts/audit/storyboard_runner_score.py --repo . --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run python scripts/audit/storyboard_runner_score.py --repo . --adcp "$ADCP_BUNDLE" --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run python scripts/audit/storyboard_runner_score.py --repo . --adcp "$ADCP_BUNDLE" --jsonl \
+            | jq -rs 'if length > 0 then "::warning title=Storyboard conformance gaps::\(length) failing checks in \(map(.storyboard_id) | unique | length) storyboards. Reported, not a regression: see the job summary." else empty end'
       # Publish the machinery's OUTPUT, not a committed copy of it (#1858).
       # These three reports used to live in docs/test-obligations/; a committed
       # report obliges you to prove regeneration is byte-identical, and the
@@ -733,6 +750,48 @@ jobs:
       - name: Cleanup Docker services
         if: always()
         run: docker compose -f docker-compose.e2e.yml down -v 2>/dev/null || true
+
+  # The build-time lock on the sandbox-only comply_test_controller (src/compliance_testing):
+  # the DEFAULT image -- what the release workflow builds, since it passes no
+  # INCLUDE_COMPLY_TEST_CONTROLLER -- must not contain the package at all, and even with the
+  # runtime setting forced on it must register no such tool. The opt-in build must contain
+  # it. Summary requires it.
+  comply-controller-image-strip:
+    name: Controller stripped from default image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the default image
+        run: docker build -t salesagent:default .
+      - name: Default image has no controller code
+        run: |
+          set -u
+          if docker run --rm --entrypoint /opt/venv/bin/python salesagent:default -c "import src.compliance_testing"; then
+            echo "::error::src.compliance_testing is importable in the default image"; exit 1
+          fi
+          docker run --rm --entrypoint /bin/sh salesagent:default -c 'test ! -e /app/src/compliance_testing'
+          echo "default image: src/compliance_testing absent, import fails (expected)"
+      - name: Default image registers no controller even with the setting on
+        run: |
+          docker run --rm -e ADCP_COMPLY_TEST_CONTROLLER=true --entrypoint /opt/venv/bin/python salesagent:default -c "
+          from src.core.tools.registry import TOOLS, compliance_testing_scenarios
+          assert 'comply_test_controller' not in TOOLS, sorted(TOOLS)
+          assert compliance_testing_scenarios() == ()
+          print('default image + ADCP_COMPLY_TEST_CONTROLLER=true: no comply_test_controller row')
+          "
+      - name: Opt-in build carries the controller
+        run: |
+          docker build --target source --build-arg INCLUDE_COMPLY_TEST_CONTROLLER=true -t salesagent:source-with-controller .
+          docker run --rm --entrypoint /bin/sh salesagent:source-with-controller -c 'test -f /app/src/compliance_testing/controller.py'
+          echo "opt-in build: src/compliance_testing present"
 
   admin-ui-tests:
     name: Admin UI Tests
@@ -1119,6 +1178,7 @@ jobs:
         bdd-tests,
         bdd-in-network,
         migration-roundtrip,
+        comply-controller-image-strip,
         coverage,
       ]
     steps:
@@ -1151,6 +1211,7 @@ jobs:
              [ "${{ needs.bdd-tests.result }}" != "success" ] || \
              [ "${{ needs.bdd-in-network.result }}" != "success" ] || \
              [ "${{ needs.migration-roundtrip.result }}" != "success" ] || \
+             [ "${{ needs.comply-controller-image-strip.result }}" != "success" ] || \
              [ "${{ needs.coverage.result }}" != "success" ]; then
             echo "One or more required checks failed."
             exit 1

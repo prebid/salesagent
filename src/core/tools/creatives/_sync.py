@@ -236,7 +236,7 @@ def sync_creatives(
         sandbox = identity.sandbox_echo
 
         # Check if any product in this tenant requires AI provenance metadata
-        provenance_policies = creative_repo.get_provenance_policies()
+        provenance_policies = creative_repo.get_provenance_policies(sandbox_principal_id=identity.sandbox_principal_id)
         tenant_requires_provenance = len(provenance_policies) > 0
         if tenant_requires_provenance:
             logger.info(
@@ -530,6 +530,7 @@ def sync_creatives(
         if creatives_needing_approval:
             _create_sync_workflow_steps(
                 creatives_needing_approval=creatives_needing_approval,
+                account_id=identity.account.account_id if identity.account else None,
                 principal_id=principal_id,
                 tenant=tenant,
                 approval_mode=approval_mode,

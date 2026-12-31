@@ -13,6 +13,7 @@ from scripts.ci.workflow_helpers import load_ci_workflow, rendered_ci_check_name
 REQUIRED_RENDERED_CHECKS = {
     "CI / Quality Gate",
     "CI / Type Check",
+    "CI / Controller stripped from default image",
     "CI / Schema Contract",
     "CI / Security Audit",
     "CI / Quickstart",

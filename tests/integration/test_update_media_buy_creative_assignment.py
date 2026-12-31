@@ -6,7 +6,9 @@ from typing import Any
 import pytest
 
 from src.core.database.models import CreativeAssignment as DBAssignment
+from src.core.database.repositories.account_serialization import account_from_row
 from src.core.schemas import UpdateMediaBuyRequest, UpdateMediaBuyResponse, UpdateMediaBuyResult
+from tests.factories.principal import PrincipalFactory
 from tests.harness.media_buy_dual import MediaBuyDualEnv
 from tests.helpers.media_buy_write_seam import (
     assert_status_move_carried_bookkeeping,
@@ -55,13 +57,16 @@ def _stored_assignments(env: MediaBuyDualEnv, media_buy_id: str) -> list[tuple[s
 
 def _update_package(env: MediaBuyDualEnv, media_buy_id: str, package_id: str, **package_update: Any) -> Any:
     """Send update_media_buy carrying *package_update* on *package_id*."""
+    # A direct implementation call bypasses account resolution at the wire boundary.
+    account = account_from_row(env.setup_default_account())
     return env.call_impl(
+        identity=PrincipalFactory.make_account_identity(env.identity, account),
         req=UpdateMediaBuyRequest(
-            account={"account_id": "acct_test"},
+            account={"account_id": account.account_id},
             idempotency_key="test-idem-key-0001",
             media_buy_id=media_buy_id,
             packages=[{"package_id": package_id, **package_update}],
-        )
+        ),
     )
 
 

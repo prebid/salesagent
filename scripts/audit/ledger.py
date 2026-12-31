@@ -24,12 +24,13 @@ never ``storyboard_id``.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from scripts.audit import storyboard_spec
+from scripts.audit import run_identity, storyboard_spec
 from src.core.config import ToolingSettings
 
 # Ledger ids are `protocol::track::storyboard::step` (the protocol segment arrived
@@ -277,3 +278,17 @@ def load_wireability_untriaged(repo: Path) -> set[str]:
     the guard UNLESS its key also appears here.
     """
     return set(load_obligation_section(repo, WIREABILITY, "untriaged", required=False) or [])
+
+
+def measured_failures(repo: Path) -> list[LedgerCheckId]:
+    """Read one run's failures, including a genuine zero. Fall back only for offline reports."""
+    newest = run_identity.newest_run(repo / "test-results", "storyboard/summary_*.json")
+    if newest is None:
+        return load(ledger_path(repo))
+    return [
+        LedgerCheckId(
+            path.stem.removeprefix("summary_"), failure["track"], failure["storyboard_id"], failure["step_id"]
+        )
+        for path in sorted((newest / "storyboard").glob("summary_*.json"))
+        for failure in json.loads(path.read_text())["failures"]
+    ]

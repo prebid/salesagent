@@ -86,6 +86,16 @@
   <code>pyproject.toml:10</code>) &middot; 2026-10-10
 </p>
 
+<div class="card" style="border-left:3px solid var(--amber)">
+  <p style="margin:0"><strong>Superseded.</strong> This was a pre-implementation spec. The
+  controller as built is described in
+  <a href="https://github.com/prebid/salesagent/issues/2873">prebid/salesagent#2873</a> and lives in
+  <code>src/compliance_testing/</code>: the <code>adcp</code> SDK's <code>TestControllerStore</code>
+  and dispatcher behind this seller's per-request sandbox gate, absent from release images and wired
+  only when <code>ADCP_COMPLY_TEST_CONTROLLER</code> is set on a non-production deployment. Where
+  this page and the code disagree, the code and the RFC are current.</p>
+</div>
+
 <div class="card">
   <p class="lead" style="margin-top:0"><strong>Every claim is tagged with how it was established.</strong></p>
   <p style="margin:6px 0 0">

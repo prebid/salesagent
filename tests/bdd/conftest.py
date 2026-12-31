@@ -921,7 +921,6 @@ _XFAIL_TAGS: dict[str, str] = {
     # -major-fallback / -build-version-advisory removed from this dict.
     # Wired non-dormant + strengthened: steps execute and grade the
     # spec-pinned shape, then fail on the unemitted/hard-coded block (strict xfail on all transports).
-    "T-UC-010-v31-compliance-testing": "compliance_testing block not emitted by the capabilities builder; no comply_test_controller surface — #1724",
     # Graduated: T-UC-010-v31-specialisms. The scenario was corrected to the claims this
     # seller backs (sales-non-guaranteed under media_buy, signal-owned under signals): the
     # pinned specialisms description says "Only list specialisms your agent actually
@@ -5628,6 +5627,9 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     from tests.harness.transport import BDD_IN_PROCESS_TRANSPORTS, Transport
 
     marker_names = {m.name for m in metafunc.definition.iter_markers()}
+    if any(tag.startswith("T-UC-032-") for tag in marker_names):
+        _parametrize_ctx(metafunc, [Transport.MCP, Transport.A2A], [])
+        return
     if marker_names & _TRANSPORT_SPECIFIC_TAGS:
         # Transport-specific scenario — don't multiply: its When step names the
         # transport itself.
@@ -6337,6 +6339,7 @@ def _run_env_route(
 
 
 _UC_BUCKET_ROUTES: dict[str, EnvRoute] = {
+    "UC-032": EnvRoute(tag="UC-032", env_builder=_env("tests.harness.comply_test_controller.ComplyTestControllerEnv")),
     "T-UC-003-storyboard-media-buy-not-found": EnvRoute(
         tag="T-UC-003-storyboard-media-buy-not-found",
         env_builder=_build_uc003_storyboard_generic_client_env,
@@ -7689,3 +7692,31 @@ def _harness_env(request: pytest.FixtureRequest, ctx: dict) -> Generator[None, N
     if route is None:
         _refuse_unrouted(uc, marker_names)
     yield from _run_env_route(request, ctx, route, e2e_config)
+
+
+@pytest.fixture
+def installed_controller(monkeypatch):
+    """Install using the deployment hook, restoring both registries after the scenario."""
+    from unittest.mock import patch
+
+    from src.core import main
+    from src.core.tools import registry
+    from tests.harness import client
+    from tests.harness.address_table import AddressTable
+
+    # Another scenario may have resolved a tool before this temporary registration.
+    # Derive addresses from the live registries and discard the snapshot on teardown.
+    monkeypatch.setattr(client, "ADDRESS_TABLE", AddressTable())
+    name = "comply_test_controller"
+    if name in registry.TOOLS:
+        yield
+        return
+    monkeypatch.setenv("ADCP_COMPLY_TEST_CONTROLLER", "true")
+    monkeypatch.setattr(registry, "_COMPLIANCE_TESTING_SCENARIOS", ())
+    with patch.dict(registry._TOOLS):
+        registry._install_compliance_testing()
+        main._register_tool(name, registry.TOOLS[name])
+        try:
+            yield
+        finally:
+            main.mcp.local_provider.remove_tool(name)

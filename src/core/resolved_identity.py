@@ -99,6 +99,11 @@ class PublicIdentity(BaseModel):
         return self.principal.principal_id if self.principal is not None else None
 
     @property
+    def sandbox_principal_id(self) -> str | None:
+        """The catalog owner for a verified sandbox request. Live and public reads see no seeds."""
+        return self.principal_id if self.in_sandbox else None
+
+    @property
     def tenant_id(self) -> str:
         return self.tenant.tenant_id
 
@@ -591,6 +596,23 @@ def _resolve_identity(
         return ResolvedIdentity(principal=principal, tenant=tenant)
     return AccountIdentity(
         principal=principal, tenant=tenant, account=_load_account(account_ref, tenant.tenant_id, principal)
+    )
+
+
+def with_account(identity: ResolvedIdentity, account_ref: AccountReference) -> AccountIdentity:
+    """*identity* with the account *account_ref* names, resolved for its principal.
+
+    For a tool that must answer an account refusal in its own response shape rather than as
+    a task error, so the boundary cannot resolve the account for it: ``comply_test_controller``
+    returns ``FORBIDDEN`` on its ControllerError branch when the named account is missing,
+    not granted, or live (comply-test-controller.mdx, Sandbox gating). The lookup is the one
+    the boundary runs (:func:`_load_account`), so access and status are checked the same way.
+    Raises the same typed refusals.
+    """
+    return AccountIdentity(
+        principal=identity.principal,
+        tenant=identity.tenant,
+        account=_load_account(account_ref, identity.tenant_id, identity.principal),
     )
 
 

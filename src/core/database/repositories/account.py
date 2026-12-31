@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Account, AgentAccountAccess
 from src.core.database.repositories.base import Repository
+from src.core.database.repositories.seed_lock import SeedLockMixin
 from src.core.errors.details import ConflictDetails
 from src.core.exceptions import AdCPConflictError
 from src.core.helpers.brand_key import brand_key_parts
@@ -86,7 +87,7 @@ class NaturalKey:
         return cls(brand_domain, brand_id, operator, sandbox)
 
 
-class AccountRepository(Repository):
+class AccountRepository(SeedLockMixin, Repository):
     """Tenant-scoped data access for Account and AgentAccountAccess.
 
     All queries filter by tenant_id automatically. Callers cannot bypass

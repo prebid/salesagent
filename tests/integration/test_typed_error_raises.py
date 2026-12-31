@@ -49,7 +49,7 @@ def typed_raise_setup(integration_db):
     """Tenant + principal + product fixture for the typed-raise behavioral pins.
 
     Seeds real DB state via factory-boy (session bound by ``IntegrationEnv``) and
-    yields a ``ResolvedIdentity`` pointing at the seeded principal.
+    yields an ``AccountIdentity`` for the seeded principal and account.
     """
     from tests.harness._base import IntegrationEnv
 

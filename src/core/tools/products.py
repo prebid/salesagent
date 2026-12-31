@@ -440,7 +440,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
 
         # Convert the offered database Product models to AdCP Product schema
         products = []
-        for offered in uow.list_offered():
+        for offered in uow.list_offered(sandbox_principal_id=identity.sandbox_principal_id):
             product_obj = offered.product
             try:
                 validated_product = convert_product_model_to_schema(
@@ -976,7 +976,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     return resp
 
 
-def get_product_catalog(tenant_id: str) -> list[Product]:
+def get_product_catalog(tenant_id: str, *, sandbox_principal_id: str | None = None) -> list[Product]:
     """Get products for a tenant.
 
     Returns:
@@ -988,5 +988,5 @@ def get_product_catalog(tenant_id: str) -> list[Product]:
     with ProductUoW(tenant_id) as uow:
         return [
             convert_product_model_to_schema(offered.product, publisher_properties=offered.publisher_properties)
-            for offered in uow.list_offered()
+            for offered in uow.list_offered(sandbox_principal_id=sandbox_principal_id)
         ]

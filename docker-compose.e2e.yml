@@ -358,6 +358,15 @@ services:
   # serves /mcp/ and /a2a (SKIP_NGINX is true; the healthcheck already probes :8080).
   adcp-server-storyboard:
     <<: *adcp-server
+    # The one image built WITH the sandbox-only comply_test_controller (Dockerfile `source`
+    # stage). Every other image, the released ones included, is built with the default and
+    # carries none of its code. NOTE: this stack bind-mounts `.:/app` over every server, so
+    # in-network the package is on disk for adcp-server too; there the runtime setting below
+    # is the lock, and adcp-server does not set it.
+    build:
+      context: .
+      args:
+        INCLUDE_COMPLY_TEST_CONTROLLER: "true"
     # Waits for adcp-server to be HEALTHY, not merely started, and that is about MIGRATIONS.
     # The entrypoint runs `alembic upgrade` on boot; two servers booting together against one
     # database run it twice concurrently, and the loser dies on the half-applied step:
@@ -397,6 +406,10 @@ services:
       # Empty when the stack is brought up some other way, which `env_ignore_empty` on
       # SigningSettings reads as unset.
       ADCP_SIGNING_REVOKED_KEYIDS: ${ADCP_SIGNING_REVOKED_KEYIDS:-}
+      # Wires comply_test_controller (src/compliance_testing) on THIS deployment only: a
+      # grading sandbox, the spec's "one sandbox/staging" deployment. The storyboard runner
+      # seeds every `controller_seeding: true` storyboard's fixtures through it.
+      ADCP_COMPLY_TEST_CONTROLLER: "true"
 
   proxy:
     image: nginx:stable

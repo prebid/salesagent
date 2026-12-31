@@ -13,13 +13,11 @@ CSRF check and the role check pass as a read (#2293).
 
 from __future__ import annotations
 
-import json
-import subprocess
 from pathlib import Path
 
 import pytest
 
-from tests.unit._architecture_helpers import stage_ast_grep_root, venv_ast_grep, write_ast_grep_probe
+from tests.unit._architecture_helpers import run_ast_grep_rule, stage_ast_grep_root, write_ast_grep_probe
 
 RULE_ID = "admin-no-get-method-test"
 RULE_FILE = f".ast-grep/rules/{RULE_ID}.yml"
@@ -38,16 +36,7 @@ def form_view():
 def _matches(root: Path, test: str, *, rel_dir: str = "src/admin/blueprints") -> tuple[int, list[dict]]:
     """Run the real rule over one probe view whose branch tests *test*: (exit code, matches)."""
     probe = write_ast_grep_probe(root, rel_dir, _VIEW.format(test=test))
-    proc = subprocess.run(
-        [str(venv_ast_grep()), "scan", "--rule", RULE_FILE, probe, "--json=compact"],
-        capture_output=True,
-        text=True,
-        cwd=root,
-        check=False,
-    )
-    # 0 is a clean scan and 1 is a scan with matches. Any other code means the rule did not run.
-    assert proc.returncode in (0, 1), f"ast-grep exited {proc.returncode}: {proc.stderr[:400]!r}"
-    return proc.returncode, json.loads(proc.stdout or "[]")
+    return run_ast_grep_rule(RULE_FILE, probe, cwd=root)
 
 
 @pytest.fixture
