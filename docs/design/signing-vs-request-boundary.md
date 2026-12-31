@@ -214,7 +214,7 @@ sees them. That was written assuming the methods DO something here. Measured, th
 | Method | What this agent does |
 |---|---|
 | `tasks/pushNotificationConfig/{set,get,list,delete}` | all four `raise PushNotificationNotSupportedError()` — the agent advertises `push_notifications=False` (the four push-notification handlers in `adcp_a2a_server.py`) |
-| `tasks/get`, `tasks/cancel` | read `self.tasks`, an IN-MEMORY dict written only by `on_message_send` within the same session — no persistence, no credentials, no AdCP state |
+| `tasks/get`, `tasks/cancel` | both refuse with `TaskNotFoundError` (`_task_not_found` in `adcp_a2a_server.py`) — no native task is retained, so there are no credentials and no AdCP state to reach |
 | any `tasks/*` as an AdCP operation | **zero rows** in `src/core/tools/registry.py` |
 
 So there is no credential registration to escalate through and no cross-request state to

@@ -13,6 +13,7 @@ import re
 from html import unescape
 from html.parser import HTMLParser
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from pytest_bdd import given, parsers, then, when
 
@@ -371,11 +372,19 @@ def then_redirected_to_detail(ctx: dict) -> None:
 
 @then("the admin is redirected back to the create page")
 def then_redirected_to_create(ctx: dict) -> None:
-    """Assert redirect back to create page (validation failure)."""
+    """Assert redirect back to the create page, built by the server rather than echoed from the request.
+
+    The target must be a bare path: no scheme, host, or query string carried over from
+    the request URL. "Ends with" lets a script-root prefix on the E2E transport match.
+    """
     response = _require_admin_page(ctx)
     assert response.status_code in (302, 303), f"Expected redirect, got {response.status_code}"
     location = response.headers.get("Location", "")
-    assert "create" in location, f"Expected redirect to create page, got: {location}"
+    target = urlsplit(location)
+    assert not (target.scheme or target.netloc or target.query), (
+        f"Expected a bare path to the create page, not the request URL echoed back, got: {location}"
+    )
+    assert target.path.endswith(_env(ctx).create_page_path), f"Expected redirect to create page, got: {location}"
 
 
 @then("the page returns a redirect to the login page")

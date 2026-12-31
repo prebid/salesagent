@@ -69,7 +69,7 @@ from tests.helpers.gam_client import gam_delivery_row
         r'(?:, on a network (?:in time zone "(?P<network_time_zone>[^"]+)"'
         r'|that refuses to name its time zone with "(?P<network_fault>[^"]+)"'
         r'|where it signs in as GAM user "(?P<current_user_id>[^"]+)"'
-        r'|that refuses to name the user it signs in as with "(?P<current_user_fault>[^"]+)"))?'
+        r'|that refuses to name the user it signs in as with "(?P<current_user_fault>[^"]+)"(?P<once> once)?))?'
         r"(?:, with product formats '(?P<product_formats>[^']*)')?"
         r'(?:, with native creative template "(?P<native_template_id>[^"]+)")?'
         r'(?:, with format "(?P<templated_format>[^"]+)" on creative template "(?P<format_template_id>[^"]+)")?'
@@ -85,6 +85,7 @@ def given_seller_sells_through_gam(
     network_fault: str | None,
     current_user_id: str | None,
     current_user_fault: str | None,
+    once: str | None,
     product_formats: str | None,
     native_template_id: str | None,
     templated_format: str | None,
@@ -102,7 +103,7 @@ def given_seller_sells_through_gam(
 
     The optional network clause states the GAM network's own time zone, or the ``ApiError``
     reason with which the network refuses to name it; or the GAM user the seller signs in
-    as, or the reason with which the network refuses to name that user. Without it the
+    as, or the reason with which the network refuses to name that user, every time or once. Without it the
     stand-in network keeps its default zone and user. The optional product-formats clause
     is a JSON object of the format arms each product sells (``format_ids``,
     ``format_options``; an arm it omits is none), from which the GAM configuration is
@@ -129,6 +130,7 @@ def given_seller_sells_through_gam(
         network_fault=network_fault,
         current_user_id=current_user_id,
         current_user_fault=current_user_fault,
+        current_user_refusals=1 if once else None,
         implementation_config=json.loads(product_settings) if product_settings is not None else None,
         product_formats=json.loads(product_formats) if product_formats is not None else None,
         native_template_id=native_template_id,
@@ -1453,6 +1455,26 @@ def then_no_order_and_no_line_item(ctx: dict) -> None:
         for service, method in (("OrderService", "createOrders"), ("LineItemService", "createLineItems"))
     }
     assert sent == {"createOrders": [], "createLineItems": []}, f"expected GAM to receive nothing; it received {sent}"
+
+
+#: What a scenario says the seller asked GAM for, as the stand-in's ``(service, method)``.
+_GAM_LOOKUPS: dict[str, tuple[str, str]] = {
+    "the user it signs in as": ("UserService", "getCurrentUser"),
+    "the network's ad units": ("InventoryService", "getAdUnitsByStatement"),
+}
+
+
+@then(
+    parsers.re(
+        r"Google Ad Manager was asked (?P<times>once|twice) for "
+        r"(?P<lookup>the user it signs in as|the network's ad units)$"
+    )
+)
+def then_gam_was_asked(ctx: dict, times: str, lookup: str) -> None:
+    """The seller made the GAM call this many times: a quota refusal is retried once, never again by a caller."""
+    calls = ctx["env"].gam_actions_performed(*_GAM_LOOKUPS[lookup])
+    expected = {"once": 1, "twice": 2}[times]
+    assert len(calls) == expected, f"expected GAM to be asked {times} for {lookup}; it was asked {len(calls)} times"
 
 
 @then(

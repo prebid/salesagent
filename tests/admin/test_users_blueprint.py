@@ -20,6 +20,7 @@ from src.core.database.models import Tenant, TenantAuthConfig, User
 from src.core.database.repositories import uow as uow_module
 from tests.factories import TenantAuthConfigFactory, TenantFactory, UserFactory
 from tests.helpers import concurrent_commit_in_write_window, operator_answer
+from tests.helpers.admin_session import admin_auth_session, user_session
 
 app = create_app()
 
@@ -36,38 +37,19 @@ def client():
         yield client
 
 
-def _auth_session(client, tenant_id: str, *, auth_method: str | None = None) -> None:
-    """Populate a super-admin test-mode session.
-
-    Pass ``auth_method='oidc'`` to exercise routes that gate on SSO login
-    (e.g. ``disable-setup-mode``).
-    """
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["user"] = {"email": "test@example.com", "is_super_admin": True}
-        sess["email"] = "test@example.com"
-        sess["tenant_id"] = tenant_id
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test User"
-        sess["test_tenant_id"] = tenant_id
-        if auth_method is not None:
-            sess["auth_method"] = auth_method
-
-
 class TestListUsersPage:
     """GET /tenant/<id>/users — render the users list page."""
 
     def test_list_page_returns_200(self, client, factory_session):
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
         response = client.get(f"/tenant/{tenant.tenant_id}/users")
         assert response.status_code == 200
 
     def test_list_page_shows_existing_user(self, client, factory_session):
         tenant = TenantFactory()
         user = UserFactory(tenant=tenant, email="existing@example.com", name="Existing User")
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
         response = client.get(f"/tenant/{tenant.tenant_id}/users")
         assert user.email in response.data.decode()
 
@@ -77,7 +59,7 @@ class TestAddUser:
 
     def test_add_user_creates_row(self, client, factory_session):
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/tenant/{tenant.tenant_id}/users/add",
@@ -95,7 +77,7 @@ class TestAddUser:
 
     def test_add_user_rejects_invalid_email(self, client, factory_session):
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         client.post(
             f"/tenant/{tenant.tenant_id}/users/add",
@@ -113,7 +95,7 @@ class TestToggleUser:
     def test_toggle_deactivates_active_user(self, client, factory_session):
         tenant = TenantFactory()
         user = UserFactory(tenant=tenant, is_active=True)
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(f"/tenant/{tenant.tenant_id}/users/{user.user_id}/toggle")
         assert response.status_code == 302
@@ -129,7 +111,7 @@ class TestUpdateRole:
     def test_update_role_to_admin(self, client, factory_session):
         tenant = TenantFactory()
         user = UserFactory(tenant=tenant, role="viewer")
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         client.post(
             f"/tenant/{tenant.tenant_id}/users/{user.user_id}/update_role",
@@ -143,7 +125,7 @@ class TestUpdateRole:
     def test_update_role_rejects_invalid_role(self, client, factory_session):
         tenant = TenantFactory()
         user = UserFactory(tenant=tenant, role="viewer")
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         client.post(
             f"/tenant/{tenant.tenant_id}/users/{user.user_id}/update_role",
@@ -161,7 +143,7 @@ class TestAuthorizedDomains:
 
     def test_add_domain_appends_to_list(self, client, factory_session):
         tenant = TenantFactory(authorized_domains=["example.com"])
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/tenant/{tenant.tenant_id}/users/domains",
@@ -177,7 +159,7 @@ class TestAuthorizedDomains:
     @pytest.mark.parametrize("domain", ["a',alert(document.domain),'.example", "<b>x</b>.example.com", "localhost"])
     def test_add_domain_refuses_a_value_that_is_not_a_domain_name(self, client, factory_session, domain):
         tenant = TenantFactory(authorized_domains=["example.com"])
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(f"/tenant/{tenant.tenant_id}/users/domains", json={"domain": domain})
 
@@ -188,7 +170,7 @@ class TestAuthorizedDomains:
 
     def test_add_domain_rejects_duplicate(self, client, factory_session):
         tenant = TenantFactory(authorized_domains=["example.com"])
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(
             f"/tenant/{tenant.tenant_id}/users/domains",
@@ -210,7 +192,7 @@ class TestAuthorizedDomains:
         both domains must survive, whatever the interleaving.
         """
         tenant = TenantFactory(authorized_domains=["example.com"])
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         def commit_rival_add():
             rival_tenant = factory_session.get(Tenant, tenant.tenant_id)
@@ -237,7 +219,7 @@ class TestAuthorizedDomains:
         """A rival add landing in the remove handler's write window survives
         alongside the removal — neither whole-list write erases the other."""
         tenant = TenantFactory(authorized_domains=["example.com", "old.example.com"])
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         def commit_rival_add():
             rival_tenant = factory_session.get(Tenant, tenant.tenant_id)
@@ -267,24 +249,24 @@ class TestDisableSetupModeAuth:
     def test_blocks_when_not_sso_authenticated(self, client, factory_session):
         """409 when session lacks auth_method=oidc: the session's sign-in conflicts with the change."""
         tenant = TenantFactory(auth_setup_mode=True)
-        _auth_session(client, tenant.tenant_id)  # no auth_method set
+        admin_auth_session(client, tenant.tenant_id)  # no auth_method set
 
         response = client.post(f"/tenant/{tenant.tenant_id}/users/disable-setup-mode")
         assert response.status_code == 409
         body = response.get_json()
         assert body["success"] is False
-        assert "sso" in body["error"].lower()
+        assert body["error"] == users_module.SSOSignInRequired.MESSAGE
 
     def test_rejects_when_sso_not_configured(self, client, factory_session):
         """409 when caller is SSO-authenticated but tenant has no oidc_enabled config."""
         tenant = TenantFactory(auth_setup_mode=True)
-        _auth_session(client, tenant.tenant_id, auth_method="oidc")
+        user_session(client, UserFactory(tenant=tenant, role="admin"), auth_method="oidc")
 
         response = client.post(f"/tenant/{tenant.tenant_id}/users/disable-setup-mode")
         assert response.status_code == 409
         body = response.get_json()
         assert body["success"] is False
-        assert "sso" in body["error"].lower()
+        assert body["error"] == users_module.SSONotEnabled.MESSAGE
 
         # Guardrail: setup mode must NOT be disabled when the precondition fails.
         factory_session.expire_all()
@@ -295,7 +277,7 @@ class TestDisableSetupModeAuth:
         """200 + auth_setup_mode flipped to False when all preconditions met."""
         tenant = TenantFactory(auth_setup_mode=True)
         TenantAuthConfigFactory(tenant=tenant, oidc_enabled=True)
-        _auth_session(client, tenant.tenant_id, auth_method="oidc")
+        user_session(client, UserFactory(tenant=tenant, role="admin"), auth_method="oidc")
 
         response = client.post(f"/tenant/{tenant.tenant_id}/users/disable-setup-mode")
         assert response.status_code == 200
@@ -311,7 +293,7 @@ class TestEnableSetupMode:
 
     def test_enables_setup_mode(self, client, factory_session):
         tenant = TenantFactory(auth_setup_mode=False)
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post(f"/tenant/{tenant.tenant_id}/users/enable-setup-mode")
         assert response.status_code == 200
@@ -324,7 +306,7 @@ class TestEnableSetupMode:
     def test_returns_404_for_unknown_tenant(self, client, factory_session):
         # Auth the session against a real tenant (super-admin bypasses tenant scoping).
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         response = client.post("/tenant/nonexistent_tenant_id/users/enable-setup-mode")
         assert response.status_code == 404
@@ -371,7 +353,7 @@ class TestAddUserDuplicateEmail:
 
     def test_winner_and_loser_get_the_same_answer(self, client, factory_session):
         tenant = TenantFactory()
-        _auth_session(client, tenant.tenant_id)
+        admin_auth_session(client, tenant.tenant_id)
 
         def commit_conflicting_row():
             UserFactory(tenant=tenant, email=self.FORM["email"])

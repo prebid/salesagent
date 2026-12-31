@@ -12,6 +12,7 @@ from src.admin.utils.url_policy import require_allowed_url
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SignalsAgent, Tenant
 from src.core.database.repositories.agent import SignalsAgentRepository
+from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.operator_errors import ConnectionTestFailed
 
 logger = logging.getLogger(__name__)
@@ -61,28 +62,31 @@ def list_signals_agents(tenant_id):
         )
 
 
-@signals_agents_bp.route("/add", methods=["GET", "POST"])
+@signals_agents_bp.route("/add", methods=["GET"])
+@require_tenant_access()
+def add_signals_agent_form(tenant_id):
+    """Show the add signals agent form."""
+    with get_db_session() as session:
+        tenant = TenantConfigRepository(session, tenant_id).get_tenant()
+        if not tenant:
+            flash("Tenant not found", "error")
+            return redirect(url_for("core.index"))
+
+        return render_template(
+            "signals_agent_form.html",
+            tenant=tenant,
+            tenant_id=tenant_id,
+            tenant_name=tenant.name,
+            agent=None,
+            script_name=request.environ.get("SCRIPT_NAME", ""),
+        )
+
+
+@signals_agents_bp.route("/add", methods=["POST"])
 @log_admin_action("add_signals_agent")
 @require_tenant_access()
 def add_signals_agent(tenant_id):
     """Add a new signals agent."""
-    if request.method == "GET":
-        with get_db_session() as session:
-            tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-            if not tenant:
-                flash("Tenant not found", "error")
-                return redirect(url_for("core.index"))
-
-            return render_template(
-                "signals_agent_form.html",
-                tenant=tenant,
-                tenant_id=tenant_id,
-                tenant_name=tenant.name,
-                agent=None,
-                script_name=request.environ.get("SCRIPT_NAME", ""),
-            )
-
-    # POST - Create new signals agent
     with get_db_session() as session:
         tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
         if not tenant:
@@ -129,46 +133,48 @@ def add_signals_agent(tenant_id):
         return redirect(url_for("signals_agents.list_signals_agents", tenant_id=tenant_id))
 
 
-@signals_agents_bp.route("/<int:agent_id>/edit", methods=["GET", "POST"])
+@signals_agents_bp.route("/<int:agent_id>/edit", methods=["GET"])
+@require_tenant_access()
+def edit_signals_agent_form(tenant_id, agent_id):
+    """Show the edit signals agent form."""
+    with get_db_session() as session:
+        tenant = TenantConfigRepository(session, tenant_id).get_tenant()
+        if not tenant:
+            flash("Tenant not found", "error")
+            return redirect(url_for("core.index"))
+
+        agent = SignalsAgentRepository(session, tenant_id).get(agent_id)
+        if not agent:
+            flash("Signals agent not found", "error")
+            return redirect(url_for("signals_agents.list_signals_agents", tenant_id=tenant_id))
+
+        agent_dict = {
+            "id": agent.id,
+            "agent_url": agent.agent_url,
+            "name": agent.name,
+            "enabled": agent.enabled,
+            "auth_type": agent.auth_type,
+            "auth_header": agent.auth_header,
+            "has_auth": bool(agent.auth_credentials),
+            "forward_promoted_offering": agent.forward_promoted_offering,
+            "timeout": agent.timeout,
+        }
+
+        return render_template(
+            "signals_agent_form.html",
+            tenant=tenant,
+            tenant_id=tenant_id,
+            tenant_name=tenant.name,
+            agent=agent_dict,
+            script_name=request.environ.get("SCRIPT_NAME", ""),
+        )
+
+
+@signals_agents_bp.route("/<int:agent_id>/edit", methods=["POST"])
 @log_admin_action("edit_signals_agent")
 @require_tenant_access()
 def edit_signals_agent(tenant_id, agent_id):
     """Edit an existing signals agent."""
-    if request.method == "GET":
-        with get_db_session() as session:
-            tenant = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-            if not tenant:
-                flash("Tenant not found", "error")
-                return redirect(url_for("core.index"))
-
-            stmt = select(SignalsAgent).filter_by(id=agent_id, tenant_id=tenant_id)
-            agent = session.scalars(stmt).first()
-            if not agent:
-                flash("Signals agent not found", "error")
-                return redirect(url_for("signals_agents.list_signals_agents", tenant_id=tenant_id))
-
-            agent_dict = {
-                "id": agent.id,
-                "agent_url": agent.agent_url,
-                "name": agent.name,
-                "enabled": agent.enabled,
-                "auth_type": agent.auth_type,
-                "auth_header": agent.auth_header,
-                "has_auth": bool(agent.auth_credentials),
-                "forward_promoted_offering": agent.forward_promoted_offering,
-                "timeout": agent.timeout,
-            }
-
-            return render_template(
-                "signals_agent_form.html",
-                tenant=tenant,
-                tenant_id=tenant_id,
-                tenant_name=tenant.name,
-                agent=agent_dict,
-                script_name=request.environ.get("SCRIPT_NAME", ""),
-            )
-
-    # POST - Update signals agent
     with get_db_session() as session:
         stmt = select(SignalsAgent).filter_by(id=agent_id, tenant_id=tenant_id)
         agent = session.scalars(stmt).first()

@@ -19,7 +19,8 @@ from __future__ import annotations
 import pytest
 
 from src.admin.app import create_app
-from tests.helpers.media_buy_approval import login_as, seed_pending_buy
+from tests.helpers.admin_session import admin_auth_session
+from tests.helpers.media_buy_approval import seed_pending_buy
 
 app = create_app()
 
@@ -65,7 +66,7 @@ def _seed_live_buy_on_a_product(session, *, status: str, starts_in_days: int):
 def test_product_used_by_a_live_buy_cannot_be_deleted(client, factory_session, status, starts_in_days):
     """Every status that could still deliver must refuse the delete."""
     seeded, product_id = _seed_live_buy_on_a_product(factory_session, status=status, starts_in_days=starts_in_days)
-    login_as(client, tenant_id=seeded.tenant_id)
+    admin_auth_session(client, seeded.tenant_id)
 
     response = client.delete(f"/tenant/{seeded.tenant_id}/products/{product_id}/delete")
 
@@ -87,7 +88,7 @@ def test_product_used_only_by_a_finished_buy_can_be_deleted(client, factory_sess
     that set contains both of these.
     """
     seeded, product_id = _seed_live_buy_on_a_product(factory_session, status=status, starts_in_days=-60)
-    login_as(client, tenant_id=seeded.tenant_id)
+    admin_auth_session(client, seeded.tenant_id)
 
     response = client.delete(f"/tenant/{seeded.tenant_id}/products/{product_id}/delete")
 

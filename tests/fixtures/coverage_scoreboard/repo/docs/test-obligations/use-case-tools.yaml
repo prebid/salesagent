@@ -1,0 +1,3 @@
+# Fixture tools map: the demo use case names a tool no agent advertises.
+use_cases:
+  BR-UC-900: [not_a_tool]

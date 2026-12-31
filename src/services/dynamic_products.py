@@ -20,57 +20,65 @@ from functools import partial
 from sqlalchemy import select
 from sqlalchemy.orm import attributes
 
+from src.adapters.signal_targeting import (
+    activation_key_can_target,
+    merge_activation_key_targeting,
+    targeting_settings_from_adapter_config,
+)
 from src.core.database.database_session import get_db_session
-from src.core.database.models import Product, ProductPublisherSelection
-from src.core.database.product_pricing import mapped_column_values
+from src.core.database.models import PricingOption, Product, ProductPublisherSelection
+from src.core.database.product_pricing import mapped_column_values, pricing_option_terms
 from src.core.database.repositories.product import ProductRepository
+from src.core.operator_errors import OperatorRefusal
+from src.core.publisher_format_catalog import stored_declaration
+from src.core.schemas import canonical_agent_url
 from src.core.signals_agent_registry import get_signals_agent_registry
 
 logger = logging.getLogger(__name__)
 
 
 class VariantNameTooLong(ValueError):
-    """A signal produces a variant name that does not fit the stored name column."""
+    """The generated name exceeds the product column limit."""
 
 
-def _draws_signals(template: Product) -> bool:
-    """An absent agent list uses tenant defaults; an empty list opts out."""
-    return template.signals_agent_ids is None or bool(template.signals_agent_ids)
-
-
-async def generate_variants_for_brief(tenant_id: str, brief: str, our_agent_url: str | None = None) -> None:
-    """Persist priced variants, allowing only external availability failures to degrade."""
+async def generate_variants_for_brief(tenant_id: str, brief: str, our_agent_url: str | None = None) -> list[str]:
+    """Persist variants from still-active templates. Never hold a transaction across the peer call."""
     from src.core.database.repositories.uow import ProductUoW
 
-    with ProductUoW(tenant_id) as uow:
-        assert uow.products is not None
-        template_ids = {
-            template.product_id for template in uow.products.list_dynamic_templates() if _draws_signals(template)
-        }
+    with ProductUoW(tenant_id) as reader:
+        assert reader.products is not None
+        template_ids = reader.products.signal_template_ids()
     if not template_ids:
-        return
+        return []
 
-    # The registry degrades per agent. Local generation and database failures
-    # remain outside that boundary, and no transaction spans the remote call.
-    signals = await get_signals_agent_registry().get_signals(brief=brief, tenant_id=tenant_id)
+    try:
+        signals = await get_signals_agent_registry().get_signals(brief=brief, tenant_id=tenant_id)
+    except (OSError, RuntimeError):
+        logger.exception("Could not fetch signals for tenant %s", tenant_id)
+        return []
+    if not signals:
+        return []
 
-    with ProductUoW(tenant_id) as uow:
-        assert uow.products is not None
-        for template in uow.products.list_dynamic_templates():
-            if template.product_id not in template_ids or not _draws_signals(template):
+    with ProductUoW(tenant_id) as writer:
+        assert writer.products is not None
+        adapter_config = writer.adapter_configs.find_by_tenant() if writer.adapter_configs else None
+        targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
+        ids: list[str] = []
+        for template in writer.products.list_dynamic_templates():
+            if template.product_id not in template_ids or template.signals_agent_ids == []:
                 continue
-            generate_variants_from_signals(
-                uow.products, template, signals[: template.max_signals], brief, our_agent_url
+            variants = generate_variants_from_signals(
+                writer.products,
+                template,
+                signals,
+                brief,
+                our_agent_url,
+                targeting_key_ids=targeting_key_ids,
+                axe_include_key=axe_include_key,
+                max_variants=template.max_signals,
             )
-
-
-def _refresh_variant_lifecycle(variant: Product, template: Product) -> None:
-    """Refresh new and reused rows with the same seller-local TTL policy."""
-    now = datetime.now(UTC)
-    variant.last_synced_at = now
-    expiration = now + timedelta(days=template.variant_ttl_days or 30)
-    if variant.expires_at is None or variant.expires_at < expiration:
-        variant.expires_at = expiration
+            ids.extend(variant.product_id for variant in variants)
+        return ids
 
 
 def generate_variants_from_signals(
@@ -79,6 +87,9 @@ def generate_variants_from_signals(
     signals: list[dict],
     brief: str,
     our_agent_url: str | None = None,
+    targeting_key_ids: dict | None = None,
+    axe_include_key: str | None = None,
+    max_variants: int | None = None,
 ) -> list[Product]:
     """Generate product variants from template and signals.
 
@@ -97,13 +108,16 @@ def generate_variants_from_signals(
         signals: List of signal dicts from signals agent
         brief: Buyer's brief (for variant customization)
         our_agent_url: Our sales agent URL to match deployment (optional)
+        max_variants: Stop after this many variants are generated or updated (optional)
 
     Returns:
         List of generated/updated Product variants
     """
-    variants = []
+    variants: list[Product] = []
 
     for signal in signals:
+        if max_variants is not None and len(variants) >= max_variants:
+            break
         try:
             # Extract activation key from signal for our deployment
             activation_key = extract_activation_key(signal, our_agent_url)
@@ -113,28 +127,58 @@ def generate_variants_from_signals(
                     f"matching our deployment {our_agent_url or 'any'}"
                 )
                 continue
+            if not activation_key_can_target(activation_key, targeting_key_ids, axe_include_key):
+                logger.warning(
+                    f"Signal {signal.get('signal_agent_segment_id')} has an activation key that cannot "
+                    f"be applied to GAM targeting for tenant; omitting its variant"
+                )
+                continue
 
-            # Generate variant ID (deterministic)
             variant_id = generate_variant_id(template.product_id, activation_key)
-
-            variant = products.get_or_create_variant(
+            build = partial(
+                create_variant_from_template,
                 template,
+                signal,
+                activation_key,
                 variant_id,
-                partial(create_variant_from_template, template, signal, activation_key, variant_id, brief),
+                brief,
+                targeting_key_ids=targeting_key_ids,
+                axe_include_key=axe_include_key,
             )
-            _refresh_variant_lifecycle(variant, template)
+            variant, created = products.get_or_create_variant(template, variant_id, build)
+            if created:
+                variants.append(variant)
+                continue
+            # The stored key is the booking key, even after a concurrent insert.
+            if (
+                not variant.is_dynamic_variant
+                or variant.parent_product_id != template.product_id
+                or not activation_key_can_target(variant.activation_key, targeting_key_ids, axe_include_key)
+            ):
+                continue
+            variant = repair_variant_from_template(
+                variant,
+                template,
+                products,
+                targeting_key_ids=targeting_key_ids,
+                axe_include_key=axe_include_key,
+            )
+            _refresh_lifecycle(variant, template)
             variants.append(variant)
-
-            logger.info(
-                f"Created dynamic variant {variant_id} from template {template.product_id} "
-                f"for signal {signal.get('signal_agent_segment_id')}"
-            )
-
-        except VariantNameTooLong:
-            logger.exception("Failed to generate a variant for template %s", template.product_id)
-            continue
+        except (VariantNameTooLong, OperatorRefusal):
+            logger.exception("Skipping refused variant of template %s", template.product_id)
 
     return variants
+
+
+def _agent_urls_match(left: object, right: object) -> bool:
+    """Compare agent URLs by the shared canonical identity rule, falling back only for malformed input."""
+    if left is None or right is None:
+        return False
+    try:
+        return canonical_agent_url(left) == canonical_agent_url(right)
+    except (TypeError, ValueError):
+        return str(left) == str(right)
 
 
 def extract_activation_key(signal: dict, our_agent_url: str | None = None) -> dict | None:
@@ -156,8 +200,9 @@ def extract_activation_key(signal: dict, our_agent_url: str | None = None) -> di
     # If we have our agent URL, find the deployment that matches it
     if our_agent_url:
         for deployment in deployments:
-            destination = deployment.get("destination", {})
-            if destination.get("agent_url") == our_agent_url:
+            destination = deployment.get("destination") or {}
+            deployment_url = deployment.get("agent_url") or destination.get("agent_url")
+            if _agent_urls_match(deployment_url, our_agent_url):
                 # Found our deployment
                 if deployment.get("is_live") and deployment.get("activation_key"):
                     activation_key = deployment["activation_key"]
@@ -171,7 +216,11 @@ def extract_activation_key(signal: dict, our_agent_url: str | None = None) -> di
                         if "segment_id" in activation_key:
                             return activation_key
 
-    # Fallback: If no URL provided or no matching deployment, use first live deployment
+    # Fallback only when we do not know our agent URL. When our URL is known, a live key
+    # for a different destination must not be used as if it targeted us.
+    if our_agent_url:
+        return None
+
     for deployment in deployments:
         if deployment.get("is_live") and deployment.get("activation_key"):
             activation_key = deployment["activation_key"]
@@ -211,10 +260,117 @@ def generate_variant_id(template_id: str, activation_key: dict) -> str:
     return f"{template_id}__variant_{hash_suffix}"
 
 
+_INVENTORY_CONFIG_KEYS = ("targeted_ad_unit_ids", "targeted_placement_ids", "include_descendants")
+
+
+def _has_gam_inventory(config: dict | None) -> bool:
+    if not config:
+        return False
+    return bool(config.get("targeted_ad_unit_ids") or config.get("targeted_placement_ids"))
+
+
+def _template_inventory_config(template: Product) -> dict:
+    effective = template.effective_implementation_config
+    return {key: effective[key] for key in _INVENTORY_CONFIG_KEYS if key in effective}
+
+
+def _variant_targeting_needs_repair(
+    variant: Product,
+    template: Product,
+    targeting_key_ids: dict | None,
+    axe_include_key: str | None,
+) -> tuple[bool, dict | None]:
+    """Whether *variant* needs its signal targeting merged, and the merged config."""
+    activation_key = variant.activation_key
+    if not activation_key_can_target(activation_key, targeting_key_ids, axe_include_key):
+        return False, None
+    base_config = variant.implementation_config or template.effective_implementation_config
+    merged = merge_activation_key_targeting(base_config, activation_key, targeting_key_ids, axe_include_key)
+    return merged != (variant.implementation_config or {}), merged
+
+
+def repair_variant_from_template(
+    variant: Product,
+    template: Product,
+    products: ProductRepository,
+    *,
+    targeting_key_ids: dict | None = None,
+    axe_include_key: str | None = None,
+) -> Product:
+    """Fill in the template data a legacy variant was stored without (#2291).
+
+    Preserve negotiated pricing and seller inventory. Visibility follows the
+    current template when the catalogue is read, even without fresh signals.
+
+    Calls that find something to fill re-read the variant under a row lock
+    (``ProductRepository.lock_for_pricing_repair``) before writing, so two app
+    instances repairing the same legacy variant cannot both insert the same
+    pricing rows and trip ``uq_pricing_options_option_id``. The variant must be
+    read with ``pricing_options`` loaded (``get_by_id_with_pricing`` or
+    ``list_for_offer``); the returned row is the one carrying the repair.
+
+    A variant whose activation key cannot be resolved through the tenant's key
+    mapping is left unchanged; callers must not offer it (the catalogue read
+    filters it out before conversion).
+    """
+    if variant.activation_key and not activation_key_can_target(
+        variant.activation_key, targeting_key_ids, axe_include_key
+    ):
+        return variant
+    template_channels: list[str] = getattr(template, "channels", None) or []
+    needs_channels = not getattr(variant, "channels", None) and bool(template_channels)
+    needs_targeting, _ = _variant_targeting_needs_repair(variant, template, targeting_key_ids, axe_include_key)
+    template_inventory = _template_inventory_config(template)
+    needs_inventory = (
+        not variant.inventory_profile_id
+        and not _has_gam_inventory(variant.implementation_config)
+        and _has_gam_inventory(template_inventory)
+    )
+    if not needs_channels and variant.pricing_options and not needs_targeting and not needs_inventory:
+        return variant
+    locked = products.lock_for_pricing_repair(variant.product_id)
+    if locked is None:
+        return variant
+    if needs_channels and not getattr(locked, "channels", None):
+        locked.channels = list(template_channels)
+    if (
+        not locked.inventory_profile_id
+        and not _has_gam_inventory(locked.implementation_config)
+        and _has_gam_inventory(template_inventory)
+    ):
+        locked.implementation_config = {**(locked.implementation_config or {}), **template_inventory}
+    if not locked.pricing_options:
+        locked.pricing_options = _pricing_options_from_template(template, locked.product_id)
+    if locked.activation_key:
+        base_config = locked.implementation_config or template.effective_implementation_config
+        merged = merge_activation_key_targeting(base_config, locked.activation_key, targeting_key_ids, axe_include_key)
+        if merged != (locked.implementation_config or {}):
+            locked.implementation_config = merged
+    return locked
+
+
+def _pricing_options_from_template(template: Product, variant_id: str) -> list[PricingOption]:
+    """New PricingOption rows copying *template*'s pricing options onto *variant_id* (#2291)."""
+    return [
+        PricingOption.create(
+            tenant_id=template.tenant_id,
+            product_id=variant_id,
+            pricing_option_id=option.pricing_option_id,
+            **pricing_option_terms(option),
+        )
+        for option in template.pricing_options
+    ]
+
+
+# Identity, lifecycle, access and the effective profile data are handled explicitly.
 _VARIANT_OWNED_COLUMNS = frozenset(
     {
         "tenant_id",
         "product_id",
+        "format_ids",
+        "format_options",
+        "inventory_profile_id",
+        "implementation_config",
         "name",
         "description",
         "allowed_principal_ids",
@@ -239,7 +395,14 @@ _VARIANT_OWNED_COLUMNS = frozenset(
 
 
 def create_variant_from_template(
-    template: Product, signal: dict, activation_key: dict, variant_id: str, brief: str
+    template: Product,
+    signal: dict,
+    activation_key: dict,
+    variant_id: str,
+    brief: str,
+    *,
+    targeting_key_ids: dict | None = None,
+    axe_include_key: str | None = None,
 ) -> Product:
     """Create a new product variant from template.
 
@@ -254,23 +417,33 @@ def create_variant_from_template(
         New Product variant
     """
     name = customize_name(template.name, signal, activation_key, template.variant_name_template)
-    name_limit = Product.name.property.columns[0].type.length
-    if len(name) > name_limit:
-        raise VariantNameTooLong(f"Signal-generated product name exceeds the stored limit of {name_limit} characters")
+    limit = Product.name.property.columns[0].type.length
+    if len(name) > limit:
+        raise VariantNameTooLong(f"Generated name exceeds {limit} characters")
 
-    # Inherit mapped data by default. Variant identity, lifecycle and access have explicit owners.
-    variant_data = mapped_column_values(template, _VARIANT_OWNED_COLUMNS)
-    variant_data.update(
+    # Keep the effective profile snapshot used for GAM booking, including
+    # its publisher selectors. A variant does not retain a live profile link.
+    contract = template.format_contract
+    variant = Product(
+        **mapped_column_values(template, _VARIANT_OWNED_COLUMNS),
         tenant_id=template.tenant_id,
         product_id=variant_id,
         name=name,
         description=customize_description(
             template.description, signal, activation_key, brief, template.variant_description_template
         ),
+        format_ids=None if contract.format_options else deepcopy(list(contract.format_ids) or None),
+        format_options=[stored_declaration(d) for d in contract.format_options] if contract.format_options else None,
+        implementation_config=merge_activation_key_targeting(
+            template.effective_implementation_config,
+            activation_key,
+            targeting_key_ids,
+            axe_include_key,
+        ),
         publisher_selections=ProductPublisherSelection.from_selectors(
             template.tenant_id, template.stored_publisher_properties
         ),
-        allowed_principal_ids=None,
+        pricing_options=_pricing_options_from_template(template, variant_id),
         is_custom=False,
         is_dynamic=False,
         is_dynamic_variant=True,
@@ -278,11 +451,25 @@ def create_variant_from_template(
         activation_key=deepcopy(activation_key),
         signal_metadata={
             key: deepcopy(signal.get(key))
-            for key in ("signal_agent_segment_id", "name", "description", "data_provider", "coverage_percentage")
+            for key in (
+                "signal_agent_segment_id",
+                "name",
+                "description",
+                "data_provider",
+                "coverage_percentage",
+            )
         },
     )
+    _refresh_lifecycle(variant, template)
+    return variant
 
-    return Product(**variant_data)
+
+def _refresh_lifecycle(variant: Product, template: Product) -> None:
+    now = datetime.now(UTC)
+    variant.last_synced_at = now
+    expires_at = now + timedelta(days=template.variant_ttl_days or 30)
+    if not variant.expires_at or variant.expires_at < expires_at:
+        variant.expires_at = expires_at
 
 
 def customize_name(

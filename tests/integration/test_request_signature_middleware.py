@@ -134,7 +134,6 @@ from adcp.signing.jwks import StaticJwksResolver
 from adcp.signing.verifier import _MAX_PARAM_LEN as _SDK_MAX_PARAM_LEN
 from anyio.from_thread import start_blocking_portal
 
-from tests.factories.request import CreateMediaBuyRequestFactory
 from tests.harness._base import BareIntegrationEnv
 from tests.helpers import assert_envelope_shape
 from tests.helpers.asgi_wire import send_wire_messages, truncated_body
@@ -168,6 +167,7 @@ from tests.helpers.signing import (
     narrowed_none,
     request_headers,
     seed_principal,
+    signed_create_media_buy,
     signed_headers,
     signed_probe,
     tampered_signing_body,
@@ -1141,38 +1141,6 @@ class TestTheVerifierIsHandedTheWireBytes:
     capture at all, and this one cannot see whether a handler behind it was starved.
     """
 
-    @staticmethod
-    def _signed_media_buy_request(private_key: Any, token: str) -> tuple[dict[str, str], bytes]:
-        """A signed POST to the spend-committing route, and the exact bytes sent.
-
-        The body is signed byte-for-byte as it goes on the wire, ``content-digest``
-        covered, and it is a body ``create_media_buy`` ACCEPTS. That is a load this
-        class has to carry on #1721 and did not before: the signature is read inside
-        ``_resolve_identity``, which ``invoke_tool`` reaches only AFTER
-        ``validated_request`` has parsed the payload (``serve``,
-        ``src/core/tools/_boundary.py``), so a body the DTO refuses is answered
-        INVALID_REQUEST with the verifier never called and the whole checklist
-        ungraded. The #1291 middleware sat ahead of the route and had no such
-        dependency, which is why the body it signed was a sketch.
-
-        The baseline comes from ``CreateMediaBuyRequestFactory`` — the one owner of "a
-        conformant create_media_buy payload" — rather than a hand-typed dict that would
-        silently stop validating the next time the DTO's required set moved, taking the
-        grade with it. What the route then makes of it beyond validation is still not
-        this class's subject: nothing below asserts a 200, only that no SIGNATURE
-        refusal was rendered.
-        """
-        wire_body = json.dumps(CreateMediaBuyRequestFactory.payload()).encode()
-        headers = signed_headers(
-            private_key,
-            token,
-            method="POST",
-            path=REWRITTEN_ADCP_PATH,
-            body=wire_body,
-            extra={"Content-Type": "application/json"},
-        )
-        return headers, wire_body
-
     def test_signature_over_wire_bytes_verifies_on_a_body_carrying_route(self, integration_db, counterparty_keypair):
         """R-M5(b) — graded directly, four assertions, each with its own diagnosis.
 
@@ -1186,7 +1154,7 @@ class TestTheVerifierIsHandedTheWireBytes:
         with BareIntegrationEnv(tenant_id=SIGNING_TENANT_ID, principal_id=SIGNING_PRINCIPAL_ID) as env:
             token = seed_principal(env)
             client = env.get_rest_client()
-            headers, wire_body = self._signed_media_buy_request(private_key, token)
+            headers, wire_body = signed_create_media_buy(private_key, token)
 
             with (
                 _declared_posture(**bucketed_declaration("supported", *LADDER_OPERATIONS)),
@@ -1232,7 +1200,7 @@ class TestTheVerifierIsHandedTheWireBytes:
         with BareIntegrationEnv(tenant_id=SIGNING_TENANT_ID, principal_id=SIGNING_PRINCIPAL_ID) as env:
             token = seed_principal(env)
             client = env.get_rest_client()
-            headers, wire_body = self._signed_media_buy_request(private_key, token)
+            headers, wire_body = signed_create_media_buy(private_key, token)
 
             with (
                 assert_counter_delta(

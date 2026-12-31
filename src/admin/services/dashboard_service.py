@@ -23,6 +23,7 @@ class DashboardService:
     def __init__(self, tenant_id: str):
         self.tenant_id = tenant_id
         self._tenant: Tenant | None = None
+        self._uses_gam = False
         self._validate_tenant_id()
 
     def _validate_tenant_id(self):
@@ -38,7 +39,19 @@ class DashboardService:
 
                 stmt = select(Tenant).filter_by(tenant_id=self.tenant_id)
                 self._tenant = db_session.scalars(stmt).first()
+                # Read while the row is attached: the property loads adapter_config lazily,
+                # and the row this method returns outlives its session.
+                self._uses_gam = self._tenant is not None and self._tenant.is_gam_tenant
         return self._tenant
+
+    def uses_gam(self) -> bool:
+        """Whether the tenant is on Google Ad Manager (``Tenant.is_gam_tenant``).
+
+        The dashboard shows its Reports link on this answer, and ``operations.reporting``
+        refuses on the same property, so the link is shown exactly when the page answers.
+        """
+        self.get_tenant()
+        return self._uses_gam
 
     def get_dashboard_metrics(self) -> dict[str, Any]:
         """Get all dashboard metrics using single data source pattern.

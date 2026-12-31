@@ -66,6 +66,30 @@ def _base_patches(mock_uow, convert_fn=None):
     ]
 
 
+class TestDynamicVariantsExceptionPropagation:
+    """UC-001-MAIN-41: only a failure to reach the signals service may degrade."""
+
+    @pytest.mark.asyncio
+    async def test_type_error_propagates(self):
+        with ProductEnv() as env:
+            env.mock["dynamic_variants"].side_effect = TypeError("broken generator")
+            with pytest.raises(TypeError, match="broken generator"):
+                await env.call_impl(brief="brief")
+
+    @pytest.mark.asyncio
+    async def test_runtime_error_is_graceful(self):
+        from src.services.dynamic_products import generate_variants_for_brief
+
+        with ProductEnv() as env, patch("src.services.dynamic_products.get_signals_agent_registry") as registry:
+            env.add_product(product_id="static")
+            env.mock["uow"].return_value.products.signal_template_ids.return_value = {"template"}
+            registry.return_value.get_signals = AsyncMock(side_effect=RuntimeError("Connection refused"))
+            env.mock["dynamic_variants"].side_effect = generate_variants_for_brief
+            response = await env.call_impl(brief="brief")
+            registry.return_value.get_signals.assert_awaited_once()
+            assert [product.product_id for product in response.products] == ["static"]
+
+
 class TestDynamicPricingExceptionPropagation:
     """Dynamic pricing fail-open.
 

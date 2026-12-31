@@ -42,6 +42,8 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
+from fastapi.routing import iter_route_contexts
+
 from tests.harness.transport import Transport
 
 # {name} groups in a REST path template, e.g. "media_buy_id" from
@@ -181,11 +183,10 @@ class AddressTable:
 
         known_tool_names = {name for (name, t) in self._by_tool_transport if t in (Transport.MCP, Transport.A2A)}
 
-        for route in rest_app.routes:
-            path = getattr(route, "path", "")
-            endpoint = getattr(route, "endpoint", None)
-            methods = getattr(route, "methods", None)
-            if not path.startswith("/api/v1") or endpoint is None or not methods:
+        # Route contexts include prefixes contributed by each parent router.
+        for route in iter_route_contexts(rest_app.routes):
+            path, endpoint, methods = route.path, route.endpoint, route.methods
+            if not path or not path.startswith("/api/v1/") or endpoint is None or not methods:
                 continue
             tool_name = endpoint.__name__
             if tool_name not in known_tool_names:

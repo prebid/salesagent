@@ -513,6 +513,8 @@ def convert_product_model_to_schema(
         product_data["data_provider_signals"] = product_model.data_provider_signals
     if product_model.forecast is not None:
         product_data["forecast"] = product_model.forecast
+    if product_model.enforced_policies is not None:
+        product_data["enforced_policies"] = product_model.enforced_policies
     # expires_at is a PINNED field (core/product.json /properties/expires_at, 3.1.1) and is
     # emitted on get_products. The strip that hid it is gone; this copy is what puts a
     # stored value on the wire. A NULL column stays absent (exclude_none).
@@ -530,8 +532,5 @@ def convert_product_model_to_schema(
     # ``hasattr`` swallows an ``AttributeError`` raised INSIDE the getter, so a genuine
     # fault in the property would have been masked by silently reading the raw column.
     product_data["implementation_config"] = product_model.effective_implementation_config
-
-    # Principal access control (internal field)
-    product_data["allowed_principal_ids"] = getattr(product_model, "allowed_principal_ids", None)
 
     return Product(**product_data)

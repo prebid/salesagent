@@ -12,12 +12,11 @@ from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.database.integrity import resolve_or_write
-from src.core.database.models import InventoryProfile, PricingOption, Product, Publisher, Tenant
-from src.core.database.product_pricing import pricing_option_terms
+from src.core.database.models import InventoryProfile, Product, Publisher, Tenant
 from src.core.database.repositories.base import Repository
 from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
@@ -77,6 +76,14 @@ def offer_refusal(product: Product, publisher_properties: list[dict], catalog: P
     return format_option_refusal(authored or product.format_options, publisher_properties, catalog)
 
 
+_OFFER_LOADS = (
+    selectinload(Product.pricing_options),
+    selectinload(Product.publisher_selections),
+    selectinload(Product.inventory_profile).selectinload(InventoryProfile.publisher_selections),
+    selectinload(Product.tenant).selectinload(Tenant.publishers).selectinload(Publisher.format_options),
+)
+
+
 class ProductRepository(SessionEffectsMixin, Repository):
     """Tenant-scoped data access for Product.
 
@@ -128,6 +135,29 @@ class ProductRepository(SessionEffectsMixin, Repository):
             )
         ).first()
 
+    def lock_for_pricing_repair(self, product_id: str) -> Product | None:
+        """Load a product row under ``FOR UPDATE`` and reload its pricing options.
+
+        A legacy variant with no pricing rows can be discovered by two app instances at
+        once. Both would build the same pricing rows and the loser's commit would fail
+        ``uq_pricing_options_option_id`` (#2291). The row lock serialises the repair: the
+        second caller waits until the first commits, then reloads ``pricing_options`` and
+        sees the rows the first inserted. Only the pricing relationship is refreshed, so
+        other pending field changes made by the caller are kept.
+        """
+        stmt = (
+            select(Product)
+            .where(
+                Product.tenant_id == self._tenant_id,
+                Product.product_id == product_id,
+            )
+            .with_for_update()
+        )
+        product = self._session.scalars(stmt).first()
+        if product is not None:
+            self._session.expire(product, ["pricing_options"])
+        return product
+
     # ------------------------------------------------------------------
     # List queries
     # ------------------------------------------------------------------
@@ -145,6 +175,42 @@ class ProductRepository(SessionEffectsMixin, Repository):
         )
         return list(self._session.execute(stmt).unique().scalars().all())
 
+    def list_dynamic_templates(self) -> list[Product]:
+        """Live dynamic product templates for the tenant.
+
+        A TEMPLATE, not a variant: ``is_dynamic`` marks the row the signals-driven
+        variants are generated FROM, and the generated variants carry
+        ``is_dynamic_variant`` instead. ``archived_at IS NULL`` keeps retired
+        templates from producing new variants.
+
+        Deliberately not ``list_all()`` filtered in Python: that query fetches every
+        product for the tenant with two eager loads, so filtering afterwards would
+        load the whole catalogue to find a handful of templates.
+        """
+        return list(
+            self._session.scalars(
+                select(Product)
+                .options(*_OFFER_LOADS)
+                .where(*self._active_template_filters())
+                .order_by(Product.product_id)
+            ).all()
+        )
+
+    def _active_template_filters(self) -> tuple[ColumnElement[bool], ...]:
+        return (
+            Product.tenant_id == self._tenant_id,
+            Product.is_dynamic.is_(True),
+            Product.is_dynamic_variant.is_(False),
+            Product.archived_at.is_(None),
+        )
+
+    def signal_template_ids(self) -> set[str]:
+        """Only scalar values leave the read transaction before the signals call."""
+        rows = self._session.execute(
+            select(Product.product_id, Product.signals_agent_ids).where(*self._active_template_filters())
+        )
+        return {product_id for product_id, agents in rows if agents is None or agents}
+
     def list_for_offer(self, product_ids: Collection[str] | None = None) -> list[Product]:
         """The tenant's products, or only *product_ids*, loaded for :func:`offered_products` and conversion.
 
@@ -154,31 +220,12 @@ class ProductRepository(SessionEffectsMixin, Repository):
         """
         stmt = (
             select(Product)
-            .options(
-                selectinload(Product.pricing_options),
-                selectinload(Product.publisher_selections),
-                selectinload(Product.inventory_profile).selectinload(InventoryProfile.publisher_selections),
-                selectinload(Product.tenant).selectinload(Tenant.publishers).selectinload(Publisher.format_options),
-            )
+            .options(*_OFFER_LOADS)
             .where(Product.tenant_id == self._tenant_id)
             .order_by(Product.product_id)
         )
         if product_ids is not None:
             stmt = stmt.where(Product.product_id.in_(list(product_ids)))
-        return list(self._session.scalars(stmt).all())
-
-    def list_dynamic_templates(self) -> list[Product]:
-        """Active templates with the pricing their generated variants inherit."""
-        stmt = (
-            select(Product)
-            .options(
-                selectinload(Product.pricing_options),
-                selectinload(Product.publisher_selections),
-                selectinload(Product.inventory_profile).selectinload(InventoryProfile.publisher_selections),
-            )
-            .where(Product.tenant_id == self._tenant_id, Product.is_dynamic.is_(True), Product.archived_at.is_(None))
-            .order_by(Product.product_id)
-        )
         return list(self._session.scalars(stmt).all())
 
     def list_by_ids(self, product_ids: list[str]) -> list[Product]:
@@ -210,32 +257,26 @@ class ProductRepository(SessionEffectsMixin, Repository):
                     f"Tenant mismatch: product.tenant_id={product.tenant_id!r} != repository tenant_id={self._tenant_id!r}"
                 )
 
-    def get_or_create_variant(self, template: Product, variant_id: str, build: Callable[[], Product]) -> Product:
-        """Create or repair one variant; a concurrent winner owns its existing pricing."""
+    def get_or_create_variant(
+        self, template: Product, variant_id: str, build: Callable[[], Product]
+    ) -> tuple[Product, bool]:
+        """Resolve concurrent discoveries to one row, isolating a refused insert and its effects."""
         self._require_owned(template)
+        created: Product | None = None
         with self.savepoint():
-            candidate = self.get_by_id_with_pricing(variant_id)
-            is_new = candidate is None
-            if candidate is None:
-                candidate = build()
 
-            def complete_variant() -> Product | None:
-                row = self.get_by_id_with_pricing(variant_id, refresh=True)
-                return row if row is not None and row.pricing_options else None
+            def current() -> Product | None:
+                return self.get_by_id_with_pricing(variant_id, refresh=True)
 
-            def write() -> None:
-                self.inherit_missing_variant_pricing(candidate, template)
-                if is_new:
-                    self.create(candidate)
+            def insert() -> None:
+                nonlocal created
+                created = self.create(build())
 
-            existing = resolve_or_write(
-                self._session,
-                conflict=complete_variant,
-                write=write,
-                constraint=("products_pkey", "uq_pricing_options_option_id"),
-            )
-            variant = existing if existing is not None else candidate
-        return variant
+            winner = resolve_or_write(self._session, conflict=current, write=insert, constraint="products_pkey")
+            if winner is not None:
+                return winner, False
+            assert created is not None
+            return created, True
 
     def create(self, product: Product) -> Product:
         """Persist a new product within this tenant.
@@ -282,22 +323,3 @@ class ProductRepository(SessionEffectsMixin, Repository):
         refuse_outside_common_intersection(product)
         self._session.flush()
         return product
-
-    # ------------------------------------------------------------------
-    # PricingOption queries
-    # ------------------------------------------------------------------
-
-    def inherit_missing_variant_pricing(self, variant: Product, template: Product) -> None:
-        """Complete an unpriced variant once, preserving any existing pricing."""
-        self._require_owned(variant, template)
-        if variant.pricing_options:
-            return
-        variant.pricing_options = [
-            PricingOption.create(
-                tenant_id=self._tenant_id,
-                product_id=variant.product_id,
-                pricing_option_id=option.pricing_option_id,
-                **pricing_option_terms(option),
-            )
-            for option in template.pricing_options
-        ]

@@ -22,6 +22,7 @@ from scripts.audit import run_identity, storyboard_runner_score
 from tests._collection_manifest import IncompleteLivenessRun, ManifestNotFound
 from tests.harness.admin_accounts import AdminTransport
 from tests.harness.transport import Transport
+from tests.helpers import adcp_pinned_schema
 from tests.helpers.bdd_transport import NODEID_TRANSPORTS
 from tests.helpers.run_identity_record import write_run_identity
 
@@ -316,3 +317,75 @@ def test_an_in_process_row_selected_by_the_in_network_manifest_is_refused(tmp_pa
 
     with pytest.raises(IncompleteLivenessRun, match=r"\['mcp'\]"):
         sb.build(FIXTURE / "repo", _copy_artifacts(tmp_path, E2E_MANIFEST, select_mcp))
+
+
+def test_offered_is_derived_from_the_advertised_tools() -> None:
+    advertised = sorted(sb.storyboard_coverage_map.ADVERTISED_TOOLS)
+    assert sb.offering(None) == {"offered": True, "missing_tools": []}
+    assert sb.offering([advertised[0], "not_a_tool"]) == {"offered": True, "missing_tools": ["not_a_tool"]}
+    assert sb.offering(["not_a_tool", "nor_this"]) == {"offered": False, "missing_tools": ["nor_this", "not_a_tool"]}
+    # The same rule the storyboard table gates on, not a restatement of it.
+    gate = sb.storyboard_coverage_map.advertises_required_tools
+    for tools in ([advertised[0], "not_a_tool"], ["not_a_tool", "nor_this"], []):
+        assert sb.offering(tools)["offered"] is gate(set(tools), set(advertised))
+
+
+def _is_pinned_adcp_task(tool: str) -> bool:
+    """True when the pinned AdCP schema tree has a request schema for *tool*.
+
+    ``adcp_pinned_schema.load`` raises on a bare name the spec defines in two
+    categories (``list_creative_formats`` is in both ``creative/`` and
+    ``media-buy/``), so ambiguity still counts as defined; only absence does not.
+    """
+    try:
+        adcp_pinned_schema.load(f"{tool.replace('_', '-')}-request.json")
+    except adcp_pinned_schema.PinnedSchemaError as exc:
+        return "ambiguous" in str(exc)
+    return True
+
+
+def test_every_use_case_names_pinned_adcp_tasks() -> None:
+    """A new BR-UC-* use case is triaged into the tools map, never defaulted to offered."""
+    repo = Path(__file__).resolve().parents[2]
+    use_cases = {
+        sb.use_case(f.stem)
+        for f in (repo / sb.FEATURES_SUBDIR).glob("*.feature")
+        if sb.use_case(f.stem).startswith("BR-UC-")
+    }
+    tools = sb.use_case_tools(repo)
+    assert sorted(use_cases - set(tools)) == [], f"add these to {sb.USE_CASE_TOOLS}"
+    assert sorted(set(tools) - use_cases) == [], f"stale entries in {sb.USE_CASE_TOOLS}"
+    unknown = sorted({name for names in tools.values() for name in names if not _is_pinned_adcp_task(name)})
+    assert unknown == [], f"not AdCP tasks at the pinned spec: {unknown}"
+    assert sb.offering(tools["BR-UC-002"])["offered"] is True
+    assert sb.offering(tools["BR-UC-014"])["offered"] is False
+
+
+@pytest.mark.parametrize(
+    "body",
+    ["use_cases:\n  BR-UC-019: []\n", "use_cases:\n  BR-UC-001: get_products\n", 'use_cases:\n  BR-UC-001: [""]\n'],
+)
+def test_a_malformed_tools_entry_is_refused(tmp_path: Path, body: str) -> None:
+    (tmp_path / sb.USE_CASE_TOOLS).parent.mkdir(parents=True)
+    (tmp_path / sb.USE_CASE_TOOLS).write_text(body, encoding="utf-8")
+    with pytest.raises(ValueError, match="must list at least one tool name"):
+        sb.use_case_tools(tmp_path)
+
+
+def test_a_missing_tools_map_is_refused(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="use-case-tools.yaml"):
+        sb.use_case_tools(tmp_path)
+
+
+def test_only_the_required_obligation_map_refuses_absence(tmp_path: Path) -> None:
+    # One loader body; the optional maps keep reading an absent file as empty.
+    assert sb.ledger.load_obligation_section(tmp_path, sb.USE_CASE_TOOLS, "use_cases", required=False) is None
+    assert sb.ledger.load_issue_map(tmp_path) == {}
+    assert sb.ledger.load_wireability(tmp_path) == {}
+    assert sb.ledger.load_wireability_untriaged(tmp_path) == set()
+
+
+def test_features_carry_their_offering(board: dict) -> None:
+    # The fixture map lists BR-UC-900 with one tool no agent advertises.
+    (row,) = [f for f in board["features"] if f["use_case"] == "BR-UC-900"]
+    assert (row["offered"], row["missing_tools"]) == (False, ["not_a_tool"])

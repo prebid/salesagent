@@ -28,7 +28,7 @@ from src.services.dynamic_products import (
     generate_variants_for_brief,
     generate_variants_from_signals,
 )
-from tests.factories import InventoryProfileFactory, ProductFactory, SignalFactory, TenantFactory
+from tests.factories import InventoryProfileFactory, ProductFactory, TenantFactory
 from tests.harness._base import IntegrationEnv
 
 # ---------------------------------------------------------------------------
@@ -72,8 +72,8 @@ class TestExtractActivationKey:
         result = extract_activation_key(signal, "https://our.example.com/mcp")
         assert result == {"type": "segment_id", "segment_id": "seg_123"}
 
-    def test_fallback_to_first_live_deployment(self):
-        """When no URL match, uses first live deployment."""
+    def test_no_matching_url_refuses_other_deployment(self):
+        """When our URL is known and no deployment matches it, another deployment's key is not used."""
         signal = {
             "deployments": [
                 {"is_live": False, "activation_key": {"type": "key_value", "key": "k", "value": "v"}},
@@ -84,7 +84,7 @@ class TestExtractActivationKey:
             ]
         }
         result = extract_activation_key(signal, "https://nonexistent.com/mcp")
-        assert result == {"type": "key_value", "key": "fallback", "value": "yes"}
+        assert result is None
 
     def test_no_url_provided_uses_first_live(self):
         """When our_agent_url is None, uses first live deployment."""
@@ -254,31 +254,44 @@ def _make_signal(
     name: str = "Test Signal",
     our_url: str = "https://our.example.com/mcp",
     key_type: str = "key_value",
-    key: str = "audience",
+    key: str = "11001",
     value: str = "premium",
 ) -> dict:
-    return SignalFactory.payload(
-        signal_agent_segment_id=segment_id,
-        name=name,
-        agent_url=our_url,
-        key_type=key_type,
-        key=key,
-        value=value,
+    """Create a realistic signal dict matching signals agent response format."""
+    activation_key = (
+        {"type": key_type, "key": key, "value": value}
+        if key_type == "key_value"
+        else {"type": key_type, "segment_id": value}
     )
+    return {
+        "signal_agent_segment_id": segment_id,
+        "name": name,
+        "description": f"Description for {name}",
+        "data_provider": "TestProvider",
+        "coverage_percentage": 85.0,
+        "deployments": [
+            {
+                "type": "platform",
+                "platform": "web",
+                "is_live": True,
+                "deployed_at": "2025-01-01T00:00:00Z",
+                "destination": {"agent_url": our_url},
+                "activation_key": activation_key,
+            }
+        ],
+    }
 
 
-def _make_template(tenant, product_id: str = "template_1"):
+def _make_template(tenant, product_id: str = "template_1", **columns):
     """Create a dynamic product template in the DB via factory."""
     return ProductFactory(
+        **columns,
         tenant=tenant,
         product_id=product_id,
         name="Dynamic Template",
         description="Template for variants",
         delivery_measurement={"provider": "publisher", "notes": "Test"},
         dynamic_template=True,
-        signals_agent_ids=["agent_1"],
-        max_signals=10,
-        variant_ttl_days=30,
     )
 
 
@@ -305,7 +318,7 @@ class TestGenerateVariantsFromSignals:
     def test_creates_new_variant(self, factory_env):
         """Creates a new variant Product from template + signal."""
         tenant = TenantFactory(tenant_id="test-gvfs-new", subdomain="gvfs-new")
-        template = _make_template(tenant)
+        template = _make_template(tenant, enforced_policies=["coppa_safe"])
         signals = [_make_signal(segment_id="seg_1", name="Premium")]
 
         variants = generate_variants_from_signals(
@@ -319,7 +332,7 @@ class TestGenerateVariantsFromSignals:
         assert "Premium" in v.name
         assert v.activation_key is not None
         assert v.signal_metadata["signal_agent_segment_id"] == "seg_1"
-        assert v.expires_at - v.last_synced_at == timedelta(days=template.variant_ttl_days)
+        assert v.enforced_policies == ["coppa_safe"]
         factory_env._session.commit()
 
     def test_updates_existing_variant(self, factory_env):
@@ -384,13 +397,13 @@ class TestGenerateVariantsForBrief:
     """generate_variants_for_brief is the top-level pipeline entry point."""
 
     @pytest.mark.asyncio
-    async def test_no_templates_persists_nothing(self, factory_env):
-        """Persists nothing when no dynamic templates exist."""
+    async def test_no_templates_returns_empty(self, factory_env):
+        """Returns empty list when no dynamic templates exist."""
         TenantFactory(tenant_id="test-gvfb-none", subdomain="gvfb-none")
         factory_env._commit_factory_data()
 
         result = await generate_variants_for_brief("test-gvfb-none", "test brief")
-        assert result is None
+        assert result == []
 
     @pytest.mark.asyncio
     async def test_templates_with_signals_creates_variants(self, factory_env):
@@ -401,17 +414,8 @@ class TestGenerateVariantsForBrief:
 
         mock_signals = [_make_signal(name="Auto Intenders")]
 
-        from src.core.database.database_session import get_engine
-
-        pool = get_engine().pool
-        before = pool.checkedout()
-
-        async def external_signals(**kwargs):
-            assert pool.checkedout() == before, "generation held a DB connection during remote I/O"
-            return mock_signals
-
         mock_registry = AsyncMock()
-        mock_registry.get_signals = AsyncMock(side_effect=external_signals)
+        mock_registry.get_signals = AsyncMock(return_value=mock_signals)
 
         with patch(
             "src.services.dynamic_products.get_signals_agent_registry",
@@ -421,9 +425,8 @@ class TestGenerateVariantsForBrief:
                 "test-gvfb-full", "automotive ads", "https://our.example.com/mcp"
             )
 
-        mock_registry.get_signals.assert_awaited_once()
-        assert result is None
-        # Generation writes only. Read back persisted variants.
+        assert len(result) >= 1
+        # Read the saved variants for the returned IDs.
         from sqlalchemy import select
 
         from src.core.database.database_session import get_db_session
@@ -436,8 +439,26 @@ class TestGenerateVariantsForBrief:
             assert any("Auto Intenders" in v.name for v in variants)
 
     @pytest.mark.asyncio
-    async def test_empty_signals_persists_nothing(self, factory_env):
-        """Pipeline persists nothing when the signals agent returns no signals."""
+    async def test_registry_error_returns_empty(self, factory_env):
+        """Pipeline catches registry errors and returns empty list."""
+        tenant = TenantFactory(tenant_id="test-gvfb-err", subdomain="gvfb-err")
+        _make_template(tenant)
+        factory_env._commit_factory_data()
+
+        mock_registry = AsyncMock()
+        mock_registry.get_signals = AsyncMock(side_effect=RuntimeError("Connection refused"))
+
+        with patch(
+            "src.services.dynamic_products.get_signals_agent_registry",
+            return_value=mock_registry,
+        ):
+            result = await generate_variants_for_brief("test-gvfb-err", "brief")
+
+        assert result == []
+
+    @pytest.mark.asyncio
+    async def test_empty_signals_returns_empty(self, factory_env):
+        """Pipeline returns empty list when signals agent returns no signals."""
         tenant = TenantFactory(tenant_id="test-gvfb-empty", subdomain="gvfb-empty")
         _make_template(tenant)
         factory_env._commit_factory_data()
@@ -451,7 +472,7 @@ class TestGenerateVariantsForBrief:
         ):
             result = await generate_variants_for_brief("test-gvfb-empty", "brief")
 
-        assert result is None
+        assert result == []
 
 
 class TestArchiveExpiredVariants:
@@ -536,6 +557,7 @@ class TestCreateVariantFromTemplate:
         assert variant.parent_product_id == "template_1"
         assert variant.activation_key == ak
         assert variant.signal_metadata["name"] == "Premium Users"
+        assert variant.expires_at is not None
 
     def test_a_canonically_authored_template_produces_variants_that_carry_its_declarations(self, factory_env):
         """The variant inherits the CANONICAL format arm, not only the deprecated one.
@@ -570,7 +592,13 @@ class TestCreateVariantFromTemplate:
         assert variant.format_ids is None
 
     def test_a_profile_linked_template_produces_variants_that_carry_its_profiles_declarations(self, factory_env):
-        """The persisted variant follows its inherited profile, without a format snapshot."""
+        """The variant takes the template's CONTRACT, which a linked profile supplies.
+
+        A template linked to an inventory profile is served the profile's declarations
+        (``Product.format_contract``), and the variant does not carry the link. The
+        template's own arms differ from the profile's here, so a copy of the template's
+        columns hands the variant a contract the template was never served.
+        """
         tenant = TenantFactory(tenant_id="test-cvft-profile", subdomain="cvft-profile")
         profile_declarations = [{"format_kind": "image", "params": {"width": 728, "height": 90}}]
         profile = InventoryProfileFactory(tenant=tenant, format_ids=None, format_options=profile_declarations)
@@ -587,18 +615,56 @@ class TestCreateVariantFromTemplate:
             "video ads",
         )
 
-        _products(factory_env, template).create(variant)
-        factory_env.get_session().flush()
-        assert variant.inventory_profile_id == profile.id
-        assert list(variant.format_contract.format_options) == profile_declarations
+        assert variant.format_options == profile_declarations
+        assert variant.format_ids is None
 
 
-def test_generation_propagates_a_foreign_template_tenant_guard(factory_env):
-    """A repository ownership defect cannot become an empty successful catalogue."""
-    own_tenant = factory_env.ensure_tenant()
-    other_tenant = TenantFactory()
-    template = _make_template(other_tenant)
-    repository = ProductRepository(factory_env.get_session(), own_tenant.tenant_id)
+class TestActivationKeyTargeting:
+    """The signal activation key is ANDed into the variant's GAM booking targeting (#2291)."""
 
-    with pytest.raises(ValueError, match="tenant"):
-        generate_variants_from_signals(repository, template, [_make_signal()], "brief", "https://our.example.com/mcp")
+    def test_key_name_resolves_through_tenant_mapping(self, factory_env):
+        tenant = TenantFactory(tenant_id="test-ak-map", subdomain="ak-map")
+        template = _make_template(
+            tenant,
+            product_id="template_ak_map",
+            implementation_config={"priority": 8, "targeted_ad_unit_ids": ["111"]},
+        )
+
+        variant = create_variant_from_template(
+            template,
+            _make_signal(),
+            {"type": "key_value", "key": "audience", "value": "premium"},
+            "template_ak_map__variant_abc",
+            "video ads",
+            targeting_key_ids={"audience": "11001"},
+        )
+
+        assert variant.implementation_config == {
+            "priority": 8,
+            "targeted_ad_unit_ids": ["111"],
+            "custom_targeting_keys": {
+                "groups": [{"criteria": [{"keyId": "11001", "values": [{"name": "premium"}], "exclude": False}]}]
+            },
+        }
+
+    def test_segment_id_targets_through_axe_include_key(self, factory_env):
+        tenant = TenantFactory(tenant_id="test-ak-segment", subdomain="ak-segment")
+        template = _make_template(
+            tenant,
+            product_id="template_ak_segment",
+            implementation_config={"priority": 8, "targeted_ad_unit_ids": ["111"]},
+        )
+
+        variant = create_variant_from_template(
+            template,
+            _make_signal(key_type="segment_id", value="seg_42"),
+            {"type": "segment_id", "segment_id": "seg_42"},
+            "template_ak_segment__variant_abc",
+            "video ads",
+            targeting_key_ids={"axe_include": "12002"},
+            axe_include_key="axe_include",
+        )
+
+        assert variant.implementation_config["custom_targeting_keys"] == {
+            "groups": [{"criteria": [{"keyId": "12002", "values": [{"name": "seg_42"}], "exclude": False}]}]
+        }

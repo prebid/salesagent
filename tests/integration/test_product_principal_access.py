@@ -91,55 +91,6 @@ def test_product_with_null_allowed_principal_ids(integration_db):
 
 
 @pytest.mark.requires_db
-def test_convert_product_includes_allowed_principal_ids(integration_db):
-    """Test that convert_product_model_to_schema includes allowed_principal_ids."""
-    tenant_id = "test_convert_principal"
-
-    with get_db_session() as session:
-        seed_tenant_with_product_prerequisites(
-            session, tenant_id, subdomain="test-convert", ad_server="mock", billing_plan="basic", is_active=True
-        )
-
-        # Create product with restrictions
-        product_model = Product(
-            product_id="convert_test_product",
-            tenant_id=tenant_id,
-            name="Convert Test Product",
-            description="Test conversion",
-            format_ids=[{"id": "display_300x250", "agent_url": "https://creative.adcontextprotocol.org"}],
-            delivery_type="guaranteed",
-            targeting_template={},
-            implementation_config={},
-            publisher_selections=default_publisher_selections(session, tenant_id),
-            allowed_principal_ids=["allowed_principal"],
-        )
-        session.add(product_model)
-
-        # Create pricing option (required for valid products)
-        pricing_option = PricingOptionFactory.build(
-            tenant_id=tenant_id,
-            product_id="convert_test_product",
-            pricing_model="cpm",
-            rate=10.0,
-            currency="USD",
-            is_fixed=True,
-        )
-        session.add(pricing_option)
-        session.commit()
-
-        # Refresh to load relationships
-        session.refresh(product_model)
-
-        # Convert to schema
-        product_schema = convert_product_model_to_schema(
-            product_model, publisher_properties=product_model.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
-        )
-
-        # Verify allowed_principal_ids is included
-        assert product_schema.allowed_principal_ids == ["allowed_principal"]
-
-
-@pytest.mark.requires_db
 def test_allowed_principal_ids_excluded_from_serialization(integration_db):
     """Test that allowed_principal_ids is excluded from API serialization."""
     tenant_id = "test_serialize_principal"
@@ -185,8 +136,7 @@ def test_allowed_principal_ids_excluded_from_serialization(integration_db):
 
         # allowed_principal_ids should NOT be in serialized output
         assert "allowed_principal_ids" not in serialized
-        # But it should still be accessible on the object
-        assert product_schema.allowed_principal_ids == ["secret_principal"]
+        assert "allowed_principal_ids" not in type(product_schema).model_fields
 
 
 @pytest.mark.requires_db

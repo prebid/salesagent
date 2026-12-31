@@ -97,6 +97,15 @@ On the Google Ad Manager form, **Dynamic Products (Signals-Based)** turns the pr
 a template. Signals agents then generate variants of it from a buyer's brief. The checkbox
 needs at least one signals agent, which you add under **Settings > Integrations**.
 
+Set **Principal Access Control** on the template. Changing the list also changes who
+can discover its saved variants, including variants created before the change.
+The variant editor shows the current list and links back to the template. Clearing
+the list makes all of its variants visible to every advertiser.
+
+A new variant starts with its template’s pricing. Refreshing the audience keeps any
+negotiated price on the variant. If the signals service is unavailable, buyers can
+still discover eligible saved variants and static products.
+
 ### Product details
 
 **Delivery Measurement Provider** is required. Measurement notes and a product image URL

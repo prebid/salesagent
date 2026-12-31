@@ -77,8 +77,9 @@ def reporting(tenant_id):
             "is_active": tenant_obj.is_active,
         }
 
-        # Check if tenant is using Google Ad Manager
-        if tenant_obj.ad_server != "google_ad_manager":
+        # GAM reporting answers only for a tenant on Google Ad Manager; the dashboards show
+        # the link to this page on the same property.
+        if not tenant_obj.is_gam_tenant:
             return (
                 render_template(
                     "error.html",

@@ -8,7 +8,6 @@ and the reference creative agent as a second Fargate service. The Terraform live
 The deployment below was run end to end on 2026-10-01 in `eu-central-1` against a real
 account, verified over HTTPS, and then destroyed. The commands are the ones that run used,
 with local image names generalized; Terraform ran as `docker run hashicorp/terraform:1.14`.
-Where a step depends on a fix that is still an open pull request, the step says so.
 
 ## Contents
 
@@ -59,18 +58,6 @@ Where a step depends on a fix that is still an open pull request, the step says 
   three Secrets Manager secrets, and injected by ECS at task start.
 - **Logs**: one CloudWatch log group per task family.
 - Every resource carries the tag `Project=<project>`.
-
-### Required fixes
-
-Verified with an image built from `main` plus these pull requests. Until they merge, build
-from a branch that carries them:
-
-| PR | Why this deployment needs it |
-|---|---|
-| [#2310](https://github.com/prebid/salesagent/pull/2310) | The image's nginx can start as the non-root `app` user, and the crontab names the right script. Without it port 8000 never opens and the ALB marks the task unhealthy. |
-| [#2315](https://github.com/prebid/salesagent/pull/2315) | `CREATIVE_AGENT_URL` can be the agent's base URL; the client falls back to `<url>/mcp`. |
-| [#2305](https://github.com/prebid/salesagent/pull/2305) | Pins the reference creative agent to adcp v3.1.25 and keeps `canonical_parameters.format_kind` and `params` in the format list. |
-| [#2313](https://github.com/prebid/salesagent/pull/2313) | Only for the Caddy option in [Tenant TLS](#tenant-tls-and-custom-domains): the `/tls/ask` endpoint, mounted only when `TLS_ASK_ENABLED=true`. |
 
 ## Before you start
 
@@ -322,7 +309,7 @@ do it on AWS:
 
 | | (a) ACM certificate per domain on the ALB | (b) CloudFront SaaS Manager | (c) Caddy on-demand TLS on Fargate |
 |---|---|---|---|
-| How | One ACM certificate per custom domain, added to the HTTPS listener (SNI) | A multi-tenant distribution in front of the ALB; each tenant is a distribution tenant with a CloudFront-managed certificate | Caddy behind an NLB (TCP passthrough) obtains a Let's Encrypt certificate on first connection, after asking the app's `/tls/ask` (#2313) |
+| How | One ACM certificate per custom domain, added to the HTTPS listener (SNI) | A multi-tenant distribution in front of the ALB; each tenant is a distribution tenant with a CloudFront-managed certificate | Caddy behind an NLB (TCP passthrough) obtains a Let's Encrypt certificate on first connection, after asking the app's `/tls/ask` (set `TLS_ASK_ENABLED=true`) |
 | Tenant's DNS | Validation CNAME + CNAME to the ALB | CNAME to the CloudFront endpoint | A record to the NLB's Elastic IPs, or a CNAME |
 | Apex domain (`acme.com`) | Only if the tenant's DNS supports ALIAS/flattening (the ALB has no fixed IP) | Same | Yes (Elastic IPs) |
 | Per-domain operator step | Add the domain to `custom_domains` and apply | Create a distribution tenant (API call) | None: setting the tenant's `virtual_host` is enough |
@@ -407,8 +394,6 @@ Each of these came up in the verified run.
   Outbound HTTP goes through the egress gateway, which refuses private addresses, so a
   service-discovery address inside the VPC would not work without
   `ADCP_OUTBOUND_ALLOW_PRIVATE`.
-- **The first creative agent call waits about 5 seconds.** The client tries the base URL
-  as MCP, gets a 403, and connects to `<url>/mcp` (#2315); later calls reuse the result.
 - **Memory**: the app used about 1.25 GB of its 2 GB at idle; a 1 GB task is too small. The
   creative agent used about 600 MB of 1 GB.
 - **MCP streaming** holds responses open; the ALB idle timeout is 300 seconds instead of 60.

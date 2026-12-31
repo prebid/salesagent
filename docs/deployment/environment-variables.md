@@ -179,6 +179,8 @@ For GAM adapter integration:
 | `GCP_PROJECT_ID` | - | GCP project ID for service account management |
 | `GOOGLE_APPLICATION_CREDENTIALS` | - | Path to GCP service account JSON file |
 | `GOOGLE_APPLICATION_CREDENTIALS_JSON` | - | GCP service account credentials as JSON string |
+| `GAM_QUOTA_BACKOFF_BASE_SECONDS` | `5` | Seconds to wait before calling GAM again after it refuses a call with `QuotaError.EXCEEDED_QUOTA`. The wait doubles on each further refusal, until the waits would pass `GAM_QUOTA_RETRY_BUDGET_SECONDS` |
+| `GAM_QUOTA_RETRY_BUDGET_SECONDS` | `20` | The most seconds one GAM call waits in total while GAM refuses it with `QuotaError.EXCEEDED_QUOTA`. When the next wait would pass it, the call fails with `RATE_LIMITED` |
 
 ---
 

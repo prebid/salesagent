@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from typing import Any, cast
 
 from adcp.types import BuyingMode, PropertyListReference
+from adcp.types.domains.core.product_filters import RequiredVendorMetric
 from adcp.types.legacy import LegacyProduct as LibraryProduct
 
 # The #1388-FIXME import of FormatReferenceStructuredObject that stood here is gone with
@@ -18,7 +19,6 @@ from adcp.types.legacy import LegacyProduct as LibraryProduct
 # past its local subclass, which is what that FIXME asked for.
 from src.adapters import get_adapter_default_channels
 from src.core.audit_logger import get_audit_logger
-from src.core.database.models import Product as ProductModel
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import CapabilityRefusalDetails, ErrorDetails, PolicyViolationDetails
 from src.core.exceptions import (
@@ -41,8 +41,10 @@ from src.core.format_resolver import (
 )
 from src.core.format_satisfaction import accepts_legacy_reference
 from src.core.helpers import enum_value
+from src.core.helpers.brand_key import brand_key_parts
 from src.core.helpers.channel_helpers import effective_channel_names
 from src.core.logging_config import log_safe
+from src.core.operator_errors import OperatorRefusal
 from src.core.resolved_identity import PublicIdentity
 from src.core.schemas import (
     Error,
@@ -88,6 +90,7 @@ def get_recommended_cpm(product: Product) -> float | None:
 
 
 # Import conversion utilities from dedicated module to avoid circular imports
+from src.adapters.signal_targeting import activation_key_can_target, targeting_settings_from_adapter_config
 from src.core.product_conversion import convert_product_model_to_schema
 
 
@@ -175,6 +178,29 @@ def filter_products_by_property_list(
     return [p for p in products if should_include_product_for_property_list(p, allowed_properties)]
 
 
+def _covers_vendor_metrics(product: Product, required: list[RequiredVendorMetric]) -> bool:
+    """Whether *product* declares a vendor metric for every ``required_vendor_metrics`` entry.
+
+    core/product-filters.json: each entry pins a ``vendor``, a ``metric_id`` or both, pins
+    within an entry are conjunctive, and entries are ANDed. A vendor pin without a
+    ``brand_id`` matches any brand on that domain; with one, the declared brand must equal it.
+    """
+    declared = [
+        (*brand_key_parts(metric.vendor), metric.metric_id)
+        for metric in product.reporting_capabilities.vendor_metrics or ()
+    ]
+    for entry in required:
+        domain, brand_id = brand_key_parts(entry.vendor)
+        if not any(
+            (domain is None or domain == declared_domain)
+            and (brand_id is None or brand_id == declared_brand_id)
+            and (entry.metric_id is None or entry.metric_id == declared_metric_id)
+            for declared_domain, declared_brand_id, declared_metric_id in declared
+        ):
+            return False
+    return True
+
+
 def _products_message(count: int, *, anonymous: bool) -> str:
     """The envelope's human-readable summary of this catalogue answer.
 
@@ -215,20 +241,6 @@ def _format_declaration_findings(products: list[Product]) -> Iterator[tuple[int,
                 declaration_platform_extensions(declaration), bundled_extension_definitions()
             ):
                 yield index, collision
-
-
-def _visible_to_principal(product: ProductModel, principal_id: str | None, catalogue: dict[str, ProductModel]) -> bool:
-    """A variant always follows its parent's current access policy."""
-    if product.is_dynamic_variant:
-        if product.parent_product_id is None:
-            return False
-        owner = catalogue.get(product.parent_product_id)
-    else:
-        owner = product
-    if owner is None:
-        return False
-    allowed = owner.allowed_principal_ids
-    return not allowed or principal_id in allowed
 
 
 async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) -> GetProductsResponse:
@@ -287,10 +299,11 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         # is keyword-only and has no ``message`` parameter — buyer-facing text
         # comes from CODE_TABLE[PERMISSION_DENIED].
         raise AdCPAuthorizationError()
-    # "require_auth" is enforced by the RESOLVER, not here: ToolSpec.requires_credential(tenant)
-    # answers True for this tool on such a seller, so the boundary refused an anonymous caller
-    # (AUTH_MISSING, BR-UC-001 INV-1) and ``identity`` is a ResolvedIdentity by the time this
-    # runs. "public" allows all requests (no brand_manifest or auth required).
+    # The RESOLVER enforces the credential half of the policy, not this function.
+    # ToolSpec.requires_credential(tenant) answers True for this tool on a seller whose policy
+    # is not "public". The boundary refuses an anonymous caller there (AUTH_MISSING,
+    # BR-RULE-001), so ``identity`` is a ResolvedIdentity whenever the preceding brand check
+    # refuses. "public" serves every caller, with or without a brand.
 
     # For non-public policies, we need offering for policy checks and product matching
     # Use a generic offering if not provided
@@ -417,24 +430,52 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     # Resolve adapter type for delivery_measurement defaults
     tenant_adapter_type = tenant.ad_server
 
-    # Match deployments against the URL advertised by the agent card.
-    from src.services.dynamic_products import generate_variants_for_brief
-
-    await generate_variants_for_brief(tenant.tenant_id, brief_text, tenant.agent_url)
-
-    # Query products via repository (tenant-scoped)
     from src.core.database.repositories.uow import ProductUoW
+    from src.services.dynamic_products import generate_variants_for_brief, repair_variant_from_template
 
+    # The signals destination is the URL published on the agent card. Generation
+    # commits before a single catalogue read, even when there are no new signals.
+    await generate_variants_for_brief(tenant.tenant_id, brief_text, tenant.agent_url)
     with ProductUoW(tenant.tenant_id) as uow:
-        offers = uow.list_offered()
-        catalogue = {offer.product.product_id: offer.product for offer in offers}
-
-        # Convert the offered database Product models to AdCP Product schema
+        assert uow.products is not None
+        adapter_config = uow.adapter_configs.find_by_tenant() if uow.adapter_configs else None
+        targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
+        offered_list = uow.list_offered()
+        templates = {
+            item.product.product_id: item.product
+            for item in offered_list
+            if item.product.is_dynamic and not item.product.is_dynamic_variant and item.product.archived_at is None
+        }
         products = []
-        for offered in offers:
+        for offered in offered_list:
             product_obj = offered.product
-            if not _visible_to_principal(product_obj, principal_id, catalogue):
+            # A copied restriction can be stale in either direction. Only an
+            # offered, live template can authorize a variant, including legacy rows.
+            owner = product_obj
+            if product_obj.is_dynamic_variant:
+                if product_obj.parent_product_id is None or product_obj.parent_product_id not in templates:
+                    continue
+                owner = templates[product_obj.parent_product_id]
+            if owner.allowed_principal_ids and principal_id not in owner.allowed_principal_ids:
                 continue
+            if product_obj.is_dynamic_variant:
+                if not activation_key_can_target(product_obj.activation_key, targeting_key_ids, axe_include_key):
+                    continue
+                # Repair in place even on an outage or a different brief. Deleting
+                # this row would also delete the seller's manual inventory mappings.
+                try:
+                    product_obj = repair_variant_from_template(
+                        product_obj,
+                        owner,
+                        uow.products,
+                        targeting_key_ids=targeting_key_ids,
+                        axe_include_key=axe_include_key,
+                    )
+                except OperatorRefusal:
+                    logger.exception("Cannot repair saved variant %s from its template", product_obj.product_id)
+                    continue
+                if not product_obj.pricing_options:
+                    continue
             try:
                 validated_product = convert_product_model_to_schema(
                     product_obj, adapter_type=tenant_adapter_type, publisher_properties=offered.publisher_properties
@@ -678,11 +719,25 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                 if product_channels and not product_channels.intersection(request_channels):
                     continue
 
+            # Filter by required_vendor_metrics: non-matching products are excluded
+            # silently, never refused (core/product-filters.json).
+            if req.filters.required_vendor_metrics and not _covers_vendor_metrics(
+                product, req.filters.required_vendor_metrics
+            ):
+                continue
+
             # Product passed all filters
             filtered_products.append(product)
 
         products = filtered_products
         logger.info("Applied filters: %s. %d products remain.", req.filters, len(products))
+
+    # get-products-request.json required_policies: "Sellers filter products to only those that
+    # comply with or already enforce the requested policies". This seller resolves no policy
+    # registry, so compliance is what a product declares in enforced_policies.
+    if req.required_policies:
+        required = set(req.required_policies)
+        products = [product for product in products if required <= set(product.enforced_policies or ())]
 
     # Filter products based on policy compliance (if policy checks are enabled)
     eligible_products = []
@@ -766,6 +821,12 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
 
                 # Filter out products with very low relevance (score < 0.1)
                 eligible_products = [p for p in eligible_products if ranking_map.get(p.product_id, (0.0, ""))[0] >= 0.1]
+
+                # core/product.json brief_relevance: "Explanation of why this product matches
+                # the brief (only included when brief is provided)". The ranker's reason is
+                # that explanation; every product left here was scored, so each has one.
+                for product in eligible_products:
+                    product.brief_relevance = ranking_map[product.product_id][1]
 
                 # Log the ranking results
                 for r in ranking_result.rankings:

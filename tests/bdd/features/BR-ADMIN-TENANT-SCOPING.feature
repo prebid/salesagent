@@ -1,5 +1,5 @@
 # Hand-authored feature — not compiled from adcp-req
-# Admin UI BDD scenarios for tenant scoping of admin routes (prebid/salesagent#2203, #2204, #2692)
+# Admin UI BDD scenarios for tenant scoping of admin routes (prebid/salesagent#2203, #2204, #2692, #2293)
 
 Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
   As a publisher operating one tenant
@@ -296,3 +296,21 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     When the caller sends GET to the policy page of the target tenant
     Then the page returns status 200
     And the policy page says the tenant has saved no policy, with policy checks off
+
+  # The test-credential login is gone (#2191), and no key its session carried may reach a
+  # tenant (#2293): such a session is anonymous, and beside a real sign-in it adds nothing.
+  @T-ADMIN-SCOPE-019 @auth @edge-case
+  Scenario: A session that carries only test-credential keys is anonymous
+    Given the caller's session carries only test-credential keys naming a super admin of the target tenant
+    When the caller sends GET to the revenue chart API of the target tenant
+    Then the page returns status 401
+    And the JSON response has "error" as "Authentication required"
+    And the target tenant's stored data is unchanged
+
+  @T-ADMIN-SCOPE-020 @auth @edge-case
+  Scenario: Test-credential keys do not widen a member of another tenant
+    Given the caller is an active member of a different tenant, whose session also carries test-credential keys naming a super admin of the target tenant
+    When the caller sends GET to the revenue chart API of the target tenant
+    Then the page returns status 403
+    And the JSON response has "error" as "Access denied"
+    And the target tenant's stored data is unchanged

@@ -411,8 +411,8 @@ again. If the loop continues, look for one of the following causes:
 - **The session key changes, or differs between processes.** When
   `FLASK_SECRET_KEY` is unset, each process generates its own key at startup.
   A restart then invalidates every session cookie, and two processes reject
-  each other's cookies. The local Docker stack always sets the key, because
-  `docker-compose.yml` falls back to a fixed development value.
+  each other's cookies. No compose file an operator starts from sets the key, so
+  set `FLASK_SECRET_KEY` in `.env`; `make setup` generates one.
 
 ### No seller is served at the address this request named
 
@@ -820,7 +820,7 @@ flowchart TD
     Gate -->|"ruff check"| Lint["Fix the named rule;\ncomplexity rules mean\nextract helpers"]
     Gate -->|"ruff check --config ruff-egress.toml\n(TID251)"| Egress["Route the call through the\negress seam: see An egress\nimport ban fires"]
     Gate -->|"mypy"| Types["Fix types in the files\nyou changed"]
-    Gate -->|"check_code_duplication.py"| Dry["Extract a shared helper —\nthe baseline only shrinks"]
+    Gate -->|"check_code_duplication.py"| Dry["Extract a real duplicate;\nmark a coincidental match —\nthe baseline only shrinks"]
     Gate -->|"pytest tests/unit/"| Unit{"Is it a\ntest_architecture_* test?"}
     Unit -->|Yes| Guard["A structural guard fired:\nsee A structural guard fails"]
     Unit -->|No| Test["Fix the code or the test —\nnever skip it"]

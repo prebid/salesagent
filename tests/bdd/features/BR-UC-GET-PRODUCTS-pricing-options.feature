@@ -22,6 +22,40 @@ Feature: Pricing options a seller stores are announced to buyers on the wire
   Background:
     Given a tenant is configured for product discovery
 
+  @T-UC-GET-PRODUCTS-dynamic-variant-pricing @pricing_option_announcement @requires_db
+  Scenario: a dynamic variant reaches the buyer under the template's pricing
+    # A dynamic template's generated variant must reach the buyer on every transport with
+    # its copied pricing option, generated through the real signals registry and the real
+    # product generator — not a canned mock list. The variant id is the deterministic
+    # md5("axe_segment:auto_intender_123") suffix of the template id, written out here
+    # rather than read back from production.
+    Given the seller stores a dynamic product template with a fixed "cpm" pricing option at 12.50 "USD"
+    And a signals agent offers a live segment "seg_dyn_1" with activation key "axe_segment" = "auto_intender_123"
+    When the buyer requests products
+    Then the buyer receives the dynamic variant "tmpl_dyn_1__variant_79bce2c0" with the pricing option "cpm_usd_fixed"
+
+  @T-UC-GET-PRODUCTS-dynamic-variant-all-agents @pricing_option_announcement @requires_db
+  Scenario: a dynamic variant from an all-agents template reaches the buyer under the template's pricing
+    # The admin form's recommended "All Agents" option stores signals_agent_ids=None.
+    Given the seller stores a dynamic product template for all signals agents with a fixed "cpm" pricing option at 12.50 "USD"
+    And a signals agent offers a live segment "seg_dyn_1" with activation key "axe_segment" = "auto_intender_123"
+    When the buyer requests products
+    Then the buyer receives the dynamic variant "tmpl_dyn_1__variant_79bce2c0" with the pricing option "cpm_usd_fixed"
+
+
+  @T-UC-GET-PRODUCTS-dynamic-variant-refresh @pricing_option_announcement @requires_db
+  Scenario Outline: a dynamic refresh spends its one slot on a bookable variant
+    # The seller must be able to book a product it offers. The first live signal
+    # matches a stored variant, and the second would create a new one.
+    Given a single-slot template whose first variant has a <stored> activation key
+    When the buyer requests products
+    Then the buyer receives only the <choice> signal variant and still sees the static product
+
+    Examples:
+      | stored  | choice |
+      | missing | second |
+      | empty   | second |
+      | valid   | first  |
 
   @T-UC-GET-PRODUCTS-pricing-fixed @pricing_option_announcement @requires_db
   Scenario Outline: a stored fixed <pricing_model> option reaches the buyer intact
@@ -108,3 +142,33 @@ Feature: Pricing options a seller stores are announced to buyers on the wire
       | a fixed "cpa" pricing option at 25.00 "USD" with parameters none                |
       | a fixed "cpa" pricing option at 25.00 "USD" with parameters {"event_type": "teleport"} |
       | a fixed "time" pricing option at 100.00 "USD" with parameters none              |
+
+  @T-UC-GET-PRODUCTS-dynamic-refusal @pricing_option_announcement @requires_db
+  Scenario Outline: A rejected variant does not discard other inventory
+    Given a refused <case> before a bookable signal variant
+    When the buyer requests products
+    Then only the healthy variant and static inventory survive the refusal alongside the templates
+
+    Examples:
+      | case             |
+      | long name        |
+      | channel          |
+      | publisher format |
+
+  @T-UC-GET-PRODUCTS-dynamic-changed-access @pricing_option_announcement @requires_db
+  Scenario: A stale variant grant cannot override the current template restriction
+    Given a saved variant with missing pricing and changed template access
+    When the buyer requests products
+    Then the buyer sees only the static control
+
+  @T-UC-GET-PRODUCTS-dynamic-open-access @pricing_option_announcement @requires_db
+  Scenario: Opening a template exposes its repaired variant without a matching signal
+    Given a saved variant with missing pricing and open template access
+    When the buyer requests products
+    Then the buyer receives the dynamic variant "tmpl_dyn_1__variant_79bce2c0" with the pricing option "cpm_usd_fixed"
+
+  @T-UC-GET-PRODUCTS-dynamic-contract @pricing_option_announcement @requires_db
+  Scenario: A matching refresh preserves the saved price for the current buyer
+    Given a saved variant with negotiated pricing and restricted template access
+    When the buyer requests products
+    Then the saved variant keeps only its negotiated price

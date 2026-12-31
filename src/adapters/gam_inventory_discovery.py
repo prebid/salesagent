@@ -23,7 +23,7 @@ import pytz
 from googleads import ad_manager
 from zeep.helpers import serialize_object
 
-from src.adapters.gam.utils.error_handler import with_retry
+from src.adapters.gam.utils.error_handler import quota_retrying_client, with_retry
 from src.adapters.gam.utils.logging import logger
 from src.adapters.gam.utils.timeout_handler import timeout
 
@@ -245,7 +245,8 @@ class GAMInventoryDiscovery:
     """Discovers and syncs GAM inventory configuration."""
 
     def __init__(self, client: ad_manager.AdManagerClient, tenant_id: str):
-        self.client = client
+        # Its calls retry quota refusals: ``with_retry`` on the discover methods does not.
+        self.client = quota_retrying_client(client)
         self.tenant_id = tenant_id
         self.ad_units: dict[str, AdUnit] = {}
         self.placements: dict[str, Placement] = {}

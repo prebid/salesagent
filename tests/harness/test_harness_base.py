@@ -8,6 +8,9 @@ modes share the same lifecycle contract.
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -337,16 +340,18 @@ class TestBaseClassContract:
             ok: bool = True
 
         class _TestEnv(BaseTestEnv):
-            # Test double: overrides the DELIVER point, which is what the
-            # dispatchers call.
-            def deliver_mcp(self, **kwargs):
-                return DeliverResult(payload=_Resp(), wire_response=None)
+            MCP_TOOL = "get_products"
+            RESPONSE_MODEL = _Resp
+
+            def _run_mcp_client(self, tool, **kwargs):
+                return DeliverResult(payload={"ok": True}, wire_response={"ok": True})
 
         env = _TestEnv()
         result = env.call_via(Transport.MCP)
         assert result.is_success
         assert result.payload.ok is True
         assert result.envelope.get("transport") == "mcp"
+        assert result.require_wire() == {"ok": True}
 
     def test_nested_integration_env_raises(self):
         """Nesting two IntegrationEnvs must raise to prevent session corruption."""
@@ -454,6 +459,23 @@ class TestIsE2EProperty:
 
         env = BaseTestEnv()
         assert env.is_e2e is False
+
+
+class TestPrincipalIdDefault:
+    """An omitted principal_id gets a default; an explicit None stays anonymous."""
+
+    def test_omitted_principal_id_is_the_default_principal(self):
+        from tests.harness._base import BaseTestEnv
+
+        assert BaseTestEnv()._principal_id == "test_principal"
+
+    def test_explicit_none_principal_id_stays_anonymous(self):
+        from tests.harness._base import BaseTestEnv
+        from tests.harness.transport import E2EConfig
+
+        assert BaseTestEnv(principal_id=None)._principal_id is None
+        e2e = E2EConfig(base_url="http://unused", postgres_url="postgresql://x/y")
+        assert BaseTestEnv(principal_id=None, e2e_config=e2e)._principal_id is None
 
 
 class TestPartialEnterUnwind:
@@ -763,6 +785,52 @@ class TestPartialEnterUnwind:
                     # The shape is NOT overridden -- only the base. Doubling
                     # still holds, which is what makes the override safe.
                     assert attempts._backoff_seconds(2) == 0.02
+
+
+#: Two Givens of T-ADMIN-REFUSAL-044 in the order the feature states them, then whether the
+#: deployment has the GAM OAuth client the first one stated. ``_ensure_tenant`` is the env's
+#: one database call on entry, and this suite has no database.
+_OAUTH_CLIENT_THEN_STAND_IN_NETWORK = """
+from unittest.mock import patch
+
+from src.core.config import get_settings
+from tests.harness.admin_accounts import AdminAccountEnv
+
+with patch.object(AdminAccountEnv, "_ensure_tenant"), AdminAccountEnv() as env:
+    env.serve_gam_oauth_client()
+    env.serve_gam_network()
+    print(f"gam_oauth_configured={get_settings().auth.gam_oauth_configured}")
+"""
+
+
+def test_admin_env_composes_the_app_before_a_given_patches_the_settings() -> None:
+    """A setting an ``AdminAccountEnv`` Given patched is in effect after a later Given imports ``src.app``.
+
+    ``src.app`` calls ``load_settings()`` the first time a process imports it, which replaces
+    the settings object. ``serve_gam_network`` reaches that import (``stand_in_quota_wait``).
+    An env that has not composed the app by then leaves the OAuth client that
+    ``serve_gam_oauth_client`` stated on an object nothing reads, and the view answers
+    ``GAMOAuthNotConfigured``. ``BaseTestEnv`` composes the app on entry; ``AdminAccountEnv``
+    keeps its own ``__enter__`` and owes the same.
+
+    A fresh interpreter, because only the first import in a process replaces the settings,
+    and a test cannot tell whether its own process has imported the app. The child's
+    environment names no OAuth client, so only the stand-in can give the deployment one.
+    """
+    result = subprocess.run(
+        [sys.executable, "-c", _OAUTH_CLIENT_THEN_STAND_IN_NETWORK],
+        cwd=Path(__file__).resolve().parents[2],
+        env={**os.environ, "GAM_OAUTH_CLIENT_ID": "", "GAM_OAUTH_CLIENT_SECRET": ""},
+        capture_output=True,
+        text=True,
+        # The child imports the whole app, which takes about a minute on a busy test box.
+        timeout=300,
+    )
+
+    assert result.returncode == 0, f"the child interpreter failed:\n{result.stderr}"
+    assert "gam_oauth_configured=True" in result.stdout.splitlines(), (
+        f"the GAM OAuth client a Given stated is gone once the stand-in network has imported src.app:\n{result.stdout}"
+    )
 
 
 class TestHarnessLifecycleRoleDeclaration:

@@ -18,6 +18,8 @@ Features:
 - Skips external links (http://, https://, mailto:, etc.)
 - Skips JavaScript links (javascript:)
 - Skips anchor-only links (#section)
+- Skips the sign-out link, which would clear the session the rest of the page is checked with
+- Reports a 401 or a redirect to a sign-in page as broken: the client is signed in
 - Records line numbers for easy debugging
 - Provides detailed error messages
 """
@@ -26,6 +28,16 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any
 from urllib.parse import urljoin, urlparse
+
+#: The sign-out link. Requesting it clears the session (``auth.logout`` is a GET route), and
+#: every link after it would then be requested with no session.
+SIGN_OUT_PATH = "/logout"
+#: Where the admin app sends a caller it wants to sign in: ``/login`` and ``/tenant/<id>/login``.
+SIGN_IN_PATH = "/login"
+
+
+def _path_ends_with(url: str, suffix: str) -> bool:
+    return urlparse(url).path.rstrip("/").endswith(suffix)
 
 
 @dataclass
@@ -101,7 +113,8 @@ class LinkValidator:
         """Initialize validator with a Flask test client.
 
         Args:
-            client: Flask test client (from authenticated_admin_session fixture)
+            client: Flask test client that is signed in (from authenticated_admin_session fixture).
+                A link that answers "sign in" to it is therefore reported as broken.
             base_url: Base URL for resolving relative links
         """
         self.client = client
@@ -131,6 +144,10 @@ class LinkValidator:
 
         # Skip anchor-only links (these don't navigate to a new page)
         if url.startswith("#"):
+            return False
+
+        # Skip the sign-out link: requesting it would sign the client out
+        if _path_ends_with(url, SIGN_OUT_PATH):
             return False
 
         # Skip external links (http://, https://, //)
@@ -201,15 +218,19 @@ class LinkValidator:
                     # External redirects (OAuth, etc.) are valid - route exists and is working
                     if location.startswith(("http://", "https://", "//")):
                         return True, response.status_code, ""
+                    # A redirect to a sign-in page: the client is signed in, so the link
+                    # was refused or an earlier request cleared the session
+                    if _path_ends_with(location, SIGN_IN_PATH):
+                        return False, response.status_code, f"Redirected to sign-in at {location}"
                     # Internal redirects - follow them to validate (with cycle detection)
                     response.close()
                     return self.validate_link(location, visited)
 
                 # Consider 200, 304 as valid
                 # 304: Not Modified (common for cached resources)
-                # 401: Unauthorized (route exists but needs auth)
                 # 403: Forbidden (route exists but user lacks permission)
-                if response.status_code in (200, 304, 401, 403):
+                # 401 is not on the list: the client is signed in
+                if response.status_code in (200, 304, 403):
                     return True, response.status_code, ""
 
                 # 404: Not Found (broken link!)

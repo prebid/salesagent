@@ -4,7 +4,14 @@ on:
   push:
     branches: [main, develop]
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'feature/**', 'adapters/**']
+    # On a draft pull request the heavy suites (Integration, E2E, BDD
+    # In-Network, Storyboard Conformance, Admin UI and the BDD shards, each
+    # `if: github.event.pull_request.draft != true`) are skipped and the quick
+    # jobs still run. ready_for_review joins the default three types so that
+    # marking the pull request ready starts a run with everything. On a push
+    # `github.event.pull_request` is empty, so the condition holds.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
 
 permissions: {}
@@ -35,7 +42,7 @@ jobs:
       contents: read
     timeout-minutes: 15
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -62,7 +69,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -80,7 +87,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -103,7 +110,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -121,7 +128,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -142,7 +149,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -156,27 +163,15 @@ jobs:
           tb: short
           extra_args: -v
 
-  # One job, one row per OS. The Windows row catches a guard that reads files
-  # in the platform's default encoding, builds paths with "\\", or reaches for
-  # a POSIX-only module; tests that grade POSIX-only behaviour carry
-  # @pytest.mark.posix_only and skip with a reason. Both rows gate merges: the
-  # Summary job needs `unit-tests`, whose result covers every row. Coverage is
-  # collected and uploaded by the Linux row only.
+  # Linux only on pull requests other than release-please's. The Windows leg is
+  # its own job below, so that a skipped Windows run still reports the
+  # "Unit Tests (Windows)" check by name.
+  # Coverage is collected and uploaded here only.
   unit-tests:
-    name: Unit Tests${{ matrix.suffix }}
-    runs-on: ${{ matrix.os }}
+    name: Unit Tests
+    runs-on: ubuntu-latest
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            suffix: ""
-            coverage: "true"
-          - os: windows-latest
-            suffix: " (Windows)"
-            coverage: "false"
     # 15 was enough while the six storyboard structural guards SKIPPED for want
     # of a pinned tree. Provisioning the release bundle below un-skips 25 of
     # them, and they parse all 121 pinned storyboards — the job went 9m38s ->
@@ -185,35 +180,18 @@ jobs:
     # guards actually run.
     timeout-minutes: 30
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
-          disable-sudo-and-containers: ${{ runner.os == 'Linux' }}
+          disable-sudo-and-containers: true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/_setup-env
-      # The storyboard structural guards resolve the pinned AdCP tree via
-      # storyboard_spec.adcp_home(), which prefers this extracted release
-      # bundle. Without it they skip, which silently disabled 23 guards in every
-      # unit run — they all pass once a tree is actually resolvable.
-      - uses: ./.github/actions/_adcp-bundle
-      - uses: ./.github/actions/_pytest
+      - uses: ./.github/actions/_unit-suite
         with:
-          paths: tests/unit/ tests/harness/
-          with_coverage: ${{ matrix.coverage }}
-          # Run the unit suite the way the runner does. Without these three
-          # flags this job cannot observe the failure it is meant to gate:
-          # `--json-report` is the discriminator (pytest-json-report attaches
-          # log-record dicts that execnet's exact-type dispatch refuses), `-n`
-          # is what puts a wire between the test and the report at all, and
-          # `--dist loadgroup` is what makes the `xdist_group` marker on the
-          # nested-pytest modules mean anything. Serially, all three are inert
-          # and a green run here says nothing about the parallel one.
-          # The JSON file is not consumed; producing it is the point.
-          extra_args: -n auto --dist loadgroup --json-report --json-report-file=unit-ci.json
-      - if: matrix.coverage == 'true'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          with_coverage: "true"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-coverage
           path: |
@@ -222,9 +200,53 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+  # The same unit + harness run on windows-latest, without coverage. It catches a
+  # guard that reads files in the platform's default encoding, builds paths with
+  # "\\", or reaches for a POSIX-only module; tests that grade POSIX-only
+  # behaviour carry @pytest.mark.posix_only and skip with a reason.
+  #
+  # It runs on pushes (main included), manual dispatches and release-please
+  # pull requests, and is skipped on every other pull request. On an ordinary
+  # pull request it costs a Windows runner per run and almost always agrees
+  # with the Linux leg; a Windows-only break shows on the push to main. A
+  # release pull request runs it before merging, because once it merges
+  # release-please.yml tags and publishes the release before build-and-push
+  # checks this commit's CI, so a Windows break found then leaves a release
+  # with no image. To check another branch first, run this workflow on it with
+  # workflow_dispatch. "Unit Tests (Windows)" is a required check: a job skipped
+  # by its `if` still reports that check, as skipped, which branch protection
+  # accepts. Summary accepts that skip on pull requests only.
+  unit-tests-windows:
+    name: Unit Tests (Windows)
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'release-please--')
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    # Same ceiling as the Linux leg, for the same reason (see unit-tests above).
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/_setup-env
+      - uses: ./.github/actions/_unit-suite
+        with:
+          with_coverage: "false"
+
   integration-tests:
     name: Integration (${{ matrix.group }})
+    # The heavy suites (integration, E2E, BDD In-Network, Storyboard
+    # Conformance, Admin UI and the BDD shards) each need Quality Gate, Type
+    # Check and Unit Tests, so a run that fails one of those quick gates never
+    # takes a runner for them. They then show as skipped; the run still fails,
+    # and the BDD Tests aggregate fails with it, so a skipped suite never reads
+    # as a pass.
+    needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read # pull adcp-creative-agent from ghcr.io (publish runs on main via publish-creative-agent.yml)
@@ -242,7 +264,9 @@ jobs:
     # build and three workers: 17m to a healthy stack, 26m of pytest, 43m in all.
     timeout-minutes: 75
     strategy:
-      fail-fast: false
+      # On a pull request one failed group cancels the others (see the
+      # cancel-run-on-* jobs below). Pushes keep every group's result.
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         include:
           - group: creative
@@ -270,7 +294,7 @@ jobs:
         ports:
           - 5432:5432
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -365,13 +389,15 @@ jobs:
 
   e2e-tests:
     name: E2E Tests
+    needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read # pull adcp-creative-agent from ghcr.io (publish runs on main via publish-creative-agent.yml)
     timeout-minutes: 25
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -412,8 +438,8 @@ jobs:
       # resolves. Do NOT publish a host port or add a host-reachable alias to
       # make it resolvable from outside — "nothing exposed" is the invariant
       # this stack is built on.
-      - name: Run E2E suite in-network
-        run: ./run_all_tests.sh e2e
+      - name: Run E2E and browser suites in-network
+        run: ./run_all_tests.sh e2e,ui
         env:
           DOCKER_BUILDKIT: 1
           COMPOSE_DOCKER_CLI_BUILD: 1
@@ -445,7 +471,9 @@ jobs:
     # repo-admin rights updates the setting out of band. Frozen by
     # tests/unit/test_architecture_required_ci_checks_frozen.py.
     name: BDD In-Network (e2e_rest)
+    needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read # pull adcp-creative-agent from ghcr.io (publish runs on main via publish-creative-agent.yml)
@@ -454,7 +482,7 @@ jobs:
     # is measured, then ratchet the timeout down.
     timeout-minutes: 75
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -531,13 +559,19 @@ jobs:
     # separate, out-of-band GitHub settings change either way — matches
     # e2e_rest_known_failures.txt's own comment on this).
     name: Storyboard Conformance
+    needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
       packages: read
     timeout-minutes: 30
+    env:
+      # One name for the reports artifact and its directory under runner.temp: the
+      # publish step writes there and the upload step reads it, so they must agree.
+      STORYBOARD_REPORTS: storyboard-reports
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -554,9 +588,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: ./.github/actions/_free-runner-disk
-      # The report generators below import `adcp` and `pyyaml`, and the bundle
-      # action resolves the pin from that same installed SDK, so this job needs
-      # the project venv. It did not before: it only ever drove docker compose.
+      # Bundle resolution and report generation use the project venv.
       - uses: ./.github/actions/_setup-env
       # The pinned compliance/schema bundle is a GitHub release asset, not an npm
       # dependency, so it is fetched host-side into the bind-mounted tree that the
@@ -564,12 +596,13 @@ jobs:
       # `storyboard` tox env's commands_pre runs `npm ci` inside that container,
       # where the Node that executes the runner actually lives.
       #
-      # Same action as the unit job, so both take the version from ONE source —
-      # the installed SDK. This job hardcoded v3.1.1 while the unit job
-      # regex-parsed it out of the prose of docs/adcp-spec-version.md; the two
-      # could disagree with each other and both could disagree with the wheel.
+      # The unit guards and the live runner share .storyboard-version.
       - id: bundle
         uses: ./.github/actions/_adcp-bundle
+      - name: Check BDD sources, snapshot and signing kit against the downloaded release
+        env:
+          ADCP_HOME: ${{ steps.bundle.outputs.bundle-dir }}
+        run: uv run pytest -q tests/unit/test_storyboard_compliance_pin.py
       # No host Postgres / host ports: run_all_tests.sh builds the pinned
       # creative agent, brings the stack up, waits for health, and executes tox
       # inside the compose network — the runner reaches the agent at
@@ -579,9 +612,8 @@ jobs:
       # storyboard grades a deployed seller, so it needs the forward-compatible request
       # boundary, and a grading deployment is not a production one
       # (docker-compose.e2e.yml says why). The shared adcp-server behind proxy:8000
-      # stays on development strictness for the BDD In-Network job above. (_setup-env IS
-      # present above, but only so the report-publishing step below has a venv;
-      # the conformance run itself uses none of it.)
+      # stays on development strictness for the BDD In-Network job above. The host
+      # venv runs the bundle guards and reports. Conformance itself runs in compose.
       # Identical shape to the BDD In-Network job above; hand-rolling a compose
       # lifecycle here is what made this job fail on every earlier attempt.
       - name: Run storyboard conformance in-network
@@ -624,8 +656,11 @@ jobs:
         # ABSENT artifact is not a crash and exits 0 by design — this catches the
         # instrument breaking, which is the one thing a reporting step must not
         # do quietly.
+        env:
+          GRADING_VERSION: ${{ steps.bundle.outputs.version }}
         run: |
           set -o pipefail
+          echo "Grading bundle: AdCP $GRADING_VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
           uv run python scripts/audit/storyboard_runner_score.py --repo . --markdown | tee -a "$GITHUB_STEP_SUMMARY"
       # Publish the machinery's OUTPUT, not a committed copy of it (#1858).
       # These three reports used to live in docs/test-obligations/; a committed
@@ -641,43 +676,69 @@ jobs:
       #
       # if: always() — a failing conformance run is exactly when the reports are
       # worth reading.
+      #
+      # GitHub refuses a step summary over 1 MiB outright: the upload is aborted and
+      # every report this step wrote is lost (the three reached 1.4 MB in December
+      # 2026, and the summary showed none of them). So each report is written to a file and
+      # uploaded as the `storyboard-reports` artifact, and the summary takes a report
+      # only while the summary stays under SUMMARY_BUDGET; a report that does not fit
+      # is named there with its size and a pointer to the artifact. Every report taken
+      # leaves POINTER_RESERVE bytes free for the pointer lines (under 300 bytes each)
+      # of the reports after it, so the summary never exceeds SUMMARY_BUDGET.
       - name: Publish storyboard reports to the job summary
         if: always()
         env:
           ADCP_BUNDLE: ${{ steps.bundle.outputs.bundle-dir }}
+          REPORTS: ${{ runner.temp }}/${{ env.STORYBOARD_REPORTS }}
+          SUMMARY_BUDGET: 900000
+          POINTER_RESERVE: 1000
         run: |
           set -uo pipefail
+          mkdir -p "$REPORTS"
           emit() {  # $1 = generator stem, $2 = human title
-            printf '\n<details>\n<summary><b>%s</b></summary>\n\n' "$2" >> "$GITHUB_STEP_SUMMARY"
-            if uv run python "scripts/audit/$1.py" --repo . --adcp "$ADCP_BUNDLE" --markdown \
-                 >> "$GITHUB_STEP_SUMMARY" 2>/tmp/"$1".err; then
-              :
-            else
+            report="$REPORTS/$1.md"
+            if ! uv run python "scripts/audit/$1.py" --repo . --adcp "$ADCP_BUNDLE" --markdown \
+                 > "$report" 2>"$RUNNER_TEMP/$1.err"; then
               {
                 printf '\n> generator FAILED — stderr below\n\n```\n'
-                tail -40 /tmp/"$1".err
+                tail -40 "$RUNNER_TEMP/$1.err"
                 printf '\n```\n'
-              } >> "$GITHUB_STEP_SUMMARY"
+              } >> "$report"
             fi
-            printf '\n</details>\n' >> "$GITHUB_STEP_SUMMARY"
+            size=$(wc -c < "$report")
+            used=$(wc -c < "$GITHUB_STEP_SUMMARY")
+            if [ $((used + size + 200 + POINTER_RESERVE)) -le "$SUMMARY_BUDGET" ]; then
+              {
+                printf '\n<details>\n<summary><b>%s</b></summary>\n\n' "$2"
+                cat "$report"
+                printf '\n</details>\n'
+              } >> "$GITHUB_STEP_SUMMARY"
+            else
+              printf "\n**%s** (%s KB) does not fit in the job summary: download \`%s.md\` from the \`%s\` artifact of this run.\n" \
+                "$2" "$((size / 1024))" "$1" "$STORYBOARD_REPORTS" >> "$GITHUB_STEP_SUMMARY"
+              echo "::notice::$2 ($size bytes) is in the $STORYBOARD_REPORTS artifact, not the job summary"
+            fi
           }
           emit storyboard_coverage_map "Storyboard coverage map"
           emit storyboard_roadmap      "Storyboard roadmap"
           emit storyboard_check_index  "Storyboard check index (one row per graded check)"
-          # GitHub caps a job summary at 1 MiB and silently truncates past it.
-          # The three total ~562 KB today; say so out loud if that changes.
-          size=$(wc -c < "$GITHUB_STEP_SUMMARY")
-          echo "job summary: ${size} bytes (GitHub cap: 1048576)"
-          if [ "$size" -gt 1000000 ]; then
-            echo "::warning::storyboard job summary is ${size} bytes, near GitHub's 1 MiB cap — it will truncate"
-          fi
+          echo "job summary: $(wc -c < "$GITHUB_STEP_SUMMARY") bytes (budget $SUMMARY_BUDGET, GitHub cap 1048576)"
+      - name: Upload the storyboard reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.STORYBOARD_REPORTS }}
+          path: ${{ runner.temp }}/${{ env.STORYBOARD_REPORTS }}/
+          if-no-files-found: warn
       - name: Cleanup Docker services
         if: always()
         run: docker compose -f docker-compose.e2e.yml down -v 2>/dev/null || true
 
   admin-ui-tests:
     name: Admin UI Tests
+    needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
     timeout-minutes: 25
@@ -696,7 +757,7 @@ jobs:
         ports:
           - 5432:5432
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -715,11 +776,15 @@ jobs:
 
   bdd-tests-shard:
     name: BDD Tests (Shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: [quality-gate, type-check, unit-tests]
     strategy:
-      fail-fast: false
+      # On a pull request one failed shard cancels the others (see the
+      # cancel-run-on-* jobs below). Pushes keep every shard's result.
+      fail-fast: ${{ github.event_name == 'pull_request' }}
       matrix:
         shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
+    if: github.event.pull_request.draft != true
     permissions:
       contents: read
     timeout-minutes: 40
@@ -738,7 +803,7 @@ jobs:
         ports:
           - 5432:5432
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -804,14 +869,14 @@ jobs:
     # only job that collects `tests/bdd/` whole, and three of the four
     # collection observers ask for that full-tree target by name.
     needs: [bdd-tests-shard, bdd-in-network]
-    if: always()
+    if: always() && github.event.pull_request.draft != true
     permissions:
       contents: read
     # Was 5 while this job only read a result string. It now runs a real pytest
     # env, so it needs setup time; the suite itself is set operations over JSON.
     timeout-minutes: 15
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -873,6 +938,79 @@ jobs:
           paths: tests/collection/
           extra_args: --timeout=300
 
+  # Fail fast on pull requests. When the BDD shards, an Integration group or
+  # Admin UI Tests fail, the job for it cancels the rest of the run, which frees
+  # the runners the other suites hold. A pull request that fails one of these
+  # cannot merge anyway, and the author fixes the first failure before seeing
+  # the next. These three are the suites that fail most often and early enough
+  # to leave much of the run still going; E2E and BDD In-Network usually finish
+  # last, so there is little left to cancel when they fail.
+  #
+  # Pull requests only: a push to main or develop, a release commit's run and a
+  # manual dispatch always finish, so every result is kept. And only pull
+  # requests from a branch of this repository: a fork pull request's token is
+  # read-only whatever this file asks for, so cancelling would fail. For those
+  # the matrices' fail-fast above still stops the sibling shards.
+  #
+  # The first job defines the condition, permissions and steps; the other two
+  # alias them, so each job states only its name and its `needs`.
+  # `failure()` is true when any ancestor failed, and the suites need the
+  # quick gates, so each job also needs those gates and requires that they
+  # succeeded: the failure is then the suite's. A failed gate skips the suites
+  # and leaves all three jobs skipped. The gates are named rather than matched
+  # with `contains(needs.*.result, 'failure')`, because in a job-level `if` that
+  # wildcard also sees a failed gate behind a skipped suite. `failure()` stays,
+  # because without a status function the job never runs once something has
+  # failed.
+  #
+  # Each job is skipped unless its suite failed, so it takes no runner on a
+  # passing run. `needs` waits for every row of a matrix, which is why the
+  # matrices fail fast on pull requests: the first failed row then finishes the
+  # matrix at once.
+  cancel-run-on-bdd-failure:
+    name: Cancel run (BDD shard failed)
+    needs: [quality-gate, type-check, unit-tests, bdd-tests-shard]
+    if: &cancel-run-if >-
+      failure()
+      && needs.quality-gate.result == 'success'
+      && needs.type-check.result == 'success'
+      && needs.unit-tests.result == 'success'
+      && github.event_name == 'pull_request'
+      && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions: &cancel-run-permissions
+      actions: write # cancel this run; nothing else in the workflow gets it
+    timeout-minutes: 5
+    steps: &cancel-run-steps
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+          disable-sudo-and-containers: true
+      - name: Cancel the rest of this run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          REPO: ${{ github.repository }}
+        run: gh run cancel "$RUN_ID" --repo "$REPO"
+
+  cancel-run-on-integration-failure:
+    name: Cancel run (Integration failed)
+    needs: [quality-gate, type-check, unit-tests, integration-tests]
+    if: *cancel-run-if
+    runs-on: ubuntu-latest
+    permissions: *cancel-run-permissions
+    timeout-minutes: 5
+    steps: *cancel-run-steps
+
+  cancel-run-on-admin-ui-failure:
+    name: Cancel run (Admin UI Tests failed)
+    needs: [quality-gate, type-check, unit-tests, admin-ui-tests]
+    if: *cancel-run-if
+    runs-on: ubuntu-latest
+    permissions: *cancel-run-permissions
+    timeout-minutes: 5
+    steps: *cancel-run-steps
+
   migration-roundtrip:
     name: Migration Roundtrip
     runs-on: ubuntu-latest
@@ -894,7 +1032,7 @@ jobs:
         ports:
           - 5432:5432
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -917,7 +1055,7 @@ jobs:
       contents: read
     timeout-minutes: 10
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
@@ -960,7 +1098,8 @@ jobs:
   summary:
     name: Summary
     runs-on: ubuntu-latest
-    if: always()
+    # Skipped on a draft: the suites it gates did not run there.
+    if: always() && github.event.pull_request.draft != true
     permissions:
       contents: read
     timeout-minutes: 5
@@ -973,6 +1112,7 @@ jobs:
         quickstart,
         smoke-tests,
         unit-tests,
+        unit-tests-windows,
         integration-tests,
         e2e-tests,
         admin-ui-tests,
@@ -982,12 +1122,21 @@ jobs:
         coverage,
       ]
     steps:
-      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
         with:
           egress-policy: audit
           disable-sudo-and-containers: true
       - name: Validate job results
+        env:
+          EVENT_NAME: ${{ github.event_name }}
         run: |
+          # The Windows leg is skipped on pull requests other than
+          # release-please's; on a pull request a skip passes, and anywhere
+          # else it must pass.
+          windows="${{ needs.unit-tests-windows.result }}"
+          if [ "$EVENT_NAME" = "pull_request" ] && [ "$windows" = "skipped" ]; then
+            windows=success
+          fi
           if [ "${{ needs.quality-gate.result }}" != "success" ] || \
              [ "${{ needs.type-check.result }}" != "success" ] || \
              [ "${{ needs.schema-contract.result }}" != "success" ] || \
@@ -995,6 +1144,7 @@ jobs:
              [ "${{ needs.quickstart.result }}" != "success" ] || \
              [ "${{ needs.smoke-tests.result }}" != "success" ] || \
              [ "${{ needs.unit-tests.result }}" != "success" ] || \
+             [ "$windows" != "success" ] || \
              [ "${{ needs.integration-tests.result }}" != "success" ] || \
              [ "${{ needs.e2e-tests.result }}" != "success" ] || \
              [ "${{ needs.admin-ui-tests.result }}" != "success" ] || \

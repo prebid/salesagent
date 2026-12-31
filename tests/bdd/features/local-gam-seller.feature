@@ -23,6 +23,13 @@
 # RATE_LIMITED is "Request rate exceeded ... Recovery: transient". GAM holds no order or line
 # item for the refused buy.
 #
+# A refusal for the network's requests-per-second quota (QuotaError.EXCEEDED_QUOTA) is made
+# again after a wait, as Google advises for that reason: "wait about 5 seconds and then retry
+# the request ... If it fails again, try increasing the wait time" (QuotaError.Reason, Ad
+# Manager API). The waits for one call have a budget; the stand-in's budget leaves room for
+# exactly one retry, so a network that keeps refusing is asked twice. Any other QuotaError
+# reason is not a per-second limit, and the seller answers it without asking again.
+#
 # It also grades the refusals the seller's own GAM product configuration causes before
 # anything is written to GAM. A native_style_id or custom_targeting_keys GAM cannot take
 # refuses the buy with CONFIGURATION_ERROR (compliance-error-codes.mdx), on a create and on
@@ -35,7 +42,7 @@
 # declares that with its own reason (GamSellerMixin).
 #
 # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx
-# @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/specialisms/sales-non-guaranteed/index.yaml pointer=/phases/create_buy
+# @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/specialisms/sales-non-guaranteed/index.yaml pointer=/phases/create_buy
 # @source repo=adcp ref=v3.2.7 path=docs/snippets/compliance-error-codes.mdx
 # @source repo=adcp ref=v3.2.7 path=docs/building/operating/transport-errors.mdx
 # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
@@ -68,6 +75,30 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     When the Buyer Agent sends the create_media_buy request
     Then the response contains error code RATE_LIMITED
     And Google Ad Manager received no order and no line item
+    And Google Ad Manager was asked twice for the user it signs in as
+
+  @T-UC-002-local-gam-trafficker-lookup-quota-retried @extension
+  Scenario: A seller whose network refuses to name its user for quota once asks again, and books the buy
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that refuses to name the user it signs in as with "QuotaError.EXCEEDED_QUOTA" once
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    And the buyer holds a media buy booked in Google Ad Manager as one order, for advertiser "3000001", trafficked by "2000009"
+    And Google Ad Manager was asked twice for the user it signs in as
+
+  # REPORT_JOB_LIMIT counts a network's running report jobs; a wait of seconds does not clear
+  # it. The stand-in refuses the user lookup with it only to state a QuotaError reason that
+  # is not the per-second limit; nobody has seen GAM refuse getCurrentUser with it.
+  @T-UC-002-local-gam-trafficker-lookup-other-quota @extension
+  Scenario: A seller whose network refuses to name its user with a quota reason other than the per-second limit does not ask again
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that refuses to name the user it signs in as with "QuotaError.REPORT_JOB_LIMIT"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response contains error code RATE_LIMITED
+    And Google Ad Manager received no order and no line item
+    And Google Ad Manager was asked once for the user it signs in as
 
   # The synchronous success create_media_buy.mdx requires of a non-guaranteed buy is a booked
   # buy: the seller approves the order it created, and GAM holds it APPROVED (Order.status,
@@ -167,7 +198,7 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
   # "Wire placement"). error.field names the stored setting: core/error.json @ 3.2.7 defines
   # field as the "Field path associated with the error in JSONPath-lite format" and does not
   # say which document the path is in. The seller refuses before it writes anything to GAM.
-  # Ungraded at 3.2.7: no storyboard under dist/compliance/3.2.7/ grades a seller emitting it.
+  # Ungraded at 3.2.14: no storyboard under dist/compliance/3.2.14/ grades a seller emitting it.
   @T-UC-002-local-gam-native-template-refused @extension
   Scenario: A product whose native_style_id is not a GAM id refuses the buy, and nothing is written to GAM
     Given a valid create_media_buy request

@@ -16,6 +16,7 @@ from sqlalchemy import create_engine
 
 from scripts.setup.seed_products import seed_verified_website, whole_publisher_selections
 from src.admin.app import create_app
+from src.core.database.db_config import sqlalchemy_url
 
 # Registers the ci-test tenant/principal fixture for this package. Imported by
 # name rather than star-imported: the one star import in tests/conftest.py is an
@@ -30,8 +31,8 @@ from src.core.database.models import MediaBuy, MediaPackage, ProductPublisherSel
 from tests.factories import AdvertisingPolicyFactory
 from tests.fixtures import TenantFactory
 from tests.helpers.local_http_origin import run_local_origin
-from tests.helpers.local_mcp_origin import MCPOrigin
-from tests.helpers.tls_material import ready_test_tls, server_ssl_context, start_tls_mcp_origin, trust_test_ca
+from tests.helpers.local_mcp_origin import MCPOrigin, run_mcp_origin
+from tests.helpers.tls_material import load_gen_test_tls, server_ssl_context
 from tests.integration.migration_helpers import parse_postgres_url
 from tests.utils.database_helpers import vhost_for
 
@@ -119,7 +120,8 @@ def local_origin_tls(monkeypatch):
     Callers that need a plain-http origin (refusal tests, e.g. verifying a
     URL is never dialled) keep using :func:`local_origin` unchanged.
     """
-    gen_test_tls = ready_test_tls()
+    gen_test_tls = load_gen_test_tls()
+    gen_test_tls.ensure_test_tls()
     monkeypatch.setenv("SSL_CERT_FILE", str(gen_test_tls.COMBINED_CERT))
     with run_local_origin(ssl_context=server_ssl_context(gen_test_tls)) as origin:
         yield origin
@@ -136,15 +138,20 @@ def mcp_origin_tls(monkeypatch):
     own — a fixture cannot know whether the tool under test succeeds, fails, or
     fails only the first time.
     """
+    gen_test_tls = load_gen_test_tls()
+    gen_test_tls.ensure_test_tls()
+    monkeypatch.setenv("SSL_CERT_FILE", str(gen_test_tls.COMBINED_CERT))
+
     with ExitStack() as stack:
 
-        def guard(label, cleanup):
-            stack.callback(cleanup)
-
-        trust_test_ca(guard)
-
         def start(**tools) -> MCPOrigin:
-            return start_tls_mcp_origin(guard, "mcp_origin", tools=tools)
+            return stack.enter_context(
+                run_mcp_origin(
+                    tools=tools,
+                    certfile=gen_test_tls.SERVER_CERT,
+                    keyfile=gen_test_tls.SERVER_KEY,
+                )
+            )
 
         yield start
 
@@ -167,9 +174,7 @@ def admin_client(integration_db):
 def gam_oauth_configured(admin_client, monkeypatch, request):
     """GAM OAuth is set up, and no authorization bypass is available.
 
-    ``require_tenant_access`` waves a ``test_user`` session through on the composed
-    test-login path, and ``is_super_admin`` waves through a configured email or
-    domain. Tests using this fixture never set ``test_user``, and the super-admin
+    ``is_super_admin`` waves through a configured email or domain. The super-admin
     lists are emptied here, so a pass proves membership. The values are set on the
     live settings object the views read (the environment is loaded once).
     """
@@ -201,20 +206,11 @@ def authenticated_admin_session(admin_client, integration_db):
         db_session.add(email_config)
         db_session.commit()
 
-    with admin_client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["role"] = "super_admin"
-        sess["email"] = "test@example.com"
-        sess["user"] = {"email": "test@example.com", "role": "super_admin"}  # Required by require_auth decorator
-        sess["is_super_admin"] = True  # Blueprint sets this
-        # Test mode session keys for require_tenant_access() decorator
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test Admin"
+    from tests.helpers.admin_session import admin_auth_session
+
+    admin_auth_session(admin_client)
 
     yield admin_client
-
-    # Clean up test mode
 
 
 @pytest.fixture
@@ -713,7 +709,7 @@ def migration_db():
     conn.close()
 
     db_url = f"postgresql://{user}:{password}@{host}:{port}/{db_name}"
-    engine = create_engine(db_url, echo=False)
+    engine = create_engine(sqlalchemy_url(db_url), echo=False)
 
     yield engine, db_url
 

@@ -64,6 +64,7 @@ from src.core.security.egress.attempts import OutboundDeliveryFailed
 from src.core.security.outbound_http import OutboundError
 from tests.factories import TenantFactory, UserFactory
 from tests.harness._base import IntegrationEnv
+from tests.helpers.admin_session import user_session
 from tests.helpers.egress_backoff import fast_backoff
 from tests.helpers.gam_client import gam_report_csv_dump, serve_gam_report, stub_gam_client
 from tests.helpers.local_http_origin import LocalOrigin, OriginResponse
@@ -71,7 +72,7 @@ from tests.helpers.local_http_origin import LocalOrigin, OriginResponse
 # Reused rather than restated: which escape hatches a case opens is one decision
 # with one home, and the backoff knob that keeps a retry case fast is the seam
 # suite's own helper.
-from tests.integration.gam_oauth_helpers import callback, log_in, point_google_token_url_at, start_flow
+from tests.integration.gam_oauth_helpers import callback, point_google_token_url_at, start_flow
 from tests.integration.property_list_helpers import allow_local_origin
 
 pytestmark = [pytest.mark.integration]
@@ -602,7 +603,7 @@ def test_gam_callback_flashes_googles_rejection_on_a_400(
     point_google_token_url_at(local_origin_tls, monkeypatch)
     local_origin_tls.respond_with(400, body=b'{"error": "invalid_grant"}')
     tenant = TenantFactory(tenant_id="gam_oauth_tenant")
-    log_in(admin_client, UserFactory(tenant=tenant, role="admin"))
+    user_session(admin_client, UserFactory(tenant=tenant, role="admin"))
 
     response = callback(
         admin_client, start_flow(admin_client, tenant.tenant_id, script_root=script_root), script_root=script_root

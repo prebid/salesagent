@@ -12,7 +12,9 @@ What the contract requires, and where each lands
 2. A counterparty JWKS holding ``test-ed25519-2026`` and ``test-es256-2026`` with
    ``adcp_use: "request-signing"``, trusted as a registered test counterparty -> the
    counterparty principal at :data:`COUNTERPARTY_AGENT_URL`, its ``signed_requests_grading``
-   record (its ``jwks``), and every kit keyid onboarded at that principal.
+   record (its ``jwks``), and every kit keyid onboarded at that principal; and the same JWKS on
+   the principal the runner's bearer resolves (:func:`trust_kit_at_bearer`), which is the
+   signer of every ordinary storyboard call.
 3. ``test-revoked-2026`` pre-revoked before the negative phase ->
    ``ADCP_SIGNING_REVOKED_KEYIDS``, the one process setting grading needs. It can only add
    refusals, so it stays deployment configuration and applies to every tenant.
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
     from sqlalchemy.orm import Session
 
     from src.core.database.models import Account
+    from src.core.database.repositories.principal import PrincipalRepository
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(_PROJECT_ROOT) not in sys.path:
@@ -82,6 +85,19 @@ COUNTERPARTY_AGENT_URL = "https://runner.adcp-conformance.test/a2a"
 COUNTERPARTY_PRINCIPAL_ID = "storyboard-conformance-runner"
 COUNTERPARTY_PRINCIPAL_TOKEN = "storyboard-conformance-runner-token-not-presented"
 
+#: The ``agent_url`` recorded on the principal the runner's BEARER resolves.
+#:
+#: The runner signs ordinary storyboard calls with the kit’s functional key and sends its
+#: bearer (the kit's ``functional_dispatch``: ``preserve_transport_auth: true``). When a
+#: bearer resolves a principal, the verifier treats that principal as the signer
+#: (security.mdx "agent_url derivation"), so the keys have to be on that principal, and a
+#: principal with no ``agent_url`` resolves no keys at all (``_resolution_for``).
+#:
+#: A separate URL from :data:`COUNTERPARTY_AGENT_URL` because ``agent_url`` is unique per
+#: tenant (``uq_principals_tenant_agent_url``). Under ``.test`` for the same reason: nothing
+#: dials it, because the grading record's JWKS replaces the brand.json walk.
+BEARER_AGENT_URL = "https://storyboard-runner.adcp-conformance.test/mcp"
+
 #: The operation every graded vector but two addresses, and therefore the one operation
 #: ``required_for`` has to name.
 #:
@@ -122,7 +138,8 @@ REVOKED_KEYID = "test-revoked-2026"
 #: Test-kit ``stateful_vector_contract.rate_abuse.grading_target_per_keyid_cap_requests``.
 #: The runner sends this many requests and expects the NEXT one refused. It is a GRADING
 #: target and explicitly not a production recommendation — ``SigningSettings`` refuses it
-#: as a global cap; the test counterparty's record applies it to that counterparty only.
+#: as a global cap. Only vector 020's key gets this override, never functional dispatch.
+GRADING_RATE_ABUSE_KEYID = "test-ed25519-2026"
 GRADING_PER_KEYID_CAP = 100
 
 #: The replay-row lifetime for the runner's keyids, in seconds.
@@ -143,18 +160,8 @@ GRADING_PER_KEYID_CAP = 100
 GRADING_REPLAY_TTL_SECONDS = 70
 
 
-#: Where the runner's keypairs are published. The VENDORED snapshot, not the downloaded
-#: bundle: this module is read by ``scripts/test-stack.sh`` at compose time, before
-#: anything has materialized a bundle, and the vendored tree is committed and sha256-pinned
-#: by ``MANIFEST.json`` — so it is both always present and not a second copy of the keys.
-#:
-#: The version segment is never spelled here, and it is not read from the SDK either: this
-#: module runs under a bare ``python3`` on the in-network job, which has no ``adcp`` installed.
-#: The vendored vector tree holds exactly ONE version directory, and
-#: ``tests/unit/test_adcp_conformance_vectors_pin.py`` keeps that directory equal to the SDK's
-#: pin, so the one directory present IS the pin. More or fewer than one is refused rather than
-#: guessed: a stale second tree is how the 3.2.1 re-vendor once left this path pointing at the
-#: wrong version.
+# Standalone signing tests run against the SDK's vendored vectors without a
+# downloaded bundle. The live seed uses grading_jwks() after bundle setup.
 def _vendored_vectors_dir() -> Path:
     root = _PROJECT_ROOT / "tests" / "fixtures" / "adcp_conformance_vectors"
     versions = sorted(p for p in root.iterdir() if p.is_dir() and not p.name.startswith(("_", ".")))
@@ -165,15 +172,21 @@ def _vendored_vectors_dir() -> Path:
 
 _KEYS_JSON = _vendored_vectors_dir() / "request-signing" / "keys.json"
 
-#: Members of a published JWK that are not part of the public key.
-_PRIVATE_MEMBERS = ("_private_d_for_test_only", "$comment")
+_PUBLIC_MEMBERS = {"kid", "kty", "alg", "use", "key_ops", "adcp_use", "crv", "x", "y", "n", "e", "revoked_at"}
 
 
-def counterparty_jwks() -> dict[str, Any]:
+def grading_jwks() -> dict[str, Any]:
+    """Use the same test keys as the runner, including its functional-dispatch key."""
+    from scripts.setup.seed_storyboard_tenant import grading_compliance_root
+
+    return counterparty_jwks(grading_compliance_root() / "test-vectors/request-signing/keys.json")
+
+
+def counterparty_jwks(keys_json: Path = _KEYS_JSON) -> dict[str, Any]:
     """The runner's published keys, as a JWKS a verifier may trust.
 
-    Every key in ``keys.json`` is included, and that is deliberate rather than lax: three
-    of the four are there so a vector can be refused on its MERITS instead of on a missing
+    Every key in ``keys.json`` is included, and that is deliberate rather than lax: some
+    keys are there so a vector can be refused on its MERITS instead of on a missing
     key. ``negative/009`` presents ``test-gov-2026`` and must reach step 8 to be refused
     for its ``adcp_use``; ``negative/017`` presents ``test-revoked-2026`` and must reach
     step 9 to be refused as revoked. Omit either and both are refused at step 7 with
@@ -187,10 +200,10 @@ def counterparty_jwks() -> dict[str, Any]:
     private key installed in a verifier's TRUST STORE is the wrong shape regardless of who
     else can read it.
     """
-    published = json.loads(_KEYS_JSON.read_text(encoding="utf-8"))
+    published = json.loads(keys_json.read_text(encoding="utf-8"))
     return {
         "keys": [
-            {name: value for name, value in key.items() if name not in _PRIVATE_MEMBERS}
+            {name: value for name, value in key.items() if name in _PUBLIC_MEMBERS}
             for key in published["keys"]
             if "kid" in key
         ]
@@ -201,7 +214,7 @@ def counterparty_kids(jwks: dict[str, Any] | None = None) -> list[str]:
     """The kit's keyids: the ``kid`` of every key in *jwks* (default :func:`counterparty_jwks`).
 
     :func:`seed` passes the JWKS it writes into the counterparty's record, so the record and
-    the onboarded keyids come from one value; the storyboard replay drain takes the default.
+    the onboarded keyids come from one value; the replay drain uses the same grading bundle.
     """
     return [key["kid"] for key in (jwks if jwks is not None else counterparty_jwks())["keys"]]
 
@@ -328,7 +341,7 @@ def seed() -> None:
 
         # The runner's commercial state, recorded on BOTH principals it can resolve as --
         # the same reason both get the account grants below: which one carries a request
-        # depends on whether it was signed, and the billing-gate kit describes the caller.
+        # depends on whether it carried the bearer, and the billing-gate kit describes the caller.
         passthrough_only = kit_runner_is_passthrough_only()
         principals = PrincipalRepository(session, tenant.tenant_id)
         counterparty = principals.find_by_agent_url(COUNTERPARTY_AGENT_URL)
@@ -346,19 +359,50 @@ def seed() -> None:
         else:
             counterparty.billing_passthrough_only = passthrough_only
             print(f"   counterparty principal already at {COUNTERPARTY_AGENT_URL}")
-        jwks = counterparty_jwks()
+        jwks = grading_jwks()
         counterparty.signed_requests_grading = SignedRequestsGrading(
-            jwks=jwks, replay_cap=GRADING_PER_KEYID_CAP, replay_ttl_seconds=GRADING_REPLAY_TTL_SECONDS
+            jwks=jwks,
+            replay_cap=GRADING_PER_KEYID_CAP,
+            replay_cap_keyid=GRADING_RATE_ABUSE_KEYID,
+            replay_ttl_seconds=GRADING_REPLAY_TTL_SECONDS,
         )
         kids = counterparty_kids(jwks)
         principals.onboard_signing_keyids(counterparty.principal_id, kids)
         print(f"   grading record written; keyids onboarded at the counterparty: {kids}")
+        bearer_id = trust_kit_at_bearer(principals, jwks)
+        print(f"   kit JWKS trusted at the bearer's principal {bearer_id} ({BEARER_AGENT_URL})")
 
-        _seed_webhook_storyboard_account(session, tenant.tenant_id)
+        _seed_webhook_storyboard_account(session, tenant.tenant_id, bearer_id)
         session.commit()
 
 
-def _seed_webhook_storyboard_account(session: Session, tenant_id: str) -> None:
+def trust_kit_at_bearer(principals: PrincipalRepository, jwks: dict[str, Any]) -> str:
+    """Make the principal the runner's bearer resolves verify the kit's signatures.
+
+    Ordinary storyboard calls carry both the bearer and a functional-dispatch signature,
+    and the verifier checks such a call against the BEARER's principal (#2875). That
+    principal gets :data:`BEARER_AGENT_URL` and a grading record holding *jwks*; without
+    them every signed ``create_media_buy`` is refused ``request_signature_key_unknown``.
+    Returns that principal's id.
+
+    No keyid is onboarded here. Onboarding is only for bearer-less requests (the vector
+    probes), and each keyid maps to one principal, so the kit's keyids stay at the
+    counterparty. The record carries the counterparty's replay TTL, so these rows drain
+    as fast as the vectors' rows do, but not its lowered replay cap: that cap is a grading
+    target for ``negative/020``, which only the counterparty is graded on.
+    """
+    from src.core.credentials import hash_token
+    from src.core.signing.grading import SignedRequestsGrading
+
+    bearer = principals.find_by_token_hash(hash_token(STORYBOARD_TOKEN))
+    if bearer is None:
+        raise SystemExit("No principal for the runner's bearer. Run scripts.setup.seed_storyboard_tenant first.")
+    bearer.agent_url = BEARER_AGENT_URL
+    bearer.signed_requests_grading = SignedRequestsGrading(jwks=jwks, replay_ttl_seconds=GRADING_REPLAY_TTL_SECONDS)
+    return bearer.principal_id
+
+
+def _seed_webhook_storyboard_account(session: Session, tenant_id: str, bearer_id: str) -> None:
     """The account ``webhook_emission`` transacts against, plus the grant that exposes it.
 
     BOTH halves, and the grant is the half that is easy to miss: account resolution is
@@ -370,24 +414,7 @@ def _seed_webhook_storyboard_account(session: Session, tenant_id: str) -> None:
     """
     from sqlalchemy import select
 
-    from src.core.credentials import hash_token
     from src.core.database.models import Account, AgentAccountAccess
-    from src.core.database.repositories.principal_lookup import find_principal_by_token_hash
-
-    # The principal the RUNNER authenticates as. The grant has to name that principal,
-    # not the counterparty one above: the counterparty is who the runner's SIGNATURE
-    # establishes, while the account is read on the bearer's behalf.
-    #
-    # STORYBOARD_TOKEN, because that is what ``tox.ini`` sends as STORYBOARD_AUTH_TOKEN.
-    # The CI tenant's token would resolve a principal belonging to a DIFFERENT tenant, and
-    # the grant below is keyed (tenant_id, principal_id) -- a foreign key this tenant
-    # cannot satisfy.
-    principal = find_principal_by_token_hash(session, hash_token(STORYBOARD_TOKEN))
-    if principal is None:
-        raise SystemExit(
-            f"No principal for the runner's bearer in tenant {tenant_id!r}. "
-            "Run scripts.setup.seed_storyboard_tenant first."
-        )
 
     seeded: list[str] = []
     for brand_domain, operator in STORYBOARD_ACCOUNT_KEYS:
@@ -421,14 +448,14 @@ def _seed_webhook_storyboard_account(session: Session, tenant_id: str) -> None:
     print(f"   storyboard accounts present: {len(seeded)}")
 
     # BOTH principals the runner can resolve as, because which one carries the request
-    # depends on how it was authenticated. This tenant declares ``required_for`` signing,
-    # so a SIGNED call resolves to the principal the signature establishes
-    # (``COUNTERPARTY_PRINCIPAL_ID`` — the ``agent_url`` the verifier walks to), while an
-    # unsigned call resolves to the one the BEARER names. Account resolution is scoped to
-    # the RESOLVED principal's grants (#1417), so granting only the bearer leaves every
-    # signed request answering ACCOUNT_NOT_FOUND — indistinguishably from no account row
+    # depends on how it was authenticated. A signed call WITHOUT a bearer (a vector probe)
+    # resolves to the principal its keyid is onboarded at (``COUNTERPARTY_PRINCIPAL_ID``),
+    # while any call carrying the bearer, signed or not, resolves to the one the BEARER
+    # names. Account resolution is scoped to the RESOLVED principal's grants (#1417), so
+    # granting only the bearer leaves every bearer-less signed request answering
+    # ACCOUNT_NOT_FOUND — indistinguishably from no account row
     # at all, which is exactly how this went undiagnosed through one full run.
-    for principal_id in sorted({principal.principal_id, COUNTERPARTY_PRINCIPAL_ID}):
+    for principal_id in sorted({bearer_id, COUNTERPARTY_PRINCIPAL_ID}):
         for account_id in seeded:
             grant = session.scalars(
                 select(AgentAccountAccess).filter_by(
@@ -442,7 +469,7 @@ def _seed_webhook_storyboard_account(session: Session, tenant_id: str) -> None:
 
     _seed_vector_product(session, tenant_id)
     _mint_tenant_signing_key(session, tenant_id)
-    _assert_account_resolves(session, tenant_id, grantees=sorted({principal.principal_id, COUNTERPARTY_PRINCIPAL_ID}))
+    _assert_account_resolves(session, tenant_id, grantees=sorted({bearer_id, COUNTERPARTY_PRINCIPAL_ID}))
 
 
 def _seed_vector_product(session: Session, tenant_id: str) -> None:

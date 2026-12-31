@@ -8,8 +8,8 @@ not that the caller belonged to it.
 
 Every denial is graded on what was persisted and on whether Google was asked to
 exchange the code — a response-only assertion passes against the vulnerable code.
-No ``ADCP_AUTH_TEST_MODE`` and no ``test_user`` in the session: a pass here proves
-membership was checked, not bypassed.
+The session carries no super-admin key, so the caller's ``User`` row decides: a pass here
+proves membership was checked.
 """
 
 from urllib.parse import urlsplit
@@ -20,7 +20,8 @@ from src.admin.blueprints import auth as auth_view
 from src.core.database.models import Tenant
 from src.services.google_oauth_client import GoogleTokenResponse
 from tests.factories import TenantFactory, UserFactory
-from tests.integration.gam_oauth_helpers import AUTH_CODE, authorize, callback, log_in, persisted, start_flow
+from tests.helpers.admin_session import user_session
+from tests.integration.gam_oauth_helpers import AUTH_CODE, authorize, callback, persisted, start_flow
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -71,7 +72,7 @@ def test_authorize_without_a_session_is_sent_to_login(admin_client, own_tenant, 
 
 def test_authorize_by_a_non_member_is_forbidden(admin_client, member, other_tenant, gam_oauth_configured):
     """AC4: being logged in somewhere is not membership in the tenant named by the URL."""
-    log_in(admin_client, member)
+    user_session(admin_client, member)
 
     assert authorize(admin_client, other_tenant.tenant_id).status_code == 403
 
@@ -84,7 +85,7 @@ def test_member_connects_gam_with_the_state_it_was_issued(
     admin_client, member, own_tenant, gam_oauth_configured, token_exchange, bound_factory_session, script_root
 ):
     """AC5: authorize, come back with the state Google echoes, and the token is stored."""
-    log_in(admin_client, member)
+    user_session(admin_client, member)
     state = start_flow(admin_client, own_tenant.tenant_id, script_root=script_root)
 
     response = callback(admin_client, state, script_root=script_root)
@@ -100,7 +101,7 @@ def test_each_flow_is_issued_a_fresh_unguessable_state(admin_client, member, own
     With a predictable ``state``, a callback carrying someone else's authorization
     code is accepted in any member session that has started the flow.
     """
-    log_in(admin_client, member)
+    user_session(admin_client, member)
 
     first = start_flow(admin_client, own_tenant.tenant_id)
     second = start_flow(admin_client, own_tenant.tenant_id)
@@ -119,7 +120,7 @@ def test_callback_without_a_started_flow_writes_nothing(
     login-CSRF variant: with no issued state to compare against, membership alone
     must not let ``state`` supply the tenant.
     """
-    log_in(admin_client, member)
+    user_session(admin_client, member)
 
     callback(admin_client, {"own": own_tenant, "other": other_tenant}[named].tenant_id)
 
@@ -138,7 +139,7 @@ def test_callback_with_a_state_the_session_was_not_issued_writes_nothing(
     id in place of the issued state — the member's own (guessable) or a victim's.
     Neither may bind a token to either tenant.
     """
-    log_in(admin_client, member)
+    user_session(admin_client, member)
     start_flow(admin_client, own_tenant.tenant_id)
 
     callback(admin_client, {"own": own_tenant, "other": other_tenant}[forged].tenant_id)
@@ -152,7 +153,7 @@ def test_callback_without_a_session_writes_nothing(
     admin_client, member, own_tenant, gam_oauth_configured, token_exchange, bound_factory_session
 ):
     """AC2: a state genuinely issued to a member is worthless without that member's session."""
-    log_in(admin_client, member)
+    user_session(admin_client, member)
     state = start_flow(admin_client, own_tenant.tenant_id)
 
     callback(admin_client.application.test_client(), state)

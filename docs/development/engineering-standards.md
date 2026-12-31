@@ -31,6 +31,7 @@ Two properties bind them together:
 - [Prove behavior with live BDD scenarios](#prove-behavior-with-live-bdd-scenarios)
 - [Keep every allowlist shrinking](#keep-every-allowlist-shrinking)
 - [Write current Python](#write-current-python)
+- [Keep the guides current](#keep-the-guides-current)
 - [Verify the change](#verify-the-change) — the checklist to run before you call a change complete
 
 ## Solve the problem the issue posed
@@ -60,8 +61,10 @@ needs, not the files the change happens to open:
 
 - **In scope** — the change's scope: the code the change writes (every
   line it adds or edits), plus the callers and callees of every function
-  it writes. A defect in that set — a broken sibling caller, or a shared
-  callee behind the edited caller — is part of the fix, not a follow-up.
+  it writes, plus any guide under `docs/` that describes behavior the
+  change alters. A defect in that set — a broken sibling caller, a shared
+  callee behind the edited caller, or a guide that no longer matches the
+  code — is part of the fix, not a follow-up.
 - **Out of scope:** everything outside that set — pre-existing defects
   elsewhere, unrelated cleanup, guards the outcome does not need. List
   them under "Out of scope" in the pull request description and open an
@@ -152,13 +155,29 @@ Two boundary rules follow from the layering:
 
 ## Say each piece of logic once
 
-Duplication is semantic, not textual: two blocks are duplicates when
-they solve the same problem, a single parameterized function could
-replace both, and a bug fix in one would need replicating in the other.
-That replication is the harm — the next person who fixes one copy misses
-the other. Syntactic variation does not change the diagnosis.
+Each rule has one source of truth. Duplication is semantic, not textual:
+two blocks are duplicates when they encode the same rule, a single
+parameterized function could replace both, and a bug fix in one would
+need replicating in the other. That replication is the harm: the next
+person who fixes one copy misses the other. Syntactic variation does not
+change the diagnosis. Blocks with the same shape that encode different
+rules stay separate, because merging them couples unrelated features and
+the shared helper then grows flags to tell its callers apart.
 
-Where duplication concentrates, and what to do instead:
+Three tiers decide when to extract:
+
+1. **Single-source-of-truth logic** (business rules and their constants
+   and thresholds, protocol and spec mappings, security and validation
+   logic, core domain calculations) MUST stay single-sourced from the
+   second copy.
+2. **A second copy of other logic** is discouraged: prefer reuse, and a
+   reviewer may ask for extraction. It is not a hard failure, and
+   coincidental similarity can stay.
+3. **A third occurrence of the same logical operation** MUST be
+   extracted into a shared helper. This is a correctness requirement,
+   and the third copy is a defect.
+
+Where duplicated rules concentrate, and what to do instead:
 
 - **Transport wrappers** — keep them thin pass-throughs; shared
   validation or request construction belongs in `_impl` or a shared
@@ -169,15 +188,26 @@ Where duplication concentrates, and what to do instead:
 - **Validation shared by create and update paths** — extract one
   validator both call; [patterns-reference.md](patterns-reference.md)
   documents the anti-pattern.
-- **Error-handling blocks, response construction, test setup** — the
-  same failure mode handled with slightly different messages, or the
-  same mock scaffolding per test, is duplication; use a helper or a
-  harness environment.
+- **Error handling and response construction** — the same failure mode
+  handled with slightly different messages is one rule; give it one
+  helper.
+- **Test mock scaffolding** — the same mocks rebuilt in every test belong
+  in a harness environment.
 
-Intentional repetition is fine: test parametrization,
-protocol-required boilerplate, and framework conventions repeat by
-design. The mechanical backstop is `check_code_duplication.py` in
-`make quality` — the `.duplication-baseline` count may not rise.
+Repetition that keeps code readable is fine: test setup, payload
+builders, wiring, test parametrization, protocol-required boilerplate
+and framework conventions may repeat. Prefer explicit code to clever
+deduplication: no `**kwargs` plumbing, `setattr`, metaclasses or
+decorator tricks that defeat mypy or IDE navigation, and no class
+hierarchies or injection layers built to save a few lines. Dataclasses
+and Pydantic models handle structural boilerplate.
+
+The mechanical check is `check_code_duplication.py` in `make quality`.
+It flags candidates for review, and the `.duplication-baseline` count
+may not rise. A flagged match in tier 1 or tier 3 gets extracted; an
+acceptable second copy, a coincidental match, or test or glue code that
+reads better repeated stays, wrapped in `# pylint: disable=duplicate-code` /
+`# pylint: enable=duplicate-code` with a one-line reason.
 
 ## Follow the codebase's own conventions
 
@@ -342,7 +372,9 @@ permanent one. The invariant is binary — a ratchet either grew or it did
 not:
 
 - **Never add an allowlist entry to make a new violation pass.** Fix the
-  violation in the same change.
+  violation in the same change. A duplication-check match that the DRY tiers
+  allow is handled as [Say each piece of logic once](#say-each-piece-of-logic-once)
+  describes.
 - **Never defer a new violation with a FIXME.** Only pre-existing debt
   is allowlisted, and every allowlisted entry's `# FIXME(#<n>)` must
   cite a GitHub issue or pull request number, never a beads id.
@@ -380,6 +412,21 @@ standards:
 - **Logging**: lazy arguments — `logger.info("msg %s", val)`, not an
   f-string.
 
+## Keep the guides current
+
+The guides under `docs/` — deployment, user guide, adapter, security and
+development pages — are what operators and contributors act on. A guide
+that describes behavior the code no longer has sends a reader down a
+path that fails, so a change that alters behavior a guide describes
+updates that guide in the same pull request.
+
+- **Describe the current code, not pull requests.** Never tell readers
+  to build from a branch "until #N merges" or to check a pull request's
+  status; once it merges, that instruction is wrong and nothing flags it.
+- **Retire closed issues from the guides.** When the change closes an
+  issue, run `grep -rn "#<issue>" docs/` and rewrite every passage that
+  still calls it a known issue or open work.
+
 ## Verify the change
 
 Run through this list to check that the work is correct:
@@ -415,3 +462,7 @@ Run through this list to check that the work is correct:
    description states the goal in the closed issue's terms.
 10. For refactors, `tox -e integration` passes; for protocol or schema
     changes, `./run_all_tests.sh` passes.
+11. Every guide under `docs/` that describes the changed behavior is
+    updated, and `grep -rn "#<issue>" docs/` finds no guide that still
+    calls the closed issue open
+    ([§ Keep the guides current](#keep-the-guides-current)).

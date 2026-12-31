@@ -51,7 +51,6 @@ def _make_product(
     format_ids: list[dict[str, str]] | None = None,
     delivery_type: str = "guaranteed",
     pricing_options: list[dict[str, Any]] | None = None,
-    allowed_principal_ids: list[str] | None = None,
     channels: list[str] | None = None,
     delivery_measurement: dict[str, str] | None = None,
     publisher_properties: list[dict[str, Any]] | None = None,
@@ -74,7 +73,6 @@ def _make_product(
         format_ids=format_ids or [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250"}],
         delivery_type=delivery_type,
         pricing_options=pricing_options or [_DEFAULT_PRICING_OPTION],
-        allowed_principal_ids=allowed_principal_ids,
         channels=channels or [],
         delivery_measurement=delivery_measurement or {"provider": "publisher"},
         publisher_properties=publisher_properties or default_publisher_properties(),
@@ -147,6 +145,7 @@ class ProductEnv(ProductMixin, BaseTestEnv):
         product: Product,
         tenant_id: str,
         *,
+        allowed_principal_ids: list[str] | None = None,
         parent_product_id: str | None = None,
         is_dynamic_variant: bool = False,
     ) -> ProductModel:
@@ -155,7 +154,7 @@ class ProductEnv(ProductMixin, BaseTestEnv):
             tenant=None,
             tenant_id=tenant_id,
             product_id=product.product_id,
-            allowed_principal_ids=product.allowed_principal_ids,
+            allowed_principal_ids=allowed_principal_ids,
             parent_product_id=parent_product_id,
             is_dynamic_variant=is_dynamic_variant,
         )
@@ -188,7 +187,6 @@ class ProductEnv(ProductMixin, BaseTestEnv):
             format_ids=format_ids,
             delivery_type=delivery_type,
             pricing_options=pricing_options,
-            allowed_principal_ids=allowed_principal_ids,
             channels=channels,
             delivery_measurement=delivery_measurement,
             publisher_properties=publisher_properties,
@@ -200,6 +198,7 @@ class ProductEnv(ProductMixin, BaseTestEnv):
             self.catalog_row_for(
                 product,
                 self._tenant_id,
+                allowed_principal_ids=allowed_principal_ids,
                 parent_product_id=parent_product_id,
                 is_dynamic_variant=is_dynamic_variant,
             )

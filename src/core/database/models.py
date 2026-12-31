@@ -196,7 +196,7 @@ class Tenant(Base, JSONValidatorMixin):
     measurement_providers: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
 
     # Brand manifest policy - controls product discovery access
-    # Values: "require_auth" (standard B2B - signup to see pricing), "require_brand" (brand context required), "public" (visible to all)
+    # Values: "require_auth" (standard B2B - signup to see pricing), "require_brand" (credential and brand required), "public" (visible to all)
     brand_manifest_policy: Mapped[str] = mapped_column(String(50), nullable=False, server_default="require_auth")
 
     # Auth setup mode - when True, test credentials work; when False, only SSO works
@@ -447,6 +447,9 @@ class Product(Base, JSONValidatorMixin):
     countries: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
     # Advertising channels: MediaChannel values (e.g., ["display", "olv", "ctv"])
     channels: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
+    # core/product.json enforced_policies: registry policy IDs the seller enforces for this
+    # product, served as stored; get_products' required_policies filters on them.
+    enforced_policies: Mapped[list[str] | None] = mapped_column(JSONType, nullable=True)
     # Type hint: implementation config dict
     implementation_config: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
     # Note: PR #79 fields (estimated_exposures, floor_cpm, recommended_cpm) are NOT stored in database

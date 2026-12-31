@@ -11,6 +11,7 @@ from sqlalchemy import delete
 from src.admin.app import create_app
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, Tenant
+from tests.helpers.admin_session import admin_auth_session
 from tests.utils.database_helpers import create_tenant_with_timestamps
 
 app = create_app()
@@ -52,38 +53,25 @@ def test_tenant(integration_db):
     return "acct_test_tenant"
 
 
-def _auth_session(client, tenant_id):
-    """Set up authenticated session for test client."""
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["user"] = {"email": "test@example.com", "is_super_admin": True}
-        sess["email"] = "test@example.com"
-        sess["tenant_id"] = tenant_id
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test User"
-        sess["test_tenant_id"] = tenant_id
-
-
 class TestAccountsListPage:
     """Test the accounts list page."""
 
     def test_list_page_returns_200(self, client, test_tenant):
         """GET /tenant/<tid>/accounts/ returns 200."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.get(f"/tenant/{test_tenant}/accounts/")
         assert response.status_code == 200
 
     def test_list_page_contains_accounts_heading(self, client, test_tenant):
         """List page contains 'Accounts' heading."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.get(f"/tenant/{test_tenant}/accounts/")
         html = response.data.decode()
         assert "Accounts" in html
 
     def test_list_page_shows_created_account(self, client, test_tenant):
         """After creating an account, the list page shows it."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
 
         # Create an account directly in DB
         with get_db_session() as session:
@@ -108,13 +96,13 @@ class TestAccountCreatePage:
 
     def test_create_form_returns_200(self, client, test_tenant):
         """GET /tenant/<tid>/accounts/create returns 200."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.get(f"/tenant/{test_tenant}/accounts/create")
         assert response.status_code == 200
 
     def test_create_account_via_post(self, client, test_tenant):
         """POST /tenant/<tid>/accounts/create creates an account."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
         response = client.post(
             f"/tenant/{test_tenant}/accounts/create",
             data={
@@ -148,7 +136,7 @@ class TestAccountStatusManagement:
 
     def test_suspend_account(self, client, test_tenant):
         """POST status change to 'suspended' works."""
-        _auth_session(client, test_tenant)
+        admin_auth_session(client, test_tenant)
 
         # Create account
         with get_db_session() as session:

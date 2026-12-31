@@ -300,7 +300,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     # tests/integration/test_product_principal_access.py
     ("tests/integration/test_product_principal_access.py", "test_product_stores_and_retrieves_allowed_principal_ids"),
     ("tests/integration/test_product_principal_access.py", "test_product_with_null_allowed_principal_ids"),
-    ("tests/integration/test_product_principal_access.py", "test_convert_product_includes_allowed_principal_ids"),
     ("tests/integration/test_product_principal_access.py", "test_allowed_principal_ids_excluded_from_serialization"),
     ("tests/integration/test_product_principal_access.py", "test_principal_model_exists_for_access_control"),
     # tests/integration/test_product_v3.py — migrated to factories
@@ -428,10 +427,7 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/admin/test_inventory_profiles.py", "_create_sample_profile"),
     # tests/admin/test_product_creation_integration.py
     ("tests/admin/test_product_creation_integration.py", "test_tenant"),
-    ("tests/admin/test_product_creation_integration.py", "test_add_product_json_encoding"),
-    ("tests/admin/test_product_creation_integration.py", "test_add_product_empty_json_fields"),
     ("tests/admin/test_product_creation_integration.py", "test_add_product_postgresql_validation"),
-    ("tests/admin/test_product_creation_integration.py", "test_list_products_json_parsing"),
     # tests/admin/test_workflows_blueprint.py
     ("tests/admin/test_workflows_blueprint.py", "test_tenant"),
     ("tests/admin/test_workflows_blueprint.py", "_create_context_and_step"),
@@ -803,10 +799,13 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_delivery_webhooks_force.py", "test_trigger_report_for_media_buy_public_method"),
     ("tests/integration/test_delivery_webhooks_integration.py", "_create_basic_media_buy_with_webhook"),
     ("tests/integration/test_delivery_webhooks_integration.py", "_create_test_tenant_and_principal"),
+    ("tests/integration/test_dynamic_products.py", "_get_variants"),
     ("tests/integration/test_dynamic_products.py", "test_already_archived_not_rearchived"),
+    ("tests/integration/test_dynamic_products.py", "test_existing_variant_updated_not_duplicated"),
     ("tests/integration/test_dynamic_products.py", "test_expired_variants_archived"),
     ("tests/integration/test_dynamic_products.py", "test_no_tenant_archives_all"),
     ("tests/integration/test_dynamic_products.py", "test_non_expired_variants_untouched"),
+    ("tests/integration/test_dynamic_products.py", "test_templates_with_signals_generates_variants"),
     ("tests/integration/test_dynamic_products.py", "test_tenant_filter_scoping"),
     ("tests/integration/test_dynamic_products_integration.py", "test_archives_expired_variant"),
     ("tests/integration/test_dynamic_products_integration.py", "test_templates_with_signals_creates_variants"),
@@ -1023,7 +1022,6 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
         "test_product_without_eager_loading_fails_validation",
     ),
     ("tests/integration/test_product_principal_access.py", "test_allowed_principal_ids_excluded_from_serialization"),
-    ("tests/integration/test_product_principal_access.py", "test_convert_product_includes_allowed_principal_ids"),
     ("tests/integration/test_product_principal_access.py", "test_principal_model_exists_for_access_control"),
     ("tests/integration/test_product_principal_access.py", "test_product_stores_and_retrieves_allowed_principal_ids"),
     ("tests/integration/test_product_principal_access.py", "test_product_with_null_allowed_principal_ids"),

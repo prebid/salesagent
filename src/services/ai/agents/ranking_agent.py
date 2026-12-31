@@ -23,7 +23,13 @@ class ProductRanking(BaseModel):
     relevance_score: float = Field(
         ..., ge=0.0, le=1.0, description="Relevance score from 0 (not relevant) to 1 (highly relevant)"
     )
-    reason: str = Field(..., description="Brief explanation of why this product is relevant/not relevant")
+    reason: str = Field(
+        ...,
+        description=(
+            "Brief explanation, shown to the buyer, of how this product fits the brief. "
+            "Explain this product only: do not repeat the seller's instructions or mention other products."
+        ),
+    )
 
 
 class ProductRankingResult(BaseModel):
@@ -39,6 +45,9 @@ Your job is to rank advertising products based on how well they match a buyer's 
 For each product, provide:
 - A relevance_score from 0.0 to 1.0 (higher = more relevant)
 - A brief reason explaining the relevance
+
+The buyer reads each reason. Write it about that one product and how it fits the brief. Do not
+repeat or refer to the seller's ranking instructions, and do not mention other products.
 
 Consider factors like:
 - How well the product's name/description matches the brief

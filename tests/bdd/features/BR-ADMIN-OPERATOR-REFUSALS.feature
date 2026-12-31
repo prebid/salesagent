@@ -125,6 +125,27 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | */*    |
       | (none) |
 
+  # A running sync is judged by its last progress write, never by its age: one that reported
+  # just now, through the write the sync's thread makes for each phase, refuses a new sync
+  # however long ago it started. The jobs a stopped process left are failed in a unit of work
+  # of their own, so the refusal does not undo that: the orders sync is recorded as failed.
+  # An order approval is not this rule's to fail (src/services/sync_jobs.py SWEPT_SYNC_TYPES),
+  # and neither is a further tenant's job, so both stay running.
+  @T-ADMIN-REFUSAL-070 @json @inventory-sync
+  Scenario: A sync still reporting progress refuses a new one, and only the stopped orders sync is failed
+    Given another tenant of this seller, onboarded to Google Ad Manager
+    And that tenant's inventory sync started three hours ago and reported progress just now
+    And that tenant has an "orders" job left running two hours ago
+    And that tenant has an "order_approval" job left running two hours ago
+    And a further tenant has an "orders" job left running two hours ago
+    When a script starts that tenant's inventory sync with no body, sending Accept "*/*"
+    Then the page returns status 409
+    And the JSON error is the "SyncAlreadyRunning" refusal
+    And the JSON response names that tenant's running sync
+    And the sync API reports that tenant's "orders" job as failed with "Sync thread died (stale after 1+ hour with no progress) - marked as failed to allow fresh sync"
+    And the sync API reports that tenant's "order_approval" job as still running
+    And the sync API reports the further tenant's "orders" job as still running
+
   # A route under /api whose handler reads a JSON body: a script that posts none is refused by
   # Flask (415), and that refusal is JSON too.
   @T-ADMIN-REFUSAL-024 @json @adapter-config
@@ -340,6 +361,51 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
     And the page shows the "InvalidFormInput" refusal
     And the page contains "Rate is required for fixed pricing (pricing option 0)"
 
+  @T-ADMIN-REFUSAL-068 @product-form @pricing
+  Scenario Outline: A malformed optional pricing value is named on the add product form
+    When the operator submits the add product form from its page with:
+      | field           | value   |
+      | name            | Probe   |
+      | pricing_model_0 | <model> |
+      | floor_0         | 2.00    |
+      | <field>         | <value> |
+    Then the page returns status 200
+    And the page is the add product form
+    And the page shows the "InvalidFormInput" refusal
+    And the page contains "<issue>"
+
+    Examples:
+      | model       | field            | value | issue                                |
+      | cpm_auction | p25_0            | abc   | p25_0 must be a number               |
+      | cpm_fixed   | min_spend_0      | 1,000 | min_spend_0 must be a number         |
+      | cpp         | min_points_0     | nan   | min_points_0 must be a number        |
+      | cpv         | view_threshold_0 | 1,50  | view_threshold_0 must be a number    |
+      | cpv         | view_threshold_0 | 50    | view_threshold_0 must be at most 1.0 |
+      | cpm_fixed   | pricing_model_x  | cpc   | pricing_model_x must be a number     |
+
+  @T-ADMIN-REFUSAL-069 @product-form @pricing
+  Scenario Outline: A malformed optional pricing value is named on the product edit form
+    Given another tenant of this seller
+    And that tenant has a product
+    When the operator submits that product's edit form from its page with:
+      | field           | value   |
+      | pricing_model_0 | <model> |
+      | floor_0         | 2.00    |
+      | <field>         | <value> |
+    Then the page returns status 200
+    And the page is the edit product form
+    And the page shows the "InvalidFormInput" refusal
+    And the page contains "<issue>"
+
+    Examples:
+      | model       | field            | value | issue                                |
+      | cpm_auction | p25_0            | abc   | p25_0 must be a number               |
+      | cpm_fixed   | min_spend_0      | 1,000 | min_spend_0 must be a number         |
+      | cpp         | min_points_0     | nan   | min_points_0 must be a number        |
+      | cpv         | view_threshold_0 | 1,50  | view_threshold_0 must be a number    |
+      | cpv         | view_threshold_0 | 50    | view_threshold_0 must be at most 1.0 |
+      | cpm_fixed   | pricing_model_x  | cpc   | pricing_model_x must be a number     |
+
   @T-ADMIN-REFUSAL-007 @inventory-profile-form @format-options
   Scenario: Format options that are not JSON are refused with where the parse stopped
     # The edit form is answered by the error handler: back to the page it came from.
@@ -491,7 +557,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   @T-ADMIN-REFUSAL-030 @json @setup-mode
   Scenario: Disabling setup mode for a tenant whose SSO is not enabled is refused
     Given another tenant of this seller
-    And the operator signed in through SSO
+    And the operator signed in through that tenant's SSO
     When the users page disables that tenant's setup mode
     Then the page returns status 409
     And the JSON response has "success" as false

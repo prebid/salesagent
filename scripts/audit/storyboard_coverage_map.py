@@ -24,6 +24,7 @@ A storyboard is on our path unless a gate the spec defines excludes it:
   * ``protocols/``            — a protocol we must declare
   * ``specialisms/``          — a specialism we must declare
   * ``requires_capability:``  — a capability we must advertise
+  * ``requires_all_capabilities:`` — every listed predicate must pass
   * ``required_tools:``       — lenient any-of; only advertising NONE of the
                                 listed tools triggers a coverage-gap skip.
                                 Applies to every tier, ``universal/`` included.
@@ -108,6 +109,17 @@ from src.core.tools.registry import TOOLS  # noqa: E402
 ADVERTISED_TOOLS = frozenset(TOOLS)
 
 
+def advertises_required_tools(required_tools: set[str] | frozenset[str], advertised: set[str] | frozenset[str]) -> bool:
+    """The ``required_tools`` gate: LENIENT any-of, so only missing ALL of them fails it.
+
+    Per storyboard-schema.yaml, "missing **all** listed tools triggers a coverage-gap
+    skip"; an empty list gates nothing. This is the one statement of that rule:
+    ``classify_gates`` grades storyboards with it and ``coverage_scoreboard.offering``
+    marks use cases offered with it, so the two tables cannot disagree about it.
+    """
+    return not required_tools or bool(set(required_tools) & set(advertised))
+
+
 def classify(
     rel: str,
     text: str,
@@ -117,7 +129,7 @@ def classify(
 ) -> tuple[str, str]:
     """Return (status, reason) for one storyboard file, reading gates from raw YAML text.
 
-    Thin adapter over :func:`classify_gates` — it extracts the three gate values from
+    Thin adapter over :func:`classify_gates` — it extracts the gate values from
     the storyboard's text and delegates. Callers that already hold structured gates
     (the vendored index, for instance) should call ``classify_gates`` directly rather
     than re-serialising to YAML: the extraction regexes match the upstream files'
@@ -128,6 +140,7 @@ def classify(
         rel,
         required_tools=storyboard_spec.required_tools(text),
         requires_capability=storyboard_spec.requires_capability(text),
+        requires_all_capabilities=storyboard_spec.requires_all_capabilities(text),
         decl=decl,
         tools=tools,
         required_by=required_by,
@@ -141,6 +154,7 @@ def classify_gates(
     decl: dict[str, set[str]],
     tools: set[str],
     required_by: dict[str, list[str]] | None = None,
+    requires_all_capabilities: list[tuple[str, str, str]] | None = None,
 ) -> tuple[str, str]:
     """Return (status, reason) for one storyboard from its already-extracted gates.
 
@@ -171,7 +185,7 @@ def classify_gates(
         return "OFF-PATH", f"only required by {sorted(owners)} — all behind gates we do not declare"
 
     def tool_gate() -> tuple[str, str] | None:
-        if required_tools and not (required_tools & tools):
+        if not advertises_required_tools(required_tools, tools):
             return "OFF-PATH", f"advertises none of required_tools {sorted(required_tools)}"
         return None
 
@@ -209,28 +223,15 @@ def classify_gates(
     # ENTERS the index. Measured at 3.1.1 that class is empty: 0 of 54 declaring
     # storyboards fail their tool gate, and 0 declare in `specialisms/`. A future
     # pin can populate it — if the gated count jumps on a repin, look here first.
+    reasons = []
     if requires_capability:
-        return "GATED", f"requires_capability {storyboard_spec.capability_predicate(requires_capability)}"
+        reasons.append(f"requires_capability {storyboard_spec.capability_predicate(requires_capability)}")
+    if requires_all_capabilities:
+        predicates = " AND ".join(map(storyboard_spec.capability_predicate, requires_all_capabilities))
+        reasons.append(f"requires_all_capabilities {predicates}")
+    if reasons:
+        return "GATED", " AND ".join(reasons)
     return tool_gate() or ("ON-PATH", tier_reason)
-
-
-def _index_capability(entry: dict[str, Any] | None) -> tuple[str, str, str] | None:
-    """A vendored-index capability entry as (path, matcher, value), or None.
-
-    The index used to store only ``{path, equals}`` because it was transcribed by
-    the equals-only regex, and this consumer subscripted ``["equals"]`` directly.
-    Refreshing the index with the `contains` and `present` shapes the schema
-    defines would have raised KeyError here — a crash rather than a misgrade.
-    """
-    if not entry:
-        return None
-    for matcher in ("equals", "contains", "present"):
-        if matcher in entry:
-            return (entry["path"], matcher, str(entry[matcher]))
-    raise storyboard_spec.StoryboardAuditError(
-        f"vendored index capability entry declares no known matcher: {entry!r} "
-        "(expected one of equals / contains / present)"
-    )
 
 
 def statuses_from_vendored_index(repo: Path, index: dict[str, Any]) -> dict[str, str]:
@@ -262,7 +263,12 @@ def statuses_from_vendored_index(repo: Path, index: dict[str, Any]) -> dict[str,
         status, _ = classify_gates(
             rel,
             required_tools=set(entry.get("required_tools", [])),
-            requires_capability=_index_capability(capability),
+            requires_capability=storyboard_spec.capability_gate(capability) if capability is not None else None,
+            requires_all_capabilities=(
+                storyboard_spec.capability_group(entry["requires_all_capabilities"])
+                if "requires_all_capabilities" in entry
+                else None
+            ),
             decl=declared,
             tools=ADVERTISED_TOOLS,
             required_by=required_by,

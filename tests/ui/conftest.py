@@ -1,8 +1,9 @@
 """
 UI smoke test fixtures using Playwright.
 
-Requires a running Docker stack (docker compose up -d or ./scripts/test-stack.sh up).
-Auth signs its own admin session cookie (tests/helpers/admin_session).
+Requires the running test stack (./scripts/test-stack.sh up).
+Auth signs its own admin session cookie (tests/helpers/admin_session) with the key that
+stack pins; a stack started from docker-compose.yml signs with a different one.
 """
 
 import os
@@ -64,8 +65,8 @@ def server_seeding(server_db_url):
 
     @contextmanager
     def seeding():
-        with production_db_pointed_at(server_db_url), bound_factory_session():
-            yield
+        with production_db_pointed_at(server_db_url), bound_factory_session() as session:
+            yield session
 
     return seeding
 
@@ -109,13 +110,14 @@ def _ensure_test_auth_enabled(server_db_url):
     # tenant is created here through the operator's own setup command when it is absent,
     # and its absence afterwards fails loud. (#1418)
     from scripts.setup.setup_tenant import TenantAlreadyExistsError, TenantSetup, create_tenant
+    from src.core.database.db_config import sqlalchemy_url
 
     try:
         create_tenant(TenantSetup(name="UI Default", tenant_id="default", virtual_host="ui-default.adcp.test"))
     except TenantAlreadyExistsError:
         pass  # a previous session created it; the check below still runs
 
-    engine = create_engine(db_url)
+    engine = create_engine(sqlalchemy_url(db_url))
     with engine.connect() as conn:
         missing = conn.execute(text("SELECT 1 FROM tenants WHERE tenant_id = 'default'")).first() is None
         if missing:

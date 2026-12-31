@@ -23,6 +23,7 @@ from src.admin.app import create_app
 from src.admin.blueprints import core as core_module
 from tests.factories import TenantFactory
 from tests.helpers import concurrent_commit_in_write_window
+from tests.helpers.admin_session import admin_auth_session
 
 app = create_app()
 
@@ -42,17 +43,6 @@ def client():
     app.config["SESSION_COOKIE_PATH"] = "/"
     with app.test_client() as client:
         yield client
-
-
-def _auth_session(client) -> None:
-    """Populate a super-admin test-mode session."""
-    with client.session_transaction() as sess:
-        sess["authenticated"] = True
-        sess["user"] = {"email": "test@example.com", "is_super_admin": True}
-        sess["email"] = "test@example.com"
-        sess["test_user"] = "test@example.com"
-        sess["test_user_role"] = "super_admin"
-        sess["test_user_name"] = "Test User"
 
 
 def _post_create(client):
@@ -91,13 +81,13 @@ class TestCreateTenantDuplicateSubdomain:
         on the subdomain index.
         """
         TenantFactory(tenant_id="tenant_ab12cd34", subdomain=SUBDOMAIN)
-        _auth_session(client)
+        admin_auth_session(client)
 
         assert _answer(_post_create(client)) == (200, True, False)
 
     def test_winner_and_loser_get_the_same_answer(self, client, factory_session):
         """The loser runs first, so its pre-check is genuinely clean."""
-        _auth_session(client)
+        admin_auth_session(client)
 
         def commit_conflicting_row():
             TenantFactory(tenant_id=TENANT_ID, subdomain=SUBDOMAIN)

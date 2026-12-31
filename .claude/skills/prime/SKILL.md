@@ -16,7 +16,7 @@ anything.
 ## This skill does not restate the rules
 
 `CLAUDE.md` and `tests/CLAUDE.md` are already loaded in every session. They own
-the architecture patterns, the test-integrity policy, the DRY invariant and the
+the architecture patterns, the test-integrity policy, the DRY rule and the
 spec-grounding gate. **Do not summarise them here or in your output.**
 
 A second copy of a rule drifts from the first, and drifted guidance in this repo
@@ -46,31 +46,23 @@ declared false-premise because someone grepped only the checked-out branch; the
 symbols were real, on the branch the author measured. Before writing "X does not
 exist", run `git log --all -S"X" --oneline`.
 
-### 2. Ground against the pinned AdCP version
+### 2. Ground against the seller and grading versions
 
-Resolve the pin, do not assume it:
-
-```bash
-grep -n 'adcp==' pyproject.toml
-uv run python -c "import adcp; print(adcp.get_adcp_spec_version())"
-```
-
-Those two commands are the only sources. No document states either number, so
-there is no prose to grep — `docs/adcp-spec-version.md` explains the pin, it does
-not restate it.
-
-Then read the spec at that version — the worktree at `~/projects/adcp` is
-usually checked out somewhere else, so always go through `git show`:
+Use the installed SDK’s spec version for seller behavior and schemas. Look up
+storyboards and test kits at the independent grading version. Read the tags
+directly so the current checkout of the spec repository does not matter.
 
 ```bash
-cd ~/projects/adcp && git show v<PIN>:dist/schemas/<PIN>/<area>/<file>.json
-cd ~/projects/adcp && git show v<PIN>:dist/docs/<PIN>/building/implementation/<tool>.mdx
+SPEC=$(uv run python -c 'import adcp; print(adcp.get_adcp_spec_version())')
+GRADING=$(cat .storyboard-version)
+git -C ~/projects/adcp show "v$SPEC:dist/schemas/$SPEC/<area>/<file>.json"
+git -C ~/projects/adcp show "v$SPEC:docs/<domain>/task-reference/<tool>.mdx"
+git -C ~/projects/adcp show "v$GRADING:dist/compliance/$GRADING/<path>"
 ```
 
-For protocol behaviour, record the **exact sentence** that mandates it and
-whether a conformance storyboard grades it — check
-`dist/compliance/<PIN>/` and say "ungraded" if nothing does. The installed SDK
-is a cross-check, never the authority.
+For protocol behaviour, record the **exact sentence** that mandates it and the
+storyboard step that grades it, or say "ungraded" if none does. See
+`docs/adcp-spec-version.md` for how the pins change.
 
 ### 3. Measure the BDD coverage that exists
 

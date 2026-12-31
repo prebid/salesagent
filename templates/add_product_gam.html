@@ -241,31 +241,7 @@ Target users based on local weather conditions for maximum relevance.</div>
 
         {% include 'components/publisher_properties_selector.html' %}
 
-        <!-- Principal Access Control -->
-        <h3 style="margin-top: 2rem; border-bottom: 2px solid #007bff; padding-bottom: 0.5rem;">Principal Access Control</h3>
-        <p style="color: #666; margin-bottom: 1rem;">
-            Restrict which advertisers/principals can see this product. Leave empty to show to all principals.
-        </p>
-
-        <div class="form-group">
-            <label for="allowed_principal_ids">Allowed Principals (Advertisers)</label>
-            {% set selected_principals = product.allowed_principal_ids if product and product.allowed_principal_ids else [] %}
-            <select id="allowed_principal_ids" name="allowed_principal_ids" multiple style="height: 120px;">
-                {% if principals %}
-                    {% for principal in principals %}
-                    <option value="{{ principal.principal_id }}"
-                            {% if principal.principal_id in selected_principals %}selected{% endif %}>
-                        {{ principal.name }} ({{ principal.principal_id }})
-                    </option>
-                    {% endfor %}
-                {% else %}
-                    <option disabled>No principals configured</option>
-                {% endif %}
-            </select>
-            <small style="color: #666;">
-                Hold Ctrl/Cmd to select multiple. If none selected, product is visible to all principals.
-            </small>
-        </div>
+        {% include 'components/product_principal_access.html' %}
 
         <!-- Section 2: Inventory Configuration -->
         <h3 style="margin-top: 2rem; border-bottom: 2px solid #007bff; padding-bottom: 0.5rem;">Inventory Configuration *</h3>
@@ -545,20 +521,6 @@ if (appendCheckbox) {
 {% include 'partials/hierarchical_tree_styles.html' %}
 
 <style>
-.format-card input[type="checkbox"]:checked + strong {
-    color: #007bff;
-}
-
-.format-card:has(input[type="checkbox"]:checked) {
-    border-color: #007bff;
-    background-color: #e7f3ff;
-}
-
-.format-card:hover {
-    border-color: #007bff;
-    background-color: #f8f9fa;
-}
-
 /* Product-specific inventory container styling */
 #inventory-list {
     font-size: 14px;
@@ -647,7 +609,6 @@ async function extractSizesFromInventory() {
 
     // Update legacy UI (size chips panel)
     updateSizeChipsPanel();
-    updateFormatMatchIndicators();
 
 }
 
@@ -689,67 +650,6 @@ function updateSizeChipsPanel() {
             </button>
         `;
     }).join('');
-}
-
-/**
- * Add match indicators to format cards
- */
-function updateFormatMatchIndicators() {
-    const formatCards = document.querySelectorAll('.format-card');
-
-    formatCards.forEach(card => {
-        // Get dimensions from data attribute (most reliable source)
-        const dataDimensions = card.getAttribute('data-dimensions') || '';
-
-        // Also try to extract from format name/label as fallback
-        const formatName = card.querySelector('.format-checkbox')?.value || '';
-        const formatLabel = card.querySelector('strong')?.textContent || '';
-        const allText = `${dataDimensions} ${formatLabel} ${formatName}`;
-
-        // Extract sizes from all available sources
-        const formatSizes = extractSizesFromFormatName(allText);
-
-        // Check if any format size matches inventory sizes
-        const matches = formatSizes.some(size => inventoryCache && inventoryCache.extractedSizes.has(size));
-
-        card.classList.toggle('matches-inventory', matches);
-    });
-
-    // Update the count after adding indicators
-    updateMatchingFormatsCount();
-
-    // Show/hide the "Select All Matching" button
-    const matchingCount = document.querySelectorAll('.format-card.matches-inventory').length;
-    const selectMatchingBtn = document.getElementById('select-matching-formats-btn');
-    if (selectMatchingBtn) {
-        selectMatchingBtn.style.display = matchingCount > 0 ? 'inline-block' : 'none';
-    }
-}
-
-/**
- * Extract size strings from format name (e.g., "Display 300x250" -> ["300x250"])
- */
-function extractSizesFromFormatName(formatText) {
-    const sizes = [];
-    // Match patterns like 300x250, 300×250, 300 x 250
-    const matches = formatText.matchAll(/(\d+)\s*[x×]\s*(\d+)/gi);
-    for (const match of matches) {
-        sizes.push(`${match[1]}x${match[2]}`);
-    }
-    return sizes;
-}
-
-/**
- * Update the count of matching formats
- */
-function updateMatchingFormatsCount() {
-    const matchingCards = document.querySelectorAll('.format-card.matches-inventory');
-    const totalCards = document.querySelectorAll('.format-card').length;
-
-    const countEl = document.getElementById('matching-formats-count');
-    if (countEl) {
-        countEl.textContent = `${matchingCards.length} matching / ${totalCards} total formats`;
-    }
 }
 
 // Initialize inventory cache when inventory picker is ready
@@ -863,250 +763,6 @@ function updateSelectedDisplay(containerId, names, ids) {
     }
 }
 
-async function autoSuggestFormats(selectedCheckboxes) {
-    // Collect all ad unit constraints (type + max dimensions)
-    const adUnitConstraints = []; // [{type: 'display', maxWidth: 970, maxHeight: 250}, ...]
-    const includeChildren = document.querySelector('input[name="include_descendants"]')?.checked;
-
-    // First, collect constraints from directly selected ad units
-    const selectedPaths = [];
-    selectedCheckboxes.forEach(cb => {
-        const sizesData = cb.getAttribute('data-sizes');
-        const pathData = cb.getAttribute('data-path');
-
-        // Extract path for child lookup
-        let path = [];
-        if (pathData) {
-            try {
-                path = JSON.parse(pathData);
-            } catch (e) {
-                console.warn('Failed to parse path data:', e);
-                const label = cb.closest('label');
-                const name = label.querySelector('strong').textContent.trim();
-                path = [name];
-            }
-        }
-        if (path.length > 0) {
-            selectedPaths.push(path);
-        }
-
-        // Collect size constraints from this ad unit
-        if (sizesData) {
-            try {
-                const sizes = JSON.parse(sizesData);
-                sizes.forEach(size => {
-                    // For now, assume all ad units are 'display' type
-                    // In future, could get type from ad unit metadata
-                    adUnitConstraints.push({
-                        type: 'display',
-                        maxWidth: size.width,
-                        maxHeight: size.height
-                    });
-                });
-            } catch (e) {
-                console.warn('Failed to parse size data:', e);
-            }
-        }
-    });
-
-    // If "include children" is checked, fetch all ad units and find children
-    if (includeChildren && selectedPaths.length > 0) {
-        try {
-            const url = `${ {{ url_for('inventory.get_inventory_list', tenant_id=tenant_id)|tojson }} }?type=ad_unit`;
-            const response = await fetch(url, { credentials: 'same-origin' });
-            const data = await response.json();
-
-            if (data.items) {
-                data.items.forEach(item => {
-                    if (item.path && item.path.length > 0) {
-                        for (const selectedPath of selectedPaths) {
-                            const isChild = selectedPath.every((segment, idx) => item.path[idx] === segment)
-                                         && item.path.length > selectedPath.length;
-
-                            if (isChild && item.metadata && item.metadata.sizes) {
-                                item.metadata.sizes.forEach(size => {
-                                    adUnitConstraints.push({
-                                        type: 'display',
-                                        maxWidth: size.width,
-                                        maxHeight: size.height
-                                    });
-                                });
-                                break;
-                            }
-                        }
-                    }
-                });
-            }
-        } catch (e) {
-            console.warn('Failed to fetch child ad units:', e);
-        }
-    }
-
-    // Always show formats, but only show search targets if we have constraints
-    const container = document.getElementById('formats-container');
-    const searchTargets = document.getElementById('format-search-targets');
-    const searchTargetList = document.getElementById('search-target-list');
-    const searchBox = document.getElementById('format-search-box');
-
-    container.style.display = 'grid';
-    searchBox.style.display = 'block';
-
-    // If no constraints, show all formats without filtering
-    if (adUnitConstraints.length === 0) {
-        searchTargets.style.display = 'none';
-        // Show all formats
-        const formatCheckboxes = document.querySelectorAll('#formats-container input[type="checkbox"]');
-        formatCheckboxes.forEach(checkbox => {
-            const card = checkbox.closest('.format-card');
-            if (card) {
-                card.style.display = 'block';
-            }
-        });
-        updateFormatSummary(formatCheckboxes.length);
-        return;
-    }
-
-    searchTargets.style.display = 'block';
-
-    // Helper: Check if format fits within any ad unit constraint
-    function formatFitsConstraint(formatWidth, formatHeight, formatType) {
-        return adUnitConstraints.some(constraint => {
-            // Type compatibility check
-            // - Exact match (display ↔ display, video ↔ video, etc.)
-            // - Generative formats can serve in display ad units
-            // - Universal formats can serve anywhere
-            const typeMatches =
-                formatType === constraint.type ||
-                (formatType === 'generative' && constraint.type === 'display') ||
-                formatType === 'universal';
-
-            if (!typeMatches) return false;
-
-            // Format must fit within ad unit dimensions
-            return formatWidth <= constraint.maxWidth && formatHeight <= constraint.maxHeight;
-        });
-    }
-
-    // Group constraints by type for display
-    const constraintsByType = {};
-    adUnitConstraints.forEach(c => {
-        if (!constraintsByType[c.type]) {
-            constraintsByType[c.type] = [];
-        }
-        constraintsByType[c.type].push(`${c.maxWidth}×${c.maxHeight}`);
-    });
-
-    // Display search targets grouped by type
-    const searchTargetHtml = Object.entries(constraintsByType)
-        .map(([type, sizes]) => {
-            // Get unique sizes
-            const uniqueSizes = [...new Set(sizes)];
-            return `
-                <span style="background: #1565c0; color: white; padding: 0.4rem 0.75rem; border-radius: 4px; font-size: 0.9rem;">
-                    ${escapeHtml(type)} formats ≤ ${escapeHtml(uniqueSizes.join(', '))}
-                </span>
-            `;
-        }).join('');
-
-    searchTargetList.innerHTML = searchTargetHtml;
-    searchTargets.style.display = 'block';
-
-    // Filter and display matching formats
-    const formatCards = document.querySelectorAll('.format-card');
-    container.style.display = 'grid';
-
-    // Show format actions
-    const formatActions = document.getElementById('format-actions');
-    if (formatActions) {
-        formatActions.style.display = 'flex';
-    }
-    let matchingCount = 0;
-    let autoCheckedCount = 0;
-
-    console.log(`[DEBUG] Filtering ${formatCards.length} format cards`);
-    console.log(`[DEBUG] Ad unit constraints:`, constraintsByType);
-
-    formatCards.forEach((card, index) => {
-        const dimensions = card.getAttribute('data-dimensions');
-        const type = card.getAttribute('data-type');
-        const checkbox = card.querySelector('input[type="checkbox"]');
-        const name = card.querySelector('strong').textContent;
-
-        if (index < 5) {
-            console.log(`[DEBUG] Format ${index}: "${name}" type="${type}" dimensions="${dimensions}"`);
-        }
-
-        if (dimensions) {
-            // Parse format dimensions (e.g., "300x250")
-            const [widthStr, heightStr] = dimensions.split('x');
-            const formatWidth = parseInt(widthStr, 10);
-            const formatHeight = parseInt(heightStr, 10);
-
-            if (index < 5) {
-                console.log(`[DEBUG] Format ${index}: parsed w=${formatWidth} h=${formatHeight}`);
-            }
-
-            if (formatFitsConstraint(formatWidth, formatHeight, type)) {
-                // This format fits - show it
-                matchingCount++;
-                card.style.display = 'block';
-
-                // Auto-check if not already checked
-                if (!checkbox.checked) {
-                    checkbox.checked = true;
-                    autoCheckedCount++;
-                    // Add visual feedback
-                    card.style.borderColor = '#28a745';
-                    card.style.backgroundColor = '#f0fff4';
-                    setTimeout(() => {
-                        card.style.borderColor = '#007bff';
-                        card.style.backgroundColor = '#e7f3ff';
-                    }, 2000);
-                }
-            } else {
-                // This format doesn't fit - hide it but preserve checked state
-                // User might have selected it deliberately, so don't uncheck it
-                // IMPORTANT: Don't disable checkbox - disabled inputs don't submit with form!
-                card.style.display = 'none';
-                // checkbox.disabled = true; // REMOVED - would prevent form submission
-                // DO NOT uncheck: checkbox.checked = false;
-            }
-        } else {
-            // No dimensions - hide it but preserve checked state
-            // IMPORTANT: Don't disable checkbox - disabled inputs don't submit with form!
-            card.style.display = 'none';
-            // checkbox.disabled = true; // REMOVED - would prevent form submission
-            // DO NOT uncheck: checkbox.checked = false;
-        }
-    });
-
-    // Update summary
-    updateFormatSummary(matchingCount);
-
-    if (autoCheckedCount > 0) {
-        console.log(`Auto-checked ${autoCheckedCount} matching format(s) from ${matchingCount} compatible formats`);
-        console.log(`Constraints: ${JSON.stringify(constraintsByType)}`);
-    }
-}
-
-function updateFormatSummary(matchingCount) {
-    const summary = document.getElementById('format-summary');
-    const countSpan = document.getElementById('format-count');
-
-    // Only count visible checked formats
-    const checkedCount = Array.from(document.querySelectorAll('.format-card input[type="checkbox"]:checked'))
-        .filter(cb => cb.closest('.format-card').style.display !== 'none')
-        .length;
-
-    countSpan.textContent = checkedCount;
-
-    if (checkedCount > 0) {
-        summary.style.display = 'block';
-    } else {
-        summary.style.display = 'none';
-    }
-}
-
 async function removeSelectedItem(containerId, idToRemove) {
     const isAdUnit = containerId === 'selected-ad-units';
     const hiddenInput = document.getElementById(isAdUnit ? 'targeted_ad_unit_ids' : 'targeted_placement_ids');
@@ -1134,19 +790,6 @@ async function removeSelectedItem(containerId, idToRemove) {
 // (Enter key binding and triggerSearch are managed there)
 
 document.addEventListener('DOMContentLoaded', function() {
-    // Add event listeners to format checkboxes to update summary
-    const formatsContainer = document.getElementById('formats-container');
-    if (formatsContainer) {
-        formatsContainer.addEventListener('change', function(e) {
-            if (e.target.type === 'checkbox') {
-                // Update summary when formats are manually checked/unchecked
-                const visibleFormats = Array.from(document.querySelectorAll('.format-card'))
-                    .filter(card => card.style.display !== 'none').length;
-                updateFormatSummary(visibleFormats);
-            }
-        });
-    }
-
     // Handle inventory profile selection - toggle manual sections
     const profileSelect = document.getElementById('inventory_profile_id');
     if (profileSelect) {
@@ -1456,36 +1099,6 @@ function prepareFormSubmission(event) {
     return true;
 }
 
-// Filter formats based on search input
-function filterGAMFormats() {
-    const searchInput = document.getElementById('format-search-input');
-    const searchTerm = searchInput.value.toLowerCase();
-    const formatCards = document.querySelectorAll('.format-card');
-    let visibleCount = 0;
-
-    formatCards.forEach(card => {
-        const formatName = card.querySelector('strong').textContent.toLowerCase();
-        const formatType = card.getAttribute('data-type').toLowerCase();
-        const formatDimensions = card.getAttribute('data-dimensions') || '';
-
-        const matches = formatName.includes(searchTerm) ||
-                       formatType.includes(searchTerm) ||
-                       formatDimensions.includes(searchTerm);
-
-        if (matches) {
-            card.style.display = 'block';
-            visibleCount++;
-        } else {
-            card.style.display = 'none';
-        }
-    });
-
-    // Update format count
-    const checkedCount = Array.from(document.querySelectorAll('.format-card input[type="checkbox"]:checked'))
-        .filter(cb => cb.closest('.format-card').style.display !== 'none')
-        .length;
-    document.getElementById('format-count').textContent = checkedCount;
-}
 </script>
 
 {% set picker_config = {
@@ -1651,40 +1264,6 @@ function filterGAMFormats() {
         if (checkbox) checkbox.checked = true;
     }
 
-    // Set creative formats
-    if (product.formats && product.formats.length > 0) {
-        console.log('[DEBUG] Product formats:', product.formats);
-        product.formats.forEach((format, index) => {
-            // Handle both FormatReference objects and legacy string format
-            let formatId, agentUrl;
-            if (typeof format === 'object') {
-                formatId = format.format_id || format.id;
-                agentUrl = format.agent_url;
-                if (index === 0) {
-                    console.log('[DEBUG] First format object:', format);
-                    console.log('[DEBUG] Extracted formatId:', formatId, 'agentUrl:', agentUrl);
-                }
-            } else {
-                formatId = format;
-                agentUrl = 'https://creative.adcontextprotocol.org'; // default
-            }
-
-            // Try to match against pipe-delimited format first (current format)
-            let checkbox = agentUrl ? document.querySelector(`.format-checkbox[value="${agentUrl}|${formatId}"]`) : null;
-
-            // Fallback: try to match by data-format-id attribute
-            if (!checkbox) {
-                checkbox = document.querySelector(`.format-checkbox[data-format-id="${formatId}"]`);
-            }
-
-            if (checkbox) {
-                checkbox.checked = true;
-                console.log('Checked format:', formatId);
-            } else {
-                console.warn('Format checkbox not found for:', formatId, '(format object:', format, ')');
-            }
-        });
-    }
 })();
 </script>
 {% endif %}
@@ -1767,155 +1346,6 @@ addPricingOption();
 // in scope that is a ReferenceError the first time an operator selects inventory. Sizes
 // now reach a product through the canonical declaration's params, authored below.
 
-// Format info modal functionality
-function showFormatInfo(name, description, previewUrl, agentUrl, formatId) {
-    const modal = document.getElementById('format-info-modal');
-    document.getElementById('format-info-name').textContent = name;
-    document.getElementById('format-info-description').textContent = description;
-
-    // Handle preview image
-    const previewContainer = document.getElementById('format-preview-container');
-    const previewImg = document.getElementById('format-preview-img');
-    const noPreview = document.getElementById('format-no-preview');
-
-    if (previewUrl) {
-        previewImg.src = checkedUrl(previewUrl);
-        previewImg.style.display = 'block';
-        noPreview.style.display = 'none';
-    } else {
-        previewImg.style.display = 'none';
-        noPreview.style.display = 'block';
-    }
-
-    // Handle more info link
-    const moreInfoLink = document.getElementById('format-more-info-link');
-    if (agentUrl && formatId) {
-        // Construct URL to format details on agent (most agents follow this pattern)
-        const detailsUrl = `${agentUrl}/formats/${formatId}`;
-        moreInfoLink.href = checkedUrl(detailsUrl);
-        moreInfoLink.style.display = 'inline-block';
-    } else {
-        moreInfoLink.style.display = 'none';
-    }
-
-    modal.style.display = 'block';
-}
-
-function closeFormatInfo() {
-    document.getElementById('format-info-modal').style.display = 'none';
-}
-
-// Close modal when clicking outside
-window.onclick = function(event) {
-    const modal = document.getElementById('format-info-modal');
-    if (event.target == modal) {
-        modal.style.display = 'none';
-    }
-}
-
-// ============================================================================
-// Creative Format Size Filtering Functions
-// ============================================================================
-// Note: All size filtering functions are defined earlier (before DOMContentLoaded)
-// to ensure they're available when inventory picker callbacks fire.
-
-/**
- * Select all visible formats
- */
-function selectAllFormats() {
-    const formatCards = document.querySelectorAll('.format-card');
-    let selectedCount = 0;
-
-    formatCards.forEach(card => {
-        // Skip hidden cards
-        if (card.style.display === 'none') return;
-
-        const checkbox = card.querySelector('input[type="checkbox"]');
-        if (checkbox && !checkbox.checked) {
-            checkbox.checked = true;
-            selectedCount++;
-        }
-    });
-
-    // Update the summary
-    updateFormatSummary();
-
-    if (selectedCount > 0) {
-        showToast(`Selected ${selectedCount} ${selectedCount === 1 ? 'format' : 'formats'}`, 'success');
-    }
-}
-
-/**
- * Deselect all formats
- */
-function deselectAllFormats() {
-    const formatCards = document.querySelectorAll('.format-card');
-    let deselectedCount = 0;
-
-    formatCards.forEach(card => {
-        const checkbox = card.querySelector('input[type="checkbox"]');
-        if (checkbox && checkbox.checked) {
-            checkbox.checked = false;
-            deselectedCount++;
-        }
-    });
-
-    // Update the summary
-    updateFormatSummary();
-
-    if (deselectedCount > 0) {
-        showToast(`Deselected ${deselectedCount} ${deselectedCount === 1 ? 'format' : 'formats'}`, 'info');
-    }
-}
-
-/**
- * Select all formats that match inventory sizes
- */
-function selectAllMatchingFormats() {
-    const matchingCards = document.querySelectorAll('.format-card.matches-inventory');
-    let selectedCount = 0;
-
-    matchingCards.forEach(card => {
-        const checkbox = card.querySelector('input[type="checkbox"]');
-        if (checkbox && !checkbox.checked) {
-            checkbox.checked = true;
-            selectedCount++;
-        }
-    });
-
-    // Show feedback
-    if (selectedCount > 0) {
-        showToast(`Selected ${selectedCount} matching ${selectedCount === 1 ? 'format' : 'formats'}`, 'success');
-    }
-
-    // Update summary
-    updateFormatSummary();
-}
-
-/**
- * Toggle show only matching formats
- */
-function toggleShowOnlyMatching() {
-    const toggle = document.getElementById('show-only-matching-toggle');
-    const showOnlyMatching = toggle.checked;
-
-    const formatCards = document.querySelectorAll('.format-card');
-
-    formatCards.forEach(card => {
-        if (showOnlyMatching) {
-            // Hide non-matching cards
-            if (!card.classList.contains('matches-inventory')) {
-                card.style.display = 'none';
-            } else {
-                card.style.display = '';
-            }
-        } else {
-            // Show all cards
-            card.style.display = '';
-        }
-    });
-}
-
 /**
  * Show a toast notification
  */
@@ -1944,38 +1374,6 @@ function showToast(message, type = 'info') {
 }
 
 </script>
-
-<!-- Format Info Modal -->
-<div id="format-info-modal" style="display: none; position: fixed; z-index: 1000; left: 0; top: 0; width: 100%; height: 100%; overflow: auto; background-color: rgba(0,0,0,0.4);">
-    <div style="background-color: #fefefe; margin: 5% auto; padding: 2rem; border: 1px solid #888; border-radius: 8px; width: 90%; max-width: 500px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
-            <h2 style="margin: 0; color: #333; font-size: 1.5rem;" id="format-info-name"></h2>
-            <span onclick="closeFormatInfo()" style="color: #aaa; font-size: 28px; font-weight: bold; cursor: pointer; line-height: 1;">&times;</span>
-        </div>
-
-        <!-- Preview Image -->
-        <div id="format-preview-container" style="margin-bottom: 1.5rem; text-align: center; background: #f8f9fa; border-radius: 4px; padding: 1rem; min-height: 200px; display: flex; align-items: center; justify-content: center;">
-            <img id="format-preview-img" src="" alt="Format preview" style="max-width: 100%; max-height: 300px; border-radius: 4px; display: none;">
-            <div id="format-no-preview" style="color: #999; display: none;">
-                <div style="font-size: 3rem; margin-bottom: 0.5rem;">🖼️</div>
-                <div>No preview available</div>
-            </div>
-        </div>
-
-        <!-- Description -->
-        <div style="margin-bottom: 1.5rem;">
-            <p id="format-info-description" style="color: #666; line-height: 1.6; margin: 0;"></p>
-        </div>
-
-        <!-- Actions -->
-        <div style="display: flex; gap: 0.5rem;">
-            <a id="format-more-info-link" href="#" target="_blank" class="btn btn-secondary" style="flex: 1; text-align: center; text-decoration: none; display: none;">
-                Learn More →
-            </a>
-            <button onclick="closeFormatInfo()" class="btn btn-primary" style="flex: 1;">Close</button>
-        </div>
-    </div>
-</div>
 
 <style>
 /* Size chips styling */
@@ -2006,11 +1404,6 @@ function showToast(message, type = 'info') {
 .size-chip .unit-count {
     color: #666;
     font-size: 0.85rem;
-}
-
-/* Format card match indicator - subtle background only */
-.format-card.matches-inventory {
-    background: #f0f7ff !important;
 }
 
 /* Toast notification */

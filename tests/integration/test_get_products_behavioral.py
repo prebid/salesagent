@@ -204,49 +204,6 @@ class TestRankingThresholdBehavior:
 
         assert len(response.products) == 0
 
-    @pytest.mark.asyncio
-    async def test_brief_relevance_not_set_on_products(self, integration_db):
-        """brief_relevance is NOT_IMPLEMENTED -- field should be absent/None after ranking."""
-        from src.services.ai.agents.ranking_agent import ProductRanking, ProductRankingResult
-
-        with ProductEnv(tenant_id="rank-rel", principal_id="p1") as env:
-            tenant = TenantFactory(
-                tenant_id="rank-rel",
-                subdomain="rank-rel",
-                product_ranking_prompt="Rank products",
-            )
-            PrincipalFactory(tenant=tenant, principal_id="p1")
-            p = ProductFactory(tenant=tenant, product_id="p1")
-            PricingOptionFactory(product=p)
-
-            env._identity = _lazy_identity("rank-rel", "p1")
-
-            ranking_result = ProductRankingResult(
-                rankings=[ProductRanking(product_id="p1", relevance_score=0.8, reason="Good")]
-            )
-
-            with (
-                patch(
-                    "src.services.ai.agents.ranking_agent.rank_products_async",
-                    new_callable=AsyncMock,
-                ) as mock_rank,
-                patch("src.services.ai.agents.ranking_agent.create_ranking_agent"),
-                patch("src.services.ai.factory.get_factory") as mock_factory,
-            ):
-                factory_inst = MagicMock()
-                factory_inst.build.return_value = MagicMock()
-                mock_factory.return_value = factory_inst
-                mock_rank.return_value = ranking_result
-
-                env.mock["ranking_factory"].stop()
-
-                response = await env.call_impl(brief="campaign")
-
-        for p in response.products:
-            assert getattr(p, "brief_relevance", None) is None, (
-                "brief_relevance should NOT be set by _get_products_impl (NOT_IMPLEMENTED)"
-            )
-
 
 class TestRankingFailureFailopen:
     """Test AI ranking failure results in fail-open behavior.
