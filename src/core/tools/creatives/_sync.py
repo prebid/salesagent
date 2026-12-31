@@ -247,6 +247,7 @@ def sync_creatives(
 
         # Process each creative with proper transaction isolation
         for creative_index, raw_creative in enumerate(creatives):
+            verifier_error: AdCPConfigurationError | None = None
             try:
                 # Normalize to CreativeAsset model (handles dicts from A2A raw, BaseModel subclasses)
                 if isinstance(raw_creative, CreativeAsset):
@@ -343,18 +344,22 @@ def sync_creatives(
                         # Combine prior and new destinations before any verifier call.
                         prior_products[cid] = products
                         products = []
-                    evidence = (
-                        check_upload(
-                            creative,
-                            (product.creative_policy or {} for product in products),
-                            existing=existing_creative,
-                            identity=incoming_identity,
-                            repo=creative_repo,
-                            sandbox=identity.in_sandbox or assigned_by_caller,
+                    try:
+                        evidence = (
+                            check_upload(
+                                creative,
+                                (product.creative_policy or {} for product in products),
+                                existing=existing_creative,
+                                identity=incoming_identity,
+                                repo=creative_repo,
+                                sandbox=identity.in_sandbox or assigned_by_caller,
+                            )
+                            if products
+                            else {}
                         )
-                        if products
-                        else {}
-                    )
+                    except AdCPConfigurationError as exc:
+                        verifier_error = exc
+                        raise
 
                     if existing_creative:
                         update_result, needs_approval = _update_existing_creative(
@@ -466,10 +471,11 @@ def sync_creatives(
                 # request-level infra failures — propagate so the buyer sees
                 # RATE_LIMITED/SERVICE_UNAVAILABLE on the wire and retries the
                 # request, matching create_media_buy .
-                # Seller configuration also fails the request. Other errors (e.g. unknown-format
-                # AdCPValidationError) remain PER-ITEM failures: the request is
-                # fine, that creative is not.
-                if e.recovery == "transient" or isinstance(e, AdCPConfigurationError):
+                # An unusable provenance verifier also fails the request: it is seller
+                # configuration that no change to this creative can fix. Other errors (e.g. unknown-format
+                # AdCPValidationError, or a refused creative-agent dial) remain PER-ITEM
+                # failures: the request is fine, that creative is not.
+                if e.recovery == "transient" or e is verifier_error:
                     raise
                 creative_id = _get_field(raw_creative, "creative_id", "unknown")
                 error_msg = str(e)
