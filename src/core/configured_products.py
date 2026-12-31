@@ -76,10 +76,11 @@ def _forecast(product: Product, targets: dict[str, Any], expiry: datetime) -> De
     markets = targets.get("geo_countries") or product.countries or ["worldwide"]
     age = targets.get("demographics", {}).get("age", {})
     low = age.get("min") or 0
-    high = age["max"] if age.get("max") is not None else 100
-    if low > high:
+    upper = age.get("max")
+    if upper is not None and low > upper:
         raise AdCPValidationError(field="targeting_overlay.demographics.age")
-    available = round(1_000_000 * len(markets) * max(0, min(high, 100) - low + 1) / 101)
+    high = min(upper, 100) if upper is not None else 100
+    available = round(1_000_000 * len(markets) * max(0, high - low + 1) / 101)
     return DeliveryForecast.model_validate(
         {
             "method": "modeled",

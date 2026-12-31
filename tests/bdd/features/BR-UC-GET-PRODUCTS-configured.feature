@@ -20,3 +20,8 @@ Feature: Targeting-aware inventory discovery
   Scenario: No offered product supports travel time
     When the buyer requires travel time targeting
     Then no product satisfies the required targeting support
+
+  @T-UC-GET-PRODUCTS-open-age @configured_discovery @requires_db
+  Scenario: A valid age range outside modeled inventory has zero availability
+    When the buyer targets ages 101 and above without an upper bound
+    Then the configured offer forecasts zero impressions

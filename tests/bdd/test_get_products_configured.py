@@ -54,3 +54,19 @@ def no_echo(ctx):
 @then("no product satisfies the required targeting support")
 def no_match(ctx):
     assert wire_field(ctx, "products") == []
+
+
+@when("the buyer targets ages 101 and above without an upper bound")
+def open_age_range(ctx):
+    dispatch_request(
+        ctx,
+        brief="Video",
+        targeting_overlay={"demographics": {"age": {"min": 101, "include_unknown": False}}},
+    )
+
+
+@then("the configured offer forecasts zero impressions")
+def empty_inventory(ctx):
+    product = wire_entry(ctx, "products", index=0)
+    assert product["is_custom"] is True
+    assert product["forecast"]["points"][0]["metrics"]["impressions"]["mid"] == 0
