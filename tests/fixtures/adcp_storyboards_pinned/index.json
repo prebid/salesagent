@@ -182,7 +182,7 @@
         "sync_creatives"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "creative.has_creative_library"
       }
     },
@@ -204,7 +204,7 @@
         "sync_creatives"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "creative.supports_revisions"
       }
     },
@@ -233,10 +233,10 @@
       "requires_all_capabilities": [
         {
           "path": "creative",
-          "present": "true"
+          "present": true
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "creative.supports_evaluator"
         }
       ]
@@ -255,7 +255,7 @@
         "list_creatives"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "creative.has_creative_library"
       }
     },
@@ -434,7 +434,7 @@
       ],
       "requires_capability": {
         "path": "media_buy.acceptance_policy_discovery.catalog_digest",
-        "present": "true"
+        "present": true
       }
     },
     "protocols/media-buy/scenarios/account_change_feed.yaml": {
@@ -474,11 +474,11 @@
       ],
       "requires_all_capabilities": [
         {
-          "equals": "true",
+          "equals": true,
           "path": "account.change_feed.supported"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "creative.has_creative_library"
         }
       ]
@@ -632,7 +632,7 @@
       ],
       "requires_capability": {
         "path": "media_buy.audience_targeting",
-        "present": "true"
+        "present": true
       }
     },
     "protocols/media-buy/scenarios/availability_windows.yaml": {
@@ -658,7 +658,7 @@
         "list_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.availability_horizon"
       }
     },
@@ -695,7 +695,7 @@
           "path": "media_buy.creative_approval_mode"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "creative.has_creative_library"
         }
       ]
@@ -851,7 +851,7 @@
         "list_accounts"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.budget_capping.buyer_timezone_override"
       }
     },
@@ -939,7 +939,7 @@
         "sync_catalogs"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.features.catalog_item_availability_updates"
       }
     },
@@ -1188,7 +1188,7 @@
         "update_media_buy"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "creative.has_creative_library"
       }
     },
@@ -1352,7 +1352,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.execution.targeting.demographics.supported"
       }
     },
@@ -1397,7 +1397,7 @@
           "path": "media_buy.propagation_surfaces"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "creative.has_creative_library"
         }
       ]
@@ -1482,7 +1482,7 @@
           "path": "media_buy.propagation_surfaces"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "creative.has_creative_library"
         }
       ]
@@ -1515,7 +1515,7 @@
         "sync_event_sources"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.conversion_tracking.multi_source_event_dedup"
       }
     },
@@ -1571,7 +1571,12 @@
           "path": "experimental_features"
         },
         {
-          "contains": "{'pattern': 'dataset_query', 'vendor': {'domain': 'data-cloud.example'}}",
+          "contains": {
+            "pattern": "dataset_query",
+            "vendor": {
+              "domain": "data-cloud.example"
+            }
+          },
           "path": "media_buy.audience_targeting.supported_activation_methods"
         }
       ]
@@ -1602,7 +1607,7 @@
       ],
       "requires_capability": {
         "path": "media_buy.frequency_capping",
-        "present": "true"
+        "present": true
       }
     },
     "protocols/media-buy/scenarios/frequency_cap_enforcement.yaml": {
@@ -1629,7 +1634,7 @@
       ],
       "requires_capability": {
         "path": "media_buy.frequency_capping",
-        "present": "true"
+        "present": true
       }
     },
     "protocols/media-buy/scenarios/geo_place_targeting.yaml": {
@@ -1692,7 +1697,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.execution.targeting.geo_regions.countries.FR.all_values"
       }
     },
@@ -1828,7 +1833,7 @@
       ],
       "requires_capability": {
         "path": "adcp.governance_enforcement.accepted_governance_agents.any_of",
-        "present": "true"
+        "present": true
       }
     },
     "protocols/media-buy/scenarios/governance_approved.yaml": {
@@ -1866,7 +1871,12 @@
         "sync_plans"
       ],
       "requires_capability": {
-        "contains": "{'task': 'create_media_buy', 'modes': ['signed_context']}",
+        "contains": {
+          "modes": [
+            "signed_context"
+          ],
+          "task": "create_media_buy"
+        },
         "path": "adcp.governance_enforcement.tasks"
       }
     },
@@ -1905,7 +1915,13 @@
         "sync_plans"
       ],
       "requires_capability": {
-        "contains": "{'task': 'create_media_buy', 'modes': ['signed_context', 'online_execution_check']}",
+        "contains": {
+          "modes": [
+            "signed_context",
+            "online_execution_check"
+          ],
+          "task": "create_media_buy"
+        },
         "path": "adcp.governance_enforcement.tasks"
       }
     },
@@ -1938,7 +1954,13 @@
         "sync_plans"
       ],
       "requires_capability": {
-        "contains": "{'task': 'create_media_buy', 'modes': ['signed_context', 'online_execution_check']}",
+        "contains": {
+          "modes": [
+            "signed_context",
+            "online_execution_check"
+          ],
+          "task": "create_media_buy"
+        },
         "path": "adcp.governance_enforcement.tasks"
       }
     },
@@ -1971,7 +1993,13 @@
         "sync_plans"
       ],
       "requires_capability": {
-        "contains": "{'task': 'create_media_buy', 'modes': ['signed_context', 'online_execution_check']}",
+        "contains": {
+          "modes": [
+            "signed_context",
+            "online_execution_check"
+          ],
+          "task": "create_media_buy"
+        },
         "path": "adcp.governance_enforcement.tasks"
       }
     },
@@ -2014,7 +2042,7 @@
         "update_media_buy"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.features.inline_creative_management"
       }
     },
@@ -2070,7 +2098,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.execution.targeting.property_list"
       }
     },
@@ -2101,7 +2129,7 @@
         "update_media_buy"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.execution.targeting.property_list"
       }
     },
@@ -2142,7 +2170,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.measurement_terms_acceptance"
       }
     },
@@ -2186,7 +2214,7 @@
       ],
       "requires_capability": {
         "path": "media_buy.aggregate_frequency_capping",
-        "present": "true"
+        "present": true
       }
     },
     "protocols/media-buy/scenarios/media_buy_frequency_cap_updates.yaml": {
@@ -2218,7 +2246,7 @@
       ],
       "requires_capability": {
         "path": "media_buy.aggregate_frequency_capping",
-        "present": "true"
+        "present": true
       }
     },
     "protocols/media-buy/scenarios/metric_container_subsumption.yaml": {
@@ -2269,7 +2297,7 @@
         "request_proposals"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.outcome_target"
       }
     },
@@ -2380,7 +2408,7 @@
           "path": "media_buy.creative_approval_mode"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "creative.has_creative_library"
         }
       ]
@@ -2417,11 +2445,11 @@
       ],
       "requires_all_capabilities": [
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.conversion_tracking.per_creative_attribution"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "creative.has_creative_library"
         }
       ]
@@ -2457,7 +2485,7 @@
       ],
       "requires_capability": {
         "path": "media_buy.conversion_tracking",
-        "present": "true"
+        "present": true
       }
     },
     "protocols/media-buy/scenarios/performance_buy_flow_roas.yaml": {
@@ -2616,7 +2644,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.supports_proposals"
       }
     },
@@ -2643,7 +2671,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.supports_proposals"
       }
     },
@@ -2668,7 +2696,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.supports_proposals"
       }
     },
@@ -2812,7 +2840,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.supports_proposals"
       }
     },
@@ -2845,7 +2873,7 @@
         },
         {
           "path": "media_buy.aggregate_frequency_capping",
-          "present": "true"
+          "present": true
         },
         {
           "contains": "criteria",
@@ -2910,7 +2938,7 @@
       ],
       "requires_capability": {
         "path": "media_buy.conversion_tracking",
-        "present": "true"
+        "present": true
       }
     },
     "protocols/media-buy/scenarios/seller_optimized_budget.yaml": {
@@ -2968,7 +2996,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.features.seller_optimized_budget"
       }
     },
@@ -2990,15 +3018,15 @@
       ],
       "requires_all_capabilities": [
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.features.seller_optimized_budget"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.features.seller_optimized_package_budgets"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.features.seller_optimized_min_spend_targets"
         }
       ]
@@ -3025,15 +3053,15 @@
       ],
       "requires_all_capabilities": [
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.features.seller_optimized_budget"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.features.seller_optimized_package_pacing"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.supports_proposals"
         }
       ]
@@ -3136,7 +3164,7 @@
         "update_media_buy"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.execution.targeting.geo_countries"
       }
     },
@@ -3235,7 +3263,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "media_buy.features.committed_metrics_supported"
       }
     },
@@ -3260,7 +3288,7 @@
       ],
       "requires_capability": {
         "path": "media_buy.vendor_metric_optimization",
-        "present": "true"
+        "present": true
       }
     },
     "protocols/media-buy/scenarios/vendor_metric_optimization_flow.yaml": {
@@ -3289,7 +3317,7 @@
       ],
       "requires_capability": {
         "path": "media_buy.vendor_metric_optimization",
-        "present": "true"
+        "present": true
       }
     },
     "protocols/media-buy/state-machine.yaml": {
@@ -3455,7 +3483,12 @@
         "update_rights"
       ],
       "requires_capability": {
-        "contains": "{'task': 'acquire_rights', 'modes': ['signed_context']}",
+        "contains": {
+          "modes": [
+            "signed_context"
+          ],
+          "task": "acquire_rights"
+        },
         "path": "adcp.governance_enforcement.tasks"
       },
       "specialism": "brand-rights"
@@ -3490,7 +3523,12 @@
         "update_rights"
       ],
       "requires_capability": {
-        "contains": "{'task': 'acquire_rights', 'modes': ['signed_context']}",
+        "contains": {
+          "modes": [
+            "signed_context"
+          ],
+          "task": "acquire_rights"
+        },
         "path": "adcp.governance_enforcement.tasks"
       },
       "specialism": "brand-rights"
@@ -3768,7 +3806,12 @@
         "specialisms/signal-marketplace/index.yaml"
       ],
       "requires_capability": {
-        "contains": "{'task': 'build_creative', 'modes': ['signed_context']}",
+        "contains": {
+          "modes": [
+            "signed_context"
+          ],
+          "task": "build_creative"
+        },
         "path": "adcp.governance_enforcement.tasks"
       },
       "specialism": "creative-transformers"
@@ -3795,7 +3838,12 @@
         "sync_governance"
       ],
       "requires_capability": {
-        "contains": "{'task': 'build_creative', 'modes': ['signed_context']}",
+        "contains": {
+          "modes": [
+            "signed_context"
+          ],
+          "task": "build_creative"
+        },
         "path": "adcp.governance_enforcement.tasks"
       },
       "specialism": "creative-transformers"
@@ -4274,7 +4322,12 @@
         "sync_plans"
       ],
       "requires_capability": {
-        "contains": "{'task': 'activate_signal', 'modes': ['signed_context']}",
+        "contains": {
+          "modes": [
+            "signed_context"
+          ],
+          "task": "activate_signal"
+        },
         "path": "adcp.governance_enforcement.tasks"
       },
       "specialism": "signal-marketplace"
@@ -4301,7 +4354,12 @@
         "sync_governance"
       ],
       "requires_capability": {
-        "contains": "{'task': 'activate_signal', 'modes': ['signed_context']}",
+        "contains": {
+          "modes": [
+            "signed_context"
+          ],
+          "task": "activate_signal"
+        },
         "path": "adcp.governance_enforcement.tasks"
       },
       "specialism": "signal-marketplace"
@@ -4375,7 +4433,7 @@
         "sync_accounts"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "account.identity_updates.supported"
       },
       "universal": true
@@ -4723,7 +4781,7 @@
         "get_adcp_capabilities"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "oauth.supported"
       },
       "universal": true
@@ -4887,7 +4945,7 @@
           "path": "media_buy.reporting_delivery.reliable_reporting_version"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.reporting_delivery.managed_delivery"
         }
       ],
@@ -4925,7 +4983,7 @@
           "path": "media_buy.reporting_delivery.reliable_reporting_version"
         },
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.reporting_delivery.reconciled_billing"
         }
       ],
@@ -4993,7 +5051,7 @@
       ],
       "requires_all_capabilities": [
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.reporting_delivery.supported"
         },
         {
@@ -5017,7 +5075,7 @@
       ],
       "requires_all_capabilities": [
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.reporting_delivery.supported"
         },
         {
@@ -5063,7 +5121,7 @@
       ],
       "requires_all_capabilities": [
         {
-          "equals": "true",
+          "equals": true,
           "path": "media_buy.reporting_delivery.supported"
         },
         {
@@ -5222,6 +5280,7 @@
       "universal": true
     },
     "universal/webhook-receiver-envelope.yaml": {
+      "buyer_receiver_only": true,
       "phases": [
         "negative_envelope_rejections",
         "positive_envelope_replay",
@@ -5271,7 +5330,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "wholesale_feed_versioning.cache_scope_account"
       },
       "universal": true
@@ -5287,7 +5346,7 @@
         "get_products"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "wholesale_feed_versioning.supported"
       },
       "universal": true
@@ -5316,7 +5375,7 @@
         "get_signals"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "wholesale_feed_versioning.cache_scope_account"
       },
       "universal": true
@@ -5332,7 +5391,7 @@
         "get_signals"
       ],
       "requires_capability": {
-        "equals": "true",
+        "equals": true,
         "path": "wholesale_feed_versioning.supported"
       },
       "universal": true

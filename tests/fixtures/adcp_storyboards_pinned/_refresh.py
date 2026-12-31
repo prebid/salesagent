@@ -33,6 +33,8 @@ def build() -> dict[str, object]:
     storyboards: dict[str, dict[str, object]] = {}
     for sb in storyboard_spec.storyboards(dist):
         entry: dict[str, object] = {"phases": sorted(storyboard_spec.phases(sb.text))}
+        if storyboard_spec.buyer_receiver_only(sb.text):
+            entry["buyer_receiver_only"] = True
         if capability := storyboard_spec.requires_capability(sb.text):
             # Keyed by the MATCHER the storyboard declared. Writing "equals"
             # unconditionally is what made the index a third copy of the
