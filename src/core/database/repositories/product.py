@@ -12,10 +12,10 @@ from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from src.core.database.models import InventoryProfile, Product, Publisher, Tenant
+from src.core.database.models import GAMInventory, InventoryProfile, Product, ProductInventoryMapping, Publisher, Tenant
 from src.core.database.repositories.base import Repository
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
 from src.core.operator_errors import ProductNotFound
@@ -237,6 +237,64 @@ class ProductRepository(Repository):
             )
         )
         return list(self._session.execute(stmt).unique().scalars().all())
+
+    def inventory_mappings(self, product_id: str) -> list[tuple[ProductInventoryMapping, GAMInventory | None]]:
+        """The product's ProductInventoryMapping rows, each with the synced GAM inventory it names.
+
+        The inventory is ``None`` when no synced ``GAMInventory`` row of the mapping's type and
+        id exists for the tenant. Ordered by mapping id.
+        """
+        stmt = (
+            select(ProductInventoryMapping, GAMInventory)
+            .outerjoin(
+                GAMInventory,
+                and_(
+                    GAMInventory.tenant_id == ProductInventoryMapping.tenant_id,
+                    GAMInventory.inventory_type == ProductInventoryMapping.inventory_type,
+                    GAMInventory.inventory_id == ProductInventoryMapping.inventory_id,
+                ),
+            )
+            .where(
+                ProductInventoryMapping.tenant_id == self._tenant_id,
+                ProductInventoryMapping.product_id == product_id,
+            )
+            .order_by(ProductInventoryMapping.id)
+        )
+        return [(mapping, inventory) for mapping, inventory in self._session.execute(stmt).all()]
+
+    def line_item_config(self, product: Product) -> dict[str, Any]:
+        """The implementation config a GAM line item for *product* is booked with.
+
+        ``Product.line_item_config`` over the product's own ``inventory_mappings``: the one
+        entry point both booking paths (the create gate and the approval replay) resolve
+        through, so both read the same inputs.
+
+        A dynamic variant also books its signal's audience criterion, built from the
+        tenant's current GAM targeting settings. A variant whose activation key those
+        settings cannot map is refused with ``AdCPProductUnavailableError``.
+        """
+        config = product.line_item_config(self.inventory_mappings(product.product_id))
+        if not product.is_dynamic_variant:
+            return config
+
+        from src.adapters.signal_targeting import (
+            activation_key_can_target,
+            merge_activation_key_targeting,
+            targeting_settings_from_adapter_config,
+        )
+        from src.core.database.repositories.adapter_config import AdapterConfigRepository
+        from src.core.exceptions import AdCPProductUnavailableError
+
+        adapter_config = AdapterConfigRepository(self._session, self._tenant_id).find_by_tenant()
+        targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
+        activation_key = product.activation_key
+        if not activation_key_can_target(activation_key, targeting_key_ids, axe_include_key):
+            logger.error(
+                f"Dynamic variant {product.product_id} has no usable activation key "
+                "with the tenant's GAM targeting settings; refusing booking"
+            )
+            raise AdCPProductUnavailableError()
+        return merge_activation_key_targeting(config, activation_key, targeting_key_ids, axe_include_key)
 
     # ------------------------------------------------------------------
     # Writes

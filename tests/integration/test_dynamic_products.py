@@ -1433,3 +1433,47 @@ class TestSignalActivationTargetingGuards:
         ids = [product.product_id for product in response.products]
         assert variant_id not in ids
         assert static_id in ids
+
+    @pytest.mark.parametrize(("activation_key", "label"), [(None, "none"), ({}, "empty")])
+    def test_variant_with_missing_or_empty_key_is_refused_at_booking(self, factory_session, activation_key, label):
+        from src.core.database.repositories.product import ProductRepository
+        from src.core.exceptions import AdCPProductUnavailableError
+        from tests.factories import AdapterConfigFactory, ProductFactory, TenantFactory
+
+        tenant = TenantFactory(tenant_id=f"dyn-2993-book-{label}")
+        AdapterConfigFactory(tenant=tenant, custom_targeting_keys={"interest": "123"})
+        variant = ProductFactory(
+            tenant=tenant,
+            product_id=f"tmpl_2993_book_{label}__variant",
+            is_dynamic=False,
+            is_dynamic_variant=True,
+            implementation_config={"targeted_ad_unit_ids": ["111"]},
+            activation_key=activation_key,
+        )
+
+        with pytest.raises(AdCPProductUnavailableError) as exc_info:
+            ProductRepository(factory_session, tenant.tenant_id).line_item_config(variant)
+
+        assert exc_info.value.error_code == "PRODUCT_UNAVAILABLE"
+
+    def test_variant_books_its_activation_key_criterion(self, factory_session):
+        from src.core.database.repositories.product import ProductRepository
+        from tests.factories import AdapterConfigFactory, ProductFactory, TenantFactory
+
+        tenant = TenantFactory(tenant_id="dyn-2993-book-mapped")
+        AdapterConfigFactory(tenant=tenant, custom_targeting_keys={"interest": "123"})
+        variant = ProductFactory(
+            tenant=tenant,
+            product_id="tmpl_2993_book_mapped__variant",
+            is_dynamic=False,
+            is_dynamic_variant=True,
+            implementation_config={"targeted_ad_unit_ids": ["111"]},
+            activation_key={"type": "key_value", "key": "interest", "value": "sports"},
+        )
+
+        config = ProductRepository(factory_session, tenant.tenant_id).line_item_config(variant)
+
+        assert config["targeted_ad_unit_ids"] == ["111"]
+        assert config["custom_targeting_keys"] == {
+            "groups": [{"criteria": [{"keyId": "123", "values": [{"name": "sports"}], "exclude": False}]}]
+        }

@@ -1,8 +1,10 @@
-"""Integration tests: Media Buy Creation with Inventory Profiles.
+"""Integration tests: the create pipeline accepts products whose inventory comes from a profile, on the mock adapter.
 
-Tests that verify products referencing inventory profiles work correctly in
-the media buy creation flow. Uses the mock adapter (which does not natively
-support inventory profiles) to verify the pipeline doesn't break.
+What these grade is adapter-independent: ``_create_media_buy_impl`` completes a buy of
+profile-linked products on the mock adapter, which books no inventory of its own. The
+inventory a GAM seller books for such a product (the profile's, over any
+ProductInventoryMapping rows) is graded on every transport by
+``tests/bdd/features/local-gam-inventory-profile.feature``.
 
 Requires PostgreSQL (integration_db).
 """
@@ -62,211 +64,6 @@ def _get_future_date_range() -> tuple[datetime, datetime]:
     start = datetime.now(UTC) + timedelta(days=1)
     end = start + timedelta(days=7)
     return start, end
-
-
-@pytest.mark.requires_db
-async def test_create_media_buy_with_profile_based_product(sample_tenant):
-    """Test that media buy creation succeeds when product references an inventory profile."""
-    with get_db_session() as session:
-        profile = InventoryProfile(
-            tenant_id=sample_tenant["tenant_id"],
-            profile_id="test_profile_media_buy",
-            name="Test Profile for Media Buy",
-            description="Profile with specific ad units",
-            inventory_config={
-                "ad_units": ["12345", "67890"],
-                "placements": ["99999"],
-                "include_descendants": False,
-            },
-            format_ids=[
-                {"agent_url": "https://test.example.com", "id": "display_300x250"},
-            ],
-            publisher_selections=held_selections(
-                session,
-                InventoryProfilePublisherSelection,
-                sample_tenant["tenant_id"],
-                [
-                    {
-                        "selection_type": "by_id",
-                        "publisher_domain": "psatest.com",
-                        "property_ids": ["psatest_com"],
-                    }
-                ],
-            ),
-        )
-        session.add(profile)
-        session.flush()
-
-        product = create_test_db_product(
-            tenant_id=sample_tenant["tenant_id"],
-            product_id="test_product_media_buy",
-            name="Profile-Based Product",
-            description="Product using inventory profile",
-            inventory_profile_id=profile.id,
-            format_ids=[],
-            is_custom=False,
-            countries=["US"],
-        )
-        session.add(product)
-
-        pricing = PricingOptionFactory.build(
-            tenant_id=sample_tenant["tenant_id"],
-            product_id=product.product_id,
-            pricing_model="cpm",
-            rate=Decimal("15.00"),
-            currency="USD",
-            is_fixed=True,
-        )
-        session.add(pricing)
-
-        principal = Principal.with_token(
-            plaintext_token_for("test_principal_media_buy"),
-            tenant_id=sample_tenant["tenant_id"],
-            principal_id="test_principal_media_buy",
-            name="Test Advertiser",
-            platform_mappings={"mock": {"id": "test_advertiser"}},
-        )
-        session.add(principal)
-        session.commit()
-
-        # The ids as VALUES, before anything opens another session. ``get_db_session`` is
-        # scoped and closes the session on exit, so a nested one -- the account seeding
-        # below, and the tenant-row load inside _make_context -- detaches these rows and
-        # every later attribute read raises DetachedInstanceError.
-        product_id = product.product_id
-        principal_id = principal.principal_id
-
-        start_time, end_time = _get_future_date_range()
-        _seed_account_access(session, sample_tenant["tenant_id"], principal_id)
-        ctx = _make_context(sample_tenant["tenant_id"], principal_id)
-
-        req = CreateMediaBuyRequest(
-            account={"account_id": "acct_test"},
-            brand={"domain": "testbrand.com"},
-            packages=[
-                create_test_package_request(
-                    product_id=product_id,
-                    pricing_option_id="cpm_usd_fixed",
-                    budget=150.0,
-                )
-            ],
-            start_time=start_time,
-            end_time=end_time,
-            idempotency_key=f"int-key-{uuid.uuid4().hex}",
-        )
-        response = await _create_media_buy_impl(req=req, identity=ctx)
-
-        # Verify success
-        # The SUCCESS branch of create-media-buy-response.json's oneOf, asserted on fields
-        # that exist. `not hasattr(response, "errors")` stood here and could not tell the
-        # branches apart: CreateMediaBuyResult declares no `errors` field at all, so the
-        # check was True for every object it could be handed, including an error one. It
-        # was also unreachable — the call above unpacked the model into a (name, value)
-        # tuple, and a tuple has no .errors either (salesagent-jnqab).
-        assert response.adcp_error is None, f"create_media_buy failed: {response.adcp_error}"
-        assert response.status == "completed", f"expected a completed create, got {response.status!r}"
-        assert response.media_buy_id is not None
-        assert response.packages is not None
-        assert len(response.packages) >= 1
-
-
-@pytest.mark.requires_db
-async def test_create_media_buy_with_profile_formats(sample_tenant):
-    """Test that media buy creation handles profile-based format validation."""
-    with get_db_session() as session:
-        profile = InventoryProfile(
-            tenant_id=sample_tenant["tenant_id"],
-            profile_id="test_profile_format_validation",
-            name="Test Profile for Format Validation",
-            description="Profile with specific formats",
-            inventory_config={
-                "ad_units": ["12345"],
-                "placements": [],
-                "include_descendants": False,
-            },
-            format_ids=[
-                {"agent_url": "https://test.example.com", "id": "display_300x250"},
-                {"agent_url": "https://test.example.com", "id": "display_728x90"},
-            ],
-            publisher_selections=held_selections(
-                session,
-                InventoryProfilePublisherSelection,
-                sample_tenant["tenant_id"],
-                [
-                    {
-                        "selection_type": "by_id",
-                        "publisher_domain": "psatest.com",
-                        "property_ids": ["psatest_com"],
-                    }
-                ],
-            ),
-        )
-        session.add(profile)
-        session.flush()
-
-        product = create_test_db_product(
-            tenant_id=sample_tenant["tenant_id"],
-            product_id="test_product_format_validation",
-            name="Format Validation Product",
-            description="Product using inventory profile",
-            inventory_profile_id=profile.id,
-            format_ids=[],
-            is_custom=False,
-            countries=["US"],
-        )
-        session.add(product)
-
-        pricing = PricingOptionFactory.build(
-            tenant_id=sample_tenant["tenant_id"],
-            product_id=product.product_id,
-            pricing_model="cpm",
-            rate=Decimal("15.00"),
-            currency="USD",
-            is_fixed=True,
-        )
-        session.add(pricing)
-
-        principal = Principal.with_token(
-            plaintext_token_for("test_principal_format_validation"),
-            tenant_id=sample_tenant["tenant_id"],
-            principal_id="test_principal_format_validation",
-            name="Test Advertiser Format",
-            platform_mappings={"mock": {"id": "test_advertiser"}},
-        )
-        session.add(principal)
-        session.commit()
-
-        # Read as VALUES before any nested session closes this one -- see the note in
-        # test_create_media_buy_with_profile_based_product.
-        product_id = product.product_id
-        principal_id = principal.principal_id
-
-        start_time, end_time = _get_future_date_range()
-        _seed_account_access(session, sample_tenant["tenant_id"], principal_id)
-        ctx = _make_context(sample_tenant["tenant_id"], principal_id)
-
-        # Create media buy - should succeed or return structured error, not crash
-        try:
-            req = CreateMediaBuyRequest(
-                account={"account_id": "acct_test"},
-                brand={"domain": "testbrand.com"},
-                packages=[
-                    create_test_package_request(
-                        product_id=product_id,
-                        pricing_option_id="cpm_usd_fixed",
-                        budget=150.0,
-                    )
-                ],
-                start_time=start_time,
-                end_time=end_time,
-                idempotency_key=f"int-key-{uuid.uuid4().hex}",
-            )
-            response = await _create_media_buy_impl(req=req, identity=ctx)
-            # Either succeeds or returns structured error - both are valid
-            assert response is not None
-        except ValueError:
-            # Validation error is also acceptable behavior
-            pass
 
 
 @pytest.mark.requires_db
@@ -337,8 +134,10 @@ async def test_multiple_products_same_profile_in_media_buy(sample_tenant):
         session.add(principal)
         session.commit()
 
-        # Read as VALUES before any nested session closes this one -- see the note in
-        # test_create_media_buy_with_profile_based_product.
+        # The ids as VALUES, before anything opens another session. ``get_db_session`` is
+        # scoped and closes the session on exit, so a nested one -- the account seeding
+        # below, and the tenant-row load inside _make_context -- detaches these rows and
+        # every later attribute read raises DetachedInstanceError.
         product_ids = [product.product_id for product in products]
         principal_id = principal.principal_id
 
@@ -464,7 +263,7 @@ async def test_media_buy_reflects_profile_updates(sample_tenant):
         session.commit()
 
         # Read as VALUES before any nested session closes this one -- see the note in
-        # test_create_media_buy_with_profile_based_product.
+        # test_multiple_products_same_profile_in_media_buy.
         product_id = product.product_id
         principal_id = principal.principal_id
 

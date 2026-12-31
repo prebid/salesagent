@@ -145,6 +145,26 @@ class ConfiguredGamNetwork:
         """
         self._scenario_ids[str(network_id)] = scenario_id
 
+    def ad_unit(self, scenario_id: str) -> str:
+        """The configured ad unit the scenario's ad unit *scenario_id* is: the one named so, else the next unnamed one.
+
+        A scenario naming more ad units than ``GAM_SUITE_AD_UNIT_IDS`` lists cannot be
+        realized on the network, and declares that.
+        """
+        from tests.harness._realize import E2EUnsupportedSetup
+
+        for network_id in self.network.ad_unit_ids:
+            if self._scenario_ids.get(network_id) == scenario_id:
+                return network_id
+        unnamed = [network_id for network_id in self.network.ad_unit_ids if network_id not in self._scenario_ids]
+        if not unnamed:
+            raise E2EUnsupportedSetup(
+                f"the configured network lists {len(self.network.ad_unit_ids)} ad units (GAM_SUITE_AD_UNIT_IDS), "
+                f"and the scenario names another, {scenario_id}"
+            )
+        self.name(unnamed[0], scenario_id)
+        return unnamed[0]
+
     def _service(self, name: str) -> Any:
         return self._manager.get_service(name)
 

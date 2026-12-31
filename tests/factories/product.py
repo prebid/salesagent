@@ -10,7 +10,7 @@ import factory
 from factory import LazyAttribute, Sequence, SubFactory
 from sqlalchemy.orm.attributes import flag_modified, set_committed_value
 
-from src.core.database.models import PricingOption, Product, ProductPublisherSelection
+from src.core.database.models import PricingOption, Product, ProductInventoryMapping, ProductPublisherSelection
 from src.core.helpers.publisher_property_helpers import AuthorizedPropertyRef
 from src.core.schemas.pricing import CpmPricingOption
 from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
@@ -206,6 +206,25 @@ class PricingOptionFactory(ParentRowsFactory):
     pricing_option_id = LazyAttribute(
         lambda o: PricingOption.default_option_id(o.pricing_model, o.currency, o.is_fixed)
     )
+
+
+class ProductInventoryMappingFactory(ParentRowsFactory):
+    """A ``ProductInventoryMapping`` row: one GAM ad unit or placement assigned to a product.
+
+    Takes a ``product``, or the ``tenant_id``/``product_id`` pair that names one. The mapping
+    only reaches a line item when ``inventory_id`` names a synced ``GAMInventory`` row of the
+    same type (``GAMInventoryFactory``).
+    """
+
+    class Meta:
+        model = ProductInventoryMapping
+        sqlalchemy_session = None
+        sqlalchemy_session_persistence = "commit"
+        exclude = ("product",)
+
+    product = ParentRow(("tenant_id", "product_id"), ProductFactory)
+    inventory_type = "ad_unit"
+    inventory_id = Sequence(lambda n: f"au_{n:04d}")
 
 
 def priced_product(
