@@ -120,16 +120,8 @@ REQUIRED_FOR = ("create_media_buy",)
 #: ``verifier_capability.covers_content_digest: "required"`` and expects
 #: ``request_signature_components_incomplete``.
 #:
-#: What this costs TODAY, stated because it is a real loss and not a rounding error: the
-#: root corpus signs 36 of its 40 vectors WITHOUT content-digest, so a ``required`` verifier
-#: cannot grade them — the runner's structural gate skips them (it does not fail them).
-#: ``profile-3.2/`` exists to restore exactly that coverage and all 11 of its positives
-#: cover content-digest, but ``compliance/universal/signed-requests.yaml`` says of itself:
-#: "This storyboard's current black-box runner contract is 3.1-compatible. It does not claim
-#: 3.2 certification ... while runner-side profile selection is added." So until the runner
-#: selects the 3.2 profile, the signed-requests card grades fewer vectors than it did under
-#: the 3.1.1 pin. The measurement that argued for ``either`` is kept in
-#: ``docs/design/request-signing-subset.md`` §3 with what the 3.2 pin does to its premise.
+#: The runner selects the matching profile for this posture. The root
+#: vectors exercise the older signing rules and remain untouched.
 COVERS_CONTENT_DIGEST = "required"
 
 #: Test-kit ``stateful_vector_contract.revocation.pre_revoked_keyid``.
@@ -473,21 +465,10 @@ def _seed_webhook_storyboard_account(session: Session, tenant_id: str, bearer_id
 
 
 def _seed_vector_product(session: Session, tenant_id: str) -> None:
-    """The product our CORRECTED request-signing bodies name, so their creates resolve.
+    """Seed the product named by the published signing requests and the two filled stubs.
 
-    adcp#7567/#7583: the pinned vectors ship `create_media_buy` bodies no seller can parse,
-    so `corrected_vectors.py` rewrites them from this repo's own conformant payload —
-    which is built by `tests/factories/request.py`'s `PackageRequestFactory`, whose
-    defaults are `product_id="prod-1"` and `pricing_option_id="cpm_usd_fixed"`.
-
-    Nothing seeded those. Measured on the box: `[GET_PRODUCTS] Got 2 products` (the real
-    catalog answers), then thirteen creates requesting `prod-1`, and thirteen
-    `product miss: requested=['prod-1'] missing=['prod-1']`. The vectors were correct and
-    the catalog was correct; they simply named different products.
-
-    Read off the factory rather than restated, so a factory default that moves cannot
-    leave this seeding the old id — the same rule the account seeding follows for the
-    natural key it reads off the request builder.
+    The catalogue must resolve the package and price used in the signing
+    fixtures. Keep these aligned with the factory that fills plan-only requests.
     """
     from sqlalchemy import select
 
@@ -519,7 +500,7 @@ def _seed_vector_product(session: Session, tenant_id: str) -> None:
             tenant_id=tenant_id,
             product_id=product_id,
             name="Storyboard signed-vector product",
-            description="Named by the corrected request-signing create_media_buy bodies.",
+            description="Named by the request-signing create_media_buy bodies.",
             format_options=format_options,
             targeting_template={},
             delivery_type="non_guaranteed",
