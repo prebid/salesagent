@@ -200,13 +200,16 @@ capped at the total budget. The other metrics derive from spend:
 ## Seeded delivery responses for tests
 
 Separately from webhook simulation, the mock adapter's
-`get_media_buy_delivery()` can return an exact, pre-seeded payload. When the
-`ADCP_TESTING` environment variable is `true`, the adapter checks the
-`delivery_simulation_configs` table for a row keyed by tenant and media buy. If
-such a row exists, the adapter returns its stored payload verbatim. The e2e
-harness writes these rows so that in-process and containerized runs see
-identical delivery numbers. Without the environment variable or a matching row,
-the adapter computes delivery from campaign progress as usual.
+`get_media_buy_delivery()` can return an exact, pre-seeded payload. When
+`ADCP_MOCK_DELIVERY_SEED` or `ADCP_COMPLY_TEST_CONTROLLER` is `true` on a
+non-production deployment, the adapter checks the `delivery_simulation_configs`
+table for a row keyed by tenant and media buy. If such a row exists, the adapter
+returns its stored payload, including the delivery the compliance controller's
+`simulate_delivery` adds. The e2e harness writes these rows so that in-process
+and containerized runs see identical delivery numbers. `ADCP_TESTING` alone does
+not enable these reads, and production deployments ignore both settings. Without
+one of them or a matching row, the adapter computes delivery from campaign
+progress as usual.
 
 This mechanism affects polling (`get_media_buy_delivery`) only — it neither
 starts nor alters webhook simulations. See

@@ -76,7 +76,8 @@ class DeliverySimulationConfigRepository:
             return []
         if "simulation_batches" in row.response_payload:
             return row.response_payload["simulation_batches"]
-        totals = dict(row.response_payload["totals"])
+        # A legacy snapshot stores absent optional metrics as null; an undated batch omits them.
+        totals = {name: value for name, value in row.response_payload["totals"].items() if value is not None}
         totals["reported_spend"] = {"amount": totals.pop("spend", 0)}
         return [totals]
 

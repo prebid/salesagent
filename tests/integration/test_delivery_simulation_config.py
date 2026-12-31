@@ -68,6 +68,25 @@ class TestRepository:
         assert first is second
         assert repo.get("mb_update").response_payload["totals"]["impressions"] == 9000
 
+    def test_legacy_snapshot_batch_omits_null_metrics(self, bound_factory_session):
+        from src.core.delivery_simulation import simulated_report
+        from tests.factories import TenantFactory
+
+        tenant = TenantFactory()
+        repo = DeliverySimulationConfigRepository(bound_factory_session, tenant.tenant_id)
+        snapshot = _seeded_response("mb_legacy")
+        # A stored legacy snapshot can hold null optional metrics.
+        payload = snapshot.model_dump(mode="json")
+        payload["totals"] |= {"conversions": None, "plays": None}
+        repo.upsert("mb_legacy", payload)
+        bound_factory_session.commit()
+
+        (batch,) = repo.batches("mb_legacy")
+        assert None not in batch.values()
+        injected = {"impressions": 100, "reported_spend": {"amount": 1}}
+        report = simulated_report(snapshot, [batch, injected])
+        assert report.totals.impressions == 5100
+
     def test_tenant_isolation(self, bound_factory_session):
         """A row for tenant A is invisible to a repo scoped to tenant B."""
         from tests.factories import TenantFactory
