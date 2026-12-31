@@ -45,6 +45,41 @@ Spec prose lives in the root `docs/` tree at the corresponding tag.
    The runner, seller SDK and grading bundle may target different patches
    on the same major.minor line. Review runner support for any new
    gate or check type before accepting a patch bump.
+6. Refresh the [storyboard baseline](#storyboard-regression-gate) from that
+   run. When the grading release changes, review the new passing steps and
+   counts against the previous release before committing them with the pin.
+
+## Storyboard regression gate
+
+CI Summary requires Storyboard Conformance. For each of MCP and A2A,
+`.storyboard-pass-floor` holds the runner's pass count and
+`tests/storyboard/passing_steps.json` lists the passing steps by track,
+scenario and step ID. The runner includes aggregate checks in its count, so
+the two numbers can differ.
+
+For the same `.storyboard-version`, every pass on the PR base must still
+pass. A new pass cannot compensate for a failed, skipped or missing step.
+The live pytest suite still checks failures against
+`tests/storyboard/known_failures.txt`. Skips stay out of the ledger.
+A release change can alter which checks are eligible. CI then requires
+a fresh baseline matching the new release on both protocols.
+
+Include improvements in the same PR. If the baseline lags the measured run,
+CI puts `storyboard-baseline.patch` in the `storyboard-reports` artifact.
+Apply it with `git apply storyboard-baseline.patch`, review the diff and
+commit the changed files. To generate the update locally, use the
+`storyboard/` directory from one complete in-network run. Replace the
+example run name with the directory printed by the test script.
+
+```bash
+./run_all_tests.sh storyboard
+uv run python -m scripts.ci.storyboard_baseline test-results/innet_311226_0131/storyboard --base origin/main --write
+git diff -- .storyboard-pass-floor tests/storyboard/passing_steps.json
+```
+
+Use the target branch in place of `origin/main` for a stacked PR. Omit
+`--write` to check without editing. A same-release regression against
+the base stops generation before either file changes.
 
 ## `status` vs `media_buy_status` on media-buy responses
 

@@ -4,16 +4,8 @@
 A storyboard check that PASSES produces no pytest item. The conformance suite's
 item list is therefore its FAILURES, and reading the job as green says only that
 the ledger covered every failure — it says nothing about how many checks passed.
-That number lives in the runner's own ``summary_<protocol>.json``, and until this
-script it was legible only by opening a local artifact, which is why the figure
-this job exists to hold travelled by memory: 30 passed per protocol over 72
-storyboards, reproduced across six in-network runs.
-
-Reporting only. No floor is asserted here, deliberately: a floor compares a CI
-number against a box number, and those are different populations until this has
-published the CI-side figure often enough to show they are the same one.
-Asserting across environments before then manufactures a failure with no defect
-behind it, which is the opposite of what this report is for.
+The counts come from the runner's own ``summary_<protocol>.json``. The separate
+``scripts.ci.storyboard_baseline`` step checks both counts and named passes.
 
 Read-only. Emits JSON, or ``--markdown``.
 """

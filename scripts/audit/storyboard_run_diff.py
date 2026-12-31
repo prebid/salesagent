@@ -175,6 +175,11 @@ def _record_for(where: Path, protocol: str) -> Path | None:
     return None
 
 
+def passing_steps(record: Path) -> list[str]:
+    """Return only graded passes, using the same skip and selection rules as the diff."""
+    return sorted(key for key, passed in _steps(record).items() if passed)
+
+
 def _compare(base: dict[str, bool], head: dict[str, bool], head_disposition: dict[str, str]) -> dict[str, Any]:
     """Gained, lost and still-failing, with each lost pass carrying the head's own verdict.
 
