@@ -1,0 +1,94 @@
+name: GAM PR inventory regression
+run-name: GAM ${{ inputs.suite }} for PR ${{ inputs.pr_number }} at ${{ inputs.reviewed_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: Open salesagent PR number
+        type: string
+        required: true
+      reviewed_sha:
+        description: Full reviewed PR head SHA
+        type: string
+        required: true
+      suite:
+        description: REST cases to check before one live inventory round trip
+        type: choice
+        options: [seller, inventory-profile]
+        required: true
+
+permissions:
+  contents: read
+  pull-requests: read
+
+env:
+  PR_NUMBER: ${{ inputs.pr_number }}
+  REVIEWED_SHA: ${{ inputs.reviewed_sha }}
+  SUITE: ${{ inputs.suite }}
+
+jobs:
+  candidate:
+    name: Check PR REST bookings without credentials
+    if: github.repository == 'prebid/salesagent' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify maintainer and reviewed head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/check-gam-pr.sh
+      - run: bash scripts/ci/gam-pr-candidate.sh
+        env:
+          ENCRYPTION_KEY: MDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA=
+
+  live:
+    name: Round-trip the fixed inventory contract on GAM from main
+    needs: candidate
+    if: github.repository == 'prebid/salesagent' && github.ref == 'refs/heads/main' && github.run_attempt == 1
+    environment: gam-nightly
+    concurrency:
+      # A manual run must never replace a pending release in the nightly group.
+      group: gam-pr-inventory
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c # v2.24.1
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/_install-uv
+      - run: uv sync --frozen --group dev --no-cache
+      - name: Recheck before spending suite quota
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/check-gam-pr.sh
+      - name: Preflight, book, read back and archive
+        env:
+          GAM_SUITE_NETWORK_CODE: ${{ vars.GAM_SUITE_NETWORK_CODE }}
+          GAM_SUITE_ADVERTISER_ID: ${{ vars.GAM_SUITE_ADVERTISER_ID }}
+          GAM_SUITE_AD_UNIT_IDS: ${{ vars.GAM_SUITE_AD_UNIT_IDS }}
+          GAM_SERVICE_ACCOUNT_JSON: ${{ secrets.GAM_SERVICE_ACCOUNT_JSON }}
+        run: |
+          set -euo pipefail
+          test -n "$GAM_SERVICE_ACCOUNT_JSON"
+          ENCRYPTION_KEY=$(.venv/bin/python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())')
+          export ENCRYPTION_KEY
+          .venv/bin/python -m scripts.gam_prerequisites_check --suite-network >/dev/null 2>&1 || {
+            echo "::error::GAM suite network preflight failed."
+            exit 1
+          }
+          .venv/bin/python -m scripts.gam_pr live "$SUITE" >/dev/null 2>&1 || {
+            echo "::error::GAM booking, readback or cleanup failed. Check the suite network."
+            exit 1
+          }
+          echo 'Live target readback and cleanup passed. This is a split check, not e2e_rest.' >> "$GITHUB_STEP_SUMMARY"
