@@ -1,5 +1,6 @@
 """Exercise governance wire shapes, cache separation and authenticated invalidation."""
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
@@ -105,3 +106,19 @@ async def test_only_verified_fresh_webhook_invalidates_once(monkeypatch, remote)
     assert client.post(PATH, content=body, headers=headers).status_code == 204
     await fetch()
     assert remote.await_count == 2
+
+
+async def test_stalled_page_rejects_incomplete_list(monkeypatch, remote):
+    async def read_page(**kwargs):
+        if "pagination" not in kwargs["arguments"]:
+            return reply("retro", "page2")
+        await asyncio.sleep(5)
+        return reply("classic")
+
+    remote.side_effect = read_page
+    monkeypatch.setattr(resolver, "_RESOLUTION_TIMEOUT_SECONDS", 0.1)
+    with pytest.raises(AdCPServiceUnavailableError) as raised:
+        await fetch()
+    assert isinstance(raised.value.__cause__, TimeoutError)
+    assert remote.await_count == 2
+    assert not resolver._cache

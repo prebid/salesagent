@@ -21,6 +21,7 @@ _lock = Lock()
 _cache: OrderedDict[tuple[str, str, str], tuple[datetime, Members]] = OrderedDict()
 _events: OrderedDict[tuple[str, str, str], datetime] = OrderedDict()
 _generation = 0
+_RESOLUTION_TIMEOUT_SECONDS = 10
 
 
 def invalidate_collection_list(url: str, list_id: str, event: str) -> None:
@@ -41,6 +42,15 @@ def invalidate_collection_list(url: str, list_id: str, event: str) -> None:
 
 
 async def resolve_collection_list(ref: CollectionListReference, tenant_id: str, field: str) -> Members:
+    """Give signing and all pages a single deadline while the booking transaction is open."""
+    try:
+        async with asyncio.timeout(_RESOLUTION_TIMEOUT_SECONDS):
+            return await _resolve_collection_list(ref, tenant_id, field)
+    except TimeoutError as exc:
+        raise AdCPServiceUnavailableError(field=field) from exc
+
+
+async def _resolve_collection_list(ref: CollectionListReference, tenant_id: str, field: str) -> Members:
     """Do not cache delegated access or accept a partial response as a complete exclusion."""
     url = str(ref.agent_url)
     parsed = urlsplit(url)
@@ -62,7 +72,13 @@ async def resolve_collection_list(ref: CollectionListReference, tenant_id: str, 
     sign = await asyncio.to_thread(request_signer_for_tenant, tenant_id=tenant_id)
     for _ in range(10):
         result = await call_mcp_tool(
-            agent_url=url, tool="get_collection_list", arguments=args, auth=auth, timeout=10, max_attempts=1, sign=sign
+            agent_url=url,
+            tool="get_collection_list",
+            arguments=args,
+            auth=auth,
+            timeout=_RESOLUTION_TIMEOUT_SECONDS,
+            max_attempts=1,
+            sign=sign,
         )
         payload = extract_tool_payload(result)
         if result.is_error or payload.get("adcp_error"):
