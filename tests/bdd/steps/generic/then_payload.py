@@ -6,13 +6,17 @@ import json
 import re
 from collections.abc import Sequence
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pytest_bdd import parsers, then
 
 from tests.bdd.steps._outcome_helpers import wire_dict, wire_field
 from tests.bdd.steps.generic._table import rows as table_rows
+from tests.bdd.steps.generic.then_media_buy_readback import _is_wire_integer
 from tests.factories.format import asset_types_of
+
+if TYPE_CHECKING:
+    from src.core.schemas import Format
 
 # -- Helpers -------------------------------------------------------------------
 
@@ -53,7 +57,7 @@ def then_all_formats(ctx: dict) -> None:
     raised AttributeError on every format instead of grading anything.
     """
     pagination = wire_dict(ctx, "pagination")
-    assert type(pagination["total_count"]) is int, f"Non-integer total_count: {pagination!r}"
+    assert _is_wire_integer(pagination["total_count"]), f"Non-integer total_count: {pagination!r}"
     assert isinstance(pagination["has_more"], bool), f"Non-boolean has_more: {pagination!r}"
     registered_names = sorted(n for r in ctx["env"].served_registry_formats() if (n := _fmt_name(r)))
     returned_names = sorted(n for f in _get_formats(ctx) if (n := _fmt_name(f)))
@@ -575,12 +579,12 @@ def _get_disclosure_positions(f: Any) -> set[str]:
     return {p.value if isinstance(p, Enum) else str(p) for p in positions}
 
 
-def _get_disclosure_persistence(f: Any) -> set[str]:
-    """Every persistence mode any position in a Format's ``disclosure_capabilities`` declares."""
+def _registry_persistence(fmt: Format) -> set[str]:
+    """Collect modes across all positions in the seeded registry model."""
     return {
         m.value if isinstance(m, Enum) else str(m)
-        for c in (f.get("disclosure_capabilities") or [])
-        for m in c["persistence"]
+        for capability in (fmt.disclosure_capabilities or [])
+        for m in capability.persistence
     }
 
 
@@ -695,7 +699,7 @@ def _assert_filter_content(ctx: dict, field: str, label: str) -> None:
         expected_names = (
             registry_names
             if requested is None
-            else {_fmt_name(r) for r in registry if set(requested) <= _get_disclosure_persistence(r)}
+            else {_fmt_name(r) for r in registry if set(requested) <= _registry_persistence(r)}
         )
         assert returned_names == expected_names, (
             f"{label} '{field}' {requested}: returned {sorted(n for n in returned_names if n)}, "

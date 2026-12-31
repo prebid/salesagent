@@ -33,6 +33,7 @@ from tests.bdd.steps._outcome_helpers import (
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import rows as table_rows
 from tests.bdd.steps.generic.then_error import _get_error_message
+from tests.bdd.steps.generic.then_media_buy_readback import _is_wire_integer
 from tests.bdd.steps.generic.then_payload import register_boundary_handler
 from tests.factories.request import CreateMediaBuyRequestFactory
 from tests.factories.webhook import ReportingWebhookRequestFactory
@@ -2070,7 +2071,7 @@ def then_aggregated_media_buy_count(ctx: dict, count: int) -> None:
     """Assert aggregated_totals.media_buy_count matches the scenario's buy count."""
     resp = wire_dict(ctx)
     agg = resp["aggregated_totals"]
-    assert type(agg["media_buy_count"]) is int and agg["media_buy_count"] == count, (
+    assert _is_wire_integer(agg["media_buy_count"]) and agg["media_buy_count"] == count, (
         f"aggregated_totals.media_buy_count ({agg['media_buy_count']}) != expected ({count})"
     )
 

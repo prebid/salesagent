@@ -152,20 +152,55 @@ def test_budget_must_be_numeric():
         update.then_affected_package_budget(ctx, 100)
 
 
-def test_format_count_is_an_integer():
+@pytest.mark.parametrize("invalid", [True, "1", 1.5, None])
+def test_integer_fields_accept_integral_a2a_numbers_and_reject_nonintegers(invalid):
     from types import SimpleNamespace
 
+    from tests.bdd.steps.domain import uc019_query_media_buys as query
     from tests.bdd.steps.generic import then_payload
 
-    page = {"has_more": False, "total_count": 1}
+    page = {"has_more": False, "total_count": 1.0}
+    totals = {"media_buy_count": 1.0}
+    snapshot = {"staleness_seconds": 1.0}
     ctx = {
-        "wire_response": {"formats": [{"name": "banner"}], "pagination": page},
+        "wire_response": {
+            "formats": [{"name": "banner"}],
+            "pagination": page,
+            "aggregated_totals": totals,
+            "media_buys": [{"packages": [{"snapshot": snapshot}]}],
+        },
         "env": SimpleNamespace(served_registry_formats=lambda: [{"name": "banner"}]),
     }
     then_payload.then_all_formats(ctx)
-    page["total_count"] = 1.0
+    delivery.then_aggregated_media_buy_count(ctx, 1)
+    query.then_snapshot_field_integer(ctx, "staleness_seconds")
+
+    page["total_count"] = totals["media_buy_count"] = snapshot["staleness_seconds"] = invalid
     with pytest.raises(AssertionError, match="total_count"):
         then_payload.then_all_formats(ctx)
+    with pytest.raises(AssertionError, match="media_buy_count"):
+        delivery.then_aggregated_media_buy_count(ctx, 1)
+    with pytest.raises(AssertionError, match="staleness_seconds"):
+        query.then_snapshot_field_integer(ctx, "staleness_seconds")
+
+
+def test_disclosure_filter_compares_wire_names_with_seeded_format_models():
+    from tests.bdd.steps.generic import then_payload
+    from tests.factories.format import FormatFactory, make_disclosure_capabilities
+
+    split = FormatFactory.build(
+        name="split",
+        disclosure_capabilities=make_disclosure_capabilities(("prominent", ["continuous"]), ("footer", ["initial"])),
+    )
+    ctx = {
+        "registry_formats": [split, FormatFactory.build(name="no-capabilities")],
+        "requested_disclosure_persistence": ["continuous", "initial"],
+        "wire_response": {"formats": [{"name": "split"}]},
+    }
+    then_payload._assert_filter_content(ctx, "disclosure_persistence", "Filter")
+    ctx["wire_response"]["formats"] = [{"name": "no-capabilities"}]
+    with pytest.raises(AssertionError, match="disclosure_persistence"):
+        then_payload._assert_filter_content(ctx, "disclosure_persistence", "Filter")
 
 
 def test_parsed_success_cannot_supply_missing_or_coerced_sandbox():

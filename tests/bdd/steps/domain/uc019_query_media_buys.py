@@ -29,6 +29,7 @@ from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import bracket_list
 from tests.bdd.steps.generic.then_error import _wire_code, _wire_error_object, _wire_suggestion
 from tests.bdd.steps.generic.then_media_buy_readback import (
+    _is_wire_integer,
     _resolve_media_buy_id,
     _wire_media_buy,
     _wire_media_buy_entry,
@@ -1969,7 +1970,7 @@ def then_snapshot_field_integer(ctx: dict, field: str) -> None:
             if snapshot is not None:
                 val = snapshot.get(field)
                 assert val is not None, f"Snapshot field '{field}' not present — snapshot data propagation incomplete"
-                assert type(val) is int, f"Expected '{field}' to be an integer, got {type(val).__name__}: {val!r}"
+                assert _is_wire_integer(val), f"Expected '{field}' to be an integer, got {type(val).__name__}: {val!r}"
                 assert val >= 0, f"Expected '{field}' to be non-negative, got {val}"
                 return
     raise AssertionError(f"No snapshots found — cannot verify '{field}' integer")
