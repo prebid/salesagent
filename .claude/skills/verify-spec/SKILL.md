@@ -42,15 +42,14 @@ to make tests pass, we must confirm the tests expect the RIGHT behavior.
 
 ## Sources of Truth (Priority Order)
 
-1. **`adcontextprotocol/adcp`** — The protocol spec. JSON schemas at
-   `dist/schemas/3.0.0-beta.3/core/`, OpenAPI at `static/openapi/`.
-   Local clone: `../adcp` (commit-pinned).
-   GitHub: `https://github.com/adcontextprotocol/adcp`
+[Resolve the seller spec](../../../docs/adcp-spec-version.md) from the installed
+SDK. Use `.storyboard-version` separately when checking grading expectations.
 
-2. **`adcontextprotocol/adcp-client-python`** — The Python implementation.
-   Pydantic models at `adcp/types/generated_poc/`.
-   Local clone: `../adcp-client-python` (upstream remote).
-   GitHub: `https://github.com/adcontextprotocol/adcp-client-python`
+1. **`adcontextprotocol/adcp`** — Read `dist/schemas/{SPEC}/` in `../adcp`
+   at the commit for tag `v{SPEC}`. Use that same commit for the written spec.
+2. **`adcontextprotocol/adcp-client-python`** — Read the domain models under
+   `src/adcp/types/domains/` in `../adcp-client-python` at the upstream release
+   matching the installed SDK.
 
 3. **`adcp-req`** (derivative, NOT authoritative) — Requirements artifacts at
    `../adcp-req/docs/requirements/`. Useful as an INDEX
@@ -75,8 +74,8 @@ For each entity, the test file is updated with:
    def test_create_media_buy_requires_brand(self):
        """UC-002-S01: CreateMediaBuyRequest requires brand (BrandReference).
 
-       Spec: https://github.com/adcontextprotocol/adcp/blob/{COMMIT}/dist/schemas/3.0.0-beta.3/core/media-buy.json#L42
-       Library: https://github.com/adcontextprotocol/adcp-client-python/blob/{COMMIT}/adcp/types/generated_poc/media_buy/create_media_buy_request.py#L15
+       Spec: https://github.com/adcontextprotocol/adcp/blob/{SPEC_COMMIT}/dist/schemas/{SPEC}/media-buy/create-media-buy-request.json
+       Library: https://github.com/adcontextprotocol/adcp-client-python/blob/{LIB_COMMIT}/src/adcp/types/domains/media_buy/create_media_buy_request.py
        """
    ```
 
@@ -145,12 +144,11 @@ For each test, the verification atom should:
 
 adcp-req artifacts list their source in each requirement:
 ```markdown
-**Source**: adcp/dist/schemas/3.0.0-beta.3/core/media-buy.json, property `brand`
+**Source**: adcp/dist/schemas/{SPEC}/media-buy/create-media-buy-request.json, property `brand`
 ```
 
-Follow this link directly — it's faster than searching the spec from scratch.
-But always CONFIRM at the actual source file, don't just trust the adcp-req
-interpretation.
+Resolve the referenced file at the seller tag. Confirm the requirement there
+even if the index links to another release.
 
 ## Batching
 

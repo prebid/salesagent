@@ -7,7 +7,7 @@ the public key that verifies our signatures.
 Companion pages: [Verifying our outbound webhooks](verifying-our-webhooks.md) and the
 operator-facing [signing key runbook](../operations/signing-key-runbook.md).
 
-AdCP spec version: **3.1.1** (see [adcp-spec-version.md](../adcp-spec-version.md)).
+See [AdCP spec versions](../adcp-spec-version.md) to identify the seller’s signing contract.
 
 ## What we advertise
 
@@ -63,18 +63,15 @@ Three more rules matter when you read a declaration:
 
 ### `covers_content_digest`
 
-Declares whether our verifier requires the `content-digest` component to be covered by
-your signature. We advertise `either`, the schema default: we accept a signature that covers
-it and one that does not.
+When `request_signing.supported` is true, we advertise
+`covers_content_digest: "required"`. Include `content-digest` among the
+covered components of each signed request. A signature that omits it fails
+verification even for an operation where sending a signature is optional.
 
-Cover it anyway. Every request you send us is a `POST` to one path, so `@method`,
-`@target-uri` and `@authority` are identical across all of them — a signature that omits
-`content-digest` proves you hold the key and says nothing about what you sent, and an on-path
-mutator can change the body without breaking it. The reason we advertise `either` rather than
-`required` is the conformance corpus, not a judgement about that risk: eleven of AdCP's twelve
-positive request-signing vectors sign without `content-digest`, so a verifier declaring
-`required` refuses the spec's own happy path. Recorded in
-[the subset design note](../design/request-signing-subset.md).
+The digest binds the signature to the request body. Requests to the same
+endpoint can share the same method, target URI and authority while carrying
+different instructions. The [signing design note](../design/request-signing-subset.md)
+explains why older conformance vectors allowed a different policy.
 
 ### Signature freshness
 

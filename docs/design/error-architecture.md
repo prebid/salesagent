@@ -31,10 +31,10 @@ needs with it: the recovery classification, the suggestion, the message, and the
 status that signals the failure. Nothing else decides those four, and nothing decides
 them per raise site.
 
-The table holds 128 entries, and they come from two sources.
+At the revision measured above, the table held 128 entries from two sources.
 
 The SDK supplies the vocabulary for 120 of them. `_load_published_codes` reads the 92
-codes AdCP 3.1.1 publishes from the pinned bundle's `enums/error-code.json` through
+codes published in the installed SDK's `enums/error-code.json` through
 `importlib.resources`, so the table cannot drift from the file it came from. The other
 28 are the request-signature family, which `SignatureErrorCode` generates from
 `adcp.signing.errors.REQUEST_TO_WEBHOOK_CODE`.
@@ -72,7 +72,7 @@ wire string, which is how `AdcpErrorResponse.http_status`
 
 ## The code vocabulary is open; recovery is not
 
-AdCP 3.1.1 types `error.code` in `core/error.json` as a string rather than a closed
+The seller schema `core/error.json` defines `error.code` as a string rather than a closed
 enum: the published codes are documentary, a sender may emit a code outside that set,
 and a receiver decodes an unknown one by reading `error.recovery`. So a platform code
 reaches the buyer verbatim, and nothing between the raise site and the envelope rewrites

@@ -348,7 +348,7 @@ flowchart LR
     subgraph Compose["docker compose services"]
         proxy["proxy (nginx, port 8000)"] --> adcp["adcp-server (unified app, port 8080)"]
         dbinit["db-init (runs migrations, then exits)"] --> postgres
-        adcp --> postgres[("postgres (PostgreSQL 17)")]
+        adcp --> postgres[("postgres (PostgreSQL)")]
     end
 ```
 

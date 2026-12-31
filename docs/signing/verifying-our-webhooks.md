@@ -9,7 +9,7 @@ operator-facing [signing key runbook](../operations/signing-key-runbook.md), and
 [Request signature architecture](../design/signature-architecture.md), which describes how
 this agent mints, stores, and publishes the keys you verify against.
 
-AdCP spec version: **3.1.1**.
+See [AdCP spec versions](../adcp-spec-version.md) to identify the seller’s webhook signing contract.
 
 ## What we send
 
@@ -95,8 +95,8 @@ consequences worth planning around now:
   body signature of any kind — not the legacy HMAC digest, and not an RFC 9421
   `Signature` header either. Registering an `authentication` block selects the legacy
   arm, and a delivery is authenticated one way or not at all.
-- **The legacy schemes are the two AdCP 3.1.1 names, and nothing else.** `Bearer` and
-  `HMAC-SHA256`, spelled exactly as the pin spells them. A registration naming anything
+- **Legacy scheme names are case-sensitive.** Use `Bearer` or `HMAC-SHA256`
+  as defined in `enums/auth-scheme.json`. A registration naming anything
   outside that pair — `Basic`, or a lowercase `hmac-sha256` — is **refused**: nothing is
   dialled, nothing is delivered, and a log names the stored scheme so your operator
   contact can find the row. A registration that cannot be authenticated correctly is not

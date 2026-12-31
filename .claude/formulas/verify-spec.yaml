@@ -63,23 +63,24 @@ iterate:
 
         ## Instructions
 
-        1. Get the adcp spec repo commit:
+        1. Resolve the seller spec and installed SDK in this checkout.
            ```bash
-           git -C ../adcp log --oneline -1
-           git -C ../adcp rev-parse HEAD
+           SPEC=$(uv run python -c 'import adcp; print(adcp.get_adcp_spec_version())')
+           SDK=$(uv run python -c 'import adcp; print(adcp.__version__)')
+           echo "Seller $SPEC, SDK $SDK"
            ```
 
-        2. Get the adcp-client-python repo commit (use upstream remote):
+        2. Resolve the spec commit from the seller tag.
            ```bash
-           git -C ../adcp-client-python log --oneline -1 upstream/main
-           git -C ../adcp-client-python rev-parse upstream/main
+           git -C ../adcp rev-list -1 "refs/tags/v$SPEC"
            ```
-           NOTE: Use the UPSTREAM remote (adcontextprotocol), not the fork.
 
-        3. Record the installed adcp library version:
+        3. Resolve the matching adcp-client-python release from upstream.
            ```bash
-           uv run python -c "import adcp; print(adcp.__version__)"
+           git -C ../adcp-client-python rev-list -1 "refs/tags/v$SDK"
            ```
+           Verify both tags against the upstream repositories. If a tag is
+           missing, fetch it from upstream before recording the commit.
 
         4. Record the adcp-req commit (derivative index, for reference only):
            ```bash
@@ -94,7 +95,7 @@ iterate:
 
         ```bash
         bd update {ENTITY_NAME}-verify --append-notes "## Source Commits
-        - adcp spec: {SPEC_COMMIT_HASH} ({SPEC_COMMIT_SHORT})
+        - adcp spec: {SPEC_COMMIT_HASH} ({SPEC_COMMIT_SHORT}), version {SPEC}
         - adcp-client-python upstream: {LIB_COMMIT_HASH} ({LIB_COMMIT_SHORT})
         - adcp library version: {VERSION}
         - adcp-req (index only): {REQ_COMMIT_SHORT}
@@ -104,7 +105,7 @@ iterate:
         - Library: https://github.com/adcontextprotocol/adcp-client-python/blob/{LIB_COMMIT_HASH}/"
         ```
 
-      acceptance: "All four commits recorded. Permalink templates built."
+      acceptance: "Spec, SDK and index commits recorded with both release versions. Permalink templates built."
       depends_on: ["precheck-{ENTITY_NAME}"]
       labels: ["atom:pin"]
 
@@ -163,12 +164,13 @@ iterate:
         ## Sources of Truth (check in this order)
 
         1. **adcp spec repo** (JSON schemas):
-           `../adcp/dist/schemas/3.0.0-beta.3/core/`
-           These are the canonical schema definitions.
+           Read the schema at the recorded seller commit, for example
+           `git -C ../adcp show "{SPEC_COMMIT}:dist/schemas/{SPEC}/<path>"`.
+           For storyboard grading, resolve the separate tag in `.storyboard-version`.
 
         2. **adcp-client-python** (Pydantic models):
-           `../adcp-client-python/adcp/types/generated_poc/`
-           These show how the spec translates to Python types.
+           Read the matching SDK model with
+           `git -C ../adcp-client-python show "{LIB_COMMIT}:src/adcp/types/domains/<path>"`.
 
         3. **adcp-req** (as INDEX only):
            `../adcp-req/docs/requirements/use-cases/`
@@ -255,7 +257,7 @@ iterate:
            def test_create_media_buy_requires_brand(self):
                """UC-002-S01: CreateMediaBuyRequest requires brand.
 
-               Spec: https://github.com/adcontextprotocol/adcp/blob/{COMMIT}/dist/schemas/.../media-buy.json
+               Spec: https://github.com/adcontextprotocol/adcp/blob/{SPEC_COMMIT}/dist/schemas/{SPEC}/media-buy/create-media-buy-request.json
                """
            ```
            Keep it concise — one Spec: line, optionally a Library: line

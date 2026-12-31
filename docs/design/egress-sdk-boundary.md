@@ -124,7 +124,7 @@ and has a named retirement condition.
 
 `_SUPPLEMENT_NETWORKS` holds 6to4 relay, AS112-v4, AMT, AS112 direct, and
 ORCHIDv2 only until the SDK classifies them. **CGNAT
-`100.64.0.0/10` stays**, because AdCP 3.1.1 names it explicitly as a range a
+`100.64.0.0/10` stays**, because the seller spec names it as a range a
 fetcher MUST reject.
 [Outbound egress: the supplement ranges](../security/outbound-egress.md#the-supplement-ranges-and-the-check-no-configuration-relaxes)
 lists the six with their RFCs.
@@ -135,9 +135,6 @@ the production set exactly — `test_the_supplement_oracle_table_covers_the_prod
 checks both directions, so removing a range without removing its row fails, and
 adding a range without adding a row fails too.
 
-This repo defers the version bump deliberately: it is a major version jump, and
-the owner's call was that it is not worth the risk for this alone.
-
 ### Operator agent connections do not use the SDK client
 
 `creative_agent_registry` and `signals_agent_registry` reach an
@@ -145,16 +142,12 @@ operator-configured agent through `src/core/utils/operator_mcp.py::call_operator
 which dials `mcp_client.call_mcp_tool` — a real MCP handshake that is IP-pinned
 and redirect-refusing — rather than `adcp.ADCPMultiAgentClient`.
 
-The reason is concrete rather than stylistic: adcp 6.6.0 exposes no transport
-injection point, so the SDK client builds its own connection — following
-redirects included — and that connection passes through **none** of this
-application's egress policy. No module under `src/` imports either SDK client;
-the TID251 rows exist so that stays true.
+Operator connections must use the application's egress policy for every dial.
+The TID251 rules prevent direct SDK client imports under `src/`.
 
-Retirement: **adcp-client-python#1004**, which adds the injection point. The
-citation sits at `src/core/creative_agent_registry.py` and
-`src/core/signals_agent_registry.py`, where the code makes the choice, not only
-here.
+The registries cite adcp-client-python#1004 for transport injection. Retire
+this adapter only after verifying that the installed SDK can use the same
+IP-pinned transport and refuse redirects.
 
 ## The validation split: two verdicts, one predicate
 
@@ -268,8 +261,9 @@ history until someone reconciles it.
 
 ### Refusals say nothing
 
-AdCP 3.1.1 `building/by-layer/L1/security.mdx` point 6: a fetcher MUST never
-echo the refusal cause back to the party that supplied the URL. A per-cause
+The [seller spec](../adcp-spec-version.md) (`docs/building/by-layer/L1/security.mdx`)
+requires fetchers to withhold the refusal cause from the party that supplied
+the URL. A per-cause
 message at the buyer surface lets whoever supplied the URL scan the network it
 refused to reach.
 
@@ -450,15 +444,11 @@ verifies on replay inside its window.
 
 ## One vocabulary for webhook auth
 
-A webhook's signing scheme comes from `adcp.types.AuthenticationScheme`
-— a **spec vocabulary, not a local choice**. Its two members, `Bearer` and
-`HMAC-SHA256`, are what AdCP 3.1.1 defines (`_schemas/3.1/enums/auth-scheme.json`
-in the pinned `adcp==6.6.0` package, generated from the spec rather than
-written here; the schema marks both as legacy, removed in AdCP 4.0, with new
-integrations directed at the RFC 9421 profile). This repo does not get to add to
-it — no seller-local members, and no tolerant case-folding for spellings that
-appear in real traffic: such rows always exist, and each folded form is a second
-spelling of one fact, which senders then disagree about.
+The SDK's `adcp.types.AuthenticationScheme` follows `enums/auth-scheme.json`.
+Use the exact spellings `Bearer` and `HMAC-SHA256` for legacy integrations.
+The schema marks both for removal in AdCP 4.0 and directs new integrations
+to the RFC 9421 profile. Adding local aliases or folding case would let
+senders disagree about which scheme a stored row selects.
 
 The sender (`webhook_egress.py::_headers_for`) matches on the enum members with
 `match`/`case`, case-sensitively, and the fall-through raises an
@@ -467,10 +457,8 @@ vocabularies aligned: when the spec adds a member and the pin moves, the first
 delivery under that scheme fails loudly at the unhandled branch — rather than
 silently falling through to a default and sending nothing.
 
-Delivery refuses a stored row naming a scheme AdCP 3.1.1 does not define —
-`scheme_not_in_spec` — until its operator re-registers. That is the intended
-outcome, not collateral: a row that cannot be signed correctly must not be
-signed incorrectly.
+Delivery refuses an unknown scheme with `scheme_not_in_spec` until the
+operator re-registers the webhook.
 
 Three sub-rules apply, and the third is a trap worth knowing:
 

@@ -375,7 +375,7 @@ serializes once and transmits those exact bytes via `content=`
   `delivery_attempts == 1` as well, because "no signature header" is vacuously
   true of a request that never happened.
 - `SIGNATURE_HEADER` / `TIMESTAMP_HEADER` (`:24-25`) are the two header names
-  AdCP 3.1.1 pins. Use the constants: a second string literal keeps passing
+  defined by the seller’s webhook profile. Use the constants. A second string literal keeps passing
   after a header rename, which is the one way an absence assertion stops
   grading.
 
@@ -423,8 +423,8 @@ against the matching prefix, never padding it.
 
 For a delivery report, read the report through
 `CircuitBreakerMixin.delivered_result(request)` (`_mixins.py:758-773`), not off
-the top level of the body: AdCP 3.1.1 puts the report under `result` and says it
-is not valid as the top-level POST body by itself.
+the top level of the body. The delivery report belongs under `result` in the
+webhook envelope.
 
 ## Exercise the circuit breaker
 

@@ -8,8 +8,9 @@ tests/unit/test_architecture_docs_no_line_numbers.py in the same change. -->
 **Provenance convention.** This document cites three trees, and they disagree. Every citation
 carries a tag:
 
-- `(pin)` — the installed wheel, `adcp 9.0.0b3+sa.8qela.f33d4fc71`, AdCP 3.2.3. **This is
-  what salesagent runs, and it is the only tree whose line numbers bind.**
+- `(pin)` — the wheel inspected for this design, `adcp 9.0.0b3+sa.8qela.f33d4fc71`,
+  AdCP 3.2.3. Code locations refer to this snapshot. For the current seller,
+  [resolve the installed SDK's spec](../adcp-spec-version.md).
 - `(main)` — `adcontextprotocol/adcp-client-python` upstream `main` @ `734bf3acd`.
 - `(ts)` — `adcontextprotocol/adcp-client`, `@adcp/sdk` 16.0.0-beta.7/8.
 
@@ -455,8 +456,8 @@ compensating advantages are in §3.1.
 waiting for the next pin bump: the SDK reports the bumped version, the literal keeps
 resolving the old bundle, and nothing fails.
 
-The bundle directory is not equal to the spec version (the SDK reports `3.2.3` and bundles
-`3.2`), so the derivation takes the exact directory when it exists, else the longest dotted
+The bundle directory can differ from the spec version (the wheel studied here reported
+`3.2.3` and bundled `3.2`), so the derivation takes the exact directory when it exists, else the longest dotted
 prefix, and **raises** when neither matches. `generate_types.py:1296-1303` solves the same
 mismatch with a hardcoded `/3.2.3/` → `/3.2/` symlink, which is the literal in another form.
 
