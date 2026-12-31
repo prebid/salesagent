@@ -4114,3 +4114,15 @@ Feature: BR-UC-002 Create Media Buy
       | mode     | channels      |
       | selected | retro         |
       | default  | retro,classic |
+
+  @T-UC-002-update-collection-lists @requires_db
+  Scenario: A list update narrows the booked bundle and persists the remaining channel
+    Given the tenant is configured for auto-approval
+    And a valid create_media_buy request
+    And the account exists and is active
+    And a selectable bundle containing retro, classic and live channels
+    When the Buyer Agent sends the create_media_buy request
+    Then the response is compliant with the create_media_buy success spec
+    And the package names the committed channels "retro,classic,live"
+    When the buyer includes retro and classic but excludes classic on the booked package
+    Then the seller persists only the retro channel on that package
