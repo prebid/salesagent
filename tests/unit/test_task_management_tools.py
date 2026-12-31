@@ -149,12 +149,13 @@ class TestListTasksTool:
             statuses=["requires_approval"],
             tool_names=None,
             step_ids=None,
-            object_type=None,
-            object_id=None,
             # list_tasks scopes to the caller now (#1808); it listed the
             # whole tenant, so every buyer saw every other buyer's tasks.
             principal_id="principal_123",
         )
+        count_filters = mock_workflow_repo.count_by_tenant.call_args.kwargs
+        page_args = mock_workflow_repo.list_by_tenant.call_args.kwargs
+        assert {key: page_args[key] for key in count_filters} == count_filters
 
 
 class TestGetTaskTool:

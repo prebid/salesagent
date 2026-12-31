@@ -11,7 +11,7 @@ import logging
 from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, TypedDict
 
 from adcp.types.domains.core.async_response_data import AdcpAsyncResponseData
 from adcp.types.domains.core.pagination_response import PaginationResponse
@@ -231,6 +231,16 @@ def _list_tasks_response(
     )
 
 
+class _TaskScope(TypedDict):
+    """The same principal and filters must constrain both page and count."""
+
+    principal_id: str
+    statuses: list[str] | None
+    tool_names: list[str] | None
+    step_ids: list[str] | None
+    search: StepSearch | None
+
+
 async def _list_tasks_impl(
     req: ListTasksRequest,
     identity: ResolvedIdentity,
@@ -275,8 +285,6 @@ async def _list_tasks_impl(
     sort_field = enum_value(sort.field) if sort is not None and sort.field is not None else "created_at"
     descending = sort is None or sort.direction is None or enum_value(sort.direction) == "desc"
     order = replace(_STEP_ORDER_BY_SORT_FIELD[sort_field], descending=descending)
-    object_type = None
-    object_id = None
     limit = (req.pagination.max_results if req.pagination else None) or DEFAULT_MAX_RESULTS
     offset = offset_from_cursor(req.pagination.cursor if req.pagination else None)
 
@@ -295,28 +303,15 @@ async def _list_tasks_impl(
         #
         # Count and page are narrowed TOGETHER on purpose -- a tenant-wide count beside a
         # principal-scoped page discloses how many tasks the others hold.
-        total = uow.workflows.count_by_tenant(
+        scope = _TaskScope(
+            principal_id=principal_id,
             statuses=statuses,
             tool_names=tool_names,
             step_ids=step_ids,
             search=search,
-            object_type=object_type,
-            object_id=object_id,
-            principal_id=principal_id,
         )
-
-        tasks = uow.workflows.list_by_tenant(
-            statuses=statuses,
-            tool_names=tool_names,
-            step_ids=step_ids,
-            search=search,
-            object_type=object_type,
-            object_id=object_id,
-            offset=offset,
-            limit=limit,
-            principal_id=principal_id,
-            order=order,
-        )
+        total = uow.workflows.count_by_tenant(**scope)
+        tasks = uow.workflows.list_by_tenant(**scope, offset=offset, limit=limit, order=order)
 
         # No mapping read, for the reason ``_get_task_status_impl`` already records: the
         # object mappings fed a non-spec ``associated_objects`` field this item no longer
