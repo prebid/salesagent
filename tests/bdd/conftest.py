@@ -708,9 +708,6 @@ _XFAIL_TAGS: dict[str, str] = {
     # option through PricingOptionFactory; the code and recovery Thens read the wire only.
     # Strict XPASS on a2a, mcp, rest and e2e_rest in box run innet_281026_1713; not in
     # e2e_rest_known_failures.txt.
-    # Graduated (#1417/gh8p.10): duplicate product_id now raises AdCPValidationError
-    # with a buyer-facing suggestion ("Each package must reference a distinct
-    # product_id ..."), surfaced on the wire. T-UC-002-ext-e passes.
     # GRADUATED: T-UC-002-ext-k. Its entry said "stale .feature expectation, NOT a
     # production gap ... Graduates once adcp-req is reconciled and BR-UC-002 is
     # regenerated", which diagnosed it correctly and then waited on a regen instead of

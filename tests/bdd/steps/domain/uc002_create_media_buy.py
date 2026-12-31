@@ -1677,6 +1677,14 @@ def _wire_packages(ctx: dict) -> list[dict]:
     return packages
 
 
+@then("the buyer receives distinct package IDs for the same product")
+def then_distinct_package_ids(ctx: dict) -> None:
+    first, second = _wire_packages(ctx)
+    assert first["product_id"] == second["product_id"]
+    assert first["package_id"] and second["package_id"]
+    assert first["package_id"] != second["package_id"]
+
+
 @then("the response should include packages with allocations")
 def then_response_has_packages(ctx: dict) -> None:
     """Every response package is ALLOCATED to the product its request package named.

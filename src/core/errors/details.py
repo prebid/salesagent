@@ -714,7 +714,6 @@ class ValidationDetails(EntityRefDetails, ValueRejectionDetails, ProblemsDetails
     """
 
     reasons: list[str] | None = None
-    duplicate_product_ids: list[str] | None = None
     signal_agent_segment_id: str | None = None
     index: int | None = None
 

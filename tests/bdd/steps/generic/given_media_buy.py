@@ -900,25 +900,11 @@ def given_unsupported_currency(ctx: dict, currency: str) -> None:
         kwargs["packages"][0]["pricing_option_id"] = pricing_option_id(po)
 
 
-@given(parsers.parse('both packages reference the same product_id "{product_id}"'))
-def given_duplicate_product(ctx: dict, product_id: str) -> None:
-    """Set both packages to reference the same product_id."""
-    kwargs = _ensure_request_defaults(ctx)
-    packages = kwargs.get("packages", [])
-    assert len(packages) >= 2, (
-        f"Step claims 'both packages' but only {len(packages)} package(s) exist in the request. "
-        "A preceding step must set up at least 2 packages."
-    )
-    # Create the product if it doesn't match default
-    if ctx["default_product"].product_id != product_id:
-        env = ctx["env"]
-        ProductFactory(
-            tenant=ctx["tenant"],
-            product_id=product_id,
-        )
-        env._commit_factory_data()
-    for pkg in packages:
-        pkg["product_id"] = product_id
+@given("two packages reference the same product with different budgets")
+def given_duplicate_product(ctx: dict) -> None:
+    product_id = ctx["default_product"].product_id
+    _setup_multi_product_request(ctx, [product_id, product_id])
+    ctx["request_kwargs"]["packages"][1]["budget"] = 2500.0
 
 
 @given(parsers.parse('a package targeting_overlay contains unknown field "{field_name}"'))
@@ -1420,7 +1406,7 @@ def given_currency_configuration(ctx: dict, config: str) -> None:
 
 
 def _setup_multi_product_request(ctx: dict, product_ids: list[str]) -> None:
-    """One USD package per product_id. A repeated id is the uniqueness violation under test."""
+    """One USD package per product_id. A repeated id reuses the same pricing option."""
     _set_packages(ctx, [(pid, "USD") for pid in product_ids])
 
 
@@ -1431,7 +1417,7 @@ def given_product_scenario(ctx: dict, partition: str) -> None:
     Partition values:
     - single_package: 1 package, 1 product (trivially unique)
     - distinct_products: 2 packages, different product_ids
-    - duplicate_product: 2 packages, same product_id (uniqueness violation)
+    - duplicate_product: 2 packages, same product_id
     """
     partition = partition.strip()
 
@@ -1457,7 +1443,7 @@ def given_product_configuration(ctx: dict, config: str) -> None:
     Boundary values:
     - 1 pkg prod-A: single package (trivially unique)
     - 2 pkg prod-A,B: two packages, different products
-    - 2 pkg prod-A,A: two packages, same product_id (uniqueness violation)
+    - 2 pkg prod-A,A: two packages, same product_id
     """
     config = config.strip()
 
@@ -3254,7 +3240,7 @@ def given_no_packages_array(ctx: dict) -> None:
 
     In proposal mode, the buyer does not supply a manual packages array --
     the seller derives packages from the proposal's product allocations.
-    The product-uniqueness check (BR-RULE-010) has no applicable buyer input.
+    The buyer supplies no packages to validate.
     """
     kwargs = _ensure_request_defaults(ctx)
     kwargs.pop("packages", None)
@@ -3445,8 +3431,6 @@ def given_catalog_boundary(ctx: dict, config: str) -> None:
 
     elif config == "cross-pkg product":
         # Two packages, each with type=product — distinct per-package, not cross-package.
-        # Two PRODUCTS as well: a repeated product_id is refused by the uniqueness rule
-        # before any catalog rule is reached.
         _setup_multi_product_request(ctx, [ctx["default_product"].product_id, "product_catalog_b"])
         for package in _ensure_request_defaults(ctx)["packages"]:
             package["catalogs"] = [_make_catalog("product")]

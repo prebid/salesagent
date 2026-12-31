@@ -255,22 +255,17 @@ Feature: BR-UC-002 Create Media Buy
     # POST-F1: System state is unchanged on failure
     # POST-F2: Buyer knows what failed
     # POST-F3: Buyer knows how to fix the issue
-    # --- ext-e: Duplicate Products ---
 
-  @T-UC-002-ext-e @extension @ext-e @error @post-f1 @post-f2 @post-f3
-  Scenario: Duplicate product_id across packages
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/create-media-buy-request.json pointer=/properties/packages
+  @T-UC-002-ext-e @extension @ext-e
+  Scenario: Separate packages may reference the same product
     Given a valid create_media_buy request
-    And the request includes 2 packages with valid product_ids
     And the account exists and is active
-    But both packages reference the same product_id "prod-001"
+    And two packages reference the same product with different budgets
     When the Buyer Agent sends the create_media_buy request
-    Then the response is compliant with the create_media_buy error spec
-    And the operation should fail
-    And the wire error details should include duplicate_product_ids "prod-001"
-    And the error should include "suggestion" field
-    # POST-F1: System state is unchanged on failure
-    # POST-F2: Buyer knows what failed
-    # POST-F3: Buyer knows how to fix the issue
+    Then the response is compliant with the create_media_buy spec
+    And each package should include product_id, budget, and pricing details
+    And the buyer receives distinct package IDs for the same product
     # --- ext-f: Targeting Validation Failure ---
 
   @T-UC-002-ext-f @extension @ext-f @error @post-f1 @post-f2 @post-f3
@@ -1779,19 +1774,13 @@ Feature: BR-UC-002 Create Media Buy
     Then the response is compliant with the create_media_buy spec
     And the result should be <outcome>
     # --- minimum_spend partitions (BR-RULE-011) ---
-    # Duplicate product_ids: the pin does not forbid them, so the refusal is this seller's
-    # business rule -- VALIDATION_ERROR ("violates business rules beyond schema validation"),
-    # pointed at the packages array because no single package is at fault.
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enumDescriptions/VALIDATION_ERROR
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/create-media-buy-request.json pointer=/properties/packages
 
     Examples: Valid partitions
       | partition           | outcome                         |
       | single_package      | product validation passes       |
       | distinct_products   | product validation passes       |
-
-    Examples: Invalid partitions
-      | partition           | outcome                         |
-      | duplicate_product   | error VALIDATION_ERROR on packages with suggestion |
+      | duplicate_product   | product validation passes       |
 
   @T-UC-002-partition-minimum-spend @partition @minimum-spend
   Scenario Outline: Minimum spend partition validation - <partition>
@@ -2407,16 +2396,13 @@ Feature: BR-UC-002 Create Media Buy
     Then the response is compliant with the create_media_buy spec
     And the result should be <outcome>
     # --- minimum_spend boundaries (BR-RULE-011) ---
-    # Duplicate product_ids: the pin does not forbid them, so the refusal is this seller's
-    # business rule -- VALIDATION_ERROR ("violates business rules beyond schema validation"),
-    # pointed at the packages array because no single package is at fault.
-    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enumDescriptions/VALIDATION_ERROR
+    # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/create-media-buy-request.json pointer=/properties/packages
 
     Examples: Boundary values
       | boundary_point                           | config            | outcome                      |
       | single package (trivially unique)        | 1 pkg prod-A      | product validation passes    |
       | two packages, different products         | 2 pkg prod-A,B    | product validation passes    |
-      | two packages, same product_id            | 2 pkg prod-A,A    | error VALIDATION_ERROR on packages with suggestion |
+      | two packages, same product_id            | 2 pkg prod-A,A    | product validation passes    |
       | proposal_id supplied, packages omitted (no buyer packages array) | proposal_id, no packages | product validation passes |
 
   @T-UC-002-boundary-minimum-spend @boundary @minimum-spend
