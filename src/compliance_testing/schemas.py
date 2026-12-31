@@ -31,6 +31,7 @@ from adcp.types.domains.compliance.comply_test_controller_response import (
 from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse8 as LibraryControllerError,
 )
+from pydantic import AfterValidator, WithJsonSchema
 
 from src.core.schemas._base import BuyerRequest, SalesAgentAdcpResponse
 
@@ -59,10 +60,25 @@ class ControllerAccount(LibrarySandboxAccount):
         return None
 
 
-class Params(LibraryParams):
-    """Only the originating task can select the result schema. Preserve the submitted document."""
+def _result_object(value: Any) -> dict[str, Any] | None:
+    if value is not None and not isinstance(value, dict):
+        raise ValueError("result must be an object")
+    return value
 
-    result: Annotated[dict[str, Any] | None, NoExplicitNull] = None  # type: ignore[assignment]  # preserve the raw result
+
+class Params(LibraryParams):
+    """Only the originating task can select the result schema. Preserve the submitted document.
+
+    ``result`` is annotated ``Any`` so it can replace the library's completion union; the validator
+    keeps it a JSON object and the schema advertises one.
+    """
+
+    result: Annotated[
+        Any,
+        NoExplicitNull,
+        AfterValidator(_result_object),
+        WithJsonSchema({"additionalProperties": True, "type": "object"}),
+    ] = None
 
 
 class ComplyTestControllerRequest(BuyerRequest, LibraryComplyTestControllerRequest):
