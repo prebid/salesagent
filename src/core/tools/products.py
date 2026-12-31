@@ -45,6 +45,7 @@ from src.core.helpers import enum_value
 from src.core.helpers.brand_key import brand_key_parts
 from src.core.helpers.channel_helpers import effective_channel_names
 from src.core.logging_config import log_safe
+from src.core.product_pagination import product_page
 from src.core.resolved_identity import PublicIdentity
 from src.core.schemas import (
     Error,
@@ -55,15 +56,13 @@ from src.core.schemas import (
     Product,  # Extends library Product
 )
 from src.core.schemas.pricing import without_prices
+from src.core.schemas.product import SERVED_BUYING_MODES
 from src.services.ai import AIServiceFactory
 from src.services.ai.factory import AIProviderError
 from src.services.policy_check_service import PolicyCheckService, PolicyStatus
 from src.services.setup_checklist_service import require_advertising_policy
 
 logger = logging.getLogger(__name__)
-
-#: The buying modes this seller serves; ``refine`` is not one of them (#2710 D2).
-_SERVED_BUYING_MODES: frozenset[BuyingMode] = frozenset({BuyingMode.brief, BuyingMode.wholesale})
 
 
 def get_recommended_cpm(product: Product) -> float | None:
@@ -264,22 +263,20 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     tenant = identity.tenant
     require_advertising_policy(tenant.tenant_id, tenant.advertising_policy, tenant.ai_config)
 
-    # refine is a buying mode this seller does not serve (#2710 D2): it declares no
-    # media_buy.buying_modes, so it does not offer refine (refine_products.yaml requires it
-    # there), and get_products is deprecated in 3.2 for refine_proposals. Refused rather than
-    # answered as a brief, which would drop the refine array and its refinement_applied.
-    if req.buying_mode is not None and req.buying_mode not in _SERVED_BUYING_MODES:
+    # Refine still requires a separate implementation of refinement_applied (#2710 D2).
+    if req.buying_mode is not None and req.buying_mode not in SERVED_BUYING_MODES:
         raise AdCPCapabilityNotSupportedError(
             field="buying_mode",
             details=CapabilityRefusalDetails(
                 capability="buying_mode",
                 rejected_value=req.buying_mode.value,
-                accepted_values=sorted(mode.value for mode in _SERVED_BUYING_MODES),
+                accepted_values=sorted(mode.value for mode in SERVED_BUYING_MODES),
             ),
         )
 
-    # Require at least one search criterion (brief, brand, or filters)
-    if not req.brief and not req.brand and not req.filters:
+    # Wholesale enumerates the visible catalog. Tenant credential and brand
+    # requirements still apply, even for an otherwise unfiltered feed.
+    if req.buying_mode != BuyingMode.wholesale and not req.brief and not req.brand and not req.filters:
         raise AdCPValidationError()
 
     principal_id: str | None = identity.principal_id
@@ -510,7 +507,11 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         #
         our_agent_url = tenant.agent_url
 
-        dynamic_variants = await generate_variants_for_brief(tenant.tenant_id, brief_text, our_agent_url)
+        dynamic_variants = (
+            []
+            if req.buying_mode == BuyingMode.wholesale
+            else await generate_variants_for_brief(tenant.tenant_id, brief_text, our_agent_url)
+        )
         if dynamic_variants:
             # The generator returns variant IDs, not rows: its UoW commit expires rows
             # before returning, so convert inside a new UoW that reads them eagerly (#2291).
@@ -547,11 +548,13 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
 
             # A persisted variant is already in the initial catalogue read (list_for_offer
             # does not exclude variants), so merge by product_id and keep the freshly read
-            # row instead of emitting the same product twice.
+            # row instead of emitting the same product twice. The merged list keeps the
+            # catalogue's product_id order, so a continuation, which reads a generated
+            # variant back from the catalogue, walks the same sequence the first page hashed.
             by_product_id = {product.product_id: product for product in products}
             for variant_product in fresh_variants:
                 by_product_id[variant_product.product_id] = variant_product
-            products = list(by_product_id.values())
+            products = [by_product_id[product_id] for product_id in sorted(by_product_id)]
             logger.info(f"[GET_PRODUCTS] Added {len(fresh_variants)} dynamic product variants")
     except (ImportError, RuntimeError, OSError) as e:
         # structural-guard: fail-open is conformant at AdCP.
@@ -894,7 +897,10 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
 
     # AI-powered product ranking (when tenant has product_ranking_prompt configured)
     product_ranking_prompt = tenant.product_ranking_prompt
-    if product_ranking_prompt and brief_text and eligible_products:
+    # A continuation uses the first call's ranked selection, including any
+    # threshold exclusions. Fresh visibility and price checks still run.
+    continuing = req.pagination is not None and req.pagination.cursor is not None
+    if product_ranking_prompt and brief_text and eligible_products and not continuing:
         try:
             from src.services.ai.agents.ranking_agent import (
                 create_ranking_agent,
@@ -969,6 +975,11 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         # CPA requires a fixed_price: a CPA-only product has no price-free representation.
         eligible_products = [product for product in eligible_products if product.pricing_options]
 
+    # Bound the final result before computing page-relative advisory indexes.
+    eligible_products, pagination = product_page(
+        eligible_products, req, identity, ranked=bool(product_ranking_prompt and brief_text)
+    )
+
     # FORMAT_DECLARATION_DIVERGENT, on a POPULATED SUCCESS. The pinned enum calls the code a
     # "Non-fatal advisory", says "Hard-failing the entire get_products response is
     # discouraged", and makes errors[] the single surface; `source` is producer because the
@@ -1014,6 +1025,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     # but mypy still needs cast() due to list invariance in static typing
     resp = GetProductsResponse(
         products=cast(list[LibraryProduct], eligible_products),
+        pagination=pagination,
         errors=format_declaration_advisories or None,
         message=_products_message(len(eligible_products), anonymous=principal_id is None),
     )

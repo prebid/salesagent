@@ -309,3 +309,38 @@ def test_filtered_out_without_diagnostics() -> None:
 @scenario(FEATURE, "Filtered discovery - structured AdCP filters applied")
 def test_delivery_type_and_countries_filters() -> None:
     """filters.delivery_type and filters.countries each exclude the products they do not match."""
+
+
+@scenario(FEATURE, "Paginated discovery - first page with more results available")
+def test_paginated_first_page() -> None:
+    """A full page advertises a continuation when another product matches."""
+
+
+@scenario(FEATURE, "Paginated discovery - subsequent page via cursor")
+def test_paginated_next_page() -> None:
+    """The seller's own cursor retrieves the next product without repeating the first page."""
+
+
+@scenario(FEATURE, "Paginated discovery - last page with no more results")
+def test_paginated_last_page() -> None:
+    """A terminal page omits the continuation cursor."""
+
+
+@scenario(FEATURE, "Paginated discovery rejects a <fault> cursor")
+def test_paginated_cursor_rejection() -> None:
+    """The wire refusal identifies the invalid continuation on every transport."""
+
+
+@scenario(FEATURE, "Paginated discovery preserves the first ranking when the model <change>")
+def test_paginated_ranking() -> None:
+    """A continuation keeps the original ranking and its explanations."""
+
+
+@scenario(FEATURE, "Paginated discovery rechecks access before returning a ranked product")
+def test_paginated_visibility_change() -> None:
+    """A previously ranked product can no longer be returned after access is revoked."""
+
+
+@scenario(FEATURE, "Paginated discovery rejects a ranked cursor for another brief")
+def test_paginated_ranked_query_mismatch() -> None:
+    """A ranked continuation is bound to its original brief."""
