@@ -3860,12 +3860,9 @@ Feature: BR-UC-002 Create Media Buy
     When the Buyer Agent sends the create_media_buy request
     Then the response is compliant with the create_media_buy spec
     And the result should be <outcome>
-    # Corrected to the pin. The rows said "targeting validation passes", but both dimensions
-    # say "Seller must declare support in get_adcp_capabilities", and this seller declares
-    # neither (no media_buy.execution.targeting.collection_list / collection_list_exclude, no
-    # Product.overlay_support). core/targeting.json: "A fresh create/update request MUST be
-    # applied exactly or rejected", so an undeclared dimension is refused UNSUPPORTED_FEATURE,
-    # never accepted and dropped.
+    # These packages have no selectable bundle. Both dimensions require seller support
+    # and an eligible product. A capability on another product cannot authorize this one.
+    # core/targeting.json requires the seller to apply the request exactly or refuse it.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/targeting.json pointer=/properties/collection_list
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/execution/properties/targeting/properties/collection_list
 

@@ -154,13 +154,8 @@ def refuse_unapplied_request_fields(request: Any, names: Sequence[str]) -> None:
 # Spec scope: these helpers only handle ``property_list``. The AdCP.0
 # spec governs ``property_list`` via a per-product flag
 # (``Product.property_targeting_allowed``) and a per-capability declaration
-# (``MediaBuyFeatures.property_list_filtering``). ``collection_list`` and
-# ``collection_list_exclude`` use a different mechanism — capability-level
-# only — declared in ``get_adcp_capabilities`` per
-# ``core/targeting.json:collection_list``: "Seller must declare support in
-# get_adcp_capabilities." There is no per-product flag for collection_list,
-# so the asymmetry below is spec-defined, not an oversight. This seller declares
-# neither, so :func:`raise_if_undeclared_overlay_dimension` refuses both.
+# (``MediaBuyFeatures.property_list_filtering``). Collection selection has its
+# own product and adapter gates in collection_targeting.
 
 
 def build_property_list_unsupported_advisories(
@@ -482,6 +477,7 @@ _APPLIED_OVERLAY_DIMENSIONS: frozenset[str] = frozenset(
         "axe_include_segment",
         "browser",
         "browser_any_of",
+        "collection_selection",  # materialized by commit_collections on both write paths
         "content_cat_any_of",
         "custom",
         "device_platform",

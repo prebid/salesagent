@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
+from src.services.collection_targeting import without_collection_tokens
+
 if TYPE_CHECKING:
     from src.core.database.models import CreativeAssignment
     from src.core.database.models import MediaPackage as DBMediaPackage
@@ -2401,7 +2403,7 @@ async def _create_media_buy_impl(
         owner="system",
         status="in_progress",
         tool_name="create_media_buy",
-        request_data=req,
+        request_data=without_collection_tokens(req),
         request_metadata=workflow_metadata,
     )
 
@@ -2625,6 +2627,21 @@ async def _create_media_buy_impl(
             # Read through ``format_contract``, the same contract the converted schema
             # Product is built from, so a selector is graded against exactly the arms the
             # buyer was announced -- including a linked profile's.
+            from src.services.collection_targeting import commit_collections
+
+            if req.packages:
+                bound_packages = []
+                for index, package in enumerate(req.packages):
+                    overlay = await commit_collections(
+                        product_map.get(package.product_id), package.targeting_overlay, identity, index
+                    )
+                    bound_packages.append(
+                        package
+                        if overlay is package.targeting_overlay
+                        else package.model_copy(update={"targeting_overlay": overlay})
+                    )
+                req = req.model_copy(update={"packages": bound_packages})
+
             declared_format_arms = {
                 product_id: (list(row.format_contract.format_options or []), list(row.format_contract.format_ids))
                 for product_id, row in product_map.items()

@@ -52,6 +52,8 @@ _PRODUCT_COLUMNS = (
     "channels",
     "creative_policy",
     "property_targeting_allowed",
+    "collections",
+    "collection_targeting_allowed",
     "signal_targeting_allowed",
     "is_custom",
 )
@@ -419,9 +421,15 @@ def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[st
             "creative_policy",
             "is_custom",
             "property_targeting_allowed",
+            "collections",
+            "collection_targeting_allowed",
             "signal_targeting_allowed",
         ),
     )
+    if "collections" in fixture and (
+        not fixture["collections"] or any(not entry.get("collection_ids") for entry in fixture["collections"])
+    ):
+        raise TestControllerError("INVALID_PARAMS", "collections require concrete collection_ids")
     if len(fixture.get("name") or "") > 200:
         raise TestControllerError("INVALID_PARAMS", "Product name exceeds 200 characters")
     if "reporting_capabilities" in fixture and not isinstance(fixture["reporting_capabilities"], Mapping):

@@ -147,3 +147,21 @@ def then_announced_field(ctx: dict, field: str, expected: str) -> None:
 @then(parsers.parse("the announced pricing option ids are {expected}"))
 def then_announced_ids(ctx: dict, expected: str) -> None:
     assert sorted(option["pricing_option_id"] for option in _announced_options(ctx)) == json.loads(expected)
+
+
+@given("this priced product offers a selectable collection bundle")
+def priced_bundle(ctx: dict) -> None:
+    product = ctx["product"]
+    product.collections = [{"publisher_domain": "owner.example", "collection_ids": ["retro", "classic"]}]
+    product.collection_targeting_allowed = True
+    ctx["env"].get_session().commit()
+
+
+@then("the buyer sees the bundle and both collection list capabilities")
+def bundle_capabilities(ctx: dict) -> None:
+    product = wire_entry(ctx, "products", index=0)
+    assert product["collections"] == [{"publisher_domain": "owner.example", "collection_ids": ["retro", "classic"]}]
+    assert product["collection_targeting_allowed"] is True
+    assert product["overlay_support"]["collection_list"] is True
+    assert product["overlay_support"]["collection_list_exclude"] is True
+    assert product["pricing_options"][0]["fixed_price"] == 5

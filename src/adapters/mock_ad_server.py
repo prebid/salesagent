@@ -132,6 +132,7 @@ class MockAdServer(AdServerAdapter):
 
     # Mock adapter supports all common channels for testing
     # V3 channel names: display, olv, streaming_audio, social
+    supports_collection_targeting = True
     default_channels = ["display", "olv", "streaming_audio", "social"]
 
     # Mock adapter uses simulated measurement for testing
