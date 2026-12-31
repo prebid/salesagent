@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, delete, select
 from sqlalchemy.orm import Session, joinedload
 
 from src.core.database.models import (
@@ -563,36 +563,83 @@ class MediaBuyRepository(SessionEffectsMixin):
         ``media-buy/package-update.json``: "Omit to leave catalogs unchanged"). Models go in, not
         dicts: the JSONType column serializes them through the engine's serializer.
         """
+        request = requested.request
+        return MediaBuyRepository.package_row(
+            media_buy_id,
+            requested.package_id,
+            currency,
+            product_id=request.product_id,
+            pricing_option_id=request.pricing_option_id,
+            budget=request.budget,
+            paused=requested.paused,
+            pricing_info=requested.pricing_info,
+            creative_ids=request.creative_ids,
+            format_ids=request.format_ids,
+            catalogs=request.catalogs,
+            impressions=request.impressions,
+            targeting_overlay=request.targeting_overlay,
+            package_context=request.context,
+            start_time=request.start_time,
+            end_time=request.end_time,
+            formats_to_provide=requested.formats_to_provide,
+            format_ids_to_provide=requested.format_ids_to_provide,
+            booked_format_contract=requested.booked_format_contract,
+        )
+
+    @staticmethod
+    def package_row(
+        media_buy_id: str,
+        package_id: str,
+        currency: str,
+        *,
+        product_id: str | None,
+        pricing_option_id: str | None,
+        budget: Any,
+        paused: bool,
+        pricing_info: dict[str, Any] | None,
+        creative_ids: Any,
+        format_ids: Any,
+        catalogs: Any,
+        impressions: Any,
+        targeting_overlay: Any,
+        package_context: Any,
+        start_time: Any,
+        end_time: Any,
+        booked_format_contract: dict[str, Any] | None,
+        formats_to_provide: Any = None,
+        format_ids_to_provide: Any = None,
+    ) -> MediaPackage:
+        """Store resolved booking terms once, whether the package was requested or seeded."""
         from src.core.format_resolver import BOOKED_FORMAT_CONTRACT
 
-        request = requested.request
-        pricing_info = requested.pricing_info
-        budget: dict[str, Any] | None = None
-        if request.budget is not None:
-            budget = {"total": float(request.budget), "currency": (pricing_info or {}).get("currency", currency)}
-        bid_price = (pricing_info or {}).get("bid_price")
-        package_config = {
-            "package_id": requested.package_id,
-            "paused": requested.paused,
-            "product_id": request.product_id,
-            "pricing_option_id": request.pricing_option_id,
-            "budget": budget,
-            "targeting_overlay": request.targeting_overlay,
-            "creative_ids": request.creative_ids,
-            "format_ids": request.format_ids,
-            "catalogs": request.catalogs,
-            "formats_to_provide": requested.formats_to_provide,
-            "format_ids_to_provide": requested.format_ids_to_provide,
-            BOOKED_FORMAT_CONTRACT: requested.booked_format_contract,
-            "pricing_info": pricing_info,
-            "impressions": request.impressions,
-        }
+        terms = pricing_info or {}
+        price = terms.get("bid_price")
         return MediaPackage(
             media_buy_id=media_buy_id,
-            package_id=requested.package_id,
-            package_config=package_config,
-            budget=Decimal(str(budget["total"])) if budget is not None else None,
-            bid_price=Decimal(str(bid_price)) if bid_price is not None else None,
+            package_id=package_id,
+            budget=Decimal(str(budget)) if budget is not None else None,
+            bid_price=Decimal(str(price)) if price is not None else None,
+            package_config={
+                "package_id": package_id,
+                "paused": paused,
+                "product_id": product_id,
+                "pricing_option_id": pricing_option_id,
+                "budget": {"total": float(budget), "currency": terms.get("currency", currency)}
+                if budget is not None
+                else None,
+                "targeting_overlay": targeting_overlay,
+                "creative_ids": creative_ids,
+                "format_ids": format_ids,
+                "catalogs": catalogs,
+                "formats_to_provide": formats_to_provide,
+                "format_ids_to_provide": format_ids_to_provide,
+                BOOKED_FORMAT_CONTRACT: booked_format_contract,
+                "pricing_info": pricing_info,
+                "impressions": impressions,
+                "context": package_context,
+                "start_time": start_time,
+                "end_time": end_time,
+            },
         )
 
     def create(self, media_buy: MediaBuy, *, seller_committed: bool = False) -> MediaBuy:
@@ -621,6 +668,24 @@ class MediaBuyRepository(SessionEffectsMixin):
         media_buy.status = PersistedMediaBuyStatus.parse(media_buy.status, media_buy_id=media_buy.media_buy_id)
         self._stamp_confirmation_if_needed(media_buy, seller_committed=seller_committed)
         self._session.add(media_buy)
+        self._session.flush()
+        return media_buy
+
+    def restore_state(
+        self, media_buy: MediaBuy, *, revision: int | None, confirmed_at: datetime.datetime | None
+    ) -> MediaBuy:
+        """Set the *revision* and *confirmed_at* a buy already reached, where given. Does NOT commit.
+
+        For a buy recorded at a known state rather than created by a buyer: the sandbox
+        compliance controller's ``seed_media_buy`` fixture states both
+        (comply-test-controller.mdx, seed_media_buy). Creation through :meth:`create` stamps
+        the defaults; this overwrites them with the stated ones, here because this repository
+        is the one writer of both fields.
+        """
+        if revision is not None:
+            media_buy.revision = revision
+        if confirmed_at is not None:
+            media_buy.confirmed_at = confirmed_at
         self._session.flush()
         return media_buy
 
@@ -909,6 +974,26 @@ class MediaBuyRepository(SessionEffectsMixin):
         self._bump_revision(media_buy)
         self._session.flush()
         return packages
+
+    def delete_by_ids(self, media_buy_ids: Collection[str]) -> None:
+        """Delete *media_buy_ids* in this tenant, with their packages and creative assignments. Does NOT commit.
+
+        The assignments and packages are deleted first, by statement: neither foreign key to
+        ``media_buys`` cascades in the database. Nothing else is touched: the creatives stay in
+        the library, and the idempotency ledger (``idempotency_attempts``), which is keyed by
+        request rather than by row, keeps every entry.
+        """
+        ids = list(media_buy_ids)
+        if not ids:
+            return
+        owned = select(MediaBuy.media_buy_id).where(
+            MediaBuy.tenant_id == self._tenant_id, MediaBuy.media_buy_id.in_(ids)
+        )
+        self._session.execute(delete(CreativeAssignment).where(CreativeAssignment.media_buy_id.in_(owned)))
+        self._session.execute(delete(MediaPackage).where(MediaPackage.media_buy_id.in_(owned)))
+        self._session.execute(
+            delete(MediaBuy).where(MediaBuy.tenant_id == self._tenant_id, MediaBuy.media_buy_id.in_(ids))
+        )
 
     # ------------------------------------------------------------------
     # Cross-tenant queries (for system-level schedulers)

@@ -4,7 +4,7 @@ import pytest
 from pytest_bdd import given, parsers, scenario, then, when
 
 from tests.bdd.steps._outcome_helpers import wire_field
-from tests.bdd.steps.generic._dispatch import dispatch_request
+from tests.bdd.steps.generic._dispatch import dispatch_request, gate_and_record
 
 pytestmark = [pytest.mark.requires_db, pytest.mark.usefixtures("installed_controller")]
 FEATURE = "features/BR-UC-032-compliance-test-controller.feature"
@@ -86,7 +86,24 @@ def invoke(ctx, scenario, **params):
 def dispatch(ctx, name, suffix):
     if "omits the account" in suffix:
         ctx["account"] = None
-    if name == "seed_product":
+    if name == "seed_creative":
+        invoke(
+            ctx,
+            name,
+            creative_id="campaign_hero_video",
+            fixture={
+                "status": "approved",
+                "format_id": {"id": "video_vast_30s", "agent_url": "https://creative.adcontextprotocol.org"},
+                "assets": {
+                    "vast_tag": {
+                        "asset_type": "vast",
+                        "delivery_type": "url",
+                        "url": "https://buyer.example/creative.xml",
+                    }
+                },
+            },
+        )
+    elif name == "seed_product":
         invoke(
             ctx,
             name,
@@ -144,3 +161,54 @@ def priced(ctx, product_id):
     )
     assert wire_field(ctx, "success")
     ctx["env"].assert_private_inventory(product_id)
+
+
+@scenario(FEATURE, "A changed package context cannot replace a committed media buy")
+def test_committed_package_context():
+    pass
+
+
+@when("the Runner seeds an active buy and tries to change its package context")
+def seed_then_change(ctx):
+    for ref in ("original", "changed"):
+        invoke(
+            ctx,
+            "seed_media_buy",
+            media_buy_id="mb-context",
+            fixture={
+                "status": "active",
+                "currency": "USD",
+                "total_budget": 5000,
+                "packages": [{"package_id": "pkg", "budget": 5000, "context": {"buyer_ref": ref}}],
+            },
+        )
+        if ref == "original":
+            assert wire_field(ctx, "success")
+
+
+@then("the changed seed is refused and the original package context is still visible to the buyer")
+def read_package_context(ctx):
+    from tests.harness.transport import Transport
+
+    assert wire_field(ctx, "error") == "INVALID_PARAMS"
+    # A read-back: gated and recorded in place so it does not overwrite ctx["result"].
+    read_back = {"account": {"account_id": ctx["account"]["account_id"]}, "media_buy_ids": ["mb-context"]}
+    for transport in (ctx["transport"], Transport.REST):
+        gate_and_record(read_back)
+        result = ctx["client"].call("get_media_buys", read_back, transport)
+        assert result.wire_response, result.error
+        (buy,) = result.wire_response["media_buys"]
+        assert buy["media_buy_id"] == "mb-context"
+        assert buy["confirmed_at"]
+        (package,) = buy["packages"]
+        assert package["context"] == {"buyer_ref": "original"}
+
+
+@scenario(FEATURE, "seed_creative pre-populates an approved creative fixture")
+def test_creative():
+    pass
+
+
+@then(parsers.parse('the creative "{creative_id}" is available for reference by ID'))
+def approved_creative(ctx, creative_id):
+    assert ctx["env"].creative_status(creative_id) == "approved"

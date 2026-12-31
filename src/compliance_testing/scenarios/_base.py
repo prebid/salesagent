@@ -7,7 +7,7 @@ from typing import Any
 from adcp.server import TestControllerError, TestControllerStore
 
 from src.compliance_testing.seeding import SeedOutcome
-from src.core.resolved_identity import AccountIdentity
+from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
 
 
 def required(value: str | None, name: str) -> str:
@@ -30,7 +30,8 @@ class ScenarioBase(TestControllerStore):
     which this seller passes none of, so the methods do not read it.
     """
 
-    def __init__(self, account: AccountIdentity | None) -> None:
+    def __init__(self, account: AccountIdentity | None, *, caller: ResolvedIdentity | None = None) -> None:
+        self._caller = caller or account
         self._account = account
 
     def _writable(self, scenario: str) -> AccountIdentity:

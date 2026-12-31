@@ -361,3 +361,41 @@ class TestHashInputIsTheValidatedRequest:
 
         assert second.is_error, "a changed field must not replay"
         second.assert_wire_error("IDEMPOTENCY_CONFLICT", recovery="correctable")
+
+
+def test_purge_preserves_a_keyed_create_replay(integration_db):
+    """The booking disappears while its buyer's original acknowledgement survives."""
+    import asyncio
+
+    from src.compliance_testing import ComplyTestControllerRequest, _comply_test_controller_impl
+    from src.core.database.repositories import MediaBuyUoW
+    from tests.factories.account import seed_default_account
+
+    with MediaBuyCreateEnv(ad_server="mock", account_sandbox=True) as env:
+        tenant, principal, product, _ = env.setup_media_buy_data()
+        env.setup_default_data(account_sandbox=True)
+        seed_default_account(
+            tenant.tenant_id,
+            principal.principal_id,
+            account_id="acct_replay",
+            natural_key=("wire-matrix.example.com", "agency.example", True),
+        )
+        payload = _create_kwargs(product, idempotency_key=f"wire-purge-{uuid.uuid4().hex}")
+        payload["account"] = {"account_id": "acct_replay"}
+        first = env.call_via(Transport.MCP, **payload)
+        assert first.is_success, first.error
+        key = first.payload.media_buy_id
+        with MediaBuyUoW(env._tenant_id) as uow:
+            assert uow.media_buys.get_packages(key)
+        req = ComplyTestControllerRequest.model_validate(
+            {"account": {"sandbox": True}, "scenario": "force_media_buy_purge", "params": {"media_buy_id": key}}
+        )
+        result = asyncio.run(_comply_test_controller_impl(req, env.identity))
+        assert result.success, result
+        with MediaBuyUoW(env._tenant_id) as uow:
+            assert uow.media_buys.get_by_id(key) is None
+            assert not uow.media_buys.get_packages(key)
+        second = env.call_via(Transport.MCP, **payload)
+        assert second.is_success, second.error
+        assert second.payload.replayed is True
+        assert second.payload.media_buy_id == key

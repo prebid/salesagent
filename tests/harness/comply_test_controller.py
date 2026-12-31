@@ -1,7 +1,6 @@
 """ComplyTestControllerEnv -- integration environment for the sandbox-only ``comply_test_controller``.
 
-The opt-in fixture installs the production registry row for wire tests.
-Nothing external is patched: the controller writes only this seller's own tables.
+The opt-in wire tests install the registry. Creative sync uses the captured reference registry.
 """
 
 from __future__ import annotations
@@ -17,7 +16,12 @@ class ComplyTestControllerEnv(IntegrationEnv):
 
     MCP_TOOL = A2A_SKILL = "comply_test_controller"
     RESPONSE_MODEL = dict
-    EXTERNAL_PATCHES: dict[str, str] = {}
+    EXTERNAL_PATCHES: dict[str, str] = {"registry": "src.core.creative_agent_registry.get_creative_agent_registry"}
+
+    def _configure_mocks(self) -> None:
+        from tests.harness.creative_sync import HarnessCreativeAgentRegistry
+
+        self.mock["registry"].return_value = HarnessCreativeAgentRegistry()
 
     def __init__(self, **kwargs: Any) -> None:
         kwargs.setdefault("tenant_id", "ctc_tenant")
@@ -139,6 +143,27 @@ class ComplyTestControllerEnv(IntegrationEnv):
             assert uow.accounts is not None
             return uow.accounts.list_accessible_account_ids(self._principal_id)
 
+    def media_buy(self, media_buy_id: str) -> Any:
+        """The stored media buy row's (status, account_id, package ids), or ``None`` when there is none."""
+        from src.core.database.repositories.uow import MediaBuyUoW
+
+        with MediaBuyUoW(self._tenant_id) as uow:
+            assert uow.media_buys is not None
+            buy = uow.media_buys.get_by_id(media_buy_id)
+            if buy is None:
+                return None
+            packages = sorted(p.package_id for p in uow.media_buys.get_packages(media_buy_id))
+            return (str(buy.status), buy.account_id, packages)
+
+    def creative_status(self, creative_id: str) -> str | None:
+        """The stored status of this env principal's creative, or ``None`` when there is none."""
+        from src.core.database.repositories.uow import CreativeUoW
+
+        with CreativeUoW(self._tenant_id) as uow:
+            assert uow.creatives is not None
+            creative = uow.creatives.get_by_id(creative_id, self._principal_id)
+            return creative.status if creative is not None else None
+
     def publisher_selectors(self, product_id: str) -> list[dict[str, Any]]:
         """The ``core/publisher-property-selector.json`` documents the stored product sells."""
         from src.core.database.repositories.uow import ProductUoW
@@ -148,3 +173,24 @@ class ComplyTestControllerEnv(IntegrationEnv):
             product = uow.products.get_by_id_with_pricing(product_id)
             assert product is not None
             return [selection.as_selector() for selection in product.publisher_selections]
+
+    def assignments(self, media_buy_id: str) -> list[tuple[str, str, int, list[str] | None]]:
+        """The stored creative assignments of *media_buy_id*: (package_id, creative_id, weight, placement_ids)."""
+        from src.core.database.repositories.uow import MediaBuyUoW
+
+        with MediaBuyUoW(self._tenant_id) as uow:
+            assert uow.assignments is not None
+            return sorted(
+                (a.package_id, a.creative_id, a.weight, a.placement_ids)
+                for a in uow.assignments.get_by_media_buy(media_buy_id)
+            )
+
+    def media_buy_state(self, media_buy_id: str) -> tuple[int, Any]:
+        """The stored (revision, confirmed_at) of *media_buy_id*."""
+        from src.core.database.repositories.uow import MediaBuyUoW
+
+        with MediaBuyUoW(self._tenant_id) as uow:
+            assert uow.media_buys is not None
+            buy = uow.media_buys.get_by_id(media_buy_id)
+            assert buy is not None
+            return buy.revision, buy.confirmed_at

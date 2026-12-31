@@ -34,6 +34,9 @@ _PARAMS: dict[str, dict[str, Any]] = {
         "fixture": {"pricing_model": "cpm", "currency": "USD", "fixed_price": 5.0},
     },
     "seed_account": {"account_id": "a1", "fixture": {"brand": {"domain": "b.example"}, "operator": "o.example"}},
+    "seed_creative": {"creative_id": "c1", "fixture": {"status": "approved"}},
+    "seed_media_buy": {"media_buy_id": "mb1", "fixture": {"status": "active"}},
+    "force_media_buy_purge": {"media_buy_id": "mb1"},
     "force_creative_status": {"creative_id": "c1", "status": "approved"},
     "nonexistent_scenario": {},
 }
@@ -63,7 +66,10 @@ def test_a_live_account_is_forbidden_whatever_the_wire_and_environment_say(scena
     assert (result["success"], result["error"]) == (False, "FORBIDDEN")
 
 
-@pytest.mark.parametrize("scenario", ["seed_product", "seed_pricing_option", "seed_account"])
+@pytest.mark.parametrize(
+    "scenario",
+    ["seed_product", "seed_pricing_option", "seed_account", "seed_creative", "seed_media_buy", "force_media_buy_purge"],
+)
 def test_a_bare_assertion_never_writes(scenario: str) -> None:
     result = _run(scenario, sandbox=True)
     assert (result["success"], result["error"]) == (False, "FORBIDDEN")
