@@ -5,7 +5,8 @@ This document describes the encryption system used to protect sensitive data in 
 ## Overview
 
 The system uses **Fernet symmetric encryption** (from the `cryptography` library) to encrypt sensitive API keys stored in the database. Currently, this includes:
-- Tenant Gemini API keys (`tenants.gemini_api_key`)
+- Tenant OIDC client secrets (`tenant_auth_configs.oidc_client_secret_encrypted`)
+- Legacy Gemini API keys (`tenants.gemini_api_key`). The [key saved by the settings form](https://github.com/prebid/salesagent/issues/2226) uses separate storage.
 - GAM service account JSON (`adapter_config.gam_service_account_json`)
 - GAM OAuth refresh tokens (`adapter_config.gam_refresh_token`, encrypted from revision `9fdf18a56063`)
 

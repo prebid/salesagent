@@ -40,27 +40,8 @@ A useful report includes:
 
 ## Scope
 
-In scope:
-
-- Admin UI authentication, session handling, CSRF, SSRF
-- MCP server (`/mcp/`) authentication and authorization
-- A2A server (`/a2a`) authentication and authorization
-- GAM adapter — credential handling, OAuth flows, network isolation
-- Mock adapter — only when used in non-test environments by mistake
-- Multi-tenant isolation — tenant boundary enforcement, cross-tenant data
-  access, subdomain routing
-- Creative agent integration — webhook handling, push-notification handlers
-- CI and supply-chain — `.pre-commit-config.yaml`, `.github/workflows/`,
-  `pyproject.toml`, `uv.lock`, `Dockerfile`, `docker-compose*.yml`,
-  `.python-version`
-
-Out of scope:
-
-- Vulnerabilities in third-party dependencies — please report directly to the
-  upstream maintainers. We track and update dependencies via Dependabot.
-- Theoretical issues without a reproduction or proof-of-concept.
-- Findings that require an already-compromised maintainer machine, leaked
-  credentials, or other prerequisites equivalent to administrative access.
+See the [threat model](THREAT_MODEL.md#scope) for covered components,
+[exclusions](THREAT_MODEL.md#out-of-scope) and [severity guidance](THREAT_MODEL.md#severity-guidance).
 
 ## CI and hook modification policy
 
