@@ -126,7 +126,7 @@ def test_cli_writes_json_and_markdown(tmp_path: Path) -> None:
     written = json.loads((out / "scoreboard.json").read_text(encoding="utf-8"))
     assert written["totals"]["scenarios"] == 10
     markdown = (out / "scoreboard.md").read_text(encoding="utf-8")
-    assert "| BR-UC-900-demo | 10 | 1 | 2 | 2 | 1 | 1 | 1 | 1 | 1 |" in markdown
+    assert "| BR-UC-900-demo | 10 | 1 | 2 | 2 | 1 | 1 | 1 | 1 | 1 | 0 |" in markdown
 
 
 def test_no_liveness_sessions_is_refused(tmp_path: Path) -> None:
@@ -389,3 +389,35 @@ def test_features_carry_their_offering(board: dict) -> None:
     # The fixture map lists BR-UC-900 with one tool no agent advertises.
     (row,) = [f for f in board["features"] if f["use_case"] == "BR-UC-900"]
     assert (row["offered"], row["missing_tools"]) == (False, ["not_a_tool"])
+
+
+def test_declared_exclusions_leave_the_seller_backlog_but_keep_their_inventory(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(FIXTURE / "repo", repo)
+    with (repo / sb.USE_CASE_TOOLS).open("a") as stream:
+        stream.write("\n  BR-UC-901: [list_tasks]\n")
+        stream.write("out_of_scope:\n  BR-UC-900: Other role\n  BR-UC-901: Previously unsupported\n")
+    (repo / sb.FEATURES_SUBDIR / "BR-UC-901-tasks.feature").write_text(
+        "Feature: Tasks\n  @T-UC-901-demo\n  Scenario: List tasks\n    When a buyer lists tasks\n"
+    )
+    report = sb.build(repo, FIXTURE / "artifacts")
+    rows = _by_title(report)
+    assert rows["No module binds it"]["status"] == "not_collected"
+    assert rows["No module binds it"]["out_of_scope"] is True
+    assert rows["Fails"]["out_of_scope"] is False
+    assert rows["List tasks"]["out_of_scope"] is False
+    assert rows["Fails"]["status"] == "failing"
+    assert rows["List tasks"]["status"] == "not_collected"
+    assert report["totals"]["not_collected"] == 2
+    assert report["in_scope_totals"]["not_collected"] == 1
+    assert report["in_scope_totals"]["scenarios"] == 10
+    assert report["totals"]["out_of_scope"] == 1
+    assert report["totals"]["scenarios"] == 11
+    assert "Other role" in sb.render_markdown(report)
+
+
+def test_current_seller_scope() -> None:
+    repo = Path(__file__).resolve().parents[2]
+    tools = sb.use_case_tools(repo)
+    assert set(sb.scope_exclusions(repo, tools)) == {f"BR-UC-{n:03}" for n in (8, 20, 21, 24, 25)}
+    assert sb.offering(tools["BR-UC-027"])["offered"]

@@ -4,7 +4,7 @@
 # use case is offered when this agent advertises at least one of its tools, and the
 # advertised set is the registry's own keys (src/core/tools/registry.py TOOLS, the
 # same set storyboard_coverage_map.ADVERTISED_TOOLS prints). Whether a use case is
-# shipped is therefore DERIVED; this file records only which tools a use case is
+# shipped is therefore DERIVED; the use_cases section records which tools a use case is
 # about, which is a fact about the AdCP task, not about this agent.
 #
 # Keys are coverage_scoreboard.use_case() ids. Every BR-UC-* use case must appear,
@@ -44,3 +44,12 @@ use_cases:
   BR-UC-032: [comply_test_controller]
   BR-UC-FORMAT-SATISFACTION: [list_creative_formats]
   BR-UC-GET-PRODUCTS: [get_products]
+
+# These features remain in the inventory. Their uncollected scenarios are outside
+# the seller's coverage target only while it advertises none of the tools above.
+out_of_scope:
+  BR-UC-008: Signal discovery and activation belong to a signals agent.
+  BR-UC-020: The seller calls a creative agent for generation.
+  BR-UC-021: The seller calls a creative agent for preview rendering.
+  BR-UC-024: Content verification belongs to a content standards agent. This seller also lacks optional artifact retrieval.
+  BR-UC-025: Property delivery validation belongs to a property governance agent.

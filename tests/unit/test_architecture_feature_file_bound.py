@@ -39,31 +39,10 @@ FEATURES_DIR = BDD_DIR / "features"
 # READ THIS BEFORE REMOVING AN ENTRY: a ``scenarios()`` call ALONE buys nothing here,
 # and leaves this guard green while the scenarios still grade nothing.
 #
-# Binding has a SECOND precondition this guard cannot see: an ``ENV_ROUTES`` row.
-# ``tests/bdd/conftest.py``'s ``_harness_env`` resolves one per scenario and, when
-# there is none, calls ``pytest.xfail(f"No harness wired for {uc} ...")`` at FIXTURE
-# SETUP -- before a single step runs. That xfail has no baseline and no ledger: unlike
-# the missing-step dormancy converter in the same file, which refuses a scenario absent
-# from ``tests/bdd/dormant_scenarios.txt``, nothing caps or records it. So removing an
-# entry below without adding the route converts "unbound, and counted HERE" into
-# "bound, xfailed at setup, counted NOWHERE" -- the same invisibility with this guard
-# satisfied, which is strictly worse than the entry.
-#
-# MEASURED (``storyboard_spec.resolve_env_route`` against the live ``ENV_ROUTES``):
-# all 18 features below resolve to NO route, covering 1473 scenarios. The module
-# docstring's "20 of 38 ... hiding 1604 scenarios" is this population before two of
-# the twenty were bound; the file count is still 38.
-# ``registry_wired`` in ``scripts/audit``'s liveness join reports this, and
-# ``test_architecture_storyboard_measured_status.py`` explains why that False is a
-# measurement rather than an absence -- but it is a REPORT, not a gate.
-#
-# The entries are also not one population. Graded against the pinned spec's
-# ``docs/protocol/required-tasks.mdx``, which fixes each task to an agent ROLE,
-# and against the 14 names in ``src.core.tools.registry.TOOLS``:
-#
-#   This seller's own served surface -- the only bind-worthy entries:
-#     BR-UC-001  get_products (Required for a sales agent)          121 scenarios
-#     BR-UC-027  list_tasks, complete_task, get_task_status          93
+# Collection also requires a real ENV_ROUTES row and bound steps. An unrouted
+# scenario fails at fixture setup. UC-027 now uses TaskManagementEnv for all
+# three task tools. The coverage scoreboard separately classifies unoffered
+# use cases via docs/test-obligations/use-case-tools.yaml.
 #
 #   Tasks this seller does not serve (no row in ``TOOLS``), Optional or Conditional
 #   for a sales agent where the spec names them at all:
@@ -98,7 +77,6 @@ UNBOUND_ALLOWLIST: set[str] = {
     "BR-UC-023-sync-product-catalogs.feature",
     "BR-UC-024-content-compliance.feature",
     "BR-UC-025-property-features-validation.feature",
-    "BR-UC-027-manage-async-tasks.feature",
     "BR-UC-028-manage-collection-lists.feature",
     "BR-UC-030-manage-governance-binding.feature",
     "BR-UC-032-compliance-test-controller.feature",

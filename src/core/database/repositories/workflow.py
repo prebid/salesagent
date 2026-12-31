@@ -182,6 +182,33 @@ def append_step_comment(
 
 
 @dataclass(frozen=True)
+class StepSearch:
+    """Additional buyer filters shared by page and count queries."""
+
+    created_after: datetime | None = None
+    created_before: datetime | None = None
+    updated_after: datetime | None = None
+    updated_before: datetime | None = None
+    context_contains: str | None = None
+
+    def narrow(self, stmt: Select[WorkflowStep]) -> Select[WorkflowStep]:
+        updated = func.coalesce(WorkflowStep.completed_at, WorkflowStep.created_at)
+        if self.created_after is not None:
+            stmt = stmt.where(WorkflowStep.created_at > self.created_after)
+        if self.created_before is not None:
+            stmt = stmt.where(WorkflowStep.created_at < self.created_before)
+        if self.updated_after is not None:
+            stmt = stmt.where(updated > self.updated_after)
+        if self.updated_before is not None:
+            stmt = stmt.where(updated < self.updated_before)
+        if self.context_contains is not None:
+            # Only the application context is searchable. Treat % and _ as buyer text.
+            context = func.jsonb_extract_path_text(WorkflowStep.request_data, "context")
+            stmt = stmt.where(func.strpos(context, self.context_contains) > 0)
+        return stmt
+
+
+@dataclass(frozen=True)
 class StepOrder:
     """How :meth:`WorkflowRepository.list_by_tenant` orders steps.
 
@@ -302,6 +329,7 @@ class WorkflowRepository(Repository):
         statuses: Collection[str] | None = None,
         tool_names: Collection[str] | None = None,
         step_ids: Collection[str] | None = None,
+        search: StepSearch | None = None,
         object_type: str | None = None,
         object_id: str | None = None,
         offset: int = 0,
@@ -317,6 +345,7 @@ class WorkflowRepository(Repository):
                 seller never stores; ``None`` is "not filtered".
             tool_names: Keep steps whose ``tool_name`` is one of these; same empty rule.
             step_ids: Keep steps with one of these ids; same empty rule.
+            search: Date bounds and application context substring.
             object_type: Filter by associated object type (e.g., "media_buy").
             object_id: Filter by specific object ID (requires object_type).
             offset: Number of steps to skip.
@@ -330,6 +359,7 @@ class WorkflowRepository(Repository):
             statuses=statuses,
             tool_names=tool_names,
             step_ids=step_ids,
+            search=search,
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
@@ -343,6 +373,7 @@ class WorkflowRepository(Repository):
         statuses: Collection[str] | None = None,
         tool_names: Collection[str] | None = None,
         step_ids: Collection[str] | None = None,
+        search: StepSearch | None = None,
         object_type: str | None = None,
         object_id: str | None = None,
         principal_id: str | None = None,
@@ -358,6 +389,7 @@ class WorkflowRepository(Repository):
             statuses=statuses,
             tool_names=tool_names,
             step_ids=step_ids,
+            search=search,
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
@@ -371,6 +403,7 @@ class WorkflowRepository(Repository):
         statuses: Collection[str] | None,
         tool_names: Collection[str] | None,
         step_ids: Collection[str] | None,
+        search: StepSearch | None,
         object_type: str | None,
         object_id: str | None,
         principal_id: str | None,
@@ -396,7 +429,7 @@ class WorkflowRepository(Repository):
             stmt = stmt.join(ObjectWorkflowMapping).where(
                 ObjectWorkflowMapping.object_type == object_type,
             )
-        return stmt
+        return search.narrow(stmt) if search is not None else stmt
 
     # ------------------------------------------------------------------
     # ObjectWorkflowMapping reads

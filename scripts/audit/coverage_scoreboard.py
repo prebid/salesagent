@@ -44,10 +44,11 @@ Output, under ``--out``:
     transports      [str]  every transport observed, in display order
     statuses        [{id, label, description}]  the vocabulary above, in order
     totals          {scenarios, passing, partial, dormant, xfail, failing, skipped,
-                     not_collected, untagged}
-    features        [{feature, use_case, file, offered, missing_tools, scenarios,
+                     not_collected, untagged, out_of_scope}
+    in_scope_totals same counts without the out-of-scope subset of not_collected
+    features        [{feature, use_case, file, offered, missing_tools, scope_reason, out_of_scope, scenarios,
                       <one count per status>}]
-    scenarios       [{feature, use_case, tag, title, line, status,
+    scenarios       [{feature, use_case, tag, title, line, status, out_of_scope,
                       transports: {transport: outcome}, xfail_reason, xfail_strict}]
 
 Per-transport ``outcome`` is ``passed``, ``xfailed``, ``failed``, ``skipped``,
@@ -63,8 +64,10 @@ advertises at least one of the AdCP tools ``docs/test-obligations/use-case-tools
 lists for the use case (the advertised set is ``storyboard_coverage_map.ADVERTISED_TOOLS``,
 the registry's own keys), and true for a use case the file does not list (admin and the
 cross-cutting features). ``missing_tools`` names the listed tools it does not advertise.
-A scenario of an unoffered use case is ``not_collected`` because there is nothing to
-run it against, which a reader must not take for a gap in a shipped feature.
+Only the explicitly classified use cases in that map can be out of scope.
+Scope is orthogonal to status. The docs importer requires the original status set
+and totals. ``out_of_scope`` counts the subset of ``not_collected`` outside the seller
+backlog. Measured outcomes always remain in ``in_scope_totals``.
 
 ``scoreboard.md`` — the per-feature table, for a job summary.
 
@@ -137,6 +140,7 @@ class Scenario:
     line: int
     transports: dict[str, str] = field(default_factory=dict)
     status: str = "not_collected"
+    out_of_scope: bool = False
     xfail_reason: str | None = None
     xfail_strict: bool | None = None
 
@@ -148,6 +152,7 @@ class Scenario:
             "title": self.title,
             "line": self.line,
             "status": self.status,
+            "out_of_scope": self.out_of_scope,
             "transports": self.transports,
             "xfail_reason": self.xfail_reason,
             "xfail_strict": self.xfail_strict,
@@ -195,6 +200,15 @@ def offering(tools: list[str] | None) -> Offering:
         "offered": storyboard_coverage_map.advertises_required_tools(required, advertised),
         "missing_tools": sorted(required - advertised),
     }
+
+
+def scope_exclusions(repo: Path, tools: dict[str, list[str]]) -> dict[str, str]:
+    """An explicit exclusion expires as soon as the seller offers any tool in the use case."""
+    reasons = ledger.load_obligation_section(repo, USE_CASE_TOOLS, "out_of_scope", required=True) or {}
+    for uc, reason in reasons.items():
+        if uc not in tools or not isinstance(reason, str) or not reason.strip():
+            raise ValueError(f"{USE_CASE_TOOLS}: out_of_scope needs a known use case and a reason for {uc}")
+    return {uc: reason for uc, reason in reasons.items() if not offering(tools[uc])["offered"]}
 
 
 def feature_scenarios(repo: Path) -> list[Scenario]:
@@ -334,24 +348,35 @@ def build(
         grade(scenario, measured)
 
     tools = use_case_tools(repo)
+    exclusions = scope_exclusions(repo, tools)
     features: dict[str, dict[str, Any]] = {}
     for scenario in scenarios:
+        uc = use_case(scenario.feature)
+        scenario.out_of_scope = scenario.status == "not_collected" and uc in exclusions
         row = features.setdefault(
             scenario.feature,
             {
                 "feature": scenario.feature,
-                "use_case": use_case(scenario.feature),
+                "use_case": uc,
                 "file": f"{FEATURES_SUBDIR.as_posix()}/{scenario.feature}.feature",
-                **offering(tools.get(use_case(scenario.feature))),
+                **offering(tools.get(uc)),
+                "scope_reason": exclusions.get(uc),
+                "out_of_scope": 0,
                 "scenarios": 0,
                 **dict.fromkeys(STATUS_IDS, 0),
             },
         )
         row["scenarios"] += 1
         row[scenario.status] += 1
-    totals = {"scenarios": len(scenarios), **dict.fromkeys(STATUS_IDS, 0)}
+        row["out_of_scope"] += scenario.out_of_scope
+    totals = {"scenarios": len(scenarios), "out_of_scope": 0, **dict.fromkeys(STATUS_IDS, 0)}
     for scenario in scenarios:
         totals[scenario.status] += 1
+        totals["out_of_scope"] += scenario.out_of_scope
+    in_scope = totals.copy()
+    excluded = in_scope.pop("out_of_scope")
+    in_scope["scenarios"] -= excluded
+    in_scope["not_collected"] -= excluded
 
     repo_url = f"{server_url}/{repository}" if repository else None
     return {
@@ -365,6 +390,7 @@ def build(
         "transports": sort_transports({t for s in scenarios for t in s.transports}),
         "statuses": [{"id": i, "label": label, "description": d} for i, label, d in STATUSES],
         "totals": totals,
+        "in_scope_totals": in_scope,
         "features": list(features.values()),
         "scenarios": [s.to_dict() for s in scenarios],
     }
@@ -379,10 +405,22 @@ def render_markdown(board: dict[str, Any]) -> str:
         f"Commit `{board['commit'] or 'unknown'}`, run {source}, generated {board['generated_at']}.",
         "",
     ]
-    header = ["feature", "scenarios", *STATUS_IDS]
+    header = ["feature", "scenarios", *STATUS_IDS, "out_of_scope"]
+    header[header.index("not_collected")] = "not_collected (in scope)"
     lines += ["| " + " | ".join(header) + " |", "|" + "---|" * len(header)]
     for row in [*board["features"], {"feature": "**total**", **board["totals"]}]:
-        lines.append("| " + " | ".join(str(row[h]) for h in header) + " |")
+        counts = {**row, "not_collected (in scope)": row["not_collected"] - row["out_of_scope"]}
+        lines.append("| " + " | ".join(str(counts[h]) for h in header) + " |")
+    excluded = [row for row in board["features"] if row["out_of_scope"]]
+    if excluded:
+        lines += [
+            "",
+            "#### Out of scope for this seller",
+            "",
+            f"{board['in_scope_totals']['scenarios']} scenarios remain in scope.",
+            "",
+        ]
+        lines.extend(f"- {row['feature']} ({row['out_of_scope']}) — {row['scope_reason']}" for row in excluded)
     return "\n".join(lines) + "\n"
 
 
