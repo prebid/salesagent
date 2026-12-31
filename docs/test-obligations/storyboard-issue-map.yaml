@@ -173,13 +173,6 @@ storyboards:
       MUST NOT derive it by parsing the receiver URL), idempotency_key present
       and byte-stable across retries (adcp#2417), and replay of an idempotent
       request not emitting a second logical webhook. Those are #1869.
-  universal/webhook-receiver-envelope.yaml:
-    issues: [1735]
-    coverage: partial
-    note: >-
-      #1735 stands up a real receiver, which is the precondition. The envelope
-      shape the receiver must accept is not itself tracked.
-
   universal/notification-config-lifecycle.yaml:
     issues: [1727, 1608]
     coverage: partial
@@ -436,6 +429,12 @@ storyboards:
   protocols/media-buy/scenarios/product_coverage_filters.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
+  protocols/media-buy/scenarios/dependency_impairment_audience.yaml:
+    coverage: none
+    note: Snapshot propagation makes audience suspension and recovery applicable to the reference seller.
+  protocols/media-buy/scenarios/inline_creatives_without_sync.yaml:
+    coverage: none
+    note: Inline creative management requires create and update to accept package creatives without a prior sync.
   protocols/media-buy/scenarios/product_filter_behavior.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
@@ -455,9 +454,6 @@ storyboards:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
   protocols/media-buy/scenarios/total_budget_redistribution.yaml:
-    coverage: none
-    note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
-  universal/governance.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
   universal/reliable-reporting-managed-delivery.yaml:

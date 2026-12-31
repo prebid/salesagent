@@ -6,6 +6,7 @@ import pytest
 
 from scripts.audit import storyboard_check_index as checks
 from scripts.audit import storyboard_coverage_map as coverage
+from scripts.audit import storyboard_roadmap as roadmap
 from scripts.audit import storyboard_spec as spec
 from tests.unit._storyboard_guard_env import ADCP_HOME, REPO_ROOT, requires_pinned_bundle
 
@@ -76,6 +77,8 @@ def test_only_receiver_replays_without_seller_checks_are_excluded() -> None:
 def test_vendored_index_applies_the_same_seller_rules() -> None:
     snapshot = json.loads((REPO_ROOT / "tests/fixtures/adcp_storyboards_pinned/index.json").read_text())
     statuses = coverage.statuses_from_vendored_index(REPO_ROOT, snapshot)
+    on_path = [rel for rel, status in statuses.items() if status == "ON-PATH"]
+    assert roadmap.check_issue_map_complete(REPO_ROOT, on_path) == []
     scenarios = "protocols/media-buy/scenarios/"
     assert statuses["universal/webhook-receiver-envelope.yaml"] == "OFF-PATH"
     assert statuses[scenarios + "inline_creatives_without_sync.yaml"] == "ON-PATH"
