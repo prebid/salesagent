@@ -1,5 +1,6 @@
 """Resolve buyer-managed collections through the signed, guarded MCP transport."""
 
+import asyncio
 from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from threading import Lock
@@ -57,7 +58,8 @@ async def resolve_collection_list(ref: CollectionListReference, tenant_id: str, 
     expires = now + timedelta(minutes=5)
     members: set[tuple[str, str]] = set()
     seen: set[str] = set()
-    sign = request_signer_for_tenant(tenant_id=tenant_id)
+    # Closing the thread-scoped signing session must not discard a pending booking or update.
+    sign = await asyncio.to_thread(request_signer_for_tenant, tenant_id=tenant_id)
     for _ in range(10):
         result = await call_mcp_tool(
             agent_url=url, tool="get_collection_list", arguments=args, auth=auth, timeout=10, max_attempts=1, sign=sign

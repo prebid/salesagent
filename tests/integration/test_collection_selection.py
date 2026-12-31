@@ -67,7 +67,10 @@ def test_collection_selection(integration_db, allowed, selection, expected):
 
 @pytest.mark.parametrize("allowed", [True, False])
 def test_list_update_is_atomic_and_never_stores_credentials(integration_db, monkeypatch, allowed):
+    from copy import deepcopy
     from unittest.mock import AsyncMock
+
+    from fastmcp.client.client import CallToolResult
 
     from src.core.database.repositories.account_serialization import account_from_row
     from src.core.exceptions import AdCPCapabilityNotSupportedError
@@ -88,16 +91,26 @@ def test_list_update_is_atomic_and_never_stores_credentials(integration_db, monk
             "targeting_overlay": {"geo_countries": ["US"]},
         }
         package = MediaPackageFactory(media_buy=buy, package_id="pkg", package_config=original)
-        from copy import deepcopy
-
         original = deepcopy(package.package_config)
-        resolver = AsyncMock(
-            side_effect=[
-                {("owner.example", "classic"), ("owner.example", "retro"), ("different.example", "retro")},
-                {("owner.example", "classic")},
-            ]
-        )
-        monkeypatch.setattr("src.services.collection_targeting.resolve_collection_list", resolver)
+
+        async def resolve(**kwargs):
+            key = kwargs["arguments"]["list_id"]
+            members = [("owner.example", "classic")]
+            if key == "programs":
+                members.extend([("owner.example", "retro"), ("different.example", "retro")])
+            return CallToolResult(
+                content=[],
+                meta=None,
+                structured_content={
+                    "list": {"list_id": key, "name": key},
+                    "collections": [
+                        {"name": name, "publisher_domain": domain, "collection_id": name} for domain, name in members
+                    ],
+                },
+            )
+
+        resolver = AsyncMock(side_effect=resolve)
+        monkeypatch.setattr("src.core.collection_list_resolver.call_mcp_tool", resolver)
         account = account_from_row(env.setup_default_account())
         ref = {"agent_url": "https://gov.example/mcp", "list_id": "programs", "auth_token": "private-credential"}
         req = UpdateMediaBuyRequest(
