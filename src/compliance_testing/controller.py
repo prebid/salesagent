@@ -23,6 +23,7 @@ from pydantic import TypeAdapter
 from src.compliance_testing.accounts import caller_holds_a_sandbox_account
 from src.compliance_testing.schemas import (
     ComplyControllerError,
+    ComplyForcedDirectiveSuccess,
     ComplyListScenariosSuccess,
     ComplySeedSuccess,
     ComplyStateTransitionSuccess,
@@ -50,7 +51,11 @@ SCENARIOS: tuple[str, ...] = implemented_scenarios(SalesAgentControllerStore)
 
 #: The response branches this controller returns, read off the SDK dispatcher's result.
 _RESULT: TypeAdapter[ComplyTestControllerResult] = TypeAdapter(
-    ComplyListScenariosSuccess | ComplyStateTransitionSuccess | ComplySeedSuccess | ComplyControllerError
+    ComplyListScenariosSuccess
+    | ComplyStateTransitionSuccess
+    | ComplyForcedDirectiveSuccess
+    | ComplySeedSuccess
+    | ComplyControllerError
 )
 
 
@@ -116,7 +121,7 @@ async def _comply_test_controller_impl(
         scoped = _sandbox_gate(req, identity)
     except TestControllerError as refusal:
         return ComplyControllerError(success=False, error=refusal.code, error_detail=str(refusal))
-    store = SalesAgentControllerStore(scoped)
+    store = SalesAgentControllerStore(scoped, caller=identity)
     # A bare assertion reaches here only when the caller holds a sandbox account.
     result = await dispatch(store, req, sandbox=scoped is None or scoped.in_sandbox)
     if result.get("error") == "INTERNAL_ERROR":

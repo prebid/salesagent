@@ -582,6 +582,16 @@ class WorkflowRepository(Repository):
             initial_conversation=initial_conversation,
         )
 
+    def new_task_context(self, *, principal_id: str, account_id: str, task_id: str, tool_name: str) -> DBContext:
+        """Replace only the caller's own previous single-step task, on consumption."""
+        previous = self.buyer_task(task_id, principal_id=principal_id, account_id=account_id)
+        if previous is not None:
+            if previous.context.task_id != task_id or previous.tool_name != tool_name:
+                raise ValueError("The account already has another task with this id")
+            self._session.delete(previous.context)
+            self._session.flush()
+        return self.create_context(principal_id=principal_id, account_id=account_id, task_id=task_id)
+
     def create_step(
         self,
         *,

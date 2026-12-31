@@ -2,8 +2,8 @@
 
 The request is ``compliance/comply-test-controller-request.json``; the response is the
 root ``oneOf`` of ``compliance/comply-test-controller-response.json``, of which this slice
-returns four branches: ListScenariosSuccess, StateTransitionSuccess, SeedSuccess and
-ControllerError. Controller
+returns five branches: ListScenariosSuccess, StateTransitionSuccess, ForcedDirectiveSuccess,
+SeedSuccess and ControllerError. Controller
 failures are a RESPONSE branch (``success: false`` plus the controller's own ``error``
 enum), not a task-level ``adcp_error`` -- the spec's "Controller-specific enum" note says
 storyboards assert on ``path: "error"``, so they are returned, never raised.
@@ -22,6 +22,9 @@ from adcp.types.domains.compliance.comply_test_controller_response import (
 )
 from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse2 as LibraryStateTransitionSuccess,
+)
+from adcp.types.domains.compliance.comply_test_controller_response import (
+    ComplyTestControllerResponse4 as LibraryForcedDirectiveSuccess,
 )
 from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse5 as LibrarySeedSuccess,
@@ -91,6 +94,10 @@ class ComplySeedSuccess(LibrarySeedSuccess, ComplyTestControllerResult):
 
 class ComplyStateTransitionSuccess(LibraryStateTransitionSuccess, ComplyTestControllerResult):
     """A ``force_*`` scenario moved an entity from ``previous_state`` to ``current_state``."""
+
+
+class ComplyForcedDirectiveSuccess(LibraryForcedDirectiveSuccess, ComplyTestControllerResult):
+    """A ``force_*_arm`` scenario registered a directive; ``forced`` echoes the arm the next call returns."""
 
 
 class ComplyControllerError(LibraryControllerError, ComplyTestControllerResult):

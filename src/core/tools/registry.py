@@ -390,6 +390,11 @@ def _install_compliance_testing() -> None:
         # REST route would be a third place for the tool to exist.
         rest=None,
     )
+    from dataclasses import replace
+
+    _TOOLS["get_products"] = replace(
+        _TOOLS["get_products"], impl=compliance_testing.wrap_get_products(_get_products_impl)
+    )
     _COMPLIANCE_TESTING_SCENARIOS = compliance_testing.SCENARIOS
 
 

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from adcp.types.domains.error_details.stale_response import StaleResponseDetails as LibraryStaleDetails
 from pydantic import BaseModel, ConfigDict, Field
 
 from src.core.config import get_pydantic_extra_mode
@@ -56,6 +57,7 @@ __all__ = [
     "CreativeRejectionDetails",
     "TimeWindowDetails",
     "RejectionReasonDetails",
+    "StaleResponseDetails",
     "PolicyViolationDetails",
     "InvalidStateDetails",
     "ConflictDetails",
@@ -318,6 +320,10 @@ class FormatDeclarationDivergenceDetails(ErrorDetails):
     format_ids: list[str]
     format_options_summary: list[FormatOptionDivergenceSummary]
     divergence_reason: Literal["v1_format_ref_not_narrowed"] = "v1_format_ref_not_narrowed"
+
+
+class StaleResponseDetails(ErrorDetails, LibraryStaleDetails):
+    """SDK-defined stale response fields on the seller's error envelope."""
 
 
 class SelectorRouteSummary(BaseModel):

@@ -4,7 +4,7 @@ import pytest
 from pytest_bdd import given, parsers, scenario, then, when
 
 from tests.bdd.steps._outcome_helpers import wire_field
-from tests.bdd.steps.generic._dispatch import dispatch_request
+from tests.bdd.steps.generic._dispatch import dispatch_request, gate_and_record
 
 pytestmark = [pytest.mark.requires_db, pytest.mark.usefixtures("installed_controller")]
 FEATURE = "features/BR-UC-032-compliance-test-controller.feature"
@@ -144,3 +144,112 @@ def priced(ctx, product_id):
     )
     assert wire_field(ctx, "success")
     ctx["env"].assert_private_inventory(product_id)
+
+
+@scenario(FEATURE, "A forced product brief stays within the sandbox account on replay")
+def test_product_arms():
+    pass
+
+
+@when(parsers.parse('the controller forces the "{arm}" discovery response'))
+def force_discovery(ctx, arm):
+    from tests.harness.transport import Transport
+
+    env = ctx["env"]
+    env.setup_caller(sandbox=False)
+    ctx["arm"] = arm
+    ctx["reads"] = []
+    for transport in (ctx["transport"], Transport.REST):
+        key = f"task_{transport.value}"
+        params = {"arm": arm}
+        if arm == "submitted":
+            params["task_id"] = key
+        else:
+            params["reason"] = "No matching inventory"
+        invoke(ctx, "force_get_products_arm", **params)
+        assert wire_field(ctx, "success")
+        account = {"account_id": env.caller_account_id(True)}
+        body = {
+            "account": account,
+            "brief": "Curate display inventory for a fall trail campaign.",
+            "buying_mode": "brief",
+            "idempotency_key": f"brief_{transport.value}_{arm}",
+        }
+        gate_and_record(body)
+        first = ctx["client"].call("get_products", body, transport)
+        assert first.wire_response, first.error
+        ctx["reads"].append((transport, first.wire_response, body, key))
+
+
+@then("the buyer sees the forced response and the sibling cannot poll it")
+def check_discovery(ctx):
+    for transport, first, body, key in ctx["reads"]:
+        assert first["status"] == ctx["arm"], first
+        if ctx["arm"] == "rejected":
+            assert first["reason"] == "No matching inventory"
+            continue
+        assert first["task_id"] == key
+        account = body["account"]
+        poll_body = {"account": account, "task_id": key}
+        gate_and_record(poll_body)
+        poll = ctx["client"].call("get_task_status", poll_body, transport)
+        assert poll.wire_response["status"] == "submitted", poll.wire_response
+        list_body = {"account": account, "filters": {"task_ids": [key]}}
+        gate_and_record(list_body)
+        listing = ctx["client"].call("list_tasks", list_body, transport)
+        assert [t["task_id"] for t in listing.wire_response["tasks"]] == [key]
+        sibling = {"account_id": ctx["env"].caller_account_id(False)}
+        sibling_body = {"account": sibling, "task_id": key}
+        gate_and_record(sibling_body)
+        refused = ctx["client"].call("get_task_status", sibling_body, transport)
+        refused.assert_wire_error("REFERENCE_NOT_FOUND")
+        gate_and_record(body)
+        replay = ctx["client"].call("get_products", body, transport)
+        assert replay.wire_response["task_id"] == key and replay.wire_response["replayed"] is True, replay.wire_response
+
+
+@scenario(FEATURE, "An upstream outage marks only the next populated product response stale")
+def test_stale_catalog():
+    pass
+
+
+@when("the Runner forces an outage before reading the product catalog twice")
+def outage(ctx):
+    from tests.harness.transport import Transport
+
+    body = {
+        "account": {"account_id": ctx["env"].caller_account_id(True)},
+        "buying_mode": "wholesale",
+        "filters": {"channels": ["display"]},
+    }
+    ctx["account"] = {"sandbox": True}
+    ctx["pairs"] = []
+    for transport in (ctx["transport"], Transport.REST):
+        invoke(
+            ctx,
+            "force_upstream_unavailable",
+            tool="get_products",
+            upstream_name="inventory-service",
+            cache_age_seconds=60,
+        )
+        assert wire_field(ctx, "success")
+        pair = []
+        for _ in range(2):
+            gate_and_record(body)
+            pair.append(ctx["client"].call("get_products", body, transport))
+        ctx["pairs"].append(pair)
+
+
+@then("only the first populated catalog has a stale response advisory")
+def only_first_stale(ctx):
+    for stale, fresh in ctx["pairs"]:
+        for result in (stale, fresh):
+            assert result.wire_response, result.error
+            assert result.wire_response.get("products"), result.wire_response
+        (advisory,) = [error for error in stale.wire_response["errors"] if error["code"] == "STALE_RESPONSE"]
+        assert advisory["field"] == "products"
+        details = advisory["details"]
+        assert details["served_from_cache"] is True
+        assert details["cache_age_seconds"] == 60
+        assert details["upstream"]["name"] == "inventory-service"
+        assert all(error["code"] != "STALE_RESPONSE" for error in fresh.wire_response.get("errors") or [])
