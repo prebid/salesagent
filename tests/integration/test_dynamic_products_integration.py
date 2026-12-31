@@ -72,8 +72,8 @@ class TestExtractActivationKey:
         result = extract_activation_key(signal, "https://our.example.com/mcp")
         assert result == {"type": "segment_id", "segment_id": "seg_123"}
 
-    def test_fallback_to_first_live_deployment(self):
-        """When no URL match, uses first live deployment."""
+    def test_no_matching_url_refuses_other_deployment(self):
+        """When our URL is known and no deployment matches it, another deployment's key is not used."""
         signal = {
             "deployments": [
                 {"is_live": False, "activation_key": {"type": "key_value", "key": "k", "value": "v"}},
@@ -84,7 +84,7 @@ class TestExtractActivationKey:
             ]
         }
         result = extract_activation_key(signal, "https://nonexistent.com/mcp")
-        assert result == {"type": "key_value", "key": "fallback", "value": "yes"}
+        assert result is None
 
     def test_no_url_provided_uses_first_live(self):
         """When our_agent_url is None, uses first live deployment."""

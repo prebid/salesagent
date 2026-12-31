@@ -786,7 +786,7 @@ class TestDynamicVariantPricingAndResponse:
                 segment_id="seg_2291",
                 name="Auto Intenders",
                 value="auto_2291",
-                agent_url=tenant.agent_url,
+                agent_url=env.identity.tenant.agent_url,
             )
 
             with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
@@ -820,7 +820,7 @@ class TestDynamicVariantPricingAndResponse:
                 max_signals=5,
             )
             PricingOptionFactory(product=template)
-            signal = _make_signal(segment_id="seg_2291", value="auto_2291", agent_url=tenant.agent_url)
+            signal = _make_signal(segment_id="seg_2291", value="auto_2291", agent_url=env.identity.tenant.agent_url)
             variant_id = generate_variant_id("tmpl_2291", signal["deployments"][0]["activation_key"])
 
             with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
@@ -860,7 +860,7 @@ class TestDynamicVariantPricingAndResponse:
                 allowed_principal_ids=["principal-a"],
             )
             PricingOptionFactory(product=template)
-            signal["deployments"][0]["destination"]["agent_url"] = tenant.agent_url
+            signal["deployments"][0]["destination"]["agent_url"] = env.identity.tenant.agent_url
 
             with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
                 registry = AsyncMock()
