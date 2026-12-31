@@ -324,3 +324,23 @@ def test_paginated_next_page() -> None:
 @scenario(FEATURE, "Paginated discovery - last page with no more results")
 def test_paginated_last_page() -> None:
     """A terminal page omits the continuation cursor."""
+
+
+@scenario(FEATURE, "Paginated discovery rejects a <fault> cursor")
+def test_paginated_cursor_rejection() -> None:
+    """The wire refusal identifies the invalid continuation on every transport."""
+
+
+@scenario(FEATURE, "Paginated discovery preserves the first ranking when the model <change>")
+def test_paginated_ranking() -> None:
+    """A continuation keeps the original ranking and its explanations."""
+
+
+@scenario(FEATURE, "Paginated discovery rechecks access before returning a ranked product")
+def test_paginated_visibility_change() -> None:
+    """A previously ranked product can no longer be returned after access is revoked."""
+
+
+@scenario(FEATURE, "Paginated discovery rejects a ranked cursor for another brief")
+def test_paginated_ranked_query_mismatch() -> None:
+    """A ranked continuation is bound to its original brief."""

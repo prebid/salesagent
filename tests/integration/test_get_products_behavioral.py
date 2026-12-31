@@ -927,10 +927,6 @@ class TestBuyingModesAndPagination:
             assert first["pagination"]["has_more"] is True
             assert first["pagination"]["total_count"] == 2
             cursor = first["pagination"]["cursor"]
-            # A cursor from the same catalog under different search criteria cannot skip products.
-            with pytest.raises(AdCPValidationError) as exc:
-                await env.call_impl(brief="another campaign", pagination={"cursor": cursor})
-            assert exc.value.field == "pagination.cursor"
             last = await fetch(cursor=cursor, max_results=3)
             assert [p["product_id"] for p in last["products"]] == ["product-b"]
             assert last["pagination"] == {"has_more": False, "total_count": 2}
@@ -955,13 +951,3 @@ class TestBuyingModesAndPagination:
             assert [p.product_id for p in response.products] == ["listed"]
             assert response.products[0].pricing_options
             assert response.pagination is not None and not response.pagination.has_more
-
-    @pytest.mark.parametrize("cursor", ["", "broken!", "0" * 64])
-    async def test_bad_cursor_does_not_restart_the_feed(self, integration_db, cursor):
-        with ProductEnv(tenant_id="cursor", principal_id="buyer") as env:
-            tenant = TenantFactory(tenant_id="cursor", subdomain="cursor")
-            PrincipalFactory(tenant=tenant, principal_id="buyer")
-            PricingOptionFactory(product=ProductFactory(tenant=tenant))
-            with pytest.raises(AdCPValidationError) as exc:
-                await env.call_impl(brief="display ads", pagination={"cursor": cursor})
-            assert exc.value.field == "pagination.cursor"

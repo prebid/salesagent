@@ -4,15 +4,13 @@ This module contains the get_products tool implementation following the MCP/A2A
 shared implementation pattern from CLAUDE.md.
 """
 
-import hashlib
-import json
 import logging
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from adcp.types import BuyingMode, PaginationRequest, PaginationResponse, PropertyListReference
+from adcp.types import BuyingMode, PropertyListReference
 from adcp.types.domains.core.product_filters import RequiredVendorMetric
 from adcp.types.legacy import LegacyProduct as LibraryProduct
 
@@ -46,8 +44,8 @@ from src.core.format_satisfaction import accepts_legacy_reference
 from src.core.helpers import enum_value
 from src.core.helpers.brand_key import brand_key_parts
 from src.core.helpers.channel_helpers import effective_channel_names
-from src.core.idempotency_canonical import canonical_request_hash
 from src.core.logging_config import log_safe
+from src.core.product_pagination import product_page
 from src.core.resolved_identity import PublicIdentity
 from src.core.schemas import (
     Error,
@@ -65,51 +63,6 @@ from src.services.policy_check_service import PolicyCheckService, PolicyStatus
 from src.services.setup_checklist_service import require_advertising_policy
 
 logger = logging.getLogger(__name__)
-
-
-def _product_page(
-    products: list[Product], req: GetProductsRequest, identity: PublicIdentity
-) -> tuple[list[Product], PaginationResponse | None]:
-    """Walk the visible, ordered feed. Preserve unpaginated brief discovery.
-
-    The cursor identifies the prefix already returned. Recompute authorization
-    and filtering on every call and refuse a changed prefix instead of skipping
-    a product or returning page one again. The buyer may change the page size.
-    """
-    if req.pagination is None and req.buying_mode != BuyingMode.wholesale:
-        return products, None
-    page = req.pagination or PaginationRequest()
-    limit = page.max_results or 50  # core/pagination-request.json default
-    # Page size, continuation and per-call metadata do not change what the
-    # seller is asked to return. The shared canonicalizer excludes idempotency keys.
-    query = req.model_copy(update={"pagination": None, "context": None, "push_notification_config": None})
-    scope = [identity.tenant.tenant_id, identity.principal_id, canonical_request_hash(query)]
-    prefix = hashlib.sha256(json.dumps(scope, sort_keys=True).encode())
-
-    def advance(product: Product) -> None:
-        prefix.update(b"\n")
-        prefix.update(json.dumps(product.product_id).encode())
-
-    start = 0
-    if page.cursor is not None:
-        for offset, product in enumerate(products, 1):
-            advance(product)
-            if prefix.hexdigest() == page.cursor:
-                start = offset
-                break
-        else:
-            raise AdCPValidationError(field="pagination.cursor")
-
-    items = products[start : start + limit]
-    has_more = start + len(items) < len(products)
-    if has_more:
-        for product in items:
-            advance(product)
-    return items, PaginationResponse(
-        has_more=has_more,
-        cursor=prefix.hexdigest() if has_more else None,
-        total_count=len(products),
-    )
 
 
 def get_recommended_cpm(product: Product) -> float | None:
@@ -879,7 +832,10 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
 
     # AI-powered product ranking (when tenant has product_ranking_prompt configured)
     product_ranking_prompt = tenant.product_ranking_prompt
-    if product_ranking_prompt and brief_text and eligible_products:
+    # A continuation uses the first call's ranked selection, including any
+    # threshold exclusions. Fresh visibility and price checks still run.
+    continuing = req.pagination is not None and req.pagination.cursor is not None
+    if product_ranking_prompt and brief_text and eligible_products and not continuing:
         try:
             from src.services.ai.agents.ranking_agent import (
                 create_ranking_agent,
@@ -955,7 +911,9 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         eligible_products = [product for product in eligible_products if product.pricing_options]
 
     # Bound the final result before computing page-relative advisory indexes.
-    eligible_products, pagination = _product_page(eligible_products, req, identity)
+    eligible_products, pagination = product_page(
+        eligible_products, req, identity, ranked=bool(product_ranking_prompt and brief_text)
+    )
 
     # FORMAT_DECLARATION_DIVERGENT, on a POPULATED SUCCESS. The pinned enum calls the code a
     # "Non-fatal advisory", says "Hard-failing the entire get_products response is

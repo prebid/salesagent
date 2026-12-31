@@ -279,6 +279,80 @@ Feature: BR-UC-001 Discover Available Inventory
     And the response pagination should NOT include a "cursor" value
     # POST-S7: Buyer knows this is the last page
 
+  @T-UC-001-ext-pagination-cursor @extension @error
+  Scenario Outline: Paginated discovery rejects a <fault> cursor
+    Given the Buyer is authenticated with a valid principal_id
+    And a previous get_products response included a pagination cursor
+    When the Buyer Agent sends a get_products request with:
+    | field       | value        |
+    | buying_mode | brief        |
+    | brief       | <brief>      |
+    | pagination  | <pagination> |
+    Then the response contains error code VALIDATION_ERROR
+    And the response error field is pagination.cursor
+
+    Examples:
+      | fault            | brief       | pagination                                                                     |
+      | malformed        | Display ads | {"cursor": "broken!"}                                                          |
+      | empty            | Display ads | {"cursor": ""}                                                                 |
+      | unknown          | Display ads | {"cursor": "0000000000000000000000000000000000000000000000000000000000000000"} |
+      | query-mismatched | Video ads   | {"cursor": "<opaque_cursor>"}                                                  |
+
+  @T-UC-001-alt-paginated-ranked @alternative @alt-paginated
+  Scenario Outline: Paginated discovery preserves the first ranking when the model <change>
+    Given the Buyer is authenticated with a valid principal_id
+    And ranking is configured with the seller's AI in ai_config
+    And a product has relevance_score 0.5
+    And a second product, after it in catalog order, has relevance_score 0.9
+    And the Buyer received the highest ranked product on page one
+    And the ranking model <change>
+    When the Buyer Agent sends a get_products request with:
+    | field       | value                                           |
+    | buying_mode | brief                                           |
+    | brief       | Display ads                                     |
+    | pagination  | {"cursor": "<opaque_cursor>", "max_results": 1} |
+    Then the response status should be "completed"
+    And the Buyer receives only the original second-ranked product
+    And each product should include brief_relevance explanation
+    And the response pagination should NOT include a "cursor" value
+
+    Examples:
+      | change          |
+      | reverses scores |
+      | is unavailable  |
+
+  @T-UC-001-alt-paginated-revoked @alternative @alt-paginated
+  Scenario: Paginated discovery rechecks access before returning a ranked product
+    Given the Buyer is authenticated with a valid principal_id
+    And ranking is configured with the seller's AI in ai_config
+    And a product has relevance_score 0.5
+    And a second product, after it in catalog order, has relevance_score 0.9
+    And the Buyer received the highest ranked product on page one
+    And the seller revoked access to the second-ranked product
+    When the Buyer Agent sends a get_products request with:
+    | field       | value                         |
+    | buying_mode | brief                         |
+    | brief       | Display ads                   |
+    | pagination  | {"cursor": "<opaque_cursor>"} |
+    Then the response status should be "completed"
+    And the response "products" array should be empty
+    And the response pagination should NOT include a "cursor" value
+
+  @T-UC-001-ext-ranked-cursor @extension @error
+  Scenario: Paginated discovery rejects a ranked cursor for another brief
+    Given the Buyer is authenticated with a valid principal_id
+    And ranking is configured with the seller's AI in ai_config
+    And a product has relevance_score 0.5
+    And a second product, after it in catalog order, has relevance_score 0.9
+    And the Buyer received the highest ranked product on page one
+    When the Buyer Agent sends a get_products request with:
+    | field       | value                         |
+    | buying_mode | brief                         |
+    | brief       | Video ads                     |
+    | pagination  | {"cursor": "<opaque_cursor>"} |
+    Then the response contains error code VALIDATION_ERROR
+    And the response error field is pagination.cursor
+
   @T-UC-001-alt-proposal @alternative @alt-proposal @analysis-2026-03-09 @schema-v3.1
   Scenario: Discovery with proposals - publisher-recommended media plans
     Given the Buyer is authenticated with a valid principal_id

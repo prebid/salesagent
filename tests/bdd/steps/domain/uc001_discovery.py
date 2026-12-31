@@ -1043,3 +1043,31 @@ def then_last_product_page(ctx: dict) -> None:
 @then('the response pagination should NOT include a "cursor" value')
 def then_no_product_cursor(ctx: dict) -> None:
     wire_absent(ctx, "pagination.cursor")
+
+
+@given("the Buyer received the highest ranked product on page one")
+def given_ranked_product_cursor(ctx: dict) -> None:
+    dispatch_request(ctx, buying_mode="brief", brief="Display ads", pagination={"max_results": 1})
+    assert wire_product_ids(ctx) == ctx["catalog"][1:]
+    assert wire_field(ctx, "pagination.cursor")
+
+
+@given("the seller revoked access to the second-ranked product")
+def given_product_access_revoked(ctx: dict) -> None:
+    ctx["env"].set_product_columns(ctx["catalog"][0], allowed_principal_ids=["another-buyer"])
+
+
+@given(parsers.re(r"the ranking model (?P<change>reverses scores|is unavailable)"))
+def given_ranking_change(ctx: dict, change: str) -> None:
+    lower, higher = ctx["catalog"]
+    if change == "is unavailable":
+        ctx["env"].set_ranking_unavailable()
+    else:
+        ctx["env"].set_ranking_scores({lower: 0.9, higher: 0.5})
+
+
+@then("the Buyer receives only the original second-ranked product")
+def then_second_ranked_product(ctx: dict) -> None:
+    assert wire_product_ids(ctx) == ctx["catalog"][:1]
+    assert wire_field(ctx, "pagination.has_more") is False
+    assert wire_field(ctx, "pagination.total_count") == 2
