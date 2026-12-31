@@ -1,17 +1,16 @@
-<!-- FIXME(#2613): this page still names code by line number. Name the function, class, test,
-constant, or section instead, and lower its count in BASELINE in
-tests/unit/test_architecture_docs_no_line_numbers.py in the same change. -->
 # SDK type generation: the principles it is missing
 
 **Status:** design.
 
-**Provenance convention.** This document cites three trees, and they disagree. Every citation
-carries a tag:
+**Provenance convention.** The measurements in this design use three historical
+SDK trees. The tags below identify the source of each example. For salesagent's
+current dependency, see [`pyproject.toml`](../../pyproject.toml).
 
-- `(pin)` — the installed wheel, `adcp 9.0.0b3+sa.8qela.f33d4fc71`, AdCP 3.2.3. **This is
-  what salesagent runs, and it is the only tree whose line numbers bind.**
-- `(main)` — `adcontextprotocol/adcp-client-python` upstream `main` @ `734bf3acd`.
-- `(ts)` — `adcontextprotocol/adcp-client`, `@adcp/sdk` 16.0.0-beta.7/8.
+- `(pin)` — the wheel used for the measurements, `adcp 9.0.0b3+sa.8qela.f33d4fc71`,
+  AdCP 3.2.3 ([Python source at `f33d4fc71`](https://github.com/adcontextprotocol/adcp-client-python/tree/f33d4fc71d93a66d5c6248d2d03506dad9255ade)).
+- `(main)` — [upstream Python at `734bf3acd`](https://github.com/adcontextprotocol/adcp-client-python/tree/734bf3acde31fb1ea7b96867710c08087384737d).
+- `(ts)` — `adcontextprotocol/adcp-client`, `@adcp/sdk` 16.0.0-beta.7/8
+  ([beta.8 source](https://github.com/adcontextprotocol/adcp-client/tree/b543e32d678e206753d79571b43f5db530dd4123)).
 
 ---
 
@@ -23,22 +22,23 @@ guard keyed on a name. Of the ten principles in §2, the TypeScript SDK holds P2
 fails P4 and P5, and holds P1 only for titled arms. It is a reference for specific mechanisms,
 not a model to copy wholesale; §3.1 names the axes where Python is built to exceed it.
 
-**The generator does not number the response arms.** `CreateMediaBuyResponse1/2/3` comes from
-one line of this repo's own emitter:
+**The generator does not number the response arms.** The Python SDK assigns
+`CreateMediaBuyResponse1/2/3` in `Emitter.render` inside `restore_response_variant_aliases`
+in [`scripts/post_generate_fixes.py`](https://github.com/adcontextprotocol/adcp-client-python/blob/f33d4fc71d93a66d5c6248d2d03506dad9255ade/scripts/post_generate_fixes.py).
 
 ```python
-# post_generate_fixes.py:6454 (pin)
+# post_generate_fixes.py (pin), restore_response_variant_aliases → Emitter.render
 class_names = [f"{self.base}{index}" for index in range(1, len(branches) + 1)]
 ```
 
-Two more sites defend that numbering: `:6449-6453` remaps `BuildCreativeResponse` branches
-`(0, 4, 1, 2, 3, 5)` "to preserve the long-standing public numbering", and `:6408-6411`
-detects the success arm by `class_name.endswith("1")`. **The naming decision has exactly one
-site, and it is a line of this repo's code.** `--use-title-as-name` is absent from the
+Two more choices defend that numbering. `Emitter.render` remaps `BuildCreativeResponse`
+branches to `(0, 4, 1, 2, 3, 5)` to preserve the long-standing public numbering.
+`Emitter.emit_response_class` detects the media-buy success arm by `class_name.endswith("1")`.
+**The naming decision lives in the SDK emitter.** `--use-title-as-name` is absent from the
 generator's argument list `(main)`, and adding it renames nested anonymous classes while
 leaving every response arm numbered.
 
-**Most of the fix exists at the pin.** `scripts/union_branch_names.py` (pin) resolves a union
+**Most of the fix exists at the pin.** `derive` in `scripts/union_branch_names.py` (pin) resolves a union
 branch's name by four rules in precedence order, each a fallback for the one before it:
 
 1. The branch's declared `title`.
@@ -47,8 +47,9 @@ branch's name by four rules in precedence order, each a fallback for the one bef
 4. Else, refuse: the build **fails closed**.
 
 This document calls them rule 1 through rule 4, and calls the set the resolution rules.
-`tests/test_union_branch_names.py:66-73` (pin) pins their result over the pinned bundle by
-equality:
+`test_every_root_branch_is_classified_and_the_partition_is_exact` in
+[`tests/test_union_branch_names.py`](https://github.com/adcontextprotocol/adcp-client-python/blob/f33d4fc71d93a66d5c6248d2d03506dad9255ade/tests/test_union_branch_names.py)
+(pin) checks the counts for the entire bundle by equality.
 
 ```
 557 root branches:  169 named by title · 82 by const · 27 by required set
@@ -76,7 +77,7 @@ holding a right one.
 **Cost:** a node with no derivable identity gets **no class**. The pin pays this on exactly one
 branch, which is the evidence that the cost is affordable.
 
-**TS:** holds for titled arms (`generate-types.ts:708-711` preserves `branch.title`, and
+**TS:** holds for titled arms (`tightenMutualExclusionOneOf` in `generate-types.ts` preserves `branch.title`, and
 `json-schema-to-typescript` names by title) and fails elsewhere: 45 numbered declarations
 `(ts)`, including `BrandReference1..12` and `MacroBearingURL1..8`.
 
@@ -139,17 +140,20 @@ shape must subclass rather than re-derive.
 ### P3 — The model's accepted set is the schema's accepted set
 
 This is the SDK's own stated principle. The `--strict-types` rationale at
-`generate_types.py:1266-1279` (pin) says the point is that the two validators the SDK ships
+`_run_datamodel_codegen` in `scripts/generate_types.py` (pin) says the point is that the two validators the SDK ships
 do not disagree about the same bytes. §4.3 is a live violation of it.
 
 **`extra` is part of the accepted set, and the generator derives it.** `AdCPBaseModel`'s
 `extra="ignore"` does not make a model wider than a schema declaring
 `additionalProperties: false`. The 3.2 bundle declares `additionalProperties: false` on 256
 roots and 9729 nodes (non-bundled), and the generated domain modules carry `extra='forbid'` at
-1002 sites and `extra='allow'` at 1187. `core/media-buy.json` is `false` and
-`domains/core/media_buy.py:32` (pin) is `forbid`; `core/warning.json` is `true` and
-`domains/core/warning.py` is `allow`. `types/base.py:316-320` (pin) states the rule. The base
-class's `ignore` applies only where the schema says nothing, and there the accepted sets agree:
+1002 sites and `extra='allow'` at 1187. For example, `properties.cancellation` in
+`core/media-buy.json` sets `additionalProperties: false`. In `domains/core/media_buy.py`
+(pin), `Cancellation.model_config` therefore says `forbid`. The `MediaBuy` root and
+`core/warning.json` both allow additional properties. See `MediaBuy.model_config` in
+`domains/core/media_buy.py` and `Warning.model_config` in `domains/core/warning.py`.
+The `AdCPBaseModel` docstring in `types/base.py` (pin) explains the default.
+The base class's `ignore` applies only where the schema says nothing, and there the accepted sets agree:
 both accept the unknown field; one retains it and one drops it, which is not a P3 question. So
 there is no `extra` divergence to fix, and P3's check needs no exclusion list.
 
@@ -159,31 +163,35 @@ subclasses and does not conflict with the derived value on the library class und
 
 **The `extra=` deviation that does exist is this repo's.** The census is every
 `ConfigDict(...)` call under `src/` that passes `extra=`, found by AST and classified by whether
-the value is the call `get_pydantic_extra_mode()` or a string literal. 60 calls: 43 derived, 10
+the value is the call `get_pydantic_extra_mode()` or a string literal. The original census found 60 calls, 43 derived, 10
 literal `"forbid"` (`src/adapters/base.py` ×5, `src/core/schemas/capability_declarations.py` ×2,
 `src/core/schemas/notification.py`, `src/core/resolved_identity.py`,
-`src/core/signing/posture.py`), and 7 literal `"ignore"`, all in `src/core/schemas/_base.py`
-(lines 1495, 1681, 1703, 2069, 2284, 2840, 4230), the serializer mixins every wire model
-inherits. Within `src/core/schemas/` alone: 48 calls, 38 derived, 3 forbid, 7 ignore.
-**Excluded by name:** the two `SettingsConfigDict(..., extra="ignore", ...)` sites at
-`src/core/config.py:42` and `:442`. Those are pydantic-settings environment loading, where
+`src/core/signing/posture.py`), and 7 literal `"ignore"` settings in
+[`src/core/schemas/_base.py`](../../src/core/schemas/_base.py). Look at `model_config` on
+`CreateMediaBuySuccess`, `AffectedPackage`, `UpdateMediaBuySuccess`, `Format`,
+`StoredFrequencyCap`, `Package` and `TaskSummary`. The original `src/core/schemas/`
+subset had 48 calls, 38 derived, 3 forbid, 7 ignore.
+**Excluded by name** are the two `SettingsConfigDict(..., extra="ignore", ...)` sites,
+`_ENV` and `SigningSettings.model_config` in [`src/core/config.py`](../../src/core/config.py).
+Those are pydantic-settings environment loading, where
 `extra="ignore"` means "tolerate unrelated variables in the process environment"; they say
 nothing about what a buyer may send on the wire, which is what the dev-forbid / prod-ignore
 rule governs. The census is specified as an AST count rather than a search for a reason: the
 second `SettingsConfigDict` call wraps, its `extra=` sits on the line after the `ConfigDict`
-token, and a line-oriented `grep` sees only the first of the two. That `grep` reports 61 calls
+token, and a line-oriented `grep` sees only the first of the two. In that census, `grep` reported 61 calls
 and 8 `ignore` literals. A wrapped call is invisible to a line-oriented instrument, and that is
 the general form of the error, not a property of this file. A literal on a wire model is the
 one place the dev/prod split of pattern #7 does not apply, and nothing in the repo says which of
-the 17 chose that on purpose. Whether a comment beside each states a reason was not graded,
+the original 17 chose that on purpose. Whether a comment beside each states a reason was not graded,
 because a comment-line count is not a measurement of a reason. That is a salesagent defect to
 grade in salesagent, with a guard over `src/core/schemas` refusing a literal `extra=` on a wire
 model. It is recorded here so that nobody mistakes it for an SDK divergence.
 
-**TS:** holds, at the type level and at run time. `core.generated.ts:14500` narrows
-`warnings[].code` to two members and `schemas.generated.ts:17364` carries the same two as a
-Zod union; `tools.generated.ts:10998` narrows to one and `schemas.generated.ts:9427` carries
-that one. Both narrowings survive into the runtime artifact.
+**TS:** the two `warnings[].code` narrowings survive in both static types and
+runtime schemas. `CommittedMediaBuy` in `core.generated.ts` and `CommittedMediaBuySchema`
+in `schemas.generated.ts` allow `inventory_shortfall_forecast` and
+`flight_change_creates_pacing_risk`. `ControlApplied` in `tools.generated.ts` and
+`ControlAppliedSchema` in `schemas.generated.ts` allow only `inventory_shortfall_forecast`.
 
 The reason is worth stating precisely, because it is not the one this document first gave.
 The Zod artifact is **derived from the emitted TypeScript**, not generated independently from
@@ -191,7 +199,7 @@ the schemas: `package.json`'s `generate-zod-schemas` runs `scripts/generate-zod-
 which uses `ts-to-zod` over `core.generated.ts` and `tools.generated.ts`. The older
 `scripts/generate-zod-schemas.ts` (`json-schema-to-zod`) is still in the repository and no
 npm script references it. So the two artifacts agree because one is computed from the other,
-through a 278 KB post-processing script. `docs/ZOD-SCHEMAS.md:3` still describes them as
+through a 278 KB post-processing script. The introduction to “Zod Schema Validation” in `docs/ZOD-SCHEMAS.md` still describes them as
 generated from the protocol schemas, which is stale.
 
 That derivation is what Python does not need, and §3.1 axis A states the advantage in those
@@ -260,14 +268,15 @@ Record the **annotation text** beside the name: one line in the AST walk.
 ### P5 — Every public binding is derived by one rule, and the build refuses what the rule cannot derive
 
 P5 forbids hand tables: `aliases.py` (2704 lines, 136 plain + 98 annotated),
-`KNOWN_COLLISIONS`, `_eager.py:1097-1098`, and both hand-written `__init__` files (pin).
+`KNOWN_COLLISIONS`, the two `ActivationKey` synonyms in `_eager.py` (`4.5), and both hand-written `__init__` files (pin).
 
 **Cost, stated plainly:** a name only a human knows is lost. `AccountReferenceById` over an
 untitled arm is the example: unless a resolution rule derives it, it goes.
 
-**TS:** does **not** hold this either. It carries a hand rename table at
-`generate-types.ts:368-384`, a hand handler for the title `Size-mode mutex` at `:986-1003`,
-and `export type { Error as TaskErrorDetail }` at `src/lib/index.ts:1296` `(ts)`.
+**TS:** also fails P5. [`scripts/generate-types.ts`](https://github.com/adcontextprotocol/adcp-client/blob/b543e32d678e206753d79571b43f5db530dd4123/scripts/generate-types.ts)
+has a hand rename table, `BACKWARD_COMPAT_TYPE_ALIASES`, and a dedicated handler
+for the title `Size-mode mutex`, `materializeSizeModeMutex`. The `ERROR CODES`
+exports in `src/lib/index.ts` include `export type { Error as TaskErrorDetail }` `(ts)`.
 
 **The question §5 item 2 decides: which class does a derived alias bind to?** Verified from
 salesagent's venv:
@@ -291,7 +300,7 @@ it down and keeps it.
 
 ### P6 — A name that shadows a host-language builtin never claims the bare public slot
 
-**TS applies it:** `Error as TaskErrorDetail` (`src/lib/index.ts:1296`).
+**TS applies it:** `Error as TaskErrorDetail` (`src/lib/index.ts`).
 
 **Python does not, and P6 is therefore a new rule rather than one already observed.**
 `Warning`'s absence from `adcp.types.__all__` is an omission, not a policy, and the evidence
@@ -315,7 +324,7 @@ is indistinguishable from a bug**, which is exactly how this one survived.
 `run_datamodel_codegen.py`'s input-order patch makes the output a function of the input.
 Without it, `make validate-generated`'s byte compare and every snapshot are meaningless.
 *Order being total* is necessary; *which order was chosen* is cosmetic.
-`tests/test_code_generation.py:3189::test_codegen_input_order_is_total` (pin) enforces it.
+`tests/test_code_generation.py::test_codegen_input_order_is_total` (pin) enforces it.
 
 ### P8 — Two public paths, one name per type: the flat root and the domain
 
@@ -351,7 +360,7 @@ The surface this replaces, and why it was not kept:
 - **The target is occupied, and the occupants move.** `adcp/types/media_buy.py`, `creative.py`,
   `signals.py`, `protocol.py`, `core.py`, and `error_details.py` exist at the pin as hand-written
   modules, six of the 26 domain names. Four are the curated partials (`_PARTIAL_MODULES`,
-  `types/__init__.py:1086`), whose docstrings say they "never expose the internal generated
+  `types/__init__.py`), whose docstrings say they "never expose the internal generated
   layer"; `types/core.py` is 408 lines of hand-written types. They overlap the generated domains
   on 33 names in `media_buy`, 47 in `error_details`, and 15 in `protocol`.
 
@@ -455,13 +464,17 @@ compensating advantages are in §3.1.
 waiting for the next pin bump: the SDK reports the bumped version, the literal keeps
 resolving the old bundle, and nothing fails.
 
-The bundle directory is not equal to the spec version (the SDK reports `3.2.3` and bundles
-`3.2`), so the derivation takes the exact directory when it exists, else the longest dotted
-prefix, and **raises** when neither matches. `generate_types.py:1296-1303` solves the same
-mismatch with a hardcoded `/3.2.3/` → `/3.2/` symlink, which is the literal in another form.
+The bundle directory can differ from the spec version. The measured SDK reports
+`3.2.3` and bundles `3.2`. In salesagent, `_bundle_root` in
+[`scripts/audit/sdk_dx_probes.py`](../../scripts/audit/sdk_dx_probes.py) replaced a
+literal `"3.2"`. It takes the exact directory when available, otherwise the longest
+dotted prefix, and **raises** if neither matches.
 
-`scripts/audit/sdk_dx_probes.py` in this repo replaced the literal `"3.2"` with the derivation;
-that function is the reference implementation.
+The pin's `scripts/generate_types.py` also derives the mapping.
+`resolve_bundle_key` in `src/adcp/validation/version.py` converts `_PINNED_VERSION`
+to `_BUNDLE_KEY`. In the temporary mirror, `_run_datamodel_codegen` creates a
+symlink when those values differ. Thus `/3.2.3/` → `/3.2/` is the observed result
+for that release. The original DX10 assessment mistook that result for a literal.
 
 ### P10 — A check compares the output to the inputs, never to a previous output
 
@@ -799,28 +812,28 @@ one the language cannot state at runtime, which is the point of §3.1.
 | DX7 | A semantic name resolves to the class the schema describes | **FAIL** | **PASS** |
 | DX8 | No positional name appears in the surface a caller imports | **FAIL** 39 + 949 | **PASS** 1 |
 | DX9 | A caller imports a type as `adcp.types.<Class>` or `adcp.types.<domain>.<Class>`, and no deeper path is public | **FAIL** the public path is `adcp.types.domains.<domain>[.<schema>].<Class>`; 332 names bind more than one shape so no flat root is possible at the pin; nothing refuses a deeper import | **PASS** flat root export, 1 level; Python reaches parity under P8 |
-| DX10 | Nothing in the SDK names a spec version as a literal | **FAIL** symlink alias | not examined |
+| DX10 | Nothing in the SDK names a spec version as a literal | **Originally graded FAIL** for the symlink. Its names are derived (`P9). SDK-wide compliance remains unverified. | not examined |
 | DX11 | A caller validates a document against a root with branches and gets the branch's class back, on every path (`Root(**d)`, `model_validate`, nested, `TypeAdapter`) | **PARTIAL** 19 roots dispatch; the response roots are plain unions with hand guards | **n/a** types are erased; a discriminated union is compile-time and the guard is hand-written |
 | DX12 | A refusal names the JSON-Schema keyword that failed, so it can be projected onto `core/error.json`'s `issues[].keyword` without a mapping table | **PARTIAL** 55 of 104 error types mapped; 4 reachable types unmapped, 2 mis-mapped on dicts | **n/a** Zod issues carry Zod codes |
 
-Python satisfies two of twelve outright and three partially; TypeScript satisfies seven, fails
+The original assessment credited Python with two of twelve outright and three partially. TypeScript satisfies seven, fails
 one, leaves two unexamined, and cannot state two. The findings behind each row:
 
 - **DX2.** TypeScript declares `CreateMediaBuySuccess`, `CreateMediaBuyError`, and
   `CreateMediaBuySubmitted` as named interfaces and exports all three from
-  `src/lib/types/index.ts:162-164`. Python's titles are the same three strings
+  `src/lib/types/index.ts`. Python's titles are the same three strings
   (`create-media-buy-response.json` arm titles, pin), and none resolves on `adcp.types`. What
   does resolve is a hand alias per arm with a `Response` suffix:
   `CreateMediaBuySuccessResponse`, `CreateMediaBuyErrorResponse`,
-  `CreateMediaBuySubmittedResponse` (`aliases.py:631-637`, pin). So every arm has a name, and
+  `CreateMediaBuySubmittedResponse` (`aliases.py`, pin). So every arm has a name, and
   the failure is that no arm resolves by the schema's own name.
 - **DX3.** TypeScript preserves the narrowing in the type (`Warning & { code?: 'a' | 'b' }`) and
-  ships runtime schemas from a separate entry point, `@adcp/sdk/schemas`. Whether those
-  schemas preserve the narrowing was not examined, so the cell reads unestablished rather than
-  pass.
+  ships runtime schemas from a separate entry point, `@adcp/sdk/schemas`. The original
+  comparison left runtime behavior open. P3 now traces both warning examples into
+  the Zod schemas. Those two cases do not establish equality for all inputs.
 - **DX4, where TypeScript exceeds Python.** `error.code` is `string` in both, matching the
   schema's open vocabulary. TypeScript then ships `STANDARD_ERROR_CODES`,
-  `isStandardErrorCode()`, and `getErrorRecovery()` (`src/lib/index.ts:1294-1301`) and exports
+  `isStandardErrorCode()`, and `getErrorRecovery()` (`src/lib/index.ts`) and exports
   no `ErrorCode` type at all. That is the right shape for a documentary vocabulary: a caller
   asks whether a code is standard instead of being refused for using one that is not. Python
   exports a closed `ErrorCode` enum, which invites exactly the refusal the schema forbids.
@@ -887,20 +900,20 @@ ships this for 19 generated roots, 12 of them exported on `adcp.types`:
 a root with branches validate as the branch the document satisfies on all four paths (direct
 construction, `model_validate`, nested field, `TypeAdapter`), and a document satisfying no
 branch is refused with `type: 'anyOf'` and the selecting field names in `ctx`
-(`_conditions.py:636 name_the_combinator`, pin), which is the keyword `core/error.json`
-requires on `issues[]`. The emitter behind it, `emit_branch_classes`, is wired:
-`post_generate_fixes.py:8778`, in the fix list at `:9174` (pin), and `_branch_models` is
-declared on 19 classes in the generated tree. The docstring at `tests/test_branch_classes.py:11`
-says the emitter is not wired; that docstring is stale. Measured:
+(`name_the_combinator` in `_conditions.py`, pin), which is the keyword `core/error.json`
+requires on `issues[]`. In `post_generate_fixes.py` (pin), `main` includes
+`emit_branch_classes` in the fix list. The generated tree declares `_branch_models`
+on 19 classes. The module docstring in `tests/test_branch_classes.py` still says
+the emitter is unwired. The measurement shows the effect of dispatch.
 `WebhookChallengeResponse(challenge=…)` returns `WebhookChallengeResponseChallenge`;
 `model_validate({"token": …})` returns `WebhookChallengeResponseToken`; `{"x": 1}` is refused
 with one `anyOf` error. The response roots are NOT among the 19: `adcp.types.CreateMediaBuyResponse`
 is a plain `types.UnionType` over the three canonical arms, a `TypeAdapter` over it picks an
 arm by pydantic's smart union with no keyword on refusal, and the SDK carries ~30 hand-written
-`TypeGuard` functions instead (`guards.py:176 is_create_media_buy_success`, listed in
+`TypeGuard` functions instead (`is_create_media_buy_success` in `guards.py`, listed in
 `_EAGER_ONLY_EXTRAS`, pin), which is exactly the TypeScript shape. *What the SDK changes:* §5
 item 1 routes the response-arm emitter through `emit_branch_classes`
-(`post_generate_fixes.py:8778`, pin, wired for partitioning roots), so the response base
+(`post_generate_fixes.py`, pin, wired for partitioning roots), so the response base
 carries the mixin; the hand guards are then derivable (`isinstance(r, CreateMediaBuySuccess)`)
 and are deleted with the other hand tables in item 3. *How a caller observes it:*
 `CreateMediaBuyResponse.model_validate(payload)` returns `CreateMediaBuySuccess`,
@@ -914,7 +927,7 @@ pydantic error carries `type` (`missing`, `string_too_short`, `literal_error`, `
 and `ctx`; the mapping from those to `required`, `minLength`, `const`, `enum` is finite and
 mechanical, and `_conditions.name_the_combinator` and `error_narrowing.narrow_union_errors`
 (pin) do the two hardest cases. The mapping is further along than this document first said:
-`missing` already projects to `required` (`validation/pydantic_errors.py:49`), measured
+`missing` already projects to `required` (`_KEYWORD_BY_TYPE` in `validation/pydantic_errors.py`), measured
 through `issues_from_validation_error` on a plain root and on two split roots. Of
 `pydantic_core`'s 104 error types, 55 are mapped and 49 fall through, but only **4 are
 reachable** from a generated model — `timezone_aware`, `date_from_datetime_inexact`, and
@@ -943,8 +956,8 @@ the weaker of the two.
 **Discarded.** *Behavior on the error type* (`Error.is_standard`, `Error.recovery` as
 methods): `adcp.types.Error` has no public method of its own, and `ErrorCode` is a closed
 120-member `StrEnum` with no metadata (pin); the TypeScript helpers exist in Python,
-server-side and off the type (`adcp.server.helpers.STANDARD_ERROR_CODES:145`,
-`adcp.server.translate._recovery_for_code:97`, pin). Moving them onto the class is a small
+server-side and off the type (`adcp.server.helpers.STANDARD_ERROR_CODES` and
+`adcp.server.translate._recovery_for_code`, pin). Moving them onto the class is a small
 ergonomic gain, not an inherent advantage: DX4's verdict stands, and TypeScript's shape is the
 one to adopt. *`__init_subclass__`*: used nowhere in `adcp/types/*.py` (pin), and no caller-
 visible requirement follows from it.
@@ -955,7 +968,7 @@ visible requirement follows from it.
 
 ### 4.1 Positional names, and the live swap
 
-`src/core/tools/creatives/listing.py:10-11` in this repo:
+In salesagent, `_items_from_assets` uses the following aliases from [`src/core/tools/creatives/listing.py`](../../src/core/tools/creatives/listing.py).
 
 ```python
 from adcp.types.domains.core.creative_item import CreativeItem1 as MediaItem
@@ -985,7 +998,7 @@ first referencing module gets a fresh copy named from the URL stem, and the cano
 generated from the file's own title is orphaned; `--reuse-model` then anchors later referrers
 on *the copy*. With local relative refs: `thing: c.SharedThing`, zero duplication.
 
-`rewrite_refs` (`:631` pin, `:503` main) rewrites URLs to relative paths, which is why
+In both `(pin)` and `(main)`, `rewrite_refs` in `scripts/generate_types.py` rewrites URLs to relative paths, which is why
 production mostly does reuse: 326 files reference `core/ext.json` by `$ref`, and it yields 2
 classes; `protocol-envelope.json` 78 → 1. The work is shrinking the carve-outs:
 `PRESERVE_CANONICAL_URL_REFS` (3 paths) and the macro refs forced absolute.
@@ -1003,9 +1016,12 @@ root `allOf` whose single member is a `$ref` to a document whose own root carrie
 `anyOf` makes the generator re-parse the target's arms under the referring schema's name and
 path, minting every arm again. A discriminator makes no difference, and local relative refs
 reproduce it, so "local refs give zero duplication" holds for plain-object targets only. The
-site is `datamodel_code_generator/parser/jsonschema.py:3379-3388` in `_parse_all_of_item`;
-the plain-object branch at `:3390` does the right thing, adding a reference, a base class, and
-an import, and the fast path at `:3544` never applies to a file reference.
+two branches are in `JsonSchemaParser._parse_all_of_item` in
+[`datamodel_code_generator/parser/jsonschema.py`](https://github.com/koxudaxi/datamodel-code-generator/blob/0.64.0/src/datamodel_code_generator/parser/jsonschema.py)
+(version 0.64.0). A union target invokes `parse_one_of` or `parse_any_of` again.
+The plain-object branch uses `model_resolver.add_ref` to add a reference, base class
+and import. The fast path in `_parse_all_of_single_ref` applies only to `JSONReference.LOCAL`,
+so a file reference never takes it.
 
 This is a generator defect rather than a schema one: `allOf: [{$ref}]` is draft-07's only way
 to keep a `title` beside a `$ref`, so the schemas are written correctly and nothing goes
@@ -1037,10 +1053,10 @@ are declared two different ways. **Dropping the annotation is the cheapest item 
 
 ### 4.5 The `ActivationKey` names were wrong on day one
 
-Two of them are not in `aliases.py` at all: `_eager.py:1097-1098` (pin) declares
+Two of them are not in `aliases.py` at all: `_eager.py` (pin) declares
 `PropertyIdActivationKey = SegmentIdActivationKey` and
 `PropertyTagActivationKey = KeyValueActivationKey` as **synonyms**. And they were never
-correct: at `5c63decdd` (#47, 2025-11-16) `aliases.py:143` bound the property-id name to the
+correct. At [`5c63decdd`](https://github.com/adcontextprotocol/adcp-client-python/blob/5c63decdd12c9d565c1b0fced0b3ed4348e1bd75/src/adcp/types/aliases.py) (#47, 2025-11-16), `aliases.py` bound `PropertyIdActivationKey` to `ActivationKey1`, the
 *first positional arm*, with the docstring "using property_id for identification", while the
 activation-key schema at that same commit had two arms, segment-id and key-value. That history
 comes from git at `5c63decdd` and is not re-verified against the wheel.
@@ -1095,7 +1111,7 @@ and keep it, which is the diagnostic.
 
 A minimal `oneOf` reproduction emits distinct literals, so this one comes from the SDK's own
 post-processing rather than from the generator. The candidate site is
-`post_generate_fixes.py:2198` `fix_allof_merge_field_override_conflicts`, **named but not
+`fix_allof_merge_field_override_conflicts` in `post_generate_fixes.py`, **named but not
 verified.**
 
 **This defect constrains §5.** Two of the duplicate class groups are identical only because
@@ -1143,8 +1159,9 @@ first so that the one structural change is *measured* rather than asserted.
 someone committed it, and a fixture committed at the pin blesses the four mislabeled
 activation-key names exactly as `test_public_api.py` did. Its legitimate use is proving that
 the one change did what it claims, and that is a **before/after diff attached to the pull
-request**: take the snapshot before, diff after, commit nothing. `SCHEMA_DELTAS.md` produces
-it (`generate_types.py:1704-1712`). Once P1 lands, the swap the fixture exists to detect cannot
+request**. In `generate_types.py`, `main` calls `diff_generated_types.snapshot` and
+`diff_generated_types.format_diff` to produce `SCHEMA_DELTAS.md`. Once P1 lands,
+the swap the fixture exists to detect cannot
 occur.
 
 ### The one change
@@ -1155,8 +1172,9 @@ breaks instead of one. The order of the list is a dependency order, not a sequen
 the result; (5) and (6) are independent of all of them.
 
 1. **Name every union branch by the resolution rules (P1), and emit the response base with
-   dispatch.** Delete `post_generate_fixes.py:6454`'s index naming, `:6449-6453`'s reorder,
-   and `:6408-6411`'s `endswith("1")` success detection. **A `status` const does not find the
+   dispatch.** In `restore_response_variant_aliases` (`post_generate_fixes.py`), remove
+   `Emitter.render`'s index naming and `BuildCreativeResponse` reorder, and remove
+   `Emitter.emit_response_class`'s `endswith("1")` success detection. **A `status` const does not find the
    success arm**: on `create-media-buy-response.json` and `update-media-buy-response.json`
    (pin) the success arm carries no const, the error arm carries none, and only the submitted
    arm pins `status: submitted`; the commitment response pins all three. The rule that holds on
@@ -1194,25 +1212,25 @@ the result; (5) and (6) are independent of all of them.
 
    `_schema_title_to_class_name`, which
    the pin deleted as wrong for 94 of 946 roots, stays deleted. Route the response-arm emitter
-   through `emit_branch_classes` (`post_generate_fixes.py:8778`, pin) so that the response base
+   through `emit_branch_classes` (`post_generate_fixes.py`, pin) so that the response base
    carries `BranchDispatchMixin` like the 19 partitioning roots (§3.1 axis B).
 2. **The layer, decided (P5).** A semantic name on `adcp.types` binds to the
    `canonical_creative` subclass where the canonical layer declares one, and to the generated
    class otherwise; the domain path always binds the wire-faithful generated class. This is
    what the pin does for every canonical name (`Product`, `Format`, `Package`,
    `CreateMediaBuyRequest`, … all resolve to `adcp.types.canonical_creative`) and what
-   `canonical_creative.py:1-6` (pin) says the layer is for: "the primary application-facing
+   the `canonical_creative.py` module docstring (pin) says the layer is for: "the primary application-facing
    models". Writing it down changes nothing at the pin; it decides what items 1 and 3 emit. The
    rename in item 1 therefore produces `domains.media_buy.CreateMediaBuySuccess` (generated) and
    `adcp.types.CreateMediaBuySuccess` (canonical subclass of it), the same pairing `Product`
    has at the pin. **A caller who needs the wire-faithful arm as a base class imports it from
-   the domain path.** This repo does (`src/core/schemas/_base.py:107-112` subclasses the
-   generated arm), and the comment at `_base.py:1261` that calls the base
-   `CreateMediaBuySuccessResponse` is wrong about which layer it subclasses; correct it when the
-   imports move.
+   the domain path.** In `src/core/schemas/_base.py`, `CreateMediaBuySuccess` inherits
+   `AdCPCreateMediaBuySuccess`, the local import name for the generated `CreateMediaBuyResponse1`.
+   The `_mirror_media_buy_status` docstring calls the base `CreateMediaBuySuccessResponse`.
+   Correct that description when the imports move.
 
    **The layer is deliberate.** Commit `b5c6f1644` (2026-07-29, #994) is a breaking release
-   titled "make canonical models primary in v7", and `canonical_creative.py:1-7` states the
+   titled "make canonical models primary in v7", and the `canonical_creative.py` module docstring states the
    purpose: legacy named-format identity removed at every depth. So this pairing implements a
    decision rather than codifying an accident.
 
@@ -1221,7 +1239,7 @@ the result; (5) and (6) are independent of all of them.
    `PRIMARY_CANONICAL_MODELS` are shadowed on `adcp.types` by a generated class: `MediaBuy`
    resolves to `domains.core.media_buy.MediaBuy`, which is not the canonical class's parent;
    `MediaBuyPackage` resolves to `get_media_buys_response.Package` through
-   `_generated.py:3761`; and `DeliveryCreative` resolves to
+   the `MediaBuyPackage = _PackageFromGetMediaBuysResponse` binding in `_generated.py`. `DeliveryCreative` resolves to
    `get_creative_delivery_response.Creative`. A fourth inconsistency mixes layers inside one
    union: `GetProductsSuccessResponse` is canonical while `GetProductsSubmittedResponse` is
    generated. The rule stated earlier — canonical if and only if the canonical layer declares
@@ -1243,12 +1261,13 @@ the result; (5) and (6) are independent of all of them.
    under item 2's rule. Strictly after (4): flattening before the copies are collapsed would
    mint 332 collisions and force a choice between them, where flattening after moves names that
    are already unique. The build refuses a non-unique root name, so a collision cannot ship.
-6. **Derive the spec version (P9).** Replace the `/3.2.3/` → `/3.2/` symlink and every version
-   literal with the derivation, failing closed when no bundle matches.
+6. **Derive the spec version (P9).** Keep the derived version-to-bundle symlink in
+   `_run_datamodel_codegen`. Check other paths for version literals and fail closed when
+   no bundle matches.
 7. **Intersect the `allOf`+`enum` narrowing (P3).** The fix for the sites the P3 instrument
    finds. At the one known site it deletes `Code.inventory_shortfall_forecast_1`,
    `Code.flight_change_creates_pacing_risk_1`, and `Code.fields_ignored_due_to_precedence` from
-   `media_buy_commitment_response.py:37-42` (pin), three public enum members, so it belongs
+   the `Code` enum in `media_buy_commitment_response.py` (pin), three public enum members, so it belongs
    here and not in the additive set.
 
 8. **Where the deprecated positional names live, decided.** Every positional name
@@ -1263,8 +1282,8 @@ the result; (5) and (6) are independent of all of them.
    a `domains` shim, because `domains` is not moving.
 
 Emitted together: semantic names as the real classes, positional names as deprecated aliases
-where they are at the pin, one snapshot regeneration under review (`test_public_api.py:505-520`'s
-`repointed` check fires for every renamed class, which is intended), one `DeprecationWarning`
+where they are at the pin, one snapshot regeneration under review (`test_public_api_surface_matches_snapshot` in `test_public_api.py` checks
+`repointed` for every renamed class, which is intended), one `DeprecationWarning`
 cycle, one major for removal.
 
 ### After, and not part of it
@@ -1298,13 +1317,13 @@ and stay; the code that pins the positional names is the emitter's own, and it g
 | `run_datamodel_codegen.py` order patch | **KEEP** | P7. Deleting it first makes `--check` disagree between APFS and ext4, the bug it fixed. Retire when zero classes are traversal-named. |
 | `tests/test_public_api.py` 7944-name snapshot | **REPLACE**, then **DELETE** | A blessed value (P10). It held the four mislabeled activation-key names green. Replace it with the derived bare-slot rule: bind a bare `_generated` slot only when every definition under the name has one shape, else leave it unbound. Under derived names, repointing is unrepresentable. |
 | `make validate-generated` byte compare | **KEEP** | The one check with no blessed value: committed tree equals `f(schemas, pinned generator)`. P7 is what makes that a function. |
-| `post_generate_fixes.py:6454`, `:6449-6453`, `:6408-6411` | **DELETE** | These *are* the positional naming and its defenses. The most directly defect-preserving code in the pipeline. |
+| `Emitter.render` and `Emitter.emit_response_class` in `restore_response_variant_aliases` (`post_generate_fixes.py`) | **DELETE** the index naming, reorder and suffix check | These enforce positional names. Keep the emitter responsibilities described in `5. |
 | `KNOWN_COLLISIONS` (13 at pin) | **REPLACE** then delete | Its comments state the rule 13 times by hand. Derive it; keep `_enforce_every_class_is_reachable` and `test_collision_guard.py`. |
 | `scripts/collision_allowlist.json` | **DELETE** before the change | Dead; referenced only from a doc. |
 | `PRESERVE_CANONICAL_URL_REFS` | **REPLACE** | A carve-out, not a guard. Shrink to empty, then fail the build on any surviving remote ref. |
 | `stabilize_inlined_core_refs` | **DELETE** with §5 item 4 | Exists only because of remote refs. |
 | `stabilize_nested_discriminators` | **KEEP** | Unrelated to refs: it drops a flattened duplicate discriminator pydantic rejects at import. |
-| `_eager.py:1097-1098` synonyms | **DELETE** via staging | Mislabeled at birth; still a compat surface. |
+| `PropertyIdActivationKey` and `PropertyTagActivationKey` synonyms in `_eager.py` | **DELETE** via staging | Mislabeled at birth, still a compat surface. |
 | 98 `TypeAlias` annotations | **DELETE** | §4.4. |
 | `test_asset_aliases_stable.py`, `test_collision_aliases.py` | **DELETE after the change** | Hand-listed expectations per alias, which are blessed values. Until the change they are the only thing holding the hand table honest; afterwards the alias *is* the derivation and they assert a tautology. |
 | `test_lazy_types.py::test_partial_modules_avoid_numbered_codegen_names` | **KEEP, widen** | A regex over `__all__`, no blessed value. Widen to the whole surface; it becomes P1's grade. |
@@ -1375,7 +1394,7 @@ the step that would settle it.
   only `_1`-suffixed duplicate members, so the separation looks spurious, but the schema side
   was not pinned.
 - **The attribution of §4.7.** A minimal reproduction rules the generator out, which leaves
-  the SDK's post-processing. `post_generate_fixes.py:2198` is the candidate and it is
+  the SDK’s post-processing. `fix_allof_merge_field_override_conflicts` in `post_generate_fixes.py` is the candidate and it is
   unverified.
 - **Why `account` is optional on `compliance/comply-test-controller-request.json`**, whose
   root mixes `allOf`, `properties`, and `required`. Eleven of the 113 accepted-set
