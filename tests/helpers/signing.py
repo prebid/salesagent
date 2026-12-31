@@ -1669,6 +1669,43 @@ def signed_probe(
     return headers, body
 
 
+def signed_create_media_buy(
+    private_key: Any,
+    token: str | None,
+    *,
+    key_id: str = COUNTERPARTY_KID,
+    origin: str = WIRE_ORIGIN,
+) -> tuple[dict[str, str], bytes]:
+    """A signed POST to the spend-committing route, and the exact bytes sent.
+
+    The body is signed byte-for-byte as it goes on the wire, ``content-digest`` covered,
+    and it is a body ``create_media_buy`` ACCEPTS. The signature is read inside
+    ``_resolve_identity``, which ``invoke_tool`` reaches only AFTER ``validated_request``
+    has parsed the payload (``serve``, ``src/core/tools/_boundary.py``), so a body the DTO
+    refuses is answered INVALID_REQUEST with the verifier never called.
+
+    The payload comes from ``CreateMediaBuyRequestFactory``, the one owner of "a
+    conformant create_media_buy payload". It is imported here rather than at module level
+    because ``tests/factories/signing.py`` imports from this module.
+
+    *key_id* and *origin* are :func:`signed_headers`'.
+    """
+    from tests.factories.request import CreateMediaBuyRequestFactory
+
+    body = json.dumps(CreateMediaBuyRequestFactory.payload()).encode()
+    headers = signed_headers(
+        private_key,
+        token,
+        method="POST",
+        path=REWRITTEN_ADCP_PATH,
+        body=body,
+        extra={"Content-Type": "application/json"},
+        key_id=key_id,
+        origin=origin,
+    )
+    return headers, body
+
+
 def verify_as_conformant_receiver(signed: CapturedWebhook, jwks: dict[str, Any]) -> Any:
     """Run the SDK's verifier over *signed* the way the PINNED spec defines it.
 

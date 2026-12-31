@@ -33,7 +33,7 @@
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/media-buy/get-media-buy-delivery-response.json
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/pricing-options/cpc-option.json pointer=/properties/pricing_option_id
 # @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L3/error-handling.mdx
-# @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/delivery_reporting.yaml pointer=/phases/simulate_and_verify
+# @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/protocols/media-buy/scenarios/delivery_reporting.yaml pointer=/phases/simulate_and_verify
 Feature: get_media_buy_delivery prices each package at the terms agreed for it (local)
 
   @T-UC-004-local-unreported-package-cpc-own-rate @extension

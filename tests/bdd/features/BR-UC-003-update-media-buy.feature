@@ -171,7 +171,7 @@ Feature: BR-UC-003 Update Media Buy
     # the pin storyboard's: an inline creative on a package update is read back from
     # get_media_buys media_buys[].packages[].creative_approvals[].creative_id.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/package-update.json pointer=/properties/creatives
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/inline_creatives_without_sync.yaml
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/protocols/media-buy/scenarios/inline_creatives_without_sync.yaml
 
   @T-UC-003-alt-targeting @alt-flow @targeting @post-s1 @post-s2 @post-s4 @post-s5
   Scenario: Update targeting overlay -- replacement semantics
@@ -731,7 +731,7 @@ Feature: BR-UC-003 Update Media Buy
     # SHOULD return an INVALID_REQUEST error". The error-compliance storyboard's
     # reversed_dates_error step accepts it ("INVALID_REQUEST is accepted").
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/error-compliance.yaml pointer=/phases/1/steps/3/narrative
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/error-compliance.yaml pointer=/phases/1/steps/3/narrative
 
   @T-UC-003-ext-e-equal @extension @ext-e @error @post-f1 @post-f2 @post-f3
   Scenario: Date range invalid -- end_time equals start_time
@@ -2458,7 +2458,7 @@ Feature: BR-UC-003 Update Media Buy
     # null, and expected a refusal. end_time is optional on update ("No" in the request
     # table, and absent from the request schema's required list), so an update that omits
     # it is accepted and leaves the stored end_time as it was.
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/universal/error-compliance.yaml pointer=/phases/1/steps/3/narrative
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/universal/error-compliance.yaml pointer=/phases/1/steps/3/narrative
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/create_media_buy.mdx section="Flight date validation"
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/task-reference/update_media_buy.mdx (request table: end_time optional)
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/update-media-buy-request.json pointer=/required
@@ -2919,7 +2919,7 @@ Feature: BR-UC-003 Update Media Buy
     # media_buy_id. The seller MUST return MEDIA_BUY_NOT_FOUND with recovery=correctable
     # and context echoed unchanged. Sellers returning 500s or silent successes fail.
     # invalid_transitions: unknown media_buy_id surfaces as structured MEDIA_BUY_NOT_FOUND
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=unknown_media_buy step=update_unknown_media_buy
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=unknown_media_buy step=update_unknown_media_buy
 
   @T-UC-003-storyboard-package-not-found @storyboard-v3.1 @v3-1 @structured-errors @package-not-found
   Scenario: update_media_buy with known media_buy_id but unknown package_id returns PACKAGE_NOT_FOUND
@@ -2935,7 +2935,7 @@ Feature: BR-UC-003 Update Media Buy
     # PACKAGE_NOT_FOUND, distinguishing from MEDIA_BUY_NOT_FOUND so the buyer knows
     # whether to retry against the buy or fix the package reference.
     # invalid_transitions: distinct PACKAGE_NOT_FOUND error code separates buy-level from package-level lookup failure
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=unknown_package step=update_unknown_package
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=unknown_package step=update_unknown_package
 
   @T-UC-003-storyboard-not-cancellable-on-recancel @storyboard-v3.1 @v3-1 @structured-errors @not-cancellable @terminal-state
   Scenario: Re-cancel of a canceled media buy returns NOT_CANCELLABLE, not silent success
@@ -2960,7 +2960,7 @@ Feature: BR-UC-003 Update Media Buy
     # the existing terminal_canceled INVALID_STATE scenario which targets non-cancel
     # updates; NOT_CANCELLABLE is reserved for re-cancel attempts specifically.
     # invalid_transitions: re-cancel of terminal canceled buy is NOT_CANCELLABLE, not silent success
-    # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=double_cancel step=second_cancel
+    # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/invalid_transitions.yaml phase=double_cancel step=second_cancel
 
   @T-UC-003-storyboard-creative-fate-after-cancellation @v3-1 @cancellation @creatives
   Scenario: Canceling a media buy releases its package-creative assignments from the get_media_buys readback

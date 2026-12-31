@@ -62,7 +62,7 @@ Feature: A format selector must satisfy the canonical declaration the product pu
   #
   # @source repo=adcp ref=v3.2.7 path=docs/creative/formats.mdx
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/product-format-declaration.json
-  # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/canonical_formats.yaml
+  # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/canonical_formats.yaml
   # @source repo=adcp ref=v3.2.7 path=docs/creative/canonical-formats.mdx
   # @source repo=adcp ref=v3.2.7 path=docs/creative/template-format-ids.mdx
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/format-id.json pointer=/properties/agent_url/description
@@ -3044,7 +3044,7 @@ Feature: A format selector must satisfy the canonical declaration the product pu
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/formats/canonical/native_in_feed.json pointer=/properties/cta_values
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/assets/card-asset.json pointer=/properties/cta
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json
-    # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/creative/scenarios/native_in_feed.yaml step=reject_cta_not_in_enum
+    # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/protocols/creative/scenarios/native_in_feed.yaml step=reject_cta_not_in_enum
 
   @T-UC-FORMAT-SATISFACTION-manifest-ambiguous @format_satisfaction_sync @requires_db
   Scenario: an assignment whose manifest fits two same-kind declarations and names no option ref is refused

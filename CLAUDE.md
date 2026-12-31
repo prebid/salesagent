@@ -13,6 +13,7 @@ This guide surfaces the repository-specific rules for the Prebid Sales Agent cod
 - **Database changes**: Reach the data through a repository inside a Unit of Work → Use `JSONType` for JSON columns → Create migration with `alembic revision`
 - **Any feature or bug fix**: TDD — the failing test comes first, and every change is gated by `make quality` (full cycles in `.claude/rules/workflows/tdd-workflow.md` and `bug-reporting.md`)
 - **Refactorings**: additionally run `tox -e integration` and verify imports with `uv run python -c "from module import thing"` — pre-commit hooks can't catch import errors
+- **Behavior changes and the guides**: when a PR changes behavior a guide under `docs/` describes (deployment, user guide, adapter, security or development pages), update the guide in the same PR. Guides describe the current code, not pull requests: never tell readers to build from a branch "until #N merges" or to check a PR's status. When the PR closes an issue, run `grep -rn "#<issue>" docs/` and rewrite any passage that still calls it a known issue or open work. See [engineering-standards.md § Keep the guides current](docs/development/engineering-standards.md#keep-the-guides-current).
 - **Scope and review**: read [engineering-standards.md § Keep the change to that outcome](docs/development/engineering-standards.md#keep-the-change-to-that-outcome) and [§ Review the change](docs/development/engineering-standards.md#review-the-change) before opening or reviewing a pull request
 
 ### Key files to know
@@ -94,28 +95,30 @@ AST-scanning tests enforce architecture invariants on every `make quality` run. 
 
 ## AdCP spec version
 
-This project targets AdCP through the `adcp` Python SDK, pinned exactly in
-`pyproject.toml`. The SDK reports the spec version it targets —
-`adcp.get_adcp_spec_version()`, reached in Python through
-`scripts.audit.storyboard_spec.pinned_version(repo)` — and that is the only
-authority. **No number is written here**: a version restated in prose rots, and
-no document in this repository states one.
+The `adcp` Python SDK pinned in `pyproject.toml` reports the seller's spec
+through `adcp.get_adcp_spec_version()`. Storyboard grading uses a separate
+release from `.storyboard-version`, read via
+`scripts.audit.storyboard_spec.pinned_version(repo)`. Keep version numbers
+out of prose.
 
 See [docs/adcp-spec-version.md](docs/adcp-spec-version.md) for how to resolve the
-pin and for the bump procedure. The CI guard at
-`tests/unit/test_adcp_spec_version.py` fails on pin drift.
+pin and for the bump procedure. CI checks the vendored artifacts in
+`tests/unit/test_adcp_spec_version.py` and `tests/unit/test_storyboard_compliance_pin.py`.
 
 ### Spec-grounding gate (MANDATORY before implementing protocol behavior)
 
 **Any change to AdCP/protocol BEHAVIOR** — a tool's request/response contract, error emission, idempotency, governance, or capabilities — **must cite, before you write the code, the authoritative spec section + version that mandates it, plus the conformance storyboard step that grades it** (or note "ungraded"). Record the citation in the PR description and/or the planning note.
 
 - **Which version is authoritative:** the version the repo PINS — *unless* there is active work to comply with a different target version (a bump/migration in flight), in which case that TARGET version is the pin. Confirm which applies first.
-- **Where the spec lives** (`github.com/adcontextprotocol/adcp`): the written spec at `docs/building/by-layer/L<0-4>/*.mdx`, read at the pinned tag (idempotency, auth and error taxonomy are all in `L1/security.mdx`). A task's own error codes are in its task reference, `docs/<domain>/task-reference/<task>.mdx`, under "Error Handling", and each code's recovery is in `docs/snippets/compliance-error-codes.mdx` — there is NO `dist/docs/<version>/` for the pinned version, `dist/docs/` stops at `3.1.0`; the graded, executable contract does keep a version-numbered root, at `dist/compliance/<version>/<area>/*.yaml` (`domains/`, `protocols/`, `universal/`, `test-kits/` — there are no yaml files directly under `<version>/`). That writing is NOT vendored — the venv carries only `_schemas/` — so read it at the tag the INSTALLED SDK reports, derived in the same command rather than typed:
+- **Where the spec lives** (`github.com/adcontextprotocol/adcp`): the written spec at `docs/building/by-layer/L<0-4>/*.mdx`, read at the pinned tag (idempotency, auth and error taxonomy are all in `L1/security.mdx`). A task's own error codes are in its task reference, `docs/<domain>/task-reference/<task>.mdx`, under "Error Handling", and each code's recovery is in `docs/snippets/compliance-error-codes.mdx` — there is NO `dist/docs/<version>/` for the pinned version, `dist/docs/` stops at `3.1.0`; the graded, executable contract does keep a version-numbered root, at `dist/compliance/<version>/<area>/*.yaml` (`domains/`, `protocols/`, `universal/`, `test-kits/` — there are no yaml files directly under `<version>/`). Use the seller SDK’s tag for the written spec and seller schemas. Read storyboards and test kits at the independent grading tag.
 
     SPEC=$(uv run python -c 'import adcp; print(adcp.get_adcp_spec_version())')
     gh api "repos/adcontextprotocol/adcp/contents/docs/building/by-layer/L1/security.mdx?ref=v$SPEC" --jq '.content' | base64 -d
 
-**Never type a version into the ref or a dist/ path segment** — derive it from the installed SDK. The SDK is a CROSS-CHECK, not the authority; it can diverge from the spec.
+    GRADING=$(cat .storyboard-version)
+    gh api "repos/adcontextprotocol/adcp/contents/dist/compliance/$GRADING/<path>?ref=v$GRADING" --jq '.content' | base64 -d
+
+**Derive each ref and dist/ path segment from its corresponding pin.** The SDK is a CROSS-CHECK, not the authority; it can diverge from the spec.
 - **Why:** grounding protocol behavior in downstream artifacts instead of the written spec has produced features built inverse to the spec.
 - **Enforcement:** reviewers reject protocol-behavior changes that don't cite the spec. Background: [docs/adcp-spec-version.md](docs/adcp-spec-version.md).
 
