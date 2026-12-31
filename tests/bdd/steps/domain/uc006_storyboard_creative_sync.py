@@ -56,6 +56,7 @@ from tests.bdd.steps.domain.uc006_sync_creatives import (
 )
 from tests.bdd.steps.generic._account_resolution import ensure_tenant_principal
 from tests.bdd.steps.generic._dispatch import dispatch_via_client
+from tests.e2e.webhook_capture_service import PEER_FEATURES_TOOL
 from tests.factories.creative import format_option_ref_for_scope
 from tests.factories.creative_asset import (
     build_assets,
@@ -159,7 +160,7 @@ def _verified_replacement(ctx: dict, source: str, *, off_list: bool = False, unc
     key = mint_id("provenance")
     url = ctx["env"].serve_peer_tool(
         key,
-        "get_creative_features",
+        PEER_FEATURES_TOOL,
         {
             "results": [{"feature_id": "ai_generated", "value": True, "confidence": 0.97}],
             "detail_url": "https://private.example/report",
@@ -216,7 +217,7 @@ def given_digital_capture(ctx: dict) -> None:
 
 @then(parsers.parse("the number of provenance evaluations is {count:d}"))
 def then_verifier_count(ctx: dict, count: int) -> None:
-    calls = ctx["env"].peer_tool_calls(ctx["verifier_key"], "get_creative_features")
+    calls = ctx["env"].peer_tool_calls(ctx["verifier_key"], PEER_FEATURES_TOOL)
     assert len(calls) == count
     for call in calls:
         assert call["feature_ids"] == ["ai_generated"]
