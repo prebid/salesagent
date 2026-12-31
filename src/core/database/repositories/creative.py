@@ -22,6 +22,7 @@ from src.core.database.models import (
     CreativeReview,
     Principal,
     Product,
+    SandboxCreativeAudit,
 )
 from src.core.database.repositories.base import Repository
 from src.core.database.repositories.effects import SessionEffectsMixin
@@ -121,6 +122,39 @@ class CreativeRepository(SessionEffectsMixin, Repository):
             Creative.creative_id == creative_id,
         )
         return self._session.scalars(stmt.with_for_update() if lock else stmt).first()
+
+    def accepted_sandbox_creative(self, creative_id: str, principal_id: str) -> Creative | None:
+        """Read the exact JSON that will commit, including on updates with in-memory SDK asset objects."""
+        self._session.flush()
+        row = self.get_by_id(creative_id, principal_id, lock=True)
+        if row:
+            self._session.refresh(row, attribute_names=["data"])
+        return row
+
+    def sandbox_audit(self, principal_id: str, account_id: str, creative_id: str) -> SandboxCreativeAudit | None:
+        return self._session.get(SandboxCreativeAudit, (self._tenant_id, principal_id, account_id, creative_id))
+
+    def record_sandbox_audit(
+        self, creative: Creative, account_id: str, product: Product, revision: str, observations: list[dict]
+    ) -> None:
+        """Called with the creative locked in the sync transaction. Never write a live receipt."""
+        if (product.tenant_id, product.seed_principal_id, product.seed_account_id) != (
+            self._tenant_id,
+            creative.principal_id,
+            account_id,
+        ) or creative.tenant_id != self._tenant_id:
+            raise ValueError("Invalid sandbox evidence scope")
+        self._session.merge(
+            SandboxCreativeAudit(
+                tenant_id=self._tenant_id,
+                principal_id=creative.principal_id,
+                account_id=account_id,
+                creative_id=creative.creative_id,
+                product_id=product.product_id,
+                revision=revision,
+                observations=observations,
+            )
+        )
 
     def get_by_ids(self, creative_ids: list[str], principal_id: str) -> list[Creative]:
         """Get multiple creatives by their IDs for a principal within the tenant.

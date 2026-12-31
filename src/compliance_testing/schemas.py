@@ -27,6 +27,9 @@ from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse5 as LibrarySeedSuccess,
 )
 from adcp.types.domains.compliance.comply_test_controller_response import (
+    ComplyTestControllerResponse6 as LibraryAuditSuccess,
+)
+from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse8 as LibraryControllerError,
 )
 
@@ -91,6 +94,10 @@ class ComplySeedSuccess(LibrarySeedSuccess, ComplyTestControllerResult):
 
 class ComplyStateTransitionSuccess(LibraryStateTransitionSuccess, ComplyTestControllerResult):
     """A ``force_*`` scenario moved an entity from ``previous_state`` to ``current_state``."""
+
+
+class ComplyAuditSuccess(LibraryAuditSuccess, ComplyTestControllerResult):
+    """Sandbox observations for the accepted revision."""
 
 
 class ComplyControllerError(LibraryControllerError, ComplyTestControllerResult):
