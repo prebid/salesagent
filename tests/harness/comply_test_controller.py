@@ -90,9 +90,6 @@ class ComplyTestControllerEnv(IntegrationEnv):
 
     def assert_private_inventory(self, product_id: str) -> None:
         """Exercise discovery with a real second holder and with the owner's live account."""
-        from src.core.resolved_identity import identity_of
-        from src.core.schemas import GetProductsRequest
-        from src.core.tools.products import _get_products_impl
         from tests.factories.account import seed_default_account
 
         tenant = self.setup_caller(sandbox=False)
@@ -101,15 +98,22 @@ class ComplyTestControllerEnv(IntegrationEnv):
         seed_default_account(self._tenant_id, other.principal_id, account_id=sandbox)
         self._commit_factory_data()
 
-        def offered(principal_id: str, account_id: str) -> set[str]:
-            identity = identity_of(self._tenant_id, principal_id, account_id)
-            request = GetProductsRequest(brief="Display and video inventory", brand={"domain": self.CALLER_BRAND})
-            result = asyncio.run(_get_products_impl(request, identity))
-            return {product.product_id for product in result.products}
+        assert product_id in self.discover_products(self._principal_id, sandbox)
+        assert product_id not in self.discover_products(self._principal_id, self.caller_account_id(False))
+        assert product_id not in self.discover_products(other.principal_id, sandbox)
 
-        assert product_id in offered(self._principal_id, sandbox)
-        assert product_id not in offered(self._principal_id, self.caller_account_id(False))
-        assert product_id not in offered(other.principal_id, sandbox)
+    def discover_products(self, principal_id: str | None = None, account_id: str | None = None) -> set[str]:
+        """Read the same catalogue as the runner, resolving the account afresh."""
+        from src.core.resolved_identity import identity_of
+        from src.core.schemas import GetProductsRequest
+        from src.core.tools.products import _get_products_impl
+
+        identity = identity_of(
+            self._tenant_id, principal_id or self._principal_id, account_id or self.caller_account_id(True)
+        )
+        request = GetProductsRequest(brief="Display and video inventory", brand={"domain": self.CALLER_BRAND})
+        result = asyncio.run(_get_products_impl(request, identity))
+        return {product.product_id for product in result.products}
 
     def is_offered(self, product_id: str) -> bool:
         """Whether ``get_products`` would offer *product_id*, without converting it (an unpriced row cannot be)."""
