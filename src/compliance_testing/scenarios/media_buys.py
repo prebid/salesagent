@@ -32,4 +32,5 @@ class MediaBuyScenarios(ScenarioBase):
         # An authenticated caller can target a buy by id without naming its account.
         # With no caller the same sandbox gate as a seed must refuse before any lookup.
         identity = self._caller or self._writable("force_media_buy_purge")
-        return purge_media_buy(identity, required(media_buy_id, "media_buy_id"))
+        target = self._account.account.account_id if self._account is not None else None
+        return purge_media_buy(identity, required(media_buy_id, "media_buy_id"), account_id=target)

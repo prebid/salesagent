@@ -85,6 +85,10 @@ def fixture_account(identity: ResolvedIdentity, value: Any) -> AccountIdentity |
     return sandbox_account(identity, reference) if reference is not None else None
 
 
+#: Fixture fields a pre-provisioned row may leave unset; an unset stored value does not diverge.
+_OPTIONAL_TERMS = ("billing", "payment_terms")
+
+
 def _account_shape(account: Account) -> dict[str, Any]:
     return {
         "brand_domain": brand_key_parts(account.brand)[0],
@@ -93,6 +97,7 @@ def _account_shape(account: Account) -> dict[str, Any]:
         "sandbox": bool(account.sandbox),
         "status": account.status,
         "billing": account.billing,
+        "payment_terms": account.payment_terms,
     }
 
 
@@ -105,8 +110,7 @@ def _wanted_account_shape(fixture: Mapping[str, Any]) -> dict[str, Any]:
         "sandbox": bool(fixture.get("sandbox", False)),
         "status": fixture.get("status", "active"),
     }
-    if fixture.get("billing") is not None:
-        wanted["billing"] = fixture["billing"]
+    wanted.update({field: fixture[field] for field in _OPTIONAL_TERMS if fixture.get(field) is not None})
     return wanted
 
 
@@ -144,7 +148,7 @@ def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[st
                     raise TestControllerError("NOT_FOUND", "Account not found")
                 raise TestControllerError("FORBIDDEN", "Cannot seed a live account")
             stored = _account_shape(existing)
-            fields = [f for f in diverging(stored, wanted) if not (f == "billing" and stored["billing"] is None)]
+            fields = [f for f in diverging(stored, wanted) if not (f in _OPTIONAL_TERMS and stored[f] is None)]
             if existing.seed_fixture is not None:
                 fields.extend(fixture_changes(existing.seed_fixture, fixture))
             if not existing.sandbox and fields:
@@ -157,8 +161,7 @@ def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[st
         if len(name) > 255:
             raise TestControllerError("INVALID_PARAMS", "brand.domain and operator exceed the stored name length")
         created_fields: dict[str, object] = {"sandbox": wanted["sandbox"], "seed_fixture": dict(fixture)}
-        if "billing" in wanted:
-            created_fields["billing"] = wanted["billing"]
+        created_fields.update({field: wanted[field] for field in _OPTIONAL_TERMS if field in wanted})
         repo.create(
             AccountRepository.build_row(
                 tenant_id=identity.tenant_id,
