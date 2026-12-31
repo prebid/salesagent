@@ -624,3 +624,5 @@ Feature: BR-UC-032 Compliance Test Controller (Sandbox-Only)
     When the buyer assigns a creative that claims a disclosure carveout
     Then the Runner reads the verifier observation for that creative
     And another sandbox account receives NOT_FOUND for the same creative
+    When the assigning buyer revises the creative and the verifier reports no observations
+    Then the Runner sees no evidence from the earlier revision

@@ -161,28 +161,34 @@ def audit_placement(ctx):
     assert "query_provenance_audit_observations" in wire_field(ctx, "scenarios")
 
 
-@when("the buyer assigns a creative that claims a disclosure carveout")
-def assign_creative(ctx):
+def _assign_revision(ctx, oversight, evidence):
     from unittest.mock import patch
 
     from tests.bdd.steps.generic._dispatch import dispatch_via_client
-    from tests.harness.provenance_audit import audit_creative, verifier_result
+    from tests.harness.provenance_audit import audit_creative
 
     with patch("src.compliance_testing.provenance.call_mcp_tool") as dial:
         dial.return_value.is_error = False
-        dial.return_value.structured_content = verifier_result("edited")
+        dial.return_value.structured_content = evidence
         dispatch_via_client(
             ctx,
             "sync_creatives",
             {
                 "account": {"account_id": "first"},
-                "creatives": [audit_creative("edited")],
+                "creatives": [audit_creative(oversight)],
                 "assignments": [{"creative_id": "probe", "package_id": "placement"}],
-                "idempotency_key": "sandbox-provenance-assignment",
+                "idempotency_key": f"sandbox-provenance-assignment-{oversight}",
             },
         )
         assert not ctx["result"].is_error, ctx["result"]
         dial.assert_awaited_once()
+
+
+@when("the buyer assigns a creative that claims a disclosure carveout")
+def assign_creative(ctx):
+    from tests.harness.provenance_audit import verifier_result
+
+    _assign_revision(ctx, "edited", verifier_result("edited"))
 
 
 @then("the Runner reads the verifier observation for that creative")
@@ -194,6 +200,20 @@ def read_observation(ctx):
 
 @then("another sandbox account receives NOT_FOUND for the same creative")
 def other_account(ctx):
+    original = ctx["account"]
     ctx["account"] = {"sandbox": True, "account_id": "other"}
     invoke(ctx, "query_provenance_audit_observations", creative_id="probe")
     assert wire_field(ctx, "error") == "NOT_FOUND"
+    ctx["account"] = original
+
+
+@when("the assigning buyer revises the creative and the verifier reports no observations")
+def revise_creative(ctx):
+    _assign_revision(ctx, "directed", {"results": [{"feature_id": "ai_generated", "value": False}]})
+
+
+@then("the Runner sees no evidence from the earlier revision")
+def read_revised_observation(ctx):
+    invoke(ctx, "query_provenance_audit_observations", creative_id="probe")
+    assert wire_field(ctx, "success")
+    assert wire_field(ctx, "audit_observations") == []
