@@ -81,8 +81,12 @@ def _upload(creative_id: str, fixture: Mapping[str, Any]) -> dict[str, Any]:
     return {"name": creative_id, **item, "creative_id": creative_id}
 
 
-def _sync(identity: AccountIdentity, upload: dict[str, Any], *, dry_run: bool) -> Any:
-    """The ``sync_creatives`` result for *upload*, as the service reports it for this caller."""
+def _sync(identity: AccountIdentity, upload: dict[str, Any], *, dry_run: bool, fixed_status: bool = False) -> Any:
+    """The ``sync_creatives`` result for *upload*, as the service reports it for this caller.
+
+    With *fixed_status* the sync routes as an auto-approving tenant, so no reviewer is
+    queued that could later overwrite the status the fixture sets.
+    """
     creative_id = upload["creative_id"]
     try:
         req = SyncCreativesRequest.model_validate(
@@ -95,8 +99,9 @@ def _sync(identity: AccountIdentity, upload: dict[str, Any], *, dry_run: bool) -
         )
     except ValidationError as exc:
         raise TestControllerError("INVALID_PARAMS", f"creative {creative_id!r}: {exc.errors()[0]['msg']}") from exc
+    tenant = identity.tenant.model_copy(update={"approval_mode": "auto-approve"}) if fixed_status else identity.tenant
     result = sync_creatives(
-        req, identity=identity, principal_id=identity.principal.principal_id, tenant=identity.tenant
+        req, identity=identity, principal_id=identity.principal.principal_id, tenant=tenant
     ).creatives[0]
     if result.errors:
         raise TestControllerError("INVALID_PARAMS", f"creative {creative_id!r} was refused: {result.errors[0].message}")
@@ -125,7 +130,7 @@ def seed_creative(identity: AccountIdentity, creative_id: str, fixture: Mapping[
             fields.append("status")
         refuse_divergence("creative", creative_id, fields)
         return SeedOutcome(created=False, message=f"creative {creative_id!r} already seeded")
-    _sync(identity, upload, dry_run=False)
+    _sync(identity, upload, dry_run=False, fixed_status=status is not None)
     if status is not None:
         with CreativeUoW(identity.tenant_id) as uow:
             assert uow.creatives is not None

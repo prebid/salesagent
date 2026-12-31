@@ -126,7 +126,10 @@ def _pricing_terms(product: Any, package: Mapping[str, Any], currency: str) -> d
 def _fixture_state(fixture: Mapping[str, Any]) -> tuple[int | None, datetime | None]:
     """The ``revision`` and ``confirmed_at`` a fixture states, or None for each it omits."""
     revision = fixture.get("revision")
-    return (int(revision) if revision is not None else None), _instant(fixture.get("confirmed_at"), "confirmed_at")
+    # core/media-buy.json: revision is a strict integer, minimum 1.
+    if revision is not None and (type(revision) is not int or revision < 1):
+        raise TestControllerError("INVALID_PARAMS", f"revision must be an integer of at least 1: {revision!r}")
+    return revision, _instant(fixture.get("confirmed_at"), "confirmed_at")
 
 
 def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
@@ -140,6 +143,7 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
     status = _status(fixture, media_buy_id)
     start = _instant(fixture.get("start_time"), "start_time") or datetime.now(UTC)
     end = _instant(fixture.get("end_time"), "end_time") or start + _DEFAULT_FLIGHT
+    revision, confirmed_at = _fixture_state(fixture)
     buy = MediaBuy(
         media_buy_id=media_buy_id,
         tenant_id=identity.tenant_id,
@@ -155,6 +159,7 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
         start_time=start,
         end_time=end,
         status=status,
+        creative_deadline=_instant(fixture.get("creative_deadline"), "creative_deadline"),
         raw_request=dict(fixture),
     )
     with MediaBuyUoW(identity.tenant_id) as uow:
@@ -214,7 +219,6 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
         if total is None:
             buy.budget = sum((row.budget for row in buy.packages if row.budget is not None), Decimal(0))
         uow.media_buys.create(buy, seller_committed=status.seller_confirmed)
-        revision, confirmed_at = _fixture_state(fixture)
         # A fixture describes a buy at a state it already reached; MediaBuy refuses both
         # values in its constructor, and the repository is their one writer.
         uow.media_buys.restore_state(buy, revision=revision, confirmed_at=confirmed_at)
