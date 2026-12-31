@@ -416,6 +416,24 @@ class TestGAMProductUnavailableRaiseSites:
         [
             ("product_config_missing", lambda: None),
             ("no_inventory_targeting", _make_product_without_inventory),
+            (
+                "dynamic_variant_missing_activation_key",
+                lambda: Product(
+                    product_id="prod_test",
+                    implementation_config={"targeted_ad_unit_ids": ["123456"]},
+                    is_dynamic_variant=True,
+                    activation_key=None,
+                ),
+            ),
+            (
+                "dynamic_variant_empty_activation_key",
+                lambda: Product(
+                    product_id="prod_test",
+                    implementation_config={"targeted_ad_unit_ids": ["123456"]},
+                    is_dynamic_variant=True,
+                    activation_key={},
+                ),
+            ),
         ],
     )
     def test_product_unavailable_raise_sites(self, adapter, sample_request, sample_packages, condition, make_product):

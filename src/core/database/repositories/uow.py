@@ -301,15 +301,18 @@ class ProductUoW(_OffersProducts, BaseUoW):
 
     products: ProductRepository | None
     publishers: PublisherRepository | None
+    adapter_configs: AdapterConfigRepository | None
 
     def _init_repos(self) -> None:
         assert self._session is not None
         self.products = ProductRepository(self._session, self._tenant_id)
         self.publishers = PublisherRepository(self._session, self._tenant_id)
+        self.adapter_configs = AdapterConfigRepository(self._session, self._tenant_id)
 
     def _clear_repos(self) -> None:
         self.products = None
         self.publishers = None
+        self.adapter_configs = None
 
 
 class WorkflowUoW(BaseUoW):
