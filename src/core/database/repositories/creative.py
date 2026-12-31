@@ -461,12 +461,18 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         self._session.add(review)
         return review
 
-    def get_provenance_policies(self) -> list[dict]:
+    def get_provenance_policies(self, *, sandbox_principal_id: str | None = None) -> list[dict]:
         """Get creative_policy dicts from products that require AI provenance.
 
         Returns list of creative_policy dicts where provenance_required is True.
         """
-        tenant_products = self._session.scalars(select(Product).filter_by(tenant_id=self._tenant_id)).all()
+        from src.core.database.repositories.product import visible_to
+
+        tenant_products = self._session.scalars(
+            select(Product)
+            .where(Product.tenant_id == self._tenant_id, visible_to(self._tenant_id, sandbox_principal_id))
+            .order_by(Product.seed_principal_id.is_not(None), Product.product_id)
+        ).all()
         return [
             p.creative_policy
             for p in tenant_products

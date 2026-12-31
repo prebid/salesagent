@@ -267,6 +267,7 @@ def seed_storyboard_tenant() -> str:
     from src.core.database.database_session import get_db_session
     from src.core.database.models import (
         Account,
+        AdapterConfig,
         AgentAccountAccess,
         CurrencyLimit,
         Product,
@@ -279,6 +280,7 @@ def seed_storyboard_tenant() -> str:
         CurrencyLimitSetup,
         ProductSpec,
         TenantSetup,
+        build_adapter_config,
         build_currency_limits,
         build_tenant,
     )
@@ -325,31 +327,29 @@ def seed_storyboard_tenant() -> str:
         else:
             tenant_id = str(uuid.uuid4())
             now = datetime.now(UTC)
-            session.add(
-                build_tenant(
-                    TenantSetup(
-                        tenant_id=tenant_id,
-                        name="Storyboard Conformance Tenant",
-                        subdomain=STORYBOARD_SUBDOMAIN,
-                        virtual_host=STORYBOARD_VIRTUAL_HOST,
-                        account_sandbox=account_sandbox,
-                        billing_plan="test",
-                        enable_axe_signals=False,
-                        is_active=True,
-                        authorized_emails=["storyboard@example.com"],
-                        authorized_domains=None,
-                        advertising_policy=unchecked_advertising_policy(),
-                        auto_approve_format_ids=["display_300x250_image", "display_728x90_image", "video_standard_30s"],
-                        human_review_required=False,
-                        auth_setup_mode=False,
-                        adapter="mock",
-                        principal_token=STORYBOARD_TOKEN,
-                        currency_limits=currency_limits,
-                    ),
-                    now=now,
-                )
+            setup = TenantSetup(
+                tenant_id=tenant_id,
+                name="Storyboard Conformance Tenant",
+                subdomain=STORYBOARD_SUBDOMAIN,
+                virtual_host=STORYBOARD_VIRTUAL_HOST,
+                account_sandbox=account_sandbox,
+                billing_plan="test",
+                enable_axe_signals=False,
+                is_active=True,
+                authorized_emails=["storyboard@example.com"],
+                authorized_domains=None,
+                advertising_policy=unchecked_advertising_policy(),
+                auto_approve_format_ids=["display_300x250_image", "display_728x90_image", "video_standard_30s"],
+                human_review_required=False,
+                auth_setup_mode=False,
+                adapter="mock",
+                principal_token=STORYBOARD_TOKEN,
+                currency_limits=currency_limits,
             )
+            session.add(build_tenant(setup, now=now))
             try:
+                session.flush()
+                session.add(build_adapter_config(setup, now=now))
                 session.commit()
                 print(f"  ✓ Created tenant (ID: {tenant_id})")
             except Exception as e:
@@ -359,6 +359,27 @@ def seed_storyboard_tenant() -> str:
                 if not existing:
                     raise ValueError("Failed to create or find the storyboard tenant") from e
                 tenant_id = existing.tenant_id
+
+        adapter = session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).one_or_none()
+        if adapter is None:
+            adapter = build_adapter_config(
+                TenantSetup(
+                    name="Storyboard Conformance Tenant",
+                    virtual_host=STORYBOARD_VIRTUAL_HOST,
+                    tenant_id=tenant_id,
+                    adapter="mock",
+                )
+            )
+            session.add(adapter)
+        if adapter.adapter_type != "mock":
+            raise ValueError("Storyboard tenant requires the mock adapter")
+        config = adapter.config_json or {}
+        # total_budget_redistribution exercises 40 million impressions in one package.
+        adapter.config_json = {
+            **config,
+            "test_behavior": {**config.get("test_behavior", {}), "max_impressions": 100_000_000},
+        }
+        session.commit()
 
         # Its own principal: a token resolves only INSIDE its tenant.
         existing_principal = find_principal_by_token_hash(session, hash_token(STORYBOARD_TOKEN))

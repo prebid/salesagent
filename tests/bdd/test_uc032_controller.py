@@ -143,8 +143,4 @@ def priced(ctx, product_id):
         fixture={"pricing_model": "cpm", "currency": "USD", "floor_price": 22.0},
     )
     assert wire_field(ctx, "success")
-    assert ctx["env"].is_offered(product_id)
-    from src.core.database.repositories.uow import ProductUoW
-
-    with ProductUoW(ctx["env"]._tenant_id) as uow:
-        assert not uow.list_offered([product_id], sandbox_principal_id="other_buyer")
+    ctx["env"].assert_private_inventory(product_id)

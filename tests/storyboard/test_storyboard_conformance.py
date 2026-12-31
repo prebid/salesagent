@@ -371,7 +371,7 @@ def _graded_compliance_dir() -> str:
       ``PRODUCT_NOT_FOUND`` — measured as 4 of the 7 webhook_emission failures in run
       innet_200926_0635.
 
-    * the sandbox account for measurement discovery (see correct_measurement_account).
+    * sandbox accounts for controller-seeded discovery (see correct_sandbox_accounts).
 
     Everything else is copied through byte-for-byte. These are local stand-ins until the
     fixes land upstream.
@@ -380,7 +380,7 @@ def _graded_compliance_dir() -> str:
     dest = source.parent.parent / f"{source.parent.name}-corrected" / source.name
     tree = corrected_vectors.corrected_compliance_tree(source, dest)
     corrected_storyboards.correct_webhook_emission(tree)
-    corrected_storyboards.correct_measurement_account(tree)
+    corrected_storyboards.correct_sandbox_accounts(tree)
     return str(tree)
 
 
@@ -720,6 +720,29 @@ def _drain_grading_replay_rows() -> None:
         session.commit()
 
 
+# TRACK_ORDER in the SDK omits "security" from the per-step record.
+# The summary still reports both failures and the executed storyboard IDs.
+_REQUIRED_SECURITY = frozenset({"comply_controller_mode_gate", "security_baseline"})
+
+
+def _require_security_checks(protocol: str, summary: dict[str, Any], checks: list[dict[str, Any]]) -> None:
+    for check in checks:
+        if check["storyboard_id"] in _REQUIRED_SECURITY:
+            check.update(status="fail", reason_kind="lost_pass")
+    for missing in sorted(_REQUIRED_SECURITY.difference(summary.get("storyboards_executed", []))):
+        checks.append(
+            {
+                "protocol": protocol,
+                "track": "security",
+                "storyboard_id": missing,
+                "step_id": "required_execution",
+                "status": "fail",
+                "reason_kind": "lost_pass",
+                "reason": "The runner did not execute this required security storyboard.",
+            }
+        )
+
+
 def _collect_checks(protocol: str) -> list[dict[str, Any]]:
     """One entry per (protocol, track, storyboard_id, step_id): a failure or a skip.
 
@@ -771,6 +794,7 @@ def _collect_checks(protocol: str) -> list[dict[str, Any]]:
     # Both pass ratchets apply only to measured runs. A missing real report must fail.
     if str(summary.get("agent_url", "")).startswith("stub://"):
         return checks
+    _require_security_checks(protocol, summary, checks)
     if (breach := _below_pass_floor(protocol, summary)) is not None:
         checks.append(breach)
     required = json.loads((_REPO_ROOT / "tests/storyboard/passing_steps.json").read_text())[protocol]
