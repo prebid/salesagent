@@ -4,7 +4,7 @@ import pytest
 from pytest_bdd import given, parsers, scenario, then, when
 
 from tests.bdd.steps._outcome_helpers import wire_field
-from tests.bdd.steps.generic._dispatch import dispatch_request
+from tests.bdd.steps.generic._dispatch import dispatch_request, gate_and_record
 
 pytestmark = [pytest.mark.requires_db, pytest.mark.usefixtures("installed_controller")]
 FEATURE = "features/BR-UC-032-compliance-test-controller.feature"
@@ -191,12 +191,11 @@ def read_package_context(ctx):
     from tests.harness.transport import Transport
 
     assert wire_field(ctx, "error") == "INVALID_PARAMS"
+    # A read-back: gated and recorded in place so it does not overwrite ctx["result"].
+    read_back = {"account": {"account_id": ctx["account"]["account_id"]}, "media_buy_ids": ["mb-context"]}
     for transport in (ctx["transport"], Transport.REST):
-        result = ctx["client"].call(
-            "get_media_buys",
-            {"account": {"account_id": ctx["account"]["account_id"]}, "media_buy_ids": ["mb-context"]},
-            transport,
-        )
+        gate_and_record(read_back)
+        result = ctx["client"].call("get_media_buys", read_back, transport)
         assert result.wire_response, result.error
         (buy,) = result.wire_response["media_buys"]
         assert buy["media_buy_id"] == "mb-context"
