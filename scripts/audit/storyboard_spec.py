@@ -61,6 +61,19 @@ class StoryboardAuditError(Exception):
 # ── Pinned version + declared capabilities ─────────────────────────────────
 
 
+def pass_floor(repo: Path, protocol: str) -> int:
+    """The same minimum pass count for grading and publication. Never default a missing floor to zero."""
+    path = repo / ".storyboard-pass-floor"
+    try:
+        recorded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise StoryboardAuditError(f"Cannot read {path}: {exc}") from exc
+    floor = recorded.get(protocol) if isinstance(recorded, dict) else None
+    if type(floor) is not int or floor < 0:
+        raise StoryboardAuditError(f"{path} must record a non-negative integer floor for {protocol!r}")
+    return floor
+
+
 def pinned_version(repo: Path) -> str:
     """Release to grade, independent of the seller's installed Python SDK."""
     pin = repo / ".storyboard-version"
@@ -1282,6 +1295,7 @@ __all__ = [
     "phase_index",
     "phase_is_graded",
     "phases",
+    "pass_floor",
     "pinned_version",
     "required_tools",
     "requires_capability",

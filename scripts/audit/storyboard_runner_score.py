@@ -42,6 +42,8 @@ def _score(path: Path, *, include_failures: bool = False) -> dict[str, Any]:
         "protocol": path.name[len("summary_") : -len(".json")],
         "run": path.parent.parent.name,
         **({"failures": data.get("failures") or []} if include_failures else {}),
+        "sdk_version": data.get("sdk_version"),
+        "adcp_version": data.get("adcp_version"),
         "passed": data.get("passed"),
         "failed": data.get("failed"),
         "skipped": data.get("skipped"),

@@ -55,6 +55,8 @@ selection_result:
 
 def _summary(passed: int, skipped_by_reason: dict[str, int], failures: list[dict[str, Any]]) -> dict[str, Any]:
     return {
+        "adcp_version": ROADMAP["pinned_version"],
+        "sdk_version": "16.6.0",
         "passed": passed,
         "failed": len(failures),
         "failures": failures,
@@ -233,6 +235,7 @@ def _fixed_roadmap(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
 
 def _write_run(root: Path, record: dict[str, Any]) -> None:
     """A run directory under *root*: both protocols' summaries, and *record* as mcp's runner record."""
+    (root / ".storyboard-pass-floor").write_text(json.dumps({"a2a": 8, "mcp": 12}), encoding="utf-8")
     run = root / "test-results" / "innet_010126_0000"
     (run / "storyboard").mkdir(parents=True)
     write_run_identity(run)
@@ -642,3 +645,31 @@ def test_summary_failure_without_track_steps_ranks_first(repo: Path) -> None:
     assert area["protocols"]["mcp"]["failed"] == 1
     assert area["storyboards"][0]["protocols"]["mcp"]["failed"] == 1
     assert board["roadmap"]["totals"]["failing"] == 3
+
+
+def test_downloaded_scores_include_the_asserted_floor_and_versions(repo: Path) -> None:
+    board = _build(repo)
+    assert [
+        (s["protocol"], s["passed"], s["pass_floor"], s["sdk_version"], s["spec_version"]) for s in board["scores"]
+    ] == [("a2a", 10, 8, "16.6.0", "3.2.14"), ("mcp", 10, 12, "16.6.0", "3.2.14")]
+    assert "| mcp | 10 | 12 | 16.6.0 | 3.2.14 |" in board_mod.render_markdown(board)
+
+
+@pytest.mark.parametrize("floors", [None, {}, {"mcp": 5}, {"mcp": -1, "a2a": 8}, {"mcp": 4, "a2a": False}])
+def test_scoreboard_refuses_missing_or_invalid_floors(repo: Path, floors: dict | None) -> None:
+    path = repo / ".storyboard-pass-floor"
+    if floors is None:
+        path.unlink()
+    else:
+        path.write_text(json.dumps(floors), encoding="utf-8")
+    with pytest.raises(storyboard_spec.StoryboardAuditError, match="storyboard-pass-floor"):
+        _build(repo)
+
+
+def test_scoreboard_refuses_a_different_grading_release(repo: Path) -> None:
+    path = next(repo.glob("test-results/*/storyboard/summary_mcp.json"))
+    data = json.loads(path.read_text())
+    data["adcp_version"] = "3.2.7"
+    path.write_text(json.dumps(data))
+    with pytest.raises(storyboard_spec.StoryboardAuditError, match="3.2.7"):
+        _build(repo)

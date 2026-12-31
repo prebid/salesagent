@@ -240,6 +240,8 @@ def test_runner_score_build_selects_the_newest_run_by_start_time(runs_by_start_t
         {
             "protocol": "mcp",
             "run": "010126_0000",
+            "sdk_version": None,
+            "adcp_version": None,
             "passed": 7,
             "failed": 2,
             "skipped": 1,

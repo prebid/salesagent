@@ -29,7 +29,7 @@ Output, under ``--out``:
     run             the test-results/<run> directory the scores came from, or null
     protocols       [str]
     scores          [{protocol, passed, failed, skipped, storyboards, skipped_by_reason}]
-                    the runner's OWN counts, per protocol
+                    the runner's OWN counts, per protocol, plus pass_floor, spec_version and sdk_version
     skip_reasons    [{reason, description, total, by_protocol: {protocol: n}}]
                     the runner's skipped_by_reason, summed across protocols, largest
                     first; description is the contract's, null for a reason it lacks
@@ -438,7 +438,15 @@ def build(
     protocols = [s["protocol"] for s in score["scores"]]
     steps, bundles = read_run(repo / "test-results" / score["run"] if score["run"] else None, protocols)
     for protocol_score in score["scores"]:
-        _include_summary_failures(steps, protocol_score["protocol"], protocol_score.pop("failures"))
+        protocol = protocol_score["protocol"]
+        reported = protocol_score.pop("adcp_version")
+        if reported is not None and reported != roadmap["pinned_version"]:
+            raise storyboard_spec.StoryboardAuditError(
+                f"{protocol} summary graded AdCP {reported}, expected {roadmap['pinned_version']}"
+            )
+        protocol_score["spec_version"] = roadmap["pinned_version"]
+        protocol_score["pass_floor"] = storyboard_spec.pass_floor(repo, protocol)
+        _include_summary_failures(steps, protocol, protocol_score.pop("failures"))
     outcomes = run_outcomes(steps, bundles)
     measured = outcomes is not None
     items = build_items(roadmap["rows"], outcomes)
@@ -475,6 +483,19 @@ def render_markdown(board: dict[str, Any]) -> str:
         storyboard_runner_score.render({"run": board["run"], "scores": board["scores"], "runs_available": []}).rstrip(),
         "",
     ]
+    if board["scores"]:
+        lines += [
+            "#### Grading baseline",
+            "",
+            "| Protocol | Passed | Pass floor | Runner SDK | AdCP |",
+            "|---|---:|---:|---|---|",
+        ]
+        for score in board["scores"]:
+            lines.append(
+                f"| {score['protocol']} | {score['passed']} | {score['pass_floor']} | "
+                f"{score['sdk_version'] or 'unknown'} | {score['spec_version']} |"
+            )
+        lines.append("")
     if board["skip_reasons"]:
         lines += ["#### Skips by reason", "", "| reason | " + " | ".join(board["protocols"]) + " |"]
         lines.append("|---|" + "---|" * len(board["protocols"]))
