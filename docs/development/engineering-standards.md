@@ -72,7 +72,39 @@ needs, not the files the change happens to open:
   `.duplication-baseline`, not folded into an unrelated change.
 - **Split independent work** when each part can be reviewed and merged on
   its own; keep coupled changes together rather than splitting to shrink
-  a diff.
+  a diff. A typical sequence: a preparatory `refactor:` with no behavior
+  change, then the new helper with its first caller, then each further
+  caller, then deletion of the old path. Harness support that a
+  scenario needs can land first, as its own pull request. Each PR leaves
+  `main` green.
+
+What that means for the diff:
+
+- **One behavior change per pull request.** A second one, however small
+  or close by, is a second pull request.
+- **No unrelated refactors, renames, moves or re-documentation** outside
+  the change's scope.
+- **No formatting-only churn**: no import reorders, rewrapped comments or
+  reworded docstrings on lines the change does not otherwise need.
+- **No dependency or lockfile changes the outcome does not need.**
+  Version bumps and dependency floors are their own pull request; when
+  the outcome needs one, regenerate `uv.lock` with the uv version in
+  `.uv-version` so the lock's `revision` stays put.
+- **Only the change's own commits.** A change that depends on another
+  open pull request says "stacked on #N" in its description and merges
+  after it; it never copies that pull request's changes. A stack names
+  every pull request in it in each description and merges bottom-up.
+- **Tests and docs ship with the change; nothing else does.** In: the
+  tests and BDD scenario that prove it, the docs whose rule it alters,
+  and the allowlist or baseline entries it removes. Out: tidying
+  neighbouring tests, docs for other features, and harness capabilities
+  the change's own scenario does not need.
+- **Review asks outside the scope become follow-up issues**, linked
+  from "Out of scope", not more commits
+  ([§ Review the change](#review-the-change)).
+- **Size: a soft target of about 500 changed lines across about 15
+  files**, not counting `uv.lock`, ratchet baselines and generated
+  files. Above it, the description says why the change cannot be split.
 
 ## Review the change
 
@@ -93,6 +125,14 @@ there.
   not edit, including one that standard's own section calls a defect,
   unless it makes the changed code behave wrongly. Name it so it becomes
   an issue; it is never a merge blocker.
+- Before merging a GAM behavior change, the affected BDD scenarios supported
+  on `e2e_rest` must pass against a live [GAM test network](ci-pipeline.md#gam-regression-d13-1477).
+  Contributors can run the reviewed commit on their own network or ask a
+  maintainer to run it on an approved test network. The maintainer keeps
+  control of the credentials. Record the tested commit and results under
+  Verification in the PR description. List any unsupported scenarios separately.
+  A run that prints `GAM: not configured` provides no evidence.
+  Track live-GAM failures separately on changes unrelated to GAM.
 - **An unverified concern is a question**, not a finding.
 - **Raise each concern once.** Group related findings into one comment,
   rather than a summary plus the same point inline.
@@ -208,6 +248,8 @@ may not rise. A flagged match in tier 1 or tier 3 gets extracted; an
 acceptable second copy, a coincidental match, or test or glue code that
 reads better repeated stays, wrapped in `# pylint: disable=duplicate-code` /
 `# pylint: enable=duplicate-code` with a one-line reason.
+
+Extract tier 1 and tier 3 duplication in the change that introduces it. The same deadline applies when a reviewer requests extraction under tier 2. A follow-up issue cannot replace required extraction.
 
 ## Follow the codebase's own conventions
 
@@ -358,6 +400,10 @@ claims a thoroughness that never executes.
   `test_architecture_bdd_wire_discipline.py` catches both.
   `ctx["result"].assert_wire_error(...)` reads the real wire and is
   correct; the accessor is preferred because it is guarded.
+- **The scenario ships with the behavior.** Harness work the scenario
+  needs is part of the change, or a pull request that lands before it.
+  The one exception is an urgent production fix: it may merge first, and
+  its scenario is the next pull request.
 - **Cite schema divergence.** Generated `BR-*.feature` files can be
   edited locally (generation merges semantically); where a scenario is
   corrected against the pinned schema, add a comment citing the exact

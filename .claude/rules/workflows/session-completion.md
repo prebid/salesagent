@@ -29,17 +29,11 @@ make quality
 ```
 All checks must pass. If they fail, fix the issues before committing.
 
-**Why this step is not the only thing standing between you and a broken
-ratchet — and why it used to be.** `.pre-commit-config.yaml` files the Layer-2
+**Why the ratchets do not depend on this step alone.** `.pre-commit-config.yaml` files the Layer-2
 checks (the ratchet counters, docs-links, route-conflicts) under
 `stages: [pre-push]`, because the commit stage is capped at 12 fast hooks (D27).
-But this page's own workflow is "merged to main **locally**, no `git push`", so
-the pre-push stage never fires — and `.github/workflows/ci.yml` triggers only on
-`push`/`pull_request` to `main`/`develop`, so the "CI is authoritative" backstop
-never fires either. For a long stretch, `make quality` being *documented* here
-was the entire enforcement, and counts drifted unnoticed (salesagent-aemue.13).
-
-The ratchets no longer depend on you remembering:
+That stage runs only where the pre-push hook is installed, so the ratchets also
+run where they always execute:
 
 - the fast counters (type-ignore, fixme-citation, admin-raw-session,
   ruff-complexity) run in the unit suite —
@@ -68,7 +62,7 @@ There is no beads step here. Do NOT run `bd sync` in any form — the subcommand
 does not exist in bd 1.1.2 and errors; JSONL export is automatic, and the tracker
 replicates on its own (see [beads-workflow.md](beads-workflow.md)).
 
-**Important**: This is an ephemeral branch. No `git push`. Code is merged to main locally.
+**Important**: push the branch to your fork and open a pull request against `main`. Never merge locally into `main`.
 
 ### Step 6: Verify Clean State
 ```bash
@@ -80,13 +74,12 @@ Confirm:
 - All completed tasks are closed
 - Any remaining open tasks have clear descriptions
 
-## Ephemeral Branch Workflow
+## Branch and pull request workflow
 
-This project uses ephemeral branches:
 - Work happens on feature branches
-- Branches are merged to main **locally** (not pushed)
+- Push the branch to your fork and open a pull request against `main`; CI and review run there
+- Never merge locally into `main`; changes reach `main` only through a merged pull request
 - Nothing needs to be done for beads at commit time — one shared tracker, automatic
   export, automatic replication. Filing is globally visible the moment it happens,
   so `bd sync` and every sync variant are FORBIDDEN; `.claude/agents/executor.md`
   and `.claude/commands/team.md` carry the same prohibition as a hard rule.
-- No upstream tracking — don't run `git push`
