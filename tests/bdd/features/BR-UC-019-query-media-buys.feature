@@ -775,7 +775,7 @@ Feature: BR-UC-019 Query Media Buys
   # left out.
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buys-request.json pointer=/properties/status_filter
   # Graded by the storyboard step filter_media_buys (media_buy_ids with status_filter ["paused"]).
-  # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/read_filter_behavior.yaml pointer=/phases/0/steps/0
+  # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/protocols/media-buy/scenarios/read_filter_behavior.yaml pointer=/phases/0/steps/0
   @T-UC-019-local-ids-with-explicit-status-filter @invariant @BR-RULE-151 @schema-v3.1
   Scenario: media_buy_ids with an explicit status_filter leaves out a named buy in another status
     Given the principal "buyer-001" owns media buy "mb-001" with status "active"
@@ -1353,7 +1353,7 @@ Feature: BR-UC-019 Query Media Buys
   # and after update; collection_list read-back is ungraded there.
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/targeting.json pointer=/properties/property_list
   # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/targeting.json pointer=/properties/collection_list
-  # @source repo=adcp ref=v3.2.7 path=dist/compliance/3.2.7/protocols/media-buy/scenarios/inventory_list_targeting.yaml pointer=/phases/verify_create_persisted
+  # @source repo=adcp ref=v3.2.14 path=dist/compliance/3.2.14/protocols/media-buy/scenarios/inventory_list_targeting.yaml pointer=/phases/verify_create_persisted
   @T-UC-019-partition-targeting-rehydration @partition @targeting_overlay @schema-v3.1
   Scenario Outline: targeting_overlay rehydration - <partition>
     Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
