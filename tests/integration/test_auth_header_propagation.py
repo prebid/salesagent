@@ -83,6 +83,8 @@ class TestAuthConfigForwardedToGuardedSeam:
             auth_header="Authorization",
             timeout=45,
             sign=None,
+            exact_endpoint=False,
+            max_attempts=3,
         )
 
     @pytest.mark.asyncio
@@ -110,6 +112,8 @@ class TestAuthConfigForwardedToGuardedSeam:
             auth_header=None,
             timeout=30,
             sign=None,
+            exact_endpoint=False,
+            max_attempts=3,
         )
 
     @pytest.mark.asyncio
@@ -138,6 +142,8 @@ class TestAuthConfigForwardedToGuardedSeam:
             auth_header="Authorization",
             timeout=60,
             sign=None,
+            exact_endpoint=False,
+            max_attempts=3,
         )
 
     @pytest.mark.asyncio
@@ -165,6 +171,8 @@ class TestAuthConfigForwardedToGuardedSeam:
             auth_header=None,
             timeout=30,
             sign=None,
+            exact_endpoint=False,
+            max_attempts=3,
         )
 
     @pytest.mark.asyncio
@@ -218,6 +226,8 @@ class TestAuthConfigForwardedToGuardedSeam:
                 auth_header="Authorization",
                 timeout=30,
                 sign=None,
+                exact_endpoint=False,
+                max_attempts=3,
             ),
             call(
                 agent_url="https://standard.co/creative",
@@ -227,6 +237,8 @@ class TestAuthConfigForwardedToGuardedSeam:
                 auth_header=None,
                 timeout=30,
                 sign=None,
+                exact_endpoint=False,
+                max_attempts=3,
             ),
             call(
                 agent_url="https://custom.co/creative",
@@ -236,6 +248,8 @@ class TestAuthConfigForwardedToGuardedSeam:
                 auth_header="x-api-key",
                 timeout=30,
                 sign=None,
+                exact_endpoint=False,
+                max_attempts=3,
             ),
         ]
 
@@ -276,6 +290,8 @@ class TestRequestSignerForwardedToGuardedSeam:
             auth_header="Authorization",
             timeout=30,
             sign=signer,
+            exact_endpoint=False,
+            max_attempts=3,
         )
 
     @pytest.mark.asyncio
@@ -306,4 +322,6 @@ class TestRequestSignerForwardedToGuardedSeam:
             auth_header="Authorization",
             timeout=30,
             sign=signer,
+            exact_endpoint=False,
+            max_attempts=3,
         )

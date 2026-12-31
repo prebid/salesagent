@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from adcp.types.domains.core.provenance import Provenance
 from adcp.types.domains.core.representation_selection import (
     RepresentationSelection as LibraryRepresentationSelection,
 )
@@ -196,6 +197,8 @@ class PriorCreativeState:
     #: with the incoming one by value. ``None`` for a creative not resolved from a set.
     representation_selection: LibraryRepresentationSelection | None
 
+    provenance: Provenance | None = None
+
     @classmethod
     def from_row(cls, existing_creative) -> PriorCreativeState:
         row_data = existing_creative.data or {}
@@ -205,6 +208,9 @@ class PriorCreativeState:
             identity=CreativeFormatIdentity.from_row(existing_creative),
             upsert_fields={key: row_data.get(key) for key in _UPSERT_FIELDS},
             assets=row_data.get("assets"),
+            provenance=Provenance.model_validate(row_data["provenance"])
+            if row_data.get("provenance") is not None
+            else None,
             assets_are_buyer_submitted=bool(row_data.get("assets_are_buyer_submitted")),
             representation_selection=None
             if selection is None
@@ -248,6 +254,8 @@ def comparison_changes(
     ``_update_existing_creative`` derive from one projection by construction.
     """
     changes: list[str] = []
+    if creative.provenance != prior.provenance:
+        changes.append("provenance")
     if creative.name != prior.name:
         changes.append("name")
 
@@ -1080,6 +1088,12 @@ def _update_existing_creative(
 
     # `data` carries the agent's enrichment and is what gets PERSISTED. It is deliberately
     # not what the result below reports on.
+    # A resync may also add a package. The assignment gate still checks the
+    # destination and matches the receipt against the complete evaluation input.
+    if not changes:
+        for key in ("provenance_receipt", "audit_observations"):
+            if key in (existing_creative.data or {}):
+                data[key] = existing_creative.data[key]
     creative_repo.update_data(existing_creative, data)
 
     # Record result for updated creative, from the buyer's submission and the row's prior

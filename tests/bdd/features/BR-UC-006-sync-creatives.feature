@@ -913,8 +913,8 @@ Feature: BR-UC-006 Sync Creative Assets
   @T-UC-006-rule-094-inv2 @invariant @BR-RULE-094
   Scenario: INV-2 — provenance present when required passes normally
     Given the Buyer is authenticated
-    And a product with creative_policy.provenance_required = true
     And a creative with provenance metadata
+    And the creative is assigned to a product with creative_policy.provenance_required = true
     When the Buyer Agent syncs the creative
     Then the response is compliant with the sync_creatives success spec
     And the creative should be processed normally
@@ -933,8 +933,8 @@ Feature: BR-UC-006 Sync Creative Assets
   @T-UC-006-rule-094-inv4 @invariant @BR-RULE-094
   Scenario: INV-4 — creative_policy null on product means check skipped
     Given the Buyer is authenticated
-    And a product with creative_policy = null
     And a creative with no provenance metadata
+    And the creative is assigned to a product with creative_policy = null
     When the Buyer Agent syncs the creative
     Then the response is compliant with the sync_creatives success spec
     And the creative should be processed normally
@@ -1107,11 +1107,11 @@ Feature: BR-UC-006 Sync Creative Assets
 
     Examples: Provenance partitions
       | partition                        | provenance_setup                        | policy_setup                                              | outcome                                          |
-      | provenance_present_required      | a creative with provenance metadata     | a product with creative_policy.provenance_required = true | the creative should be processed without warning |
+      | provenance_present_required      | a creative with provenance metadata     | the creative is assigned to a product with creative_policy.provenance_required = true | the creative should be processed without warning |
       | provenance_present_not_required  | a creative with provenance metadata     | no product with provenance_required                       | the creative should be processed without warning |
       | provenance_absent_not_required   | a creative without provenance metadata  | no product with provenance_required                       | the creative should be processed without warning |
-      | provenance_absent_when_required  | a creative without provenance metadata  | a product with creative_policy.provenance_required = true | the creatives entry carries error code "PROVENANCE_REQUIRED" |
-      | provenance_absent_not_required_explicitly | a creative without provenance metadata | a product with creative_policy.provenance_required = false | the creative should be processed without warning |
+      | provenance_absent_when_required  | a creative without provenance metadata  | the creative is assigned to a product with creative_policy.provenance_required = true | the creatives entry carries error code "PROVENANCE_REQUIRED" |
+      | provenance_absent_not_required_explicitly | a creative without provenance metadata | the creative is assigned to a product with creative_policy.provenance_required = false | the creative should be processed without warning |
 
   @T-UC-006-partition-assignments-structure @partition @assignments-structure
   Scenario Outline: Assignments array structure — <partition>
@@ -1426,12 +1426,12 @@ Feature: BR-UC-006 Sync Creative Assets
 
     Examples:
       | boundary_point                                                 | provenance_state                       | policy_state                                               | expected                                          |
-      | provenance present + policy requires provenance                | a creative with provenance metadata    | a product with creative_policy.provenance_required = true  | the creative should be processed without warning  |
-      | provenance absent + policy requires provenance                 | a creative without provenance metadata | a product with creative_policy.provenance_required = true  | the creatives entry carries error code "PROVENANCE_REQUIRED" |
+      | provenance present + policy requires provenance                | a creative with provenance metadata    | the creative is assigned to a product with creative_policy.provenance_required = true  | the creative should be processed without warning  |
+      | provenance absent + policy requires provenance                 | a creative without provenance metadata | the creative is assigned to a product with creative_policy.provenance_required = true  | the creatives entry carries error code "PROVENANCE_REQUIRED" |
       | provenance present + no provenance policy                      | a creative with provenance metadata    | no product with provenance_required                        | the creative should be processed without warning  |
       | provenance absent + no provenance policy                       | a creative without provenance metadata | no product with provenance_required                        | the creative should be processed without warning  |
-      | provenance absent + creative_policy is null                    | a creative without provenance metadata | a product with creative_policy = null                      | the creative should be processed without warning  |
-      | provenance absent + creative_policy exists but provenance_required=false | a creative without provenance metadata | a product with creative_policy.provenance_required = false | the creative should be processed without warning  |
+      | provenance absent + creative_policy is null                    | a creative without provenance metadata | the creative is assigned to a product with creative_policy = null                      | the creative should be processed without warning  |
+      | provenance absent + creative_policy exists but provenance_required=false | a creative without provenance metadata | the creative is assigned to a product with creative_policy.provenance_required = false | the creative should be processed without warning  |
 
   @T-UC-006-boundary-assignments-structure @boundary @assignments-structure
   Scenario Outline: Assignments structure boundary — <boundary_point>
@@ -1644,8 +1644,8 @@ Feature: BR-UC-006 Sync Creative Assets
 
   @T-UC-006-storyboard-provenance-required-rejection @uc006-storyboard-routing @storyboard-v3.1 @v3-1 @provenance @rejection
   Scenario: PROVENANCE_REQUIRED -- provenance object absent on creative under a policy that requires it
-    Given a product with creative_policy.provenance_required = true
-    And the Buyer Agent submits a creative whose manifest carries no provenance object at all
+    Given the Buyer Agent submits a creative whose manifest carries no provenance object at all
+    And the creative is assigned to a product with creative_policy.provenance_required = true
     When the Buyer Agent sends sync_creatives
     Then the response is compliant with the sync_creatives success spec
     And the per-creative result should report action "failed"
@@ -1657,8 +1657,8 @@ Feature: BR-UC-006 Sync Creative Assets
 
   @T-UC-006-storyboard-provenance-digital-source-type-missing @uc006-storyboard-routing @storyboard-v3.1 @v3-1 @provenance @rejection
   Scenario: PROVENANCE_DIGITAL_SOURCE_TYPE_MISSING -- provenance present but digital_source_type omitted
-    Given the tenant has a product with creative_policy.provenance_requirements.require_digital_source_type = true
-    And the Buyer Agent submits a creative whose provenance object omits digital_source_type
+    Given the Buyer Agent submits a creative whose provenance object omits digital_source_type
+    And the creative is assigned to a product with creative_policy.provenance_requirements.require_digital_source_type = true
     When the Buyer Agent sends sync_creatives
     Then the response is compliant with the sync_creatives success spec
     And the per-creative result should report action "failed"
@@ -1671,8 +1671,8 @@ Feature: BR-UC-006 Sync Creative Assets
 
   @T-UC-006-storyboard-provenance-disclosure-missing @uc006-storyboard-routing @storyboard-v3.1 @v3-1 @provenance @rejection
   Scenario: PROVENANCE_DISCLOSURE_MISSING -- provenance present but disclosure block omitted under require_disclosure_metadata
-    Given the tenant has a product with creative_policy.provenance_requirements.require_disclosure_metadata = true
-    And the Buyer Agent submits a creative whose provenance object lacks a disclosure block
+    Given the Buyer Agent submits a creative whose provenance object lacks a disclosure block
+    And the creative is assigned to a product with creative_policy.provenance_requirements.require_disclosure_metadata = true
     When the Buyer Agent sends sync_creatives
     Then the response is compliant with the sync_creatives success spec
     And the per-creative result should report action "failed"
@@ -1690,6 +1690,7 @@ Feature: BR-UC-006 Sync Creative Assets
     When the Buyer Agent sends sync_creatives with the corrected manifest
     Then the response is compliant with the sync_creatives success spec
     And the per-creative result's action should be "created" or "updated"
+    And the number of provenance evaluations is 1
     # provenance_enforcement Phase 6: the structural-rejection contract terminates in a
     # corrected acceptance. Buyer reads the rejection error codes from prior phases,
     # attaches a complete disclosure block, and represents an on-list verify_agent
@@ -1701,16 +1702,42 @@ Feature: BR-UC-006 Sync Creative Assets
     # provenance_enforcement: corrected resubmission terminates the rejection cascade
     # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/provenance_enforcement.yaml phase=accept_with_disclosure step=sync_creatives_with_disclosure
 
+  @T-UC-006-provenance-sandbox @provenance
+  Scenario: Sandbox provenance checks never dispatch a paid evaluation
+    Given the Buyer Agent submits a creative claiming digital_source_type "digital_capture"
+    And the request targets a sandbox account
+    And the assigned creative belongs to the named sandbox account
+    When the Buyer Agent sends sync_creatives
+    Then the response is compliant with the sync_creatives success spec
+    And the per-creative result's action should be "created" or "updated"
+    And the number of provenance evaluations is 0
+
+  @T-UC-006-provenance-off-list @provenance @rejection
+  Scenario: Provenance verifier not accepted by the destination
+    Given a replacement naming a verifier outside the booked product's list
+    When the Buyer Agent sends sync_creatives
+    Then the response is compliant with the sync_creatives success spec
+    And the per-creative result should report action "failed"
+    And the creatives entry carries error code "PROVENANCE_VERIFIER_NOT_ACCEPTED"
+    And the number of provenance evaluations is 0
+
+  @T-UC-006-provenance-no-list @provenance
+  Scenario: A product publishing no verifier list does not authorize a call
+    Given a replacement naming a verifier on a product without a verifier list
+    When the Buyer Agent sends sync_creatives
+    Then the response is compliant with the sync_creatives success spec
+    And the per-creative result's action should be "created" or "updated"
+    And the number of provenance evaluations is 0
+
   @T-UC-006-storyboard-provenance-claim-contradicted @uc006-storyboard-routing @schema-v3.1 @v3-1 @provenance @rejection @truth-of-claim
   Scenario: PROVENANCE_CLAIM_CONTRADICTED -- on-list verifier refutes buyer's digital_source_type claim
     Given the Buyer Agent submits a creative claiming digital_source_type "digital_capture"
-    And the on-list verifier responds with ai_generated true at confidence at least 0.9
-    When the seller invokes the verifier against the creative manifest
+    When the Buyer Agent sends sync_creatives
     Then the response is compliant with the sync_creatives success spec
     And the per-creative result should report action "failed"
     And the creatives entry carries error code "PROVENANCE_CLAIM_CONTRADICTED"
-    And the error details should include agent_url, feature_id, claimed_value, observed_value, and confidence
-    And the error details should NOT carry detail_url or verifier extension fields
+    And the number of provenance evaluations is 1
+    And the contradiction contains only the audit-safe evidence from the verifier
     # provenance_truth_of_claim: buyer claims digital_source_type=digital_capture (non-AI)
     # but the asset URL drives the seller's on-list verifier to return ai_generated:true.
     # Seller invokes the verifier (via get_creative_features on accepted_verifiers entry),
@@ -1720,11 +1747,6 @@ Feature: BR-UC-006 Sync Creative Assets
     # fields. This is the cross-tenant trust boundary.
     # provenance_truth_of_claim: verifier contradicts buyer claim; details bounded to audit-safe allowlist
     # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/provenance_truth_of_claim.yaml phase=reject_contradicted_claim step=sync_creatives_contradicted
-    # NOT IMPLEMENTED, deliberately: provenance verification is deferred feature work,
-    # tracked at https://github.com/prebid/salesagent/issues/1074 (accepted_verifiers on the
-    # creative policy, the outbound get_creative_features call, the
-    # PROVENANCE_CLAIM_CONTRADICTED refusal and its details class, and a verifier the e2e
-    # stack can reach). It stays expected-to-fail until that lands.
 
   # STORYBOARD CLAIM WITHDRAWN at the AdCP 3.2.1 pin — RESTORABLE BY DECLARING.
     # Gated upstream by the `creative` PROTOCOL, which AdCP 3.2 split creatives into and which this seller does not declare, so the claim that an AdCP storyboard grades this scenario is FALSE at 3.2.1

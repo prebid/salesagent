@@ -851,7 +851,7 @@ class TestCreateMediaBuyCreativeValidation:
             # enums/error-code.json). Not CREATIVE_REJECTED — no policy review runs here.
             with pytest.raises(AdCPValidationError) as exc_info:
                 _validate_creatives_before_adapter_call(
-                    [package], "test_tenant", "test_principal", session=session, stored=None
+                    [package], "test_tenant", "test_principal", session=session, sandbox=False, stored=None
                 )
 
             assert exc_info.value.details.reasons is not None
@@ -886,7 +886,7 @@ class TestCreateMediaBuyCreativeValidation:
         # the same way. The STATE travels per creative, as a problem, not as a sentence.
         with pytest.raises(AdCPGoneError) as exc_info:
             _validate_creatives_before_adapter_call(
-                [package], "test_tenant", "test_principal", session=session, stored=None
+                [package], "test_tenant", "test_principal", session=session, sandbox=False, stored=None
             )
 
         problems = exc_info.value.details.problems or []
@@ -924,7 +924,7 @@ class TestCreateMediaBuyCreativeValidation:
         # the same way. The STATE travels per creative, as a problem, not as a sentence.
         with pytest.raises(AdCPGoneError) as exc_info:
             _validate_creatives_before_adapter_call(
-                [package], "test_tenant", "test_principal", session=session, stored=None
+                [package], "test_tenant", "test_principal", session=session, sandbox=False, stored=None
             )
 
         problems = exc_info.value.details.problems or []
@@ -967,7 +967,7 @@ class TestCreateMediaBuyCreativeValidation:
 
             with pytest.raises(AdCPValidationError) as exc_info:
                 _validate_creatives_before_adapter_call(
-                    [package], "test_tenant", "test_principal", session=session, stored=None
+                    [package], "test_tenant", "test_principal", session=session, sandbox=False, stored=None
                 )
 
             # Both errors should be accumulated in a single exception
@@ -1866,12 +1866,12 @@ class TestUpdateMediaBuyCreativeIds:
         identity = _make_identity()
 
         # Mock DB creative objects
-        mock_c1 = MagicMock()
+        mock_c1 = MagicMock(data={})
         mock_c1.creative_id = "c_new1"
         mock_c1.status = "approved"
         stamp_format_identity(mock_c1, format_id="display_300x250")
 
-        mock_c2 = MagicMock()
+        mock_c2 = MagicMock(data={})
         mock_c2.creative_id = "c_new2"
         mock_c2.status = "approved"
         stamp_format_identity(mock_c2, format_id="display_300x250")
@@ -1888,7 +1888,7 @@ class TestUpdateMediaBuyCreativeIds:
 
         mock_package = stub_package_row(package_config={"product_id": "prod_1"})
 
-        mock_product = MagicMock()
+        mock_product = MagicMock(creative_policy=None)
         mock_product.format_ids = []
         mock_product.placements = None
 
@@ -2053,7 +2053,7 @@ class TestUpdateMediaBuyCreativeIds:
 
         mock_package = stub_package_row(package_config={"product_id": "prod_1"})
 
-        mock_product = MagicMock()
+        mock_product = MagicMock(creative_policy=None)
         mock_product.format_ids = [{"agent_url": "http://agent.test", "id": "display_300x250"}]
         mock_product.name = "Test Product"
         mock_product.placements = None
@@ -2128,12 +2128,12 @@ class TestUpdateMediaBuyCreativeIds:
         identity = _make_identity()
 
         # New creatives
-        mock_c2 = MagicMock()
+        mock_c2 = MagicMock(data={})
         mock_c2.creative_id = "c2"
         mock_c2.status = "approved"
         stamp_format_identity(mock_c2, format_id="display_300x250")
 
-        mock_c4 = MagicMock()
+        mock_c4 = MagicMock(data={})
         mock_c4.creative_id = "c4"
         mock_c4.status = "approved"
         stamp_format_identity(mock_c4, format_id="display_300x250")
@@ -2152,7 +2152,7 @@ class TestUpdateMediaBuyCreativeIds:
 
         mock_package = stub_package_row(package_config={"product_id": "prod_1"})
 
-        mock_product = MagicMock()
+        mock_product = MagicMock(creative_policy=None)
         mock_product.format_ids = []
         mock_product.placements = None
 

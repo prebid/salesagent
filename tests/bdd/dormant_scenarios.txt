@@ -215,8 +215,6 @@ T-UC-004-window-first-report :: given no prior report exists for media buy "<>" 
 T-UC-004-window-isfinal-absent :: given delivery data for media buy "<>" owned by "<>"
 
 
-# T-UC-006-storyboard-provenance-claim-contradicted  (test_uc006_sync_creatives.py)
-T-UC-006-storyboard-provenance-claim-contradicted :: given the Buyer Agent submits a creative claiming digital_source_type "<>"
 
 # UC-018 has NO entries. Every scenario of BR-UC-018-list-creatives.feature executes: the
 # `fields` projection is implemented (it narrows the optional members and keeps the six the

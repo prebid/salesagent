@@ -37,6 +37,7 @@ from src.core.errors.details import (
     InvalidStateDetails,
     PricingValidationDetails,
     ProductRefDetails,
+    ProvenanceContradictionDetails,
     RejectionReasonDetails,
     SelectorConflictDetails,
     ValidationDetails,
@@ -1605,6 +1606,24 @@ class AdCPCreativeValueNotAllowedError(AdCPSalesAgentError[CreativeValueNotAllow
 # omits a required field is rejected with the corresponding PROVENANCE_* error code". All
 # four are correctable per the pinned enumMetadata, and each names in ``field`` the
 # provenance path it inspected.
+
+
+class AdCPProvenanceVerifierNotAcceptedError(AdCPSalesAgentError[EntityRefDetails]):
+    """A nominated verifier is outside the seller's accepted set."""
+
+    _code: ClassVar[ErrorCodeT] = ErrorCode.PROVENANCE_VERIFIER_NOT_ACCEPTED
+
+
+class AdCPProvenanceClaimContradictedError(AdCPSalesAgentError[ProvenanceContradictionDetails]):
+    """An independent observation refutes the buyer's declaration."""
+
+    _code: ClassVar[ErrorCodeT] = ErrorCode.PROVENANCE_CLAIM_CONTRADICTED
+
+
+class AdCPProvenanceSyntheticDepictionMissingError(AdCPSalesAgentError[EntityRefDetails]):
+    """The required synthetic depiction assessment is absent."""
+
+    _code: ClassVar[ErrorCodeT] = ErrorCode.PROVENANCE_SYNTHETIC_DEPICTION_MISSING
 
 
 class AdCPProvenanceRequiredError(AdCPSalesAgentError[EntityRefDetails]):

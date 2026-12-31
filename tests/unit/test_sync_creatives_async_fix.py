@@ -91,7 +91,6 @@ class TestRunAsyncInSyncContext:
 def _make_creative_uow():
     """Create a mock CreativeUoW with creative_repo returning sensible defaults."""
     mock_creative_repo = MagicMock()
-    mock_creative_repo.get_provenance_policies.return_value = []
     mock_creative_repo.get_by_id.return_value = None
     _, mock_uow = make_mock_uow(
         repos={

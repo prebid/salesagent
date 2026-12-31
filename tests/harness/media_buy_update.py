@@ -183,7 +183,7 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         def _default_get_by_ids(creative_ids: list[str], principal_id: str) -> list[Any]:
             creatives = []
             for cid in creative_ids:
-                cr = MagicMock()
+                cr = MagicMock(data={})
                 cr.creative_id = cid
                 cr.status = "approved"
                 # The FOUR stored identity columns, through the production mapping. This
@@ -208,7 +208,7 @@ class MediaBuyUpdateEnv(BaseTestEnv):
         # products repo: default product has no format restriction so the
         # shared creative-format check is a no-op unless a test overrides it.
         self._uow_instance.products = MagicMock()
-        _default_product = MagicMock()
+        _default_product = MagicMock(creative_policy=None)
         _default_product.format_ids = []
         self._uow_instance.products.get_by_id.return_value = _default_product
 

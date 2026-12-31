@@ -185,6 +185,8 @@ async def call_operator_mcp_tool(
     arguments: dict[str, Any],
     *,
     label: str,
+    exact_endpoint: bool = False,
+    max_attempts: int = 3,
     auth: dict[str, Any] | None = None,
     auth_header: str | None = None,
     timeout: int = 30,
@@ -218,6 +220,8 @@ async def call_operator_mcp_tool(
             auth_header=auth_header,
             timeout=timeout,
             sign=sign,
+            exact_endpoint=exact_endpoint,
+            max_attempts=max_attempts,
         )
         return extract_tool_payload(result)
     except OutboundError as exc:

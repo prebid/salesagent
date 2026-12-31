@@ -139,7 +139,6 @@ def make_creative_uow(*, include_assignments: bool = False):
         include_assignments: If True, include an assignments mock repo.
     """
     mock_creative_repo = MagicMock()
-    mock_creative_repo.get_provenance_policies.return_value = []
     mock_creative_repo.get_by_id.return_value = None
     mock_creative_repo.begin_nested.return_value.__enter__ = MagicMock(return_value=None)
     mock_creative_repo.begin_nested.return_value.__exit__ = MagicMock(return_value=None)

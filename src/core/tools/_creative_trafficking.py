@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from adcp.types.legacy import LegacyPackageRequest as AdcpPackageRequest
 
+from src.core.creative_provenance import AssignmentChecks
 from src.core.creative_to_traffic import TrafficRefusal, read_creative_to_traffic
 from src.core.database.repositories.creative import CreativeRepository
 from src.core.errors.codes import ErrorCode
@@ -207,6 +208,7 @@ def _validate_creatives_before_adapter_call(
     session: "Session",
     *,
     stored: "Mapping[str, DBMediaPackage] | None",
+    sandbox: bool,
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """Validate all creatives have required fields BEFORE calling adapter.
 
@@ -243,7 +245,8 @@ def _validate_creatives_before_adapter_call(
         return {}
 
     # Fetch all creatives in one principal-scoped query
-    creatives_list = CreativeRepository(session, tenant_id).get_by_ids(list(all_creative_ids), principal_id)
+    creative_repo = CreativeRepository(session, tenant_id)
+    creatives_list = creative_repo.get_by_ids(list(all_creative_ids), principal_id)
 
     # Referenced creative_ids that don't exist are rejected up front so BOTH
     # approval paths fail identically before anything is persisted (the pending
@@ -405,6 +408,10 @@ def _validate_creatives_before_adapter_call(
             product_id=product.product_id,
             package_index=index,
         )
+    checks = AssignmentChecks()
+    for index, product, creative, _ in pairing_verdicts:
+        checks.add(creative, product, reference=_creative_path(packages, index, creative.creative_id))
+    checks.run(creative_repo, sandbox=sandbox)
     return carriers
 
 
@@ -699,6 +706,8 @@ def _pre_validate_package_creatives(
     principal_id: str,
     ctx_manager: Any,
     step: Any,
+    *,
+    sandbox: bool,
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """Run pre-adapter creative validation inside its own UoW, and return the creatives it read.
 
@@ -717,7 +726,7 @@ def _pre_validate_package_creatives(
             assert pre_validate_uow.session is not None
             # On create the buy is being booked now: its products' contracts are the booked ones.
             return _validate_creatives_before_adapter_call(
-                packages, tenant_id, principal_id, session=pre_validate_uow.session, stored=None
+                packages, tenant_id, principal_id, session=pre_validate_uow.session, stored=None, sandbox=sandbox
             )
     except AdCPSalesAgentError:
         # Validation failed - creative validation errors already logged

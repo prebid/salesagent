@@ -72,6 +72,7 @@ __all__ = [
     "OutboundDeliveryDetails",
     "ProblemsDetails",
     "ProductRefDetails",
+    "ProvenanceContradictionDetails",
     "UpstreamCallDetails",
     "ValueRejectionDetails",
     "VersionUnsupportedDetails",
@@ -221,6 +222,16 @@ class EntityRefDetails(ErrorDetails):
     idempotency_key: str | None = None
     package_index: int | None = None
     format_index: int | None = None
+
+
+class ProvenanceContradictionDetails(ErrorDetails):
+    """AdCP enums/error-code.json restricts this refusal to audit-safe evidence."""
+
+    agent_url: str
+    feature_id: str
+    claimed_value: str
+    observed_value: bool
+    confidence: float
 
 
 class UpstreamCallDetails(ErrorDetails):

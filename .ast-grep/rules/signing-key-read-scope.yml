@@ -1,0 +1,15 @@
+id: signing-key-read-scope
+language: Python
+severity: error
+message: >-
+  Only outbound signing may open the independent signing-key session.
+  Use the caller's unit of work for other reads and writes.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/core/signing/outbound.py"
+  - "src/core/database/repositories/uow.py"
+rule:
+  kind: identifier
+  regex: ^SigningKeyReadUoW$

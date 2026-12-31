@@ -1,14 +1,11 @@
 """BDD step definitions for the UC-006 storyboard-conformance scenarios.
 
-Covers the six ``@uc006-storyboard-routing @storyboard-v3.1`` scenarios in
-``BR-UC-006-sync-creatives.feature`` (provenance_enforcement Phases 2/3/5/6,
-creative/index.yaml sync_multiple, and the media-buy/index.yaml format_id
-roundtrip). These scenarios previously auto-xfailed at
-``StepDefinitionNotFoundError`` — every Given/When/Then below is new
-.
+Covers UC-006 storyboard routing, product-bound provenance checks, multi-format
+sync and the media-buy format_id round trip. The test verifier runs on the
+harness peer, which records the actual get_creative_features arguments.
 
-The provenance scenarios grade ``check_provenance_policy``
-(src/core/tools/creatives/_validation.py): a creative that does not meet the
+The provenance scenarios grade replacement checks
+(src/core/creative_provenance.py): a creative that does not meet the
 product's provenance policy is a per-creative ``action="failed"`` result carrying
 the pin's ``PROVENANCE_REQUIRED`` / ``PROVENANCE_DIGITAL_SOURCE_TYPE_MISSING`` /
 ``PROVENANCE_DISCLOSURE_MISSING`` code (core/creative-policy.json makes the
@@ -46,6 +43,7 @@ from tests.bdd.steps._outcome_helpers import (
     payload_or_none,
     stored_creative_column,
     wire_dict,
+    wire_entry_errors,
 )
 from tests.bdd.steps.domain.uc006_sync_creatives import (
     _action_str,
@@ -58,6 +56,7 @@ from tests.bdd.steps.domain.uc006_sync_creatives import (
 )
 from tests.bdd.steps.generic._account_resolution import ensure_tenant_principal
 from tests.bdd.steps.generic._dispatch import dispatch_via_client
+from tests.e2e.webhook_capture_service import PEER_FEATURES_TOOL
 from tests.factories.creative import format_option_ref_for_scope
 from tests.factories.creative_asset import (
     build_assets,
@@ -75,7 +74,9 @@ from tests.factories.request import OMIT, CreativeAssetRequestFactory
 # ═══════════════════════════════════════════════════════════════════════
 
 
-@given("the tenant has a product with creative_policy.provenance_requirements.require_digital_source_type = true")
+@given(
+    "the creative is assigned to a product with creative_policy.provenance_requirements.require_digital_source_type = true"
+)
 def given_tenant_product_requires_digital_source_type(ctx: dict) -> None:
     """Product creative_policy nests provenance_requirements.require_digital_source_type.
 
@@ -92,7 +93,9 @@ def given_tenant_product_requires_digital_source_type(ctx: dict) -> None:
     )
 
 
-@given("the tenant has a product with creative_policy.provenance_requirements.require_disclosure_metadata = true")
+@given(
+    "the creative is assigned to a product with creative_policy.provenance_requirements.require_disclosure_metadata = true"
+)
 def given_tenant_product_requires_disclosure_metadata(ctx: dict) -> None:
     """Product creative_policy nests provenance_requirements.require_disclosure_metadata (see above)."""
     _setup_product_with_creative_policy(
@@ -134,7 +137,7 @@ def given_creative_provenance_lacks_disclosure(ctx: dict) -> None:
 def given_creative_submission_previously_failed(ctx: dict) -> None:
     """Narrative precondition for the corrected-resubmission scenario.
 
-    Production's provenance handling (``check_provenance_policy``) does not
+    The seller does not
     persist any prior-rejection state to replay — the subsequent "resubmits"
     Given builds the corrected payload fresh. This step only seeds
     tenant/principal so the storyboard's narrative sequencing (prior failure
@@ -150,34 +153,87 @@ def given_creative_submission_previously_failed(ctx: dict) -> None:
     "from the seller's accepted_verifiers"
 )
 def given_creative_resubmits_corrected(ctx: dict) -> None:
-    """Build a creative payload with a complete, valid provenance object.
+    _verified_replacement(ctx, "trained_algorithmic_media")
 
-    Shape matches ``adcp.types.domains.core.provenance.Provenance``
-    (the type bound to ``CreativeAsset.provenance``): ``disclosure`` is a
-    ``Disclosure`` object (``{"required": bool}``), ``human_oversight`` is
-    one of the ``HumanOversight`` enum values, and ``verification`` is a
-    LIST of ``VerificationItem`` objects — not the flat strings this
-    scenario's narrative suggests. ``accepted_verifiers``/verify_agent
-    trust-listing is not implemented in production (see the module
-    docstring) — nothing gates on ``verification``'s contents. What this
-    Given DOES exercise for real: a well-formed provenance object must not
-    be rejected by anything production DOES implement, so the corrected
-    resubmission genuinely succeeds.
-    """
+
+def _verified_replacement(ctx: dict, source: str, *, off_list: bool = False, unconfigured: bool = False) -> None:
+    key = mint_id("provenance")
+    url = ctx["env"].serve_peer_tool(
+        key,
+        PEER_FEATURES_TOOL,
+        {
+            "results": [{"feature_id": "ai_generated", "value": True, "confidence": 0.97}],
+            "detail_url": "https://private.example/report",
+        },
+    )
+    ctx["verifier_key"] = key
+    ctx["verifier_url"] = url
     _build_creative_payload(
         ctx,
         provenance={
-            "digital_source_type": "trained_algorithmic_media",
+            "digital_source_type": source,
             "human_oversight": "edited",
-            "disclosure": {"required": True},
-            "verification": [
+            "disclosure": {"required": False},
+            "embedded_provenance": [
                 {
-                    "verified_by": "https://verify.creative.example.com",
-                    "result": "authentic",
+                    "method": "provenance_markers",
+                    "provider": "Example",
+                    "verify_agent": {"agent_url": "https://unlisted.example/mcp" if off_list else url},
                 }
             ],
         },
     )
+    _setup_product_with_creative_policy(
+        ctx,
+        creative_policy=None
+        if unconfigured
+        else {
+            "provenance_required": True,
+            "accepted_verifiers": [{"agent_url": url, "feature_id": "ai_generated"}],
+        },
+    )
+
+
+@given("the assigned creative belongs to the named sandbox account")
+def given_sandbox_destination(ctx: dict) -> None:
+    ctx["media_buy"].account_id = ctx["account_ref"].account_id
+    ctx["env"]._commit_factory_data()
+
+
+@given("a replacement naming a verifier outside the booked product's list")
+def given_off_list_replacement(ctx: dict) -> None:
+    _verified_replacement(ctx, "digital_capture", off_list=True)
+
+
+@given("a replacement naming a verifier on a product without a verifier list")
+def given_unconfigured_replacement(ctx: dict) -> None:
+    _verified_replacement(ctx, "digital_capture", unconfigured=True)
+
+
+@given('the Buyer Agent submits a creative claiming digital_source_type "digital_capture"')
+def given_digital_capture(ctx: dict) -> None:
+    _verified_replacement(ctx, "digital_capture")
+
+
+@then(parsers.parse("the number of provenance evaluations is {count:d}"))
+def then_verifier_count(ctx: dict, count: int) -> None:
+    calls = ctx["env"].peer_tool_calls(ctx["verifier_key"], PEER_FEATURES_TOOL)
+    assert len(calls) == count
+    for call in calls:
+        assert call["feature_ids"] == ["ai_generated"]
+        assert call["idempotency_key"]
+
+
+@then("the contradiction contains only the audit-safe evidence from the verifier")
+def then_contradiction_evidence(ctx: dict) -> None:
+    error = wire_entry_errors(ctx, "creatives", index=0)[0]
+    assert error["details"] == {
+        "agent_url": ctx["verifier_url"],
+        "feature_id": "ai_generated",
+        "claimed_value": "digital_capture",
+        "observed_value": True,
+        "confidence": 0.97,
+    }
 
 
 # ═══════════════════════════════════════════════════════════════════════

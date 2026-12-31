@@ -10,9 +10,16 @@ from adcp.types import CreativeAction
 from adcp.types.legacy import LegacyCreativeAsset as CreativeAsset
 from pydantic import BaseModel
 
+from src.core.creative_provenance import check_upload
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.errors.details import CapabilityRefusalDetails, ValidationDetails
-from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPGoneError, AdCPSalesAgentError, adcp_error_for
+from src.core.exceptions import (
+    AdCPCapabilityNotSupportedError,
+    AdCPConfigurationError,
+    AdCPGoneError,
+    AdCPSalesAgentError,
+    adcp_error_for,
+)
 from src.core.format_resolver import seller_format_catalogue
 from src.core.helpers import enum_value, log_tool_activity
 from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
@@ -34,7 +41,6 @@ from ._processing import (
 from ._validation import (
     _get_field,
     _validate_creative_input,
-    check_provenance_policy,
     check_representation_selection,
     check_unassigned_manifest,
 )
@@ -234,18 +240,14 @@ def sync_creatives(
         # otherwise: the error shape forbids the field, and a production account's
         # response simply has none.
         sandbox = identity.sandbox_echo
-
-        # Check if any product in this tenant requires AI provenance metadata
-        provenance_policies = creative_repo.get_provenance_policies()
-        tenant_requires_provenance = len(provenance_policies) > 0
-        if tenant_requires_provenance:
-            logger.info(
-                f"[sync_creatives] Tenant {tenant.tenant_id} has "
-                f"{len(provenance_policies)} product(s) requiring AI provenance"
-            )
+        sandbox_account_id = (
+            identity.account.account_id if identity.in_sandbox and identity.account is not None else None
+        )
+        prior_products: dict[str, list[Any]] = {}
 
         # Process each creative with proper transaction isolation
         for creative_index, raw_creative in enumerate(creatives):
+            verifier_error: AdCPConfigurationError | None = None
             try:
                 # Normalize to CreativeAsset model (handles dicts from A2A raw, BaseModel subclasses)
                 if isinstance(raw_creative, CreativeAsset):
@@ -299,19 +301,6 @@ def sync_creatives(
                         creative, index=creative_index, creative_id=validated_creative.creative_id
                     )
 
-                # The product's provenance policy (core/creative-policy.json, EU AI Act
-                # Article 50): a creative that does not meet it is a per-item PROVENANCE_*
-                # failure, caught below with every other correctable typed error. The first
-                # policy is the tenant-wide one.
-                if tenant_requires_provenance:
-                    # The REQUEST item is inspected -- that is where the pin declares
-                    # ``provenance`` -- with the resolved id for the refusal to name.
-                    check_provenance_policy(
-                        creative,
-                        provenance_policies[0],
-                        creative_id=validated_creative.creative_id,
-                    )
-
                 # A selected output must be the output its lineage describes, before anything
                 # is written (sync-creatives-request.json ``representation_set_projection``).
                 check_representation_selection(
@@ -340,6 +329,38 @@ def sync_creatives(
                     # creative identified by format_kind reached review as "format: None".
                     incoming_identity = incoming_identity_of(creative, all_formats)
 
+                    # Without a destination, store the claims for later. Even unanimous
+                    # product policies cannot authorize a library upload's verifier (adcp#9873).
+                    # New assignments are checked after format validation at the package
+                    # gate. Replacing an already assigned creative must also satisfy its
+                    # existing destinations, even when the buyer sends no assignments.
+                    cid = validated_creative.creative_id
+                    products = (
+                        creative_repo.assigned_products(cid, principal_id, sandbox_account_id=sandbox_account_id)
+                        if existing_creative
+                        else []
+                    )
+                    if cid in assigned_creative_ids:
+                        # Combine prior and new destinations before any verifier call.
+                        prior_products[cid] = products
+                        products = []
+                    try:
+                        evidence = (
+                            check_upload(
+                                creative,
+                                (product.creative_policy or {} for product in products),
+                                existing=existing_creative,
+                                identity=incoming_identity,
+                                repo=creative_repo,
+                                sandbox=identity.in_sandbox or assigned_by_caller,
+                            )
+                            if products
+                            else {}
+                        )
+                    except AdCPConfigurationError as exc:
+                        verifier_error = exc
+                        raise
+
                     if existing_creative:
                         update_result, needs_approval = _update_existing_creative(
                             creative=creative,
@@ -367,6 +388,9 @@ def sync_creatives(
                             failed_count += 1
                             results.append(update_result)
                             continue
+
+                        if evidence:
+                            creative_repo.record_verification(existing_creative, evidence)
 
                         # Track counts
                         if update_result.action == "updated":
@@ -447,10 +471,11 @@ def sync_creatives(
                 # request-level infra failures — propagate so the buyer sees
                 # RATE_LIMITED/SERVICE_UNAVAILABLE on the wire and retries the
                 # request, matching create_media_buy .
-                # Correctable/terminal typed errors (e.g. unknown-format
-                # AdCPValidationError) remain PER-ITEM failures: the request is
-                # fine, that creative is not.
-                if e.recovery == "transient":
+                # An unusable provenance verifier also fails the request: it is seller
+                # configuration that no change to this creative can fix. Other errors (e.g. unknown-format
+                # AdCPValidationError, or a refused creative-agent dial) remain PER-ITEM
+                # failures: the request is fine, that creative is not.
+                if e.recovery == "transient" or e is verifier_error:
                     raise
                 creative_id = _get_field(raw_creative, "creative_id", "unknown")
                 error_msg = str(e)
@@ -553,6 +578,8 @@ def sync_creatives(
         # (sync-creatives-request.json: "'strict' fails entire sync on any validation error").
         assignment_list = _process_assignments(
             assignments=req.assignments,
+            sandbox_account_id=sandbox_account_id,
+            prior_products=prior_products,
             results=results,
             principal_id=principal_id,
             uow=uow,

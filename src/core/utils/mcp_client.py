@@ -499,6 +499,7 @@ async def call_mcp_tool(
     auth_header: str | None = None,
     timeout: int = 30,
     max_attempts: int = 3,
+    exact_endpoint: bool = False,
     sign: SignMcpAttempt | None = None,
 ) -> CallToolResult:
     """Call an MCP tool with standardized connection handling and retry.
@@ -530,6 +531,7 @@ async def call_mcp_tool(
         auth_header: Optional custom auth header name
                     (defaults: "Authorization" for bearer, "x-api-key" for api_key)
         timeout: Request timeout in seconds (default: 30)
+        exact_endpoint: Keep the configured path and disable the /mcp fallback for allowlisted URLs.
         max_attempts: Maximum attempts against the primary URL (default: 3)
         sign: Optional :class:`SignMcpAttempt`. When given, EVERY HTTP request this
             dial makes — every JSON-RPC message of the session, on every attempt — is
@@ -572,7 +574,8 @@ async def call_mcp_tool(
         formats = result.structured_content
     """
     # Strip trailing slashes only - preserve the actual path (no mutation besides trimming)
-    agent_url = agent_url.rstrip("/")
+    if not exact_endpoint:
+        agent_url = agent_url.rstrip("/")
 
     # Egress policy, once, BEFORE the candidate loop and outside every try.
     #
@@ -592,7 +595,7 @@ async def call_mcp_tool(
     # Prepare connection candidates: primary URL first, then a single '/mcp' fallback (if missing)
     primary_url = agent_url
     fallback_url = None
-    if not primary_url.endswith("/mcp"):
+    if not exact_endpoint and not primary_url.endswith("/mcp"):
         fallback_url = f"{primary_url}/mcp"
 
     candidates: list[tuple[str, int]] = [(primary_url, max_attempts)]
