@@ -671,3 +671,55 @@ def test_overlong_product_id_refused_before_insert(integration_db):
         result = env.call_impl("seed_product", {"product_id": "p" * 101, "fixture": _PRODUCT})
         assert (result.success, result.error) == (False, "INVALID_PARAMS")
         assert "product_id" in result.error_detail
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["unseeded-next-board", "restart-before-next-board"])
+def test_next_storyboard_discovers_only_its_own_inventory(integration_db, restart: bool) -> None:
+    """Drive the runner handshake, then discover without sending any controller call."""
+    import subprocess
+    import sys
+
+    from tests.factories import PricingOptionFactory, ProductFactory
+    from tests.storyboard.catalog import catalog_boundaries, reset_products
+
+    with ComplyTestControllerEnv() as env:
+        tenant = _authorized_tenant(env)
+        PricingOptionFactory(product=ProductFactory(tenant=tenant, product_id="generic", allowed_principal_ids=None))
+        env._commit_factory_data()
+        assert "generic" in env.discover_products()
+
+        def reset(seeded: bool) -> None:
+            reset_products(env.tenant_id, env.principal_id, seeded=seeded)
+
+        def seed_first_board() -> None:
+            assert env.call_impl("seed_product", {"product_id": "first", "fixture": _PRODUCT}).success
+            assert env.call_impl(
+                "seed_pricing_option", {"product_id": "first", "pricing_option_id": "cpm", "fixture": _PRICING}
+            ).success
+            assert env.discover_products() == {"first"}
+
+        if restart:
+            # A crash leaves committed fixtures and a hidden catalogue. No graceful
+            # shutdown or second seed can do the cleanup for the new process.
+            reset(True)
+            seed_first_board()
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; from tests.storyboard.catalog import reset_products; reset_products(*sys.argv[1:])",
+                    env.tenant_id,
+                    env.principal_id,
+                ],
+                check=True,
+                timeout=60,
+            )
+        else:
+            with catalog_boundaries(reset) as boundary:
+                boundary.sendall(b"S")
+                assert boundary.recv(1) == b"K"
+                seed_first_board()
+                boundary.sendall(b"R")
+                assert boundary.recv(1) == b"K"
+                assert env.discover_products() == {"generic"}
+        assert env.discover_products() == {"generic"}
