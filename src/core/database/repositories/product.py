@@ -124,6 +124,29 @@ class ProductRepository(Repository):
             )
         ).first()
 
+    def lock_for_pricing_repair(self, product_id: str) -> Product | None:
+        """Load a product row under ``FOR UPDATE`` and reload its pricing options.
+
+        A legacy variant with no pricing rows can be discovered by two app instances at
+        once. Both would build the same pricing rows and the loser's commit would fail
+        ``uq_pricing_options_option_id`` (#2291). The row lock serialises the repair: the
+        second caller waits until the first commits, then reloads ``pricing_options`` and
+        sees the rows the first inserted. Only the pricing relationship is refreshed, so
+        other pending field changes made by the caller are kept.
+        """
+        stmt = (
+            select(Product)
+            .where(
+                Product.tenant_id == self._tenant_id,
+                Product.product_id == product_id,
+            )
+            .with_for_update()
+        )
+        product = self._session.scalars(stmt).first()
+        if product is not None:
+            self._session.expire(product, ["pricing_options"])
+        return product
+
     # ------------------------------------------------------------------
     # List queries
     # ------------------------------------------------------------------
@@ -153,10 +176,26 @@ class ProductRepository(Repository):
         product for the tenant with two eager loads, so filtering afterwards would
         load the whole catalogue to find a handful of templates.
         """
-        stmt = select(Product).where(
-            Product.tenant_id == self._tenant_id,
-            Product.is_dynamic.is_(True),
-            Product.archived_at.is_(None),
+        # The signals-registry query closes the thread's scoped session before variants
+        # are built, so everything the generator reads from a template must be loaded
+        # here: pricing_options are copied onto each variant, ``format_contract`` reads
+        # ``inventory_profile`` (with its publisher selections) and
+        # ``tenant.publishers[].format_options``, and the variant copies the template's
+        # stored publisher selectors. A lazy load on any of them would raise
+        # DetachedInstanceError (#2291).
+        stmt = (
+            select(Product)
+            .options(
+                selectinload(Product.pricing_options),
+                selectinload(Product.publisher_selections),
+                selectinload(Product.inventory_profile).selectinload(InventoryProfile.publisher_selections),
+                selectinload(Product.tenant).selectinload(Tenant.publishers).selectinload(Publisher.format_options),
+            )
+            .where(
+                Product.tenant_id == self._tenant_id,
+                Product.is_dynamic.is_(True),
+                Product.archived_at.is_(None),
+            )
         )
         return list(self._session.scalars(stmt).all())
 

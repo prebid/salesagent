@@ -22,6 +22,40 @@ Feature: Pricing options a seller stores are announced to buyers on the wire
   Background:
     Given a tenant is configured for product discovery
 
+  @T-UC-GET-PRODUCTS-dynamic-variant-pricing @pricing_option_announcement @requires_db
+  Scenario: a dynamic variant reaches the buyer under the template's pricing
+    # A dynamic template's generated variant must reach the buyer on every transport with
+    # its copied pricing option, generated through the real signals registry and the real
+    # product generator — not a canned mock list. The variant id is the deterministic
+    # md5("axe_segment:auto_intender_123") suffix of the template id, written out here
+    # rather than read back from production.
+    Given the seller stores a dynamic product template with a fixed "cpm" pricing option at 12.50 "USD"
+    And a signals agent offers a live segment "seg_dyn_1" with activation key "axe_segment" = "auto_intender_123"
+    When the buyer requests products
+    Then the buyer receives the dynamic variant "tmpl_dyn_1__variant_79bce2c0" with the pricing option "cpm_usd_fixed"
+
+  @T-UC-GET-PRODUCTS-dynamic-variant-all-agents @pricing_option_announcement @requires_db
+  Scenario: a dynamic variant from an all-agents template reaches the buyer under the template's pricing
+    # The admin form's recommended "All Agents" option stores signals_agent_ids=None.
+    Given the seller stores a dynamic product template for all signals agents with a fixed "cpm" pricing option at 12.50 "USD"
+    And a signals agent offers a live segment "seg_dyn_1" with activation key "axe_segment" = "auto_intender_123"
+    When the buyer requests products
+    Then the buyer receives the dynamic variant "tmpl_dyn_1__variant_79bce2c0" with the pricing option "cpm_usd_fixed"
+
+
+  @T-UC-GET-PRODUCTS-dynamic-variant-refresh @pricing_option_announcement @requires_db
+  Scenario Outline: a dynamic refresh spends its one slot on a bookable variant
+    # The seller must be able to book a product it offers. The first live signal
+    # matches a stored variant, and the second would create a new one.
+    Given a single-slot template whose first variant has a <stored> activation key
+    When the buyer requests products
+    Then the buyer receives only the <choice> signal variant and still sees the static product
+
+    Examples:
+      | stored  | choice |
+      | missing | second |
+      | empty   | second |
+      | valid   | first  |
 
   @T-UC-GET-PRODUCTS-pricing-fixed @pricing_option_announcement @requires_db
   Scenario Outline: a stored fixed <pricing_model> option reaches the buyer intact
