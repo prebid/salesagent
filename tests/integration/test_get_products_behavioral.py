@@ -933,6 +933,42 @@ class TestBuyingModesAndPagination:
             if query.get("buying_mode") == "wholesale":
                 assert all("brief_relevance" not in p for p in first["products"] + last["products"])
 
+    async def test_page_walk_with_a_generated_variant(self, integration_db):
+        """A variant generated on the first page is read back from the catalogue on the next."""
+        from src.core.schemas import GetProductsRequest
+        from src.core.tools.products import _get_products_impl
+        from tests.factories import AdapterConfigFactory
+
+        with ProductEnv(tenant_id="page-variant", principal_id="buyer") as env:
+            tenant = TenantFactory(tenant_id="page-variant", subdomain="page-variant")
+            PrincipalFactory(tenant=tenant, principal_id="buyer")
+            AdapterConfigFactory(tenant=tenant, custom_targeting_keys={"interest": "123"})
+            for product_id in ("product-z", "product-a"):
+                PricingOptionFactory(product=ProductFactory(tenant=tenant, product_id=product_id))
+            variant = ProductFactory(
+                tenant=tenant,
+                product_id="product-a__variant_1",
+                is_dynamic=False,
+                is_dynamic_variant=True,
+                activation_key={"type": "key_value", "key": "interest", "value": "sports"},
+            )
+            PricingOptionFactory(product=variant)
+            env._commit_factory_data()
+            env.mock["dynamic_variants"].return_value = ["product-a__variant_1"]
+
+            async def fetch(**page):
+                req = GetProductsRequest.model_validate(
+                    {"brief": "display ads", "pagination": {"max_results": 2, **page}}
+                )
+                response = await _get_products_impl(req, env.identity)
+                return response.model_dump(mode="json", exclude_none=True)
+
+            first = await fetch()
+            assert [p["product_id"] for p in first["products"]] == ["product-a", "product-a__variant_1"]
+            last = await fetch(cursor=first["pagination"]["cursor"])
+            assert [p["product_id"] for p in last["products"]] == ["product-z"]
+            assert last["pagination"] == {"has_more": False, "total_count": 3}
+
     async def test_discovered_wholesale_needs_no_search_criteria(self, integration_db):
         from src.core.schemas import GetProductsRequest
         from src.core.tools.capabilities import _get_adcp_capabilities_impl

@@ -548,11 +548,13 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
 
             # A persisted variant is already in the initial catalogue read (list_for_offer
             # does not exclude variants), so merge by product_id and keep the freshly read
-            # row instead of emitting the same product twice.
+            # row instead of emitting the same product twice. The merged list keeps the
+            # catalogue's product_id order, so a continuation, which reads a generated
+            # variant back from the catalogue, walks the same sequence the first page hashed.
             by_product_id = {product.product_id: product for product in products}
             for variant_product in fresh_variants:
                 by_product_id[variant_product.product_id] = variant_product
-            products = list(by_product_id.values())
+            products = [by_product_id[product_id] for product_id in sorted(by_product_id)]
             logger.info(f"[GET_PRODUCTS] Added {len(fresh_variants)} dynamic product variants")
     except (ImportError, RuntimeError, OSError) as e:
         # structural-guard: fail-open is conformant at AdCP.
