@@ -33,3 +33,29 @@ def test_viewer_renders_a_stored_line_item(admin_client, stored_line_item):
     assert resp.status_code == 200, f"{resp.status_code}\n{body[:500]}"
     # The viewer's header names the line item; error.html carries no such line.
     assert "Line Item ID: 987654" in body
+
+
+@pytest.mark.parametrize(
+    ("rate_currency", "order_currency", "expected"),
+    [("EUR", "USD", "EUR"), (None, "CAD", "CAD"), (None, None, None)],
+)
+def test_viewer_preserves_the_rate_currency(admin_client, factory_session, rate_currency, order_currency, expected):
+    from tests.factories import GAMOrderFactory
+
+    tenant = TenantFactory(tenant_id=_TENANT_ID, ad_server="google_ad_manager")
+    order = GAMOrderFactory(tenant=tenant, currency_code=order_currency)
+    GAMLineItemFactory(
+        tenant=tenant,
+        order_id=order.order_id,
+        line_item_id="987654",
+        cost_type="CPC",
+        cost_per_unit=0.5,
+        stats_clicks=100,
+        line_item_metadata={"costPerUnit": {"currencyCode": rate_currency}},
+    )
+    admin_auth_session(admin_client, _TENANT_ID)
+    response = admin_client.get(f"/tenant/{_TENANT_ID}/gam/api/line-item/987654")
+    assert response.status_code == 200
+    item = response.get_json()["line_item"]
+    assert item["currency_code"] == expected
+    assert item["estimated_spend"] == 50
