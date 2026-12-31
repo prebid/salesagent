@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.storyboard import test_storyboard_conformance as suite
+from tests.storyboard import corrected_vectors
 from tests.unit._storyboard_guard_env import DIST, requires_pinned_bundle
 
 _SIGNING = Path("test-vectors/request-signing")
@@ -18,12 +18,11 @@ _STUBS = {
 
 
 @pytest.fixture
-def graded(tmp_path, monkeypatch):
+def graded(tmp_path):
     assert DIST is not None
     source = tmp_path / "published" / "compliance"
     shutil.copytree(DIST, source)
-    monkeypatch.setattr(suite, "_bundle_path", lambda _: str(source))
-    return Path(suite._graded_compliance_dir())
+    return corrected_vectors.corrected_compliance_tree(source)
 
 
 @requires_pinned_bundle
@@ -59,8 +58,6 @@ def test_only_incomplete_signing_requests_change(graded):
 
 
 def test_completed_probe_is_preserved_even_under_the_old_name():
-    from tests.storyboard.corrected_vectors import correct_vector_text
-
     request = {"url": "https://seller.example/adcp/create_media_buy", "body": '{"plan_id":"plan_001","packages":[]}'}
     source = json.dumps({"request": request}, indent=2)
-    assert correct_vector_text("positive/002-post-with-content-digest", source) == source
+    assert corrected_vectors.correct_vector_text("positive/002-post-with-content-digest", source) == source

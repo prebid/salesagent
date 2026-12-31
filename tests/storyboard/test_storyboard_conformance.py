@@ -351,14 +351,6 @@ def _bundle_path(env_name: str) -> str:
     return str((storyboard_spec.adcp_home(_REPO_ROOT) / _BUNDLE_SUBDIR[env_name]).resolve())
 
 
-def _graded_compliance_dir() -> str:
-    """Grade a copy so the two plan-only signing probes can reach verification."""
-    source = Path(_bundle_path(_COMPLIANCE_DIR_ENV))
-    dest = source.parent.parent / f"{source.parent.name}-corrected" / source.name
-    tree = corrected_vectors.corrected_compliance_tree(source, dest)
-    return str(tree)
-
-
 def _webhook_receiver_args(protocol: str) -> tuple[list[str], dict[str, str]]:
     """CLI args + extra env that let the runner host a reachable webhook receiver.
 
@@ -436,7 +428,7 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
         "--compliance-version",
         version,
         "--compliance-dir",
-        _graded_compliance_dir(),
+        str(corrected_vectors.corrected_compliance_tree(Path(_bundle_path(_COMPLIANCE_DIR_ENV)))),
         "--schema-root",
         _bundle_path(_SCHEMA_ROOT_ENV),
         "--timeout",

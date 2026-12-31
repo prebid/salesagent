@@ -114,8 +114,8 @@ def _discard(tree: Path) -> None:
     shutil.rmtree(discarded, ignore_errors=True)
 
 
-def corrected_compliance_tree(source: Path, dest: Path) -> Path:
-    """Write *source* to *dest* with the request-signing bodies corrected.
+def corrected_compliance_tree(source: Path) -> Path:
+    """Build a sibling copy of the bundle with the two signing probes completed.
 
     The whole compliance tree is copied, not just the vectors: ``--compliance-dir`` is
     the runner's root for storyboards, schemas and test-kits alike, so pointing it at a
@@ -126,6 +126,7 @@ def corrected_compliance_tree(source: Path, dest: Path) -> Path:
     module would be graded as if it were current, which is exactly the
     measured-not-inferred rule the storyboard suite exists to hold.
     """
+    dest = source.parent.parent / f"{source.parent.name}-corrected" / source.name
     _discard(dest)
     shutil.copytree(source, dest)
 
