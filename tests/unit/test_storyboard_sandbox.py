@@ -2,7 +2,7 @@
 
 import yaml
 
-from tests.storyboard.corrected_storyboards import correct_sandbox_accounts
+from tests.storyboard.sandbox_accounts import correct_sandbox_accounts
 
 
 def test_controller_discovery_uses_sandbox_without_changing_the_grade(tmp_path):
