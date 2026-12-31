@@ -92,7 +92,7 @@ The lifecycle tests:
 3. `test_lifecycle_activation_blocking` — guaranteed orders route activation through a workflow instead of activating directly.
 4. `test_lifecycle_archive_order` — archival of orders.
 
-Each test creates a real order through `GoogleAdManager.create_media_buy()` and then drives it through `update_media_buy()` lifecycle actions.
+Each test creates a real order through `gam.Adapter.create_media_buy()` and then drives it through `update_media_buy()` lifecycle actions.
 
 ### Safety features
 

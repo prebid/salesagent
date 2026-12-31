@@ -105,7 +105,7 @@ EXPECTED_LEDGER: frozenset[str] = frozenset(
         # 2026-09-15 (XPASS in-network, innet_150926_0531). The clause that routed the
         # UC-004 four named the wrong mechanism: #1418 gave set_adapter_response an e2e
         # realization that persists a DeliverySimulationConfig row the deployed server's
-        # MockAdServer reads, so nothing is injected and nothing is invisible. The
+        # mock.Adapter reads, so nothing is injected and nothing is invisible. The
         # roundtrip row was never a registry-injection case at all. Evidence per row is
         # in the ledger file's block comment.
         #

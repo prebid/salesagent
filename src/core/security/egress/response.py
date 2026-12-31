@@ -40,10 +40,10 @@ def _text_encoding(headers: Mapping[str, str]) -> str:
 
     Priority: the Content-Type header's ``charset`` parameter, if it names a
     codec ``codecs.lookup`` actually knows; ``"utf-8"`` otherwise. Both steps
-    mirror httpx's own (already stdlib-only) implementation exactly, so the
-    two real consumers that read ``.text`` (``triton_digital.py``,
-    ``creative_agent_registry.py``) see byte-identical decoding to what they
-    got through ``response.text`` before this type closed.
+    mirror httpx's own (already stdlib-only) implementation exactly, so a
+    consumer that reads ``.text`` (``creative_agent_registry.py``) sees
+    byte-identical decoding to what it got through ``response.text`` before
+    this type closed.
     """
     content_type = headers.get("content-type")
     encoding: str | None = None

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from src.core.database.models import GAMInventory
 
 if TYPE_CHECKING:
-    from src.adapters.gam_inventory_discovery import CustomTargetingKey, CustomTargetingValue, GAMInventoryDiscovery
+    from src.adapters.gam.inventory_discovery import CustomTargetingKey, CustomTargetingValue, GAMInventoryDiscovery
 
 logger = logging.getLogger(__name__)
 

@@ -46,7 +46,6 @@ from tests.bdd.steps.generic._account_resolution import ensure_tenant_principal
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import comma_list
 from tests.factories import CreativeFactory
-from tests.factories.core import set_adapter_type
 from tests.factories.creative_asset import (
     CLICKTHROUGH_URL,
     assert_assets,
@@ -2113,6 +2112,26 @@ def given_creative_with_unreachable_agent(ctx: dict) -> None:
     ctx["creative_format_id"] = format_id
 
 
+@given("a creative with a format_id whose agent_url is not an HTTP address")
+def given_creative_with_non_http_agent_url(ctx: dict) -> None:
+    """A creative whose format names an agent at a non-HTTP address.
+
+    No registered ad server publishes a format at a non-HTTP agent_url, so the address names
+    no agent this seller will dial. The same creative on every transport.
+    """
+    env = ctx["env"]
+    ensure_tenant_principal(ctx, env)
+
+    format_id, _, _ = _format_payload(ctx, env)
+    creative_payload = CreativeAssetRequestFactory.payload(
+        creative_id="creative-non-http-001",
+        name="Non-HTTP Agent Creative",
+        format_id={"id": format_id, "agent_url": "adapter://formats"},
+    )
+    ctx.setdefault("creatives", []).append(creative_payload)
+    ctx["creative_format_id"] = format_id
+
+
 # "the request has an empty principal_id" is a sentence of the generic
 # ``given_buyer_no_auth`` (tests/bdd/steps/generic/given_auth.py): on the wire a principal
 # is present or absent, never empty, and absent is the state that step establishes.
@@ -3096,9 +3115,14 @@ def given_new_assignment_to_another_package(ctx: dict) -> None:
 
 @when("the Buyer Agent syncs the creative with assignments")
 def when_sync_creative_with_assignments(ctx: dict) -> None:
-    """Send sync_creatives request including assignments (media buy status tests)."""
+    """Send sync_creatives request including assignments (media buy status tests).
+
+    On the account a Given named (``ctx["account_ref"]``), or the env's default one.
+    """
     creatives = ctx.get("creatives", [])
     kwargs: dict = {"creatives": creatives}
+    if "account_ref" in ctx:
+        kwargs["account"] = ctx["account_ref"]
     if "assignments" in ctx:
         kwargs["assignments"] = _assignments_for_the_wire(ctx["assignments"], ctx.get("assignment_terms"))
     if "assignment_entries" in ctx:
@@ -4313,102 +4337,6 @@ def then_valid_not_affected_by_invalid(ctx: dict) -> None:
     ), f"Valid creative should have succeeded (created/updated), got '{action_str}'"
 
 
-# ═══════════════════════════════════════════════════════════════════════
-# GIVEN / THEN steps — BR-RULE-035 INV-2 adapter format (j9wc)
-# ═══════════════════════════════════════════════════════════════════════
-
-
-@given("a creative with a non-HTTP adapter format_id")
-def given_creative_with_adapter_format(ctx: dict) -> None:
-    """A creative naming a format THIS SELLER'S ADAPTER ACTUALLY SERVES.
-
-    The reference is ``broadstreet_static`` at ``broadstreet://<tenant_id>`` because that
-    is a pair ``BroadstreetAdapter.creative_formats`` answers, and the tenant's
-    ``AdapterConfig`` is pointed at Broadstreet so it does -- the ONE fact
-    ``adapter_served_creative_formats`` reads. A non-HTTP ``agent_url`` is only half of
-    what INV-2 is about: the other half is that the seller can still resolve the format,
-    and the only route for a pseudo-URL is the adapter's own ``canonical`` declaration
-    (``core/canonical-projection-ref.json`` step 1).
-
-    IT USED TO NAME ``adapter_display_300x250`` AT ``adapter://local-gam``, which nothing
-    serves. No adapter in ``ADAPTER_REGISTRY`` declares that id -- GAM overrides
-    ``creative_formats`` not at all -- so the scenario asserted that a creative in a
-    format this seller does not have is processed successfully, and passed only while
-    nothing checked the format could be resolved. The write gate (salesagent-jzhea) made
-    the hole visible: the id has no canonical projection, so ``creative_identity_of``
-    refused it and the creative came back ``failed``. Renaming it to a format the adapter
-    DOES declare is what makes this scenario grade the production route rather than an
-    invented one (salesagent-zthsk) -- and it grades it on all four transports, because
-    the declaration lives in the adapter, not in the harness.
-    """
-    env = ctx["env"]
-    ensure_tenant_principal(ctx, env)
-    tenant_id = ctx["tenant"].tenant_id
-    set_adapter_type(env, tenant_id, "broadstreet")
-    format_id = "broadstreet_static"
-    creative_payload = CreativeAssetRequestFactory.payload(
-        creative_id="creative-adapter-fmt-001",
-        name="Adapter Format Creative",
-        format_id={"id": format_id, "agent_url": f"broadstreet://{tenant_id}"},
-    )
-    ctx.setdefault("creatives", []).append(creative_payload)
-    ctx["creative_format_id"] = format_id
-
-
-@then("the creative should be processed without external agent validation")
-def then_processed_without_external_validation(ctx: dict) -> None:
-    """The creative is processed, AND no request was made to a creative agent for it.
-
-    Two assertions, and the second is the one the sentence is about. Processed alone
-    would pass for a creative the seller merely stored; no-dial alone would pass for a
-    creative the seller REFUSED, because a refusal dials nothing either.
-
-    THE OBSERVABLE IS ``preview_creative``, which is the external validation for a static
-    creative -- ``_processing.py`` calls it "for validation (update)" / "for validation",
-    reaching the agent named by ``format_obj.agent_url``. It is one of the two recorders
-    ``HarnessCreativeAgentRegistry`` adds, so the count is readable with no instrument of
-    this step's own.
-
-    IT USED TO READ ``get_format.await_count``, and that was unreadable here. Land
-    replaced the registry stand-in with production's own ``ReferenceFormatsRegistry``
-    (salesagent-6xtxb), so ``get_format`` is a bound METHOD with no counter unless a
-    Given has replaced it -- which the sibling "the creative agent is reachable" Given
-    does and this scenario, correctly, does not. Measured on box run innet_171026_2343:
-    ``AttributeError: 'function' object has no attribute 'await_count'`` on all nine
-    in-process rows, reached only because the action assertion above had STARTED passing.
-
-    ``preview_creative`` is also the call that was being made wrongly: with the format
-    resolvable, the agent-backed branch dialled ``broadstreet://<tenant_id>`` and the
-    egress seam refused it (salesagent-zufx8). So this assertion now grades the fix
-    rather than an attribute that happened to exist.
-    """
-    assert "error" not in ctx, (
-        f"Expected adapter format to skip external validation, but production raised: {ctx.get('error')}"
-    )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
-    assert results, "Expected at least one SyncCreativeResult"
-    first = results[0]
-    action_str = str(getattr(getattr(first, "action", None), "value", getattr(first, "action", None)))
-    assert action_str in ("created", "updated", "unchanged"), (
-        f"Expected creative processed successfully (created/updated/unchanged), got action='{action_str}'"
-    )
-    # The external validation IS the creative-agent registry lookup: _validation.py
-    # resolves a dialled agent_url through fetch_format_spec -> registry.get_format,
-    # and skips that call for an adapter (non-HTTP) agent_url. So "no external
-    # validation" is measurable as "the registry's single-format read never ran" --
-    # counted on the env's real registry, not read as an await_count off a stand-in
-    # (the registry is production's ReferenceFormatsRegistry now, whose get_format is a
-    # method and has no mock counters). This used to look for validate_creative /
-    # external_validation / creative_agent_validate -- names no env has ever wired --
-    # and refused on the missing mock, which parked every scenario carrying the sentence.
-    fetches = ctx["env"].format_fetches
-    assert fetches == 0, (
-        f"an adapter (non-HTTP) format must not be looked up with the creative agent, "
-        f"but the registry's single-format read ran {fetches} time(s)"
-    )
-
-
 @then('the creative should have action "created" or "updated"')
 def then_creative_action_created_or_updated(ctx: dict) -> None:
     """Assert the creative's action is either "created" or "updated"."""
@@ -4678,11 +4606,9 @@ def given_creative_with_known_http_format(ctx: dict) -> None:
     the agent-backed branch is skipped entirely — so the scenario asserted a preview
     that production had no path to produce.
 
-    HTTP-BASED: asserted rather than assumed, because it is the discriminator
-    against this outline's sibling row ``a creative with an adapter (non-HTTP)
-    format_id``. Production splits on ``is_dialled_agent_url`` (_validation.py:124),
-    so the same predicate decides it here — an ``adapter://`` DEFAULT_AGENT_URL would
-    silently turn this row into a duplicate of its sibling.
+    HTTP-BASED: asserted rather than assumed, because a non-HTTP agent_url names no agent
+    this seller dials and is refused (@T-UC-006-local-non-http-agent-url); the same
+    predicate production uses for a catalogue format decides it here.
     """
     from src.core.format_resolver import is_dialled_agent_url
 
@@ -5114,12 +5040,6 @@ def given_message_asset_no_gemini_key(ctx: dict) -> None:
 # ═══════════════════════════════════════════════════════════════════════
 
 
-@given("a creative with an adapter (non-HTTP) format_id")
-def given_creative_adapter_non_http_format(ctx: dict) -> None:
-    """Set up a creative with a non-HTTP adapter format_id (boundary)."""
-    given_creative_with_adapter_format(ctx)
-
-
 # ═══════════════════════════════════════════════════════════════════════
 # GIVEN steps — generative build boundary (thm4)
 # ═══════════════════════════════════════════════════════════════════════
@@ -5188,20 +5108,6 @@ def given_creative_generative_no_gemini(ctx: dict) -> None:
     )
     ctx.setdefault("creatives", []).append(creative_payload)
     ctx["creative_format_id"] = fmt["id"]
-
-
-# ═══════════════════════════════════════════════════════════════════════
-# THEN steps — format validation boundary (thm4)
-# ═══════════════════════════════════════════════════════════════════════
-
-
-@then("the creative should skip external format validation")
-def then_skip_external_format_validation(ctx: dict) -> None:
-    """Assert adapter (non-HTTP) format skipped external agent validation (boundary).
-
-    Delegates to the existing assertion for adapter format processing.
-    """
-    then_processed_without_external_validation(ctx)
 
 
 # ═══════════════════════════════════════════════════════════════════════

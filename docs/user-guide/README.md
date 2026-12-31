@@ -6,7 +6,7 @@ Once you have the Prebid Sales Agent deployed, this guide covers how to configur
 
 After deployment, you'll need to:
 
-1. **Configure your ad server adapter** - Connect Google Ad Manager, Kevel, Broadstreet, or Triton Digital, or use the Mock adapter for testing
+1. **Configure your ad server adapter** - Connect Google Ad Manager, or use the Mock adapter for testing. The other ad servers are temporarily removed while the adapter layer is refactored (#2523) and return when it is finished
 2. **Set up products** - Define what inventory you're selling
 3. **Add advertisers** - Create principals who can access the MCP API
 4. **Configure creatives workflow** - Set up approval rules

@@ -31,7 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from sqlalchemy import delete
 
-from src.adapters.google_ad_manager import GoogleAdManager
+from src.adapters import gam
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Product
 from src.core.schemas import CreateMediaBuyRequest, MediaPackage, Principal, Targeting
@@ -261,7 +261,7 @@ class GAMAutomationTester:
         """Test automatic activation for NETWORK line item type."""
         print("\n🚀 Testing Automatic Activation...")
 
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -324,7 +324,7 @@ class GAMAutomationTester:
         """Test confirmation required workflow for HOUSE line item type."""
         print("\n⏳ Testing Confirmation Required...")
 
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -384,7 +384,7 @@ class GAMAutomationTester:
         """Test manual mode (no automation) for NETWORK line item type."""
         print("\n✋ Testing Manual Mode...")
 
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -443,7 +443,7 @@ class GAMAutomationTester:
         """Test that guaranteed line item types ignore automation settings."""
         print("\n🔒 Testing Guaranteed Orders Ignore Automation...")
 
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -506,7 +506,7 @@ class GAMAutomationTester:
         """Test activate_order lifecycle action with real GAM calls."""
         print("\n🔄 Testing Lifecycle: Activate Order...")
 
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -576,7 +576,7 @@ class GAMAutomationTester:
         """Test submit_for_approval lifecycle action with real GAM calls."""
         print("\n📋 Testing Lifecycle: Submit for Approval...")
 
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -644,7 +644,7 @@ class GAMAutomationTester:
         """Test that guaranteed orders block activate_order action."""
         print("\n🚫 Testing Lifecycle: Activation Blocking...")
 
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -716,7 +716,7 @@ class GAMAutomationTester:
         """Test archive_order lifecycle action with real GAM calls."""
         print("\n📦 Testing Lifecycle: Archive Order...")
 
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,
@@ -807,7 +807,7 @@ class GAMAutomationTester:
 
         print(f"\n🧹 Cleaning up {len(self.created_orders)} GAM orders...")
 
-        adapter = GoogleAdManager(
+        adapter = gam.Adapter(
             config=self.gam_config,
             principal=self.principal,
             network_code=self.network_code,

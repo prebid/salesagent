@@ -2,7 +2,7 @@
 
 ``test_typed_error_wire_codes.py`` pins each class -> wire-code mapping by
 constructing the exception directly. This module drives the production
-``MockAdServer`` create paths so the actual ``raise`` fires: a class-swap at
+``mock.Adapter`` create paths so the actual ``raise`` fires: a class-swap at
 the site (e.g. AdCPMediaBuyRejectedError -> AdCPSalesAgentError) would go unnoticed by
 the mapping test but fails here.
 
@@ -17,8 +17,8 @@ from decimal import Decimal
 
 import pytest
 
+from src.adapters import mock
 from src.adapters.base import AdapterCreateRequest
-from src.adapters.mock_ad_server import MockAdServer
 from src.core.schemas import FormatId, MediaPackage, Principal
 
 
@@ -80,7 +80,7 @@ class TestMockMediaBuyRejectedRaiseSites:
                 }
             },
         )
-        adapter = MockAdServer(
+        adapter = mock.Adapter(
             config={}, principal=principal, tenant_id="tenant_test", order_name_template=None, tenant_ai_config=None
         )
 

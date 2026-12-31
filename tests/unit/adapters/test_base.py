@@ -4,8 +4,8 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
+from src.adapters import mock
 from src.adapters.base import AdapterCreateRequest
-from src.adapters.mock_ad_server import MockAdServer
 from src.core.schemas import CreateMediaBuyRequest, FormatId, MediaPackage, PackageRequest, Principal
 
 pytestmark = pytest.mark.unit
@@ -40,7 +40,7 @@ def sample_packages():
 
 def test_mock_ad_server_create_media_buy(sample_packages, mocker):
     """
-    Tests that the MockAdServer correctly creates a media buy
+    Tests that the mock.Adapter correctly creates a media buy
     when a create_media_buy request is received.
     """
     # Arrange
@@ -52,7 +52,7 @@ def test_mock_ad_server_create_media_buy(sample_packages, mocker):
 
     # No tenant patch: the adapter is given its tenant_id, and the ambient tenant
     # ContextVar an adapter used to read is deleted.
-    adapter = MockAdServer({}, principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None)
+    adapter = mock.Adapter({}, principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None)
     start_time = datetime.now(UTC)
     end_time = start_time + timedelta(days=30)
 

@@ -1,7 +1,7 @@
 """BDD binding for the locally-added Google Ad Manager delivery report feature.
 
 Grades a buyer's get_media_buy_delivery for a GAM seller's buy while GAM has not finished
-reporting the period, with the real GoogleAdManager adapter and only Google's SOAP client
+reporting the period, with the real gam.Adapter adapter and only Google's SOAP client
 and report download stood in (``DeliveryPollEnv.report_through_gam``). Graded on a2a, mcp
 and rest.
 """

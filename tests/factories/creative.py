@@ -101,9 +101,8 @@ def served_format_spec(agent_url: str, format_id: str) -> Format | None:
     higher step reads off the declaration -- it can turn a refusal into the kind the
     normative order gives, and cannot overturn a glob hit with a structural guess.
 
-    None for an id no catalog carries, which keeps the gate real: ``gen_banner`` and
-    ``broadstreet_display`` are still refused unless a caller passes the declaration whose
-    seller actually serves them.
+    None for an id no catalog carries, which keeps the gate real: ``gen_banner`` is still
+    refused unless a caller passes the declaration whose seller actually serves it.
     """
     from src.core.format_cache import load_reference_formats
 
@@ -176,8 +175,8 @@ def seeded_format_identity(
     ``format_spec`` is the catalog declaration the projection resolves against, and
     defaults to whatever :func:`served_format_spec` finds in the capture the server
     serves. A caller supplies one only for a format NO shared catalog carries -- an
-    adapter-served id like ``broadstreet_display``, whose declaration belongs to the
-    adapter rather than to a creative agent (salesagent-zthsk).
+    adapter-served id, whose declaration belongs to the adapter rather than to a creative
+    agent (salesagent-zthsk).
     """
     identity_arm: dict[str, Any] = {
         **(

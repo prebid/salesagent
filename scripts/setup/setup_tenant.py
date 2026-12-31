@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import sys
 
+from src.adapters import gam, mock
 from src.services.tenant_provisioning import (
     DEFAULT_CURRENCIES,
     CreatedTenant,
@@ -31,7 +32,7 @@ __all__ = ["DEFAULT_CURRENCIES", "CreatedTenant", "TenantAlreadyExistsError", "T
 def print_created(setup: TenantSetup, created: CreatedTenant) -> None:
     """Tell the operator what was created, and show the principal token, once."""
     gam_note = ""
-    if setup.adapter == "google_ad_manager":
+    if setup.adapter == gam.ID:
         gam_note = (
             "\n   For GAM, set the advertiser mapping in the Admin UI before this principal\n   can create media buys."
         )
@@ -88,16 +89,12 @@ def build_parser() -> argparse.ArgumentParser:
         'default (e.g. "nytimes.example.com" or "nytimes.example.com:8443"). The agent '
         "card publishes this string verbatim, and it is how a request names the tenant.",
     )
-    parser.add_argument(
-        "--adapter", choices=["mock", "google_ad_manager", "kevel"], default="mock", help="Primary ad server adapter"
-    )
+    parser.add_argument("--adapter", choices=[mock.ID, gam.ID], default=mock.ID, help="Primary ad server adapter")
     parser.add_argument(
         "--gam-network-code",
         help="Google Ad Manager network code (optional - will be auto-detected from refresh token)",
     )
     parser.add_argument("--gam-refresh-token", help="Google Ad Manager OAuth refresh token")
-    parser.add_argument("--kevel-network-id", help="Kevel network ID")
-    parser.add_argument("--kevel-api-key", help="Kevel API key")
     parser.add_argument("--authorized-domain", action="append", help="Authorized domain (can be used multiple times)")
     parser.add_argument("--admin-email", help="Initial admin email address")
     parser.add_argument("--manual-approval", action="store_true", help="Require manual approval for operations")
@@ -108,9 +105,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    if args.adapter == "kevel" and not args.kevel_network_id:
-        parser.error("--kevel-network-id required for Kevel")
-    if args.adapter == "google_ad_manager" and not args.gam_refresh_token:
+    if args.adapter == gam.ID and not args.gam_refresh_token:
         print("Warning: no refresh token given for Google Ad Manager; configure it in the Admin UI.")
 
     setup = TenantSetup(
@@ -121,12 +116,9 @@ def main(argv: list[str] | None = None) -> int:
         adapter=args.adapter,
         gam_network_code=args.gam_network_code,
         gam_refresh_token=args.gam_refresh_token,
-        kevel_network_id=args.kevel_network_id,
-        kevel_api_key=args.kevel_api_key,
         authorized_domains=tuple(args.authorized_domain) if args.authorized_domain else None,
         admin_email=args.admin_email,
         gam_manual_approval_required=args.manual_approval,
-        kevel_manual_approval_required=args.manual_approval,
         human_review_required=not args.auto_approve_all,
     )
     try:

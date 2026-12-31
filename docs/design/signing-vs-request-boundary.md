@@ -265,7 +265,7 @@ Our branch authors buyer-facing text at many raise sites. Each needs re-expressi
 | Site | Current | Becomes |
 |---|---|---|
 | egress refusals (`AdCPBlockedUrlError`) | authored sentence | code + `{url}`-shaped details |
-| `MockAdServer._raise_injected_failure` (`src/adapters/mock_ad_server.py`) | `f"test_behavior recovery={requested!r} ..."` | code + `internal_detail` |
+| `mock.Adapter._raise_injected_failure` (`src/adapters/mock/adapter.py`) | `f"test_behavior recovery={requested!r} ..."` | code + `internal_detail` |
 | signing/trust-root config errors | authored sentences | `AdCPConfigurationError` + details |
 
 This is mechanical per site but large, and it is where a careless merge silently re-introduces

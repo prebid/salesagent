@@ -178,15 +178,15 @@ def _make_media_package(
 def _make_adapter_instance() -> Any:
     """Instantiate a concrete AdServerAdapter subclass for testing base methods.
 
-    Uses MockAdServer since it's the simplest concrete subclass.
+    Uses mock.Adapter since it's the simplest concrete subclass.
     We only need the base class methods, so we mock the Principal.
     """
-    from src.adapters.mock_ad_server import MockAdServer
+    from src.adapters import mock
 
     principal = MagicMock()
     principal.principal_id = "test-principal"
     principal.get_adapter_id.return_value = "mock-adv-1"
-    return MockAdServer(
+    return mock.Adapter(
         config={"enabled": True},
         principal=principal,
         tenant_id="test-tenant",

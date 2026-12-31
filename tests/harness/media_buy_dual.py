@@ -34,15 +34,18 @@ if TYPE_CHECKING:
 _UPDATE_MODULE = "src.core.tools.media_buy_update"
 
 
-def _adapter_update_actions_on_the_live_stack(self: MediaBuyDualEnv) -> list[str]:
-    """The actions the SERVER's ad server was handed, read off the receipts it wrote."""
-    return [details["action"] for details in _adapter_operation_receipts(self, "update_media_buy")]
+def _adapter_update_calls_on_the_live_stack(self: MediaBuyDualEnv) -> list[tuple[str, str | None]]:
+    """The (action, package_id) the SERVER's ad server was handed, read off the receipts it wrote."""
+    return [
+        (details["action"], details.get("package_id"))
+        for details in _adapter_operation_receipts(self, "update_media_buy")
+    ]
 
 
 def _refuse_update_action_on_the_live_stack(self: MediaBuyDualEnv, action: str) -> None:
     """Realize ``refuse_adapter_update_action`` on the live stack: the ``test_behavior`` row.
 
-    The live server runs the real ``MockAdServer``, which fails the one ``update_media_buy``
+    The live server runs the real ``mock.Adapter``, which fails the one ``update_media_buy``
     action named by ``fail_on_update_action`` and lets every other action through.
     """
     from tests.factories.core import set_adapter_test_behavior
@@ -101,11 +104,15 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
         super()._configure_mocks()
         self._configure_update_mocks()
 
-    @realize_e2e(_adapter_update_actions_on_the_live_stack)
+    @realize_e2e(_adapter_update_calls_on_the_live_stack)
+    def adapter_update_calls(self) -> list[tuple[str, str | None]]:
+        """The ``action`` and ``package_id`` of each ``update_media_buy`` the ad server was handed, in order."""
+        calls = self.mock["update_adapter"].return_value.update_media_buy.call_args_list
+        return [(call.kwargs["action"], call.kwargs.get("package_id")) for call in calls]
+
     def adapter_update_actions(self) -> list[str]:
         """The ``action`` of each ``update_media_buy`` the ad server was handed, in order."""
-        calls = self.mock["update_adapter"].return_value.update_media_buy.call_args_list
-        return [call.kwargs["action"] for call in calls]
+        return [action for action, _package_id in self.adapter_update_calls()]
 
     @realize_e2e(_refuse_update_action_on_the_live_stack)
     def refuse_adapter_update_action(self, action: str) -> None:
@@ -114,7 +121,7 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
         The update tool calls the ad server once per package change and once for the campaign
         pause, so this is what lets one request reach the ad server and then be refused on a
         later call. The refusal is the transient ad-server failure (``SERVICE_UNAVAILABLE``),
-        the same class ``MockAdServer`` raises for the ``test_behavior`` knob the live branch sets.
+        the same class ``mock.Adapter`` raises for the ``test_behavior`` knob the live branch sets.
         """
         from src.core.exceptions import AdCPAdapterError
 

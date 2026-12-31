@@ -241,6 +241,7 @@ def seed_storyboard_tenant() -> str:
 
     from scripts.setup.seed_advertising_policy import unchecked_advertising_policy
     from scripts.setup.seed_products import canonical_declaration, seed_product, seed_verified_website
+    from src.adapters import mock
     from src.core.credentials import hash_token
     from src.core.database.database_session import get_db_session
     from src.core.database.models import (
@@ -320,7 +321,7 @@ def seed_storyboard_tenant() -> str:
                         auto_approve_format_ids=["display_300x250_image", "display_728x90_image", "video_standard_30s"],
                         human_review_required=False,
                         auth_setup_mode=False,
-                        adapter="mock",
+                        adapter=mock.ID,
                         principal_token=STORYBOARD_TOKEN,
                         currency_limits=currency_limits,
                     ),
@@ -346,7 +347,7 @@ def seed_storyboard_tenant() -> str:
                 STORYBOARD_TOKEN,
                 principal_id=principal_id,
                 name="Storyboard Conformance Principal",
-                platform_mappings={"mock": {"advertiser_id": "storyboard-advertiser"}},
+                platform_mappings={mock.ID: {"advertiser_id": "storyboard-advertiser"}},
                 billing_passthrough_only=passthrough_only,
             )
             try:

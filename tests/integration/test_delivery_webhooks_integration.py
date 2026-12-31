@@ -13,7 +13,7 @@ import pytest
 from freezegun import freeze_time
 
 from scripts.setup.seed_products import whole_publisher_selections
-from src.adapters.gam_reporting_service import ReportingData
+from src.adapters.gam.reporting_service import ReportingData
 from src.core.database.database_session import get_db_session
 from src.core.database.models import (
     AdapterConfig,
@@ -26,7 +26,7 @@ from src.services.delivery_webhook_scheduler import DeliveryWebhookScheduler
 from tests.factories import PricingOptionFactory
 from tests.factories.principal import plaintext_token_for
 from tests.factories.webhook import ReportingWebhookRequestFactory
-from tests.utils.database_helpers import vhost_for
+from tests.utils.database_helpers import seed_buyer_account, vhost_for
 
 
 def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str, str]:
@@ -39,7 +39,7 @@ def _create_test_tenant_and_principal(ad_server: str | None = None) -> tuple[str
             name="Integration Tenant",
             subdomain="gam-pricing-test",
             virtual_host=vhost_for(tenant_id),
-            ad_server="ad_server",
+            ad_server=ad_server or "mock",
         )
         principal = Principal.with_token(
             plaintext_token_for(principal_id),
@@ -116,6 +116,7 @@ def _create_basic_media_buy_with_webhook(
             media_buy_id=media_buy_id,
             tenant_id=tenant_id,
             principal_id=principal_id,
+            account_id=seed_buyer_account(session, tenant_id, principal_id),
             order_name="Test Order",
             advertiser_name="Test Advertiser",
             start_date=start_date,
@@ -312,11 +313,11 @@ async def test_delivery_webhook_sends_gam_based_reporting_data_only_on_gam_avail
             new_callable=AsyncMock,
             side_effect=fake_send_notification,
         ) as mock_send_notification,
-        patch("src.adapters.gam_reporting_service.GAMReportingService") as mock_reporting_service_class,
+        patch("src.adapters.gam.reporting_service.GAMReportingService") as mock_reporting_service_class,
     ):
         # Set time to 3 AM
         with freeze_time("2025-1-1 03:00:00"):
-            # Ensure GoogleAdManager.get_media_buy_delivery uses mocked GAM reporting data
+            # Ensure gam.Adapter.get_media_buy_delivery uses mocked GAM reporting data
             mocked_reporting_data = get_mock_gam_reporting_delivery_data(datetime(2024, 12, 28, 0, 0, 0, tzinfo=UTC))
             mock_reporting_instance = mock_reporting_service_class.return_value
             mock_reporting_instance.get_reporting_data.return_value = mocked_reporting_data
@@ -328,7 +329,7 @@ async def test_delivery_webhook_sends_gam_based_reporting_data_only_on_gam_avail
 
         # Set time to 4 AM
         with freeze_time("2025-1-1 04:00:00"):
-            # Ensure GoogleAdManager.get_media_buy_delivery uses mocked GAM reporting data
+            # Ensure gam.Adapter.get_media_buy_delivery uses mocked GAM reporting data
             mocked_reporting_data = get_mock_gam_reporting_delivery_data()
             mock_reporting_instance = mock_reporting_service_class.return_value
             mock_reporting_instance.get_reporting_data.return_value = mocked_reporting_data

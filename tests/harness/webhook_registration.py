@@ -77,12 +77,22 @@ class MediaBuyPushRegistrationEnv(LocalOriginMixin, MediaBuyDualEnv):
 
     Both tools stash the registration on the workflow step they create, and
     ``ContextManager._send_push_notifications`` reads that stash back when the
-    step's status changes. Production's own ``update_workflow_step`` calls are
-    mocked out by the media-buy envs (so a create does not fire a webhook
-    mid-test), which is why the status change is driven here, explicitly,
-    through the REAL context manager — the same entry point the admin approval
-    flow and the adapter completion path both use.
+    step's status changes. A create that completes delivers at once, as on the live
+    server (``media_buy_create.py`` completes its own step). A case that changes the
+    stash first holds the create for the seller's approval (:meth:`hold_creates_for_approval`):
+    its step waits in ``requires_approval`` with nothing delivered, and the case drives
+    the completion here, through the REAL context manager — the entry point the admin
+    approval flow uses.
     """
+
+    def hold_creates_for_approval(self) -> None:
+        """Every create from now on waits for the seller's approval, as a tenant that reviews buys.
+
+        The tenant row's ``human_review_required`` and the ad server's approval operations,
+        the two inputs create's approval branch reads.
+        """
+        self.setup_default_data(human_review_required=True)
+        self.mock["adapter"].return_value.manual_approval_operations = ["create_media_buy"]
 
     def register_delivery_target(self, count: int = 1) -> Any:
         """Store *count* active ``PushNotificationConfig`` rows pointing at the origin.

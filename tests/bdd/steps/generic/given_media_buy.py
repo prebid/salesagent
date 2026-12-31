@@ -2695,7 +2695,7 @@ def given_ad_server_rejects_creative_upload(ctx: dict) -> None:
     mock_adapter.add_creative_assets.side_effect = AdCPAdapterError()
     # E2E path: write the failure to the adapter test-behavior config so the
     # Docker-hosted adapter raises the same error on creative upload
-    # (MockAdServer.add_creative_assets reads the fail_on_upload flag).
+    # (mock.Adapter.add_creative_assets reads the fail_on_upload flag).
     _sync_adapter_error_to_db(
         ctx,
         fail_on_upload=True,
@@ -3186,7 +3186,7 @@ def given_adapter_error(ctx: dict) -> None:
         fail_on_create=True,
         fail_on_update=True,
         error_message="Ad server unavailable",
-        # No recovery= knob: the DOCKER-hosted MockAdServer maps the injected value to
+        # No recovery= knob: the DOCKER-hosted mock.Adapter maps the injected value to
         # an exception CLASS, and its default for an absent knob is already "transient"
         # -> AdCPAdapterError, which is what this scenario means by an ad-server outage.
         # Naming it would only re-state the default; naming "retryable" (the old value)

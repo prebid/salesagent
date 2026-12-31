@@ -469,10 +469,11 @@ every variable — read it before touching credentials or auth configuration.
 ## Adapter support
 
 Adapters are registered in `src/adapters/__init__.py` and selected per tenant.
-Registry keys: `gam`/`google_ad_manager`, `broadstreet`, `kevel`, `triton`/`triton_digital`, `mock`.
-Maturity varies — GAM is by far the most complete. (`creative_engine` in the
+Registry keys: `gam`/`google_ad_manager`, `mock`. (`creative_engine` in the
 registry is a creative-processing base class, not an ad-server adapter.)
-The Broadstreet integration lives at `src/adapters/broadstreet/`.
+Every ad server adapter except GAM (Kevel, Triton, Broadstreet, Xandr) is temporarily removed while
+the adapter layer is refactored (#2523). None had a confirmed deployment, and each returns in its own
+pull request when the refactoring is finished. The mock stays for testing and development.
 
 ### GAM adapter
 **Supported pricing**: CPM, VCPM, CPC, FLAT_RATE

@@ -36,7 +36,7 @@ def gam_custom_targeting_key(bound_factory_session):
 @pytest.fixture
 def gam_discovery():
     """Stand-in for the GAM API: the inventory discovery class, answering no values by default."""
-    with patch("src.adapters.gam_inventory_discovery.GAMInventoryDiscovery") as discovery_class:
+    with patch("src.adapters.gam.inventory_discovery.GAMInventoryDiscovery") as discovery_class:
         discovery_class.return_value.discover_custom_targeting_values_for_key.return_value = []
         yield discovery_class
 
@@ -47,7 +47,7 @@ def _values_url(tenant_id, key_id):
 
 def test_get_targeting_values_endpoint(authenticated_admin_session, gam_custom_targeting_key, gam_discovery):
     """Test /api/tenant/{id}/targeting/values/{key_id} queries GAM and returns values."""
-    from src.adapters.gam_inventory_discovery import CustomTargetingValue
+    from src.adapters.gam.inventory_discovery import CustomTargetingValue
 
     tenant, key = gam_custom_targeting_key
     discover = gam_discovery.return_value.discover_custom_targeting_values_for_key

@@ -146,7 +146,7 @@ def _list_creative_formats_impl(
 
     # The DEFINITIONS come from where every format reference this seller receives is
     # resolved: the dialled agents' formats PLUS the ones its own ad-server adapter serves
-    # in process (Broadstreet acting as both sales and creative agent), read through
+    # in process, read through
     # ``adapter_served_creative_formats`` as ``seller_format_catalogue`` reads them. Which of
     # them are LISTED is the products' answer alone (see the docstring), matched by the
     # registry's own rule for whether an entry is the format a reference names, so a format

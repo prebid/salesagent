@@ -23,7 +23,6 @@ from src.core.exceptions import (
     AdCPProvenanceRequiredError,
     AdCPValidationError,
 )
-from src.core.format_resolver import is_dialled_agent_url
 from src.core.format_satisfaction import creative_refusal, kind_manifest_verdict, named_format_manifest_verdict
 from src.core.idempotency_canonical import selected_output_digest
 from src.core.schemas import (
@@ -191,7 +190,8 @@ def _check_served_format(creative: CreativeAsset, assertion: LibraryFormatId, *,
 
     A format no agent serves and the canonical mapping registry does not project is refused
     with REFERENCE_NOT_FOUND; a served format grades the manifest against its required assets.
-    An adapter-provided format (non-HTTP ``agent_url``) is validated by the adapter itself.
+    Every ``agent_url`` is fetched through the egress seam, which refuses one it will not dial
+    (a non-HTTP address among them): no registered ad server serves a format in-process.
     """
     # The retained assertion names a format a creative agent must actually serve. Canonical
     # agent_url, because a comparison requires it and because this is the value that gets
@@ -199,53 +199,45 @@ def _check_served_format(creative: CreativeAsset, assertion: LibraryFormatId, *,
     agent_url = canonical_agent_url(assertion.agent_url)
     format_id = assertion.id
 
-    # Skip external validation for adapter-provided formats (non-HTTP URLs)
-    # These formats are served by the adapter itself (e.g., broadstreet://default)
-    # and validation is handled internally by the adapter
-    is_adapter_format = not is_dialled_agent_url(agent_url)
+    # Check if the format exists via the SINGLE shared fetch path
+    # (format_resolver.fetch_format_spec): a typed AdCPSalesAgentError from the
+    # registry (429 -> RATE_LIMITED, 5xx/timeout -> SERVICE_UNAVAILABLE)
+    # PROPAGATES with its own recovery semantics — the old bare-except
+    # rewrap into AdCPAdapterError made a rate-limited agent look like a
+    # creative problem . None = the agent genuinely
+    # doesn't expose the format.
+    from src.core.format_resolver import fetch_format_spec, registry_projects
+    from src.core.security.outbound_http import CounterpartyUrl
 
-    if not is_adapter_format:
-        # Check if the format exists via the SINGLE shared fetch path
-        # (format_resolver.fetch_format_spec): a typed AdCPSalesAgentError from the
-        # registry (429 -> RATE_LIMITED, 5xx/timeout -> SERVICE_UNAVAILABLE)
-        # PROPAGATES with its own recovery semantics — the old bare-except
-        # rewrap into AdCPAdapterError made a rate-limited agent look like a
-        # creative problem . None = the agent genuinely
-        # doesn't expose the format.
-        from src.core.format_resolver import fetch_format_spec, registry_projects
-        from src.core.security.outbound_http import CounterpartyUrl
-
-        format_spec = fetch_format_spec(
-            agent_url, format_id, provenance=CounterpartyUrl(field=f"creatives[{index}].format_id.agent_url")
+    format_spec = fetch_format_spec(
+        agent_url, format_id, provenance=CounterpartyUrl(field=f"creatives[{index}].format_id.agent_url")
+    )
+    # The agent's deprecated catalogue is not the authority on whether a legacy id names
+    # a real format: docs/creative/template-format-ids.mdx § Compatibility (v3.2.7), "Do
+    # not ... treat a deprecated list_creative_formats response as a source of truth". A
+    # reference the canonical mapping registry projects is a format, listed or not, and
+    # the write gate (``creative_identity_of``) projects it on the way in.
+    if not format_spec and not registry_projects(assertion):
+        # A format_id no agent serves is a REFERENCE that does not resolve, and the
+        # pinned enums/error-code.json routes exactly that to REFERENCE_NOT_FOUND
+        # ("Generic fallback for a referenced identifier ... that does not exist ...
+        # Use when no resource-specific not-found code applies"); VALIDATION_ERROR is
+        # for "invalid field values or business rules beyond schema validation", and
+        # a well-formed id that simply is not in the catalog is neither. The typed
+        # subclass says WHICH kind of reference failed; the wire code is the same.
+        raise AdCPFormatNotFoundError(
+            details=EntityRefDetails(format_id=format_id),
+            field="format_id",
         )
-        # The agent's deprecated catalogue is not the authority on whether a legacy id names
-        # a real format: docs/creative/template-format-ids.mdx § Compatibility (v3.2.7), "Do
-        # not ... treat a deprecated list_creative_formats response as a source of truth". A
-        # reference the canonical mapping registry projects is a format, listed or not, and
-        # the write gate (``creative_identity_of``) projects it on the way in.
-        if not format_spec and not registry_projects(assertion):
-            # A format_id no agent serves is a REFERENCE that does not resolve, and the
-            # pinned enums/error-code.json routes exactly that to REFERENCE_NOT_FOUND
-            # ("Generic fallback for a referenced identifier ... that does not exist ...
-            # Use when no resource-specific not-found code applies"); VALIDATION_ERROR is
-            # for "invalid field values or business rules beyond schema validation", and
-            # a well-formed id that simply is not in the catalog is neither. The typed
-            # subclass says WHICH kind of reference failed; the wire code is the same.
-            raise AdCPFormatNotFoundError(
-                details=EntityRefDetails(format_id=format_id),
-                field="format_id",
-            )
-        # creative-manifests.mdx § Validation (v3.2.7): "Sellers perform final acceptance
-        # during sync_creatives". A legacy manifest's declaration is the format it names, as
-        # the agent serves it, and it is held to that format's assets the way a canonical
-        # manifest is held to its slots. A reference only the mapping registry projects has
-        # no served format to read, so there is nothing to grade it against here.
-        if format_spec is not None:
-            verdict = named_format_manifest_verdict(format_spec, creative.assets)
-            if not verdict:
-                raise creative_refusal(verdict, field=f"creatives[{index}]", creative_id=creative_id)
-    else:
-        logger.debug(f"Skipping external validation for adapter-provided format '{format_id}' (agent_url: {agent_url})")
+    # creative-manifests.mdx § Validation (v3.2.7): "Sellers perform final acceptance
+    # during sync_creatives". A legacy manifest's declaration is the format it names, as
+    # the agent serves it, and it is held to that format's assets the way a canonical
+    # manifest is held to its slots. A reference only the mapping registry projects has
+    # no served format to read, so there is nothing to grade it against here.
+    if format_spec is not None:
+        verdict = named_format_manifest_verdict(format_spec, creative.assets)
+        if not verdict:
+            raise creative_refusal(verdict, field=f"creatives[{index}]", creative_id=creative_id)
 
 
 def check_unassigned_manifest(creative: CreativeAsset, *, index: int, creative_id: str) -> None:

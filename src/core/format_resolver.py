@@ -1264,8 +1264,7 @@ def snapshot_adapter_format_ids(
     and taught the GAM order manager to read ``params`` off the snapshot, then removed this
     projection on the reasoning that the canonical path now dominated it. It dominates it
     FOR GAM. The carrier goes to EVERY adapter, and GAM is the only one that reads the
-    snapshot, so for the mock, Kevel, Triton and Broadstreet the legacy arm is still the only
-    channel a dimension has. Approving a parked buy then handed the ad server
+    snapshot, so for the mock the legacy arm is still the only channel a dimension has. Approving a parked buy then handed the ad server
     ``[(None, None)]`` and the scenario that grades it went red on all four transports.
 
     So the ceiling below is NARROWER than before stage 7 rather than retired, and that
@@ -1557,16 +1556,10 @@ def is_generative(fmt: Format) -> bool:
 def is_dialled_agent_url(agent_url: str) -> bool:
     """Whether *agent_url* names an endpoint we will actually dial over HTTP.
 
-    False for an adapter-provided pseudo-URL like ``broadstreet://<tenant_id>``
-    (advertised by ``creative_formats.py`` and the Broadstreet adapter): those
-    formats are served by the adapter in-process, so there is no request to
-    make, no address to judge, and an egress gate applied to one would refuse
-    a format the SELLER published to the buyer.
-
-    Shared by every format-fetch call site (``creatives/_validation.py``'s
-    ingest gate, ``media_buy_create.py``'s pre-adapter validation and asset
-    build) so the adapter-format exemption is decided once, here, rather than
-    re-derived per call site.
+    False for a pseudo-URL. No registered ad server publishes formats at one, so a creative's
+    reference is fetched whatever its agent_url, and the egress seam refuses one it will not
+    dial. Read only by
+    :func:`is_dialled_agent_format`, for a Format a creative agent's catalogue declares.
     """
     return agent_url.startswith(("http://", "https://"))
 
@@ -1577,18 +1570,12 @@ def is_dialled_agent_format(fmt: Format) -> bool:
     THE COMPOSITION :func:`is_agent_backed`'s docstring prescribes, in one place rather
     than as the same two-clause condition written at each call site. An adapter-served
     format is agent-backed -- it declares an ``agent_url`` -- and is never dialled,
-    because that url is a pseudo-URL (``broadstreet://<tenant_id>``) with no host: the
-    adapter serves the format in process.
+    because that url is a pseudo-URL with no host: the adapter serves the format in process.
 
-    GATING ON ``is_agent_backed`` ALONE SENT THE SELLER AT ITS OWN PSEUDO-URL.
-    ``sync_creatives``' agent-backed branch fetches a preview (or a generative build)
-    from ``format_obj.agent_url``, so a resolved ``broadstreet_*`` format reached
-    ``preview_creative("broadstreet://...")``, the egress seam refused the scheme, and
-    the creative came back ``failed`` -- measured on box run innet_171026_2343, on
-    e2e_rest only, because the in-process harness answers ``preview_creative`` with an
-    ``AsyncMock`` and never dials (salesagent-zufx8). The branch was unreachable for such
-    a format until an adapter declaration made one resolvable (salesagent-zthsk), which
-    is why the hole outlived the docstring that named it.
+    Gating on ``is_agent_backed`` alone sends the seller at its own pseudo-URL:
+    ``sync_creatives``' agent-backed branch fetches a preview (or a generative build) from
+    ``format_obj.agent_url``, the egress seam refuses the scheme, and the creative comes back
+    ``failed`` (salesagent-zufx8).
 
     A format that fails this is still a format the seller SERVES. It is processed with no
     external validation and no preview fetched, which is what BR-RULE-035 INV-2 states.
@@ -1646,7 +1633,7 @@ def seller_format_catalogue(tenant_id: str, *, references: Iterable[FormatRef] =
     The dialled creative agents PLUS the formats the tenant's own ad-server adapter serves.
     The registry half is agents only -- an adapter-served format's ``agent_url`` is a
     pseudo-URL with no host to dial -- so a catalogue built from the registry alone made
-    ``find_format`` answer None for every ``broadstreet_*`` reference, which left the
+    ``find_format`` answer None for every adapter-served reference, which left the
     projection with no ``canonical`` declaration to read and refused the reference
     (salesagent-zthsk). ``list_creative_formats`` reads its definitions from the same two
     parts and lists only those a product declares, so a format that compatibility list

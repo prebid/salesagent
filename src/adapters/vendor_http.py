@@ -1,17 +1,9 @@
 """Construction proves an adapter can dial its vendor.
 
-``AdServerAdapter`` used to declare ``base_url: str`` / ``headers: dict[str, str]``
-as bare annotations — a promise to mypy that ``self._api(...)`` could type-check
-on every subclass, kept only by the two (Kevel, Triton) that happened to assign
-both. GAM, mock, and Broadstreet never did, so the same call site type-checked
-and then raised ``AttributeError`` at runtime; Kevel/Triton assigned ``headers``
-only in their credentialed branch, so a dry-run adapter type-checked a call it
-could never actually make.
-
-``VendorHttpClient`` replaces the promise with a fact: an adapter holds one only
-when its construction already proved ``base_url`` and ``headers`` exist
-together. :func:`require_vendor` is the one place "no client" becomes a typed
-error, so no adapter writes its own copy of that guard.
+An adapter holds a ``VendorHttpClient`` only when its construction proved ``base_url``
+and ``headers`` exist together, so no call site type-checks a call it cannot make.
+:func:`require_vendor` is the one place "no client" becomes a typed error, so no adapter
+writes its own copy of that guard.
 """
 
 from __future__ import annotations

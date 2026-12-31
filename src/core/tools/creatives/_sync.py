@@ -554,9 +554,8 @@ def sync_creatives(
         assignment_list = _process_assignments(
             assignments=req.assignments,
             results=results,
-            principal_id=principal_id,
             uow=uow,
-            tenant=tenant,
+            identity=identity,
         )
 
     # The audit writer opens a unit and a session of its own, so it runs only once no unit of

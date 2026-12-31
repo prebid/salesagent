@@ -65,15 +65,13 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("src/adapters/gam/managers/targeting.py", "_load_axe_keys"),
     ("src/adapters/gam/managers/targeting.py", "_load_custom_targeting_key_ids"),
     # sync_custom_targeting_keys removed — uses AdapterConfigRepository
-    ("src/adapters/google_ad_manager.py", "create_media_buy"),
-    ("src/adapters/google_ad_manager.py", "get_packages_snapshot"),
-    ("src/adapters/xandr.py", "_create_human_task"),
+    ("src/adapters/gam/adapter.py", "create_media_buy"),
+    ("src/adapters/gam/adapter.py", "get_packages_snapshot"),
     # ── Admin app ──
     ("src/admin/app.py", "create_app"),
     ("src/admin/app.py", "inject_context"),
     # ── Admin blueprints ──
     ("src/admin/blueprints/activity_stream.py", "get_recent_activities"),
-    ("src/admin/blueprints/adapters.py", "list_broadstreet_zones"),
     ("src/admin/blueprints/adapters.py", "save_adapter_config"),
     ("src/admin/blueprints/api.py", "get_tenant_products"),
     ("src/admin/blueprints/auth.py", "gam_authorize"),

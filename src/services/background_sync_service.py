@@ -13,6 +13,7 @@ from typing import Any
 
 from sqlalchemy import select
 
+from src.adapters import mock
 from src.core.database.database_session import get_db_session
 from src.core.database.models import SyncJob
 from src.core.database.repositories.sync_job import stamp_progress
@@ -88,7 +89,7 @@ def start_inventory_sync_background(
     with SyncJobUoW(tenant_id) as uow:
         assert uow.sync_jobs is not None and uow.adapter_config is not None
         # Get adapter type for the tenant via repository
-        adapter_type = uow.adapter_config.get_adapter_type() or "mock"
+        adapter_type = uow.adapter_config.get_adapter_type() or mock.ID
 
         # Check if sync already running
         existing_sync = inventory_sync_in_progress(uow.sync_jobs)
@@ -165,7 +166,7 @@ def _run_sync_thread(
 
         # Import here to avoid circular dependencies
         from src.adapters.gam.client import GAMClientManager
-        from src.adapters.gam_inventory_discovery import GAMInventoryDiscovery
+        from src.adapters.gam.inventory_discovery import GAMInventoryDiscovery
         from src.core.database.models import Tenant
         from src.services.gam_inventory_service import GAMInventoryService
 

@@ -510,15 +510,6 @@ def given_gam_sells_product_with_formats(
     )
 
 
-@given(parsers.parse('the seller\'s ad server is now "{adapter_type}", which takes no creatives from the seller'))
-def given_seller_ad_server_takes_no_creatives(ctx: dict, adapter_type: str) -> None:
-    """The tenant's adapter becomes *adapter_type*; its packages keep the line item ids they store."""
-    tenant = ctx["tenant"]
-    tenant.ad_server = adapter_type
-    tenant.adapter_config.adapter_type = adapter_type
-    ctx["env"]._commit_factory_data()
-
-
 @given("a media buy awaits the seller's approval with one package on the product, stored without its pricing_info")
 def given_pending_buy_without_pricing_info(ctx: dict) -> None:
     """Persist a 14-day buy awaiting approval whose one package row has its budget and no ``pricing_info``.
@@ -720,6 +711,18 @@ def given_buyer_holds_booked_buy(
         ctx["live_media_buy"] = media_buy
     else:
         ctx["other_buyers_media_buy"] = media_buy
+
+
+@given(
+    parsers.re(
+        r"the account of the buyer's buy with package \"(?P<package_id>[^\"]+)\" is (?P<status>\w+)"
+        r"(?P<sandbox>, and a sandbox)?$"
+    )
+)
+def given_booked_buy_account_status(ctx: dict, package_id: str, status: str, sandbox: str | None) -> None:
+    """The buyer's buy booking *package_id* is on an account of its own, in *status* (enums/account-status.json)."""
+    env = ctx["env"]
+    env.put_buy_on_account(env.booked_buy_id(package_id), status=status, sandbox=True if sandbox else None)
 
 
 @given(parsers.re(r'the buyer has (?P<state>paused|left) package "(?P<package>[^"]+)" of the buy$'))

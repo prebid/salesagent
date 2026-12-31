@@ -81,9 +81,6 @@ EXPECTED_LEDGER: frozenset[str] = frozenset(
         "tests/integration/test_create_media_buy_behavioral.py::TestCreativeUploadFailure::test_creative_upload_failure_raises_tool_error",
         "tests/integration/test_create_media_buy_behavioral.py::TestInlineCreativeObligations::test_inline_creatives_uploaded_and_assigned",
         "tests/integration/test_create_media_buy_behavioral.py::TestMainFlowObligations::test_auto_approval_determination",
-        # Cluster G (salesagent-e30o7.7) — vendor-client refusal for a dry-run adapter
-        "tests/integration/test_vendor_egress.py::test_a_dry_run_adapter_holds_no_vendor_client[kevel]",
-        "tests/integration/test_vendor_egress.py::test_a_dry_run_adapter_holds_no_vendor_client[triton]",
         # Cluster H (salesagent-e30o7.8) — wire and status expectations that drifted
         "tests/integration/test_admin_media_buy_reject_webhook.py::TestAdminMediaBuyRejectWebhook::test_approve_webhook_echoes_buyer_request_context",
         "tests/integration/test_create_media_buy_pending_approval_wire.py::test_config_approval_create_emits_submitted_not_confirmed",

@@ -14,7 +14,7 @@ from typing import Any
 from adcp.types.domains.enums.metro_system import MetroAreaSystem
 from pydantic import ValidationError
 
-from src.adapters.gam_implementation_config_schema import CustomTargeting
+from src.adapters.gam.implementation_config_schema import CustomTargeting
 from src.core.errors.details import CapabilityRefusalDetails
 from src.core.exceptions import (
     AdCPAdapterError,

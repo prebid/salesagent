@@ -16,6 +16,7 @@ from flask import (
 )
 from sqlalchemy import select
 
+from src.adapters import gam
 from src.admin.utils import is_super_admin, require_auth
 from src.admin.utils.audit_decorator import log_admin_action
 from src.admin.utils.helpers import session_caller_email
@@ -448,7 +449,7 @@ def create_tenant():
         new_tenant = build_tenant(tenant_setup, now=datetime.now(UTC))
 
         # Set default configuration based on ad server
-        if ad_server == "google_ad_manager":
+        if ad_server == gam.ID:
             # GAM requires additional configuration
             new_tenant.gam_network_code = request.form.get("gam_network_code", "")
             new_tenant.gam_refresh_token = request.form.get("gam_refresh_token", "")
@@ -467,7 +468,7 @@ def create_tenant():
         db_session.commit()
 
         # Note: No default principal created - principals must be added manually
-        # to map to real advertiser accounts in the ad server (GAM, Kevel, etc.)
+        # to map to real advertiser accounts in the ad server.
 
         flash(f"Tenant '{tenant_name}' created successfully!", "success")
         return redirect(url_for("tenants.dashboard", tenant_id=tenant_id))

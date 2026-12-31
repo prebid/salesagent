@@ -58,57 +58,6 @@ DEFAULT_AGENT_URL = "https://creative.adcontextprotocol.org"
 MOCK_TENANT = {"tenant_id": "test-tenant", "name": "Test Tenant"}
 
 
-class TestBroadstreetTemplateAssetParsing:
-    """Regression: Broadstreet templates must parse with real assets.
-
-    The pinned ``Format.assets`` variants carry a Literal ``asset_type`` discriminator,
-    so the CLASS is the asset type; the code once passed
-    ``ImageFormatAsset(asset_type=AssetContentType(...))`` for every asset and nothing
-    constructed.
-
-    BOTH TESTS NOW CALL PRODUCTION. They used to re-run the production loop against
-    ``creative_formats._make_asset``, assembling their own ``Format`` -- so an adapter
-    that stopped building assets at all would not have reddened either of them. The
-    builder moved to ``BroadstreetAdapter.creative_formats`` (salesagent-zthsk) and these
-    assert on what it answers.
-    """
-
-    def test_all_broadstreet_templates_produce_formats_with_assets(self):
-        """Every Broadstreet template must produce a Format with non-empty assets."""
-        from src.adapters.broadstreet import BroadstreetAdapter
-        from src.adapters.broadstreet.config_schema import BROADSTREET_TEMPLATES
-
-        by_id = {f.format_id.id: f for f in BroadstreetAdapter.creative_formats("test")}
-
-        for tid, tmpl in BROADSTREET_TEMPLATES.items():
-            fmt = by_id[f"broadstreet_{tid}"]
-            assert fmt.assets, f"Template {tid} must have non-empty assets list"
-            assert len(fmt.assets) == len(tmpl.get("required_assets", [])) + len(tmpl.get("optional_assets", [])), (
-                f"Template {tid} asset count mismatch"
-            )
-
-    def test_asset_type_literals_match_inferred_type(self):
-        """Each constructed asset carries the asset_type its id names."""
-        from src.adapters.broadstreet import BroadstreetAdapter
-
-        # One format per asset id below, chosen so each id appears in it.
-        asset_types = {
-            a.asset_id: a.asset_type for f in BroadstreetAdapter.creative_formats("test") for a in (f.assets or [])
-        }
-
-        for asset_id, expected_type in [
-            ("front_image", "image"),
-            ("logo", "image"),
-            ("youtube_url", "video"),
-            ("click_url", "url"),
-            ("headline", "text"),
-            ("html", "html"),
-        ]:
-            assert asset_types[asset_id] == expected_type, (
-                f"{asset_id}: asset_type should be '{expected_type}', got '{asset_types[asset_id]}'"
-            )
-
-
 class TestMCPWrapperStringCoercion:
     """Regression: MCP wrapper must handle raw string inputs for enum params.
 
