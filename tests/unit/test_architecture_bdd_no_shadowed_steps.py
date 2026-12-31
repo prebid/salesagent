@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import ast
 import importlib
+import inspect
 import re
 from collections import defaultdict
 from pathlib import Path
@@ -72,6 +73,7 @@ from types import ModuleType
 from typing import NamedTuple
 
 from pytest_bdd import parsers
+from pytest_bdd.steps import step_function_context_registry
 
 _CONFTEST = Path(__file__).resolve().parents[1] / "bdd" / "conftest.py"
 _FEATURES_DIR = Path(__file__).resolve().parents[1] / "bdd" / "features"
@@ -142,17 +144,8 @@ class _StepDef(NamedTuple):
 
 
 def _step_context(obj: object, module: str, attr: str):
-    """Return the ``StepFunctionContext`` pytest-bdd attached to a step fixture.
-
-    Unwraps defensively: pytest >= 8.4 wraps the step function in a
-    ``FixtureFunctionDefinition`` that carries the context both directly and on
-    ``._fixture_function``. RAISES rather than returning ``None`` when neither
-    holds it — a guard that silently scans zero parsers passes vacuously, and a
-    pytest minor bump changing the fixture shape is exactly how that happens.
-    """
-    context = getattr(obj, "_pytest_bdd_step_context", None)
-    if context is None:
-        context = getattr(getattr(obj, "_fixture_function", None), "_pytest_bdd_step_context", None)
+    """Look up the unwrapped fixture function just as pytest-bdd 9 does at dispatch."""
+    context = step_function_context_registry.get(inspect.unwrap(obj))
     assert context is not None, (
         f"Cannot reach the pytest-bdd step context on {module}.{attr} "
         f"(type {type(obj).__name__}). The installed pytest/pytest-bdd changed the "

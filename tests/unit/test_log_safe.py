@@ -127,7 +127,7 @@ def _all_loggers() -> list[logging.Logger]:
 
 
 @pytest.fixture
-def configured_logging(monkeypatch):
+def configured_logging(monkeypatch, pytestconfig):
     """Run the real logging setup in one mode, and put every logger back after.
 
     The setup includes uvicorn's own logging step, run with the arguments both server
@@ -146,6 +146,21 @@ def configured_logging(monkeypatch):
     saved = {lg: (lg.handlers[:], lg.filters[:], lg.propagate, lg.level, lg.disabled) for lg in _all_loggers()}
 
     def configure(structured: bool) -> None:
+        # pytest 9.1 attaches its own handlers to non-propagating loggers during
+        # each test phase. Detach only those instances during the call phase.
+        # The snapshot above restores them along with the application handlers.
+        plugin = pytestconfig.pluginmanager.get_plugin("logging-plugin")
+        if plugin is not None:
+            collectors = {
+                plugin.caplog_handler,
+                plugin.report_handler,
+                plugin.log_file_handler,
+                plugin.log_cli_handler,
+            }
+            for logger in _all_loggers():
+                for handler in collectors.intersection(logger.handlers):
+                    logger.removeHandler(handler)
+
         monkeypatch.setattr(type(get_settings()), "structured_logging", PropertyMock(return_value=structured))
         setup_structured_logging()
         setup_oauth_logging()

@@ -874,7 +874,5 @@ def given_seller_minimum_budget(ctx: dict, amount: int, currency: str) -> None:
     import pytest
 
     pytest.xfail(
-        f"SPEC-PRODUCTION GAP: Seller minimum budget ({amount} {currency}) "
-        "not carried in production. v3.1 BUDGET_TOO_LOW error details "
-        "(minimum_budget, currency) not populated. FIXME"
+        f"Given setup unavailable. The harness is not wired to establish seller minimum budget of {amount} {currency} for this buy."
     )

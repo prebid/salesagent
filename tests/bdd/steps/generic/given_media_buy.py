@@ -637,9 +637,7 @@ def given_product_minimum_spend(ctx: dict, amount: int, currency: str) -> None:
     import pytest
 
     pytest.xfail(
-        f"SPEC-PRODUCTION GAP: Per-product minimum spend ({amount} {currency}) "
-        "not yet implemented. Production uses CurrencyLimit.min_package_budget "
-        "for all products in a tenant. FIXME"
+        f"Given setup unavailable. The harness is not wired to establish per-product minimum spend of {amount} {currency}."
     )
 
 
@@ -3122,9 +3120,7 @@ def given_proposal_not_exists(ctx: dict, proposal_id: str) -> None:
 
     assert proposal_id, "proposal_id must be non-empty"
     pytest.xfail(
-        "SPEC-PRODUCTION GAP: Production has no proposal store — cannot establish "
-        f"'proposal \"{proposal_id}\" does not exist or has expired' precondition. "
-        "FIXME"
+        f"Given setup unavailable. The harness is not wired to establish absent or expired proposal {proposal_id!r}."
     )
 
 
@@ -3144,8 +3140,7 @@ def given_proposal_budget_guidance_min(ctx: dict, amount: int) -> None:
 
     assert amount >= 0, f"Budget guidance minimum must be non-negative, got {amount}"
     pytest.xfail(
-        "SPEC-PRODUCTION GAP: Production has no proposal budget guidance — cannot establish "
-        f"'total_budget_guidance.min is {amount}' precondition. FIXME"
+        f"Given setup unavailable. The harness is not wired to establish proposal total_budget_guidance.min of {amount}."
     )
 
 

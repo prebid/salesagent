@@ -106,9 +106,7 @@ dev = [
     "ast-grep-cli==0.51.4",
     "factory-boy>=3.3.0",
     "mypy>=1.18.2",
-    # pytest 9.1 changes the log handlers tests/unit/test_log_safe.py inspects, and
-    # pytest-bdd 8.1.0 uses pytest fixture metadata removed in 9.2.
-    "pytest>=9.0.3,<9.1",  # GHSA-6w46-j5rx-g56g
+    "pytest>=9.2.0",
     "pytest-asyncio>=1.1.0",
     "pytest-cov>=6.2.1",
     "pytest-mock>=3.14.1",
@@ -120,7 +118,7 @@ dev = [
     "types-pytz>=2025.2.0.20250809",
     "types-waitress>=3.0.1.20250801",
     "pytest-json-report>=1.5.0",
-    "pytest-bdd>=7.0.0",
+    "pytest-bdd>=9.0.1",  # Supports pytest 9.2's fixture lookup.
     "pytest-xdist>=3.5.0",  # bdd suite runs `pytest -n auto --dist loadfile`
     "pylint>=4.0.9",  # GHSA-22qq-2fwx-7p67
     # Security patches for transitive dev dependencies

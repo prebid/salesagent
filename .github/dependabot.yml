@@ -55,12 +55,6 @@ updates:
       # this ignore entry should be removed so Dependabot resumes tracking adcp.
       # TODO(#1217): remove this ignore after PR #1217 merges.
       - dependency-name: "adcp"
-      # The following ranges match upper bounds in pyproject.toml. Each range breaks CI
-      # and needs a migration of its own; without these entries the weekly group
-      # widens the cap and fails. Remove an entry in the PR that lifts its cap.
-      # TODO(#2918): pytest 9.2 breaks pytest-bdd 8.1; 9.1 changes the handlers test_log_safe inspects.
-      - dependency-name: "pytest"
-        versions: [">=9.1"]
 
   # ──────────────────────────────────────────────────────────────────
   # GitHub Actions (workflow `uses:` SHAs) — supply chain
