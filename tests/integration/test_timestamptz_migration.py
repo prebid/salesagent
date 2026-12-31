@@ -45,13 +45,20 @@ def _get_column_type(engine, table_name, column_name):
 
 
 def _insert_test_tenant(engine, test_time):
-    """Insert a minimal tenant row for data preservation testing."""
+    """Insert a minimal tenant row for data preservation testing.
+
+    The two tests in this module share one migration database, and either
+    can run first. When the downgrade test runs first it seeds this tenant
+    and the row survives its downgrade, so seeding must be idempotent or
+    the upgrade test fails on the tenants primary key.
+    """
     with engine.connect() as conn:
         conn.execute(
             text(
                 "INSERT INTO tenants (tenant_id, name, subdomain, "
                 "created_at, updated_at) "
-                "VALUES (:tid, :name, :sub, :ts, :ts)"
+                "VALUES (:tid, :name, :sub, :ts, :ts) "
+                "ON CONFLICT (tenant_id) DO NOTHING"
             ),
             {
                 "tid": "test_tz_tenant",
