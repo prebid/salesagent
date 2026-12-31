@@ -2633,7 +2633,11 @@ async def _create_media_buy_impl(
                 bound_packages = []
                 for index, package in enumerate(req.packages):
                     overlay = await commit_collections(
-                        product_map.get(package.product_id), package.targeting_overlay, identity, index
+                        product_map.get(package.product_id),
+                        package.targeting_overlay,
+                        identity,
+                        index,
+                        validation_uow.adapter_configs,
                     )
                     bound_packages.append(
                         package

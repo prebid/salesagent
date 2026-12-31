@@ -4099,3 +4099,18 @@ Feature: BR-UC-002 Create Media Buy
     # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=create_without_creatives step=create_buy_no_creatives
     # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=supply_creatives step=assign_creative_to_package
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/specification.mdx section="Media Buy State Transitions"
+
+  @T-UC-002-select-collections @requires_db
+  Scenario Outline: The seller commits a concrete collection bundle on the package
+    Given the tenant is configured for auto-approval
+    And a valid create_media_buy request
+    And the account exists and is active
+    And a selectable two-channel bundle with collection mode "<mode>"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response is compliant with the create_media_buy success spec
+    And the package names the committed channels "<channels>"
+
+    Examples:
+      | mode     | channels      |
+      | selected | retro         |
+      | default  | retro,classic |

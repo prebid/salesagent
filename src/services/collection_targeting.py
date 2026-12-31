@@ -5,10 +5,12 @@ from typing import Any
 from adcp.types.domains.core.collection_selection import CollectionSelection1
 from adcp.types.domains.core.collection_selector import CollectionSelector
 
+from src.adapters import get_adapter_class
 from src.core.collection_list_resolver import resolve_collection_list
 from src.core.database.models import Product
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.exceptions import AdCPInvalidRequestError, AdCPNotFoundError
-from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant
+from src.core.helpers.adapter_helpers import adapter_context_of
 from src.core.resolved_identity import AccountIdentity
 from src.core.schemas._base import TargetingInput
 from src.services.targeting_capabilities import _unsupported_package_member
@@ -49,7 +51,11 @@ def _pairs(selectors: list[CollectionSelector], field: str) -> set[tuple[str, st
 
 
 async def commit_collections(
-    product: Product | None, overlay: TargetingInput | None, identity: AccountIdentity, index: int
+    product: Product | None,
+    overlay: TargetingInput | None,
+    identity: AccountIdentity,
+    index: int,
+    adapter_configs: AdapterConfigRepository | None,
 ) -> TargetingInput | None:
     """The committed set is the only representation a booking or readback needs."""
     bundle = product.effective_collections if product else []
@@ -58,7 +64,13 @@ async def commit_collections(
         return overlay
     member = requested[0] if requested else "collection_selection"
     field = f"packages[{index}].targeting_overlay.{member}"
-    if not bundle or not product or not get_adapter_class_for_tenant(identity.tenant).supports_collection_targeting:
+    if not bundle or not product:
+        raise _unsupported_package_member(f"targeting_overlay.{member}", member, index)
+    # Use the caller's transaction. Closing another thread-scoped session here
+    # would release an update's revision lock before the package write.
+    assert adapter_configs is not None
+    adapter_type = adapter_context_of(identity.tenant, adapter_configs.find_by_tenant()).adapter_type
+    if not get_adapter_class(adapter_type).supports_collection_targeting:
         raise _unsupported_package_member(f"targeting_overlay.{member}", member, index)
     full = _pairs([CollectionSelector.model_validate(item) for item in bundle], field)
     overlay = overlay or TargetingInput()
@@ -71,9 +83,15 @@ async def commit_collections(
     ):
         raise _unsupported_package_member(f"targeting_overlay.{member}", member, index)
     if overlay.collection_list:
-        selected &= await resolve_collection_list(overlay.collection_list, identity.tenant_id, field)
+        selected &= await resolve_collection_list(
+            overlay.collection_list, identity.tenant_id, f"packages[{index}].targeting_overlay.collection_list"
+        )
     if overlay.collection_list_exclude:
-        selected -= await resolve_collection_list(overlay.collection_list_exclude, identity.tenant_id, field)
+        selected -= await resolve_collection_list(
+            overlay.collection_list_exclude,
+            identity.tenant_id,
+            f"packages[{index}].targeting_overlay.collection_list_exclude",
+        )
     if not selected:
         raise AdCPInvalidRequestError(field=field)
 

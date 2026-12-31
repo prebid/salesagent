@@ -1101,7 +1101,7 @@ def _update_media_buy_impl(
                         product_id = (stored_package.package_config or {}).get("product_id") if stored_package else None
                         bundle = uow.products.get_by_id(product_id) if product_id else None
                         patched = run_async_in_sync_context(
-                            commit_collections(bundle, patched, identity, len(package_overlays))
+                            commit_collections(bundle, patched, identity, len(package_overlays), uow.adapter_configs)
                         )
                     if pkg_update.package_id:
                         patched_overlays[pkg_update.package_id] = patched

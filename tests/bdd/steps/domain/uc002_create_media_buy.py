@@ -2437,3 +2437,24 @@ def then_ad_server_receives_no_clickthrough(ctx: dict) -> None:
         f"manifest never identified as the click destination -- that is the mechanism guess "
         f"core/assets/url-asset.json forbids"
     )
+
+
+@given(parsers.parse('a selectable two-channel bundle with collection mode "{mode}"'))
+def selectable_bundle(ctx: dict, mode: str) -> None:
+    product = ctx["default_product"]
+    product.collections = [{"publisher_domain": "owner.example", "collection_ids": ["retro", "classic"]}]
+    product.collection_targeting_allowed = True
+    ctx["env"].get_session().commit()
+    selection: dict = {"mode": mode}
+    if mode == "selected":
+        selection["collections"] = [{"publisher_domain": "owner.example", "collection_ids": ["retro"]}]
+    _first_package(ctx)["targeting_overlay"] = {"collection_selection": selection}
+
+
+@then(parsers.parse('the package names the committed channels "{channels}"'))
+def committed_channels(ctx: dict, channels: str) -> None:
+    package = wire_entry(ctx, "packages", index=0)
+    assert package["targeting_overlay"]["collection_selection"] == {
+        "mode": "selected",
+        "collections": [{"publisher_domain": "owner.example", "collection_ids": channels.split(",")}],
+    }

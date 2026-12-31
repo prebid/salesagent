@@ -7,6 +7,7 @@ import pytest
 from src.core.database.models import MediaBuy, MediaPackage
 from src.core.exceptions import AdcpFailure
 from tests.harness.media_buy_create import MediaBuyCreateEnv
+from tests.harness.transport import Transport
 
 pytestmark = pytest.mark.requires_db
 
@@ -66,7 +67,8 @@ def test_collection_selection(integration_db, allowed, selection, expected):
 
 
 @pytest.mark.parametrize("allowed", [True, False])
-def test_list_update_is_atomic_and_never_stores_credentials(integration_db, monkeypatch, allowed):
+@pytest.mark.parametrize("transport", [None, Transport.MCP, Transport.REST, Transport.A2A])
+def test_list_update_is_atomic_and_never_stores_credentials(integration_db, monkeypatch, allowed, transport):
     from copy import deepcopy
     from unittest.mock import AsyncMock
 
@@ -128,13 +130,19 @@ def test_list_update_is_atomic_and_never_stores_credentials(integration_db, monk
             ],
         )
         identity = PrincipalFactory.make_account_identity(env.identity, account)
-        if allowed:
+        if transport is not None:
+            result = env.call_via(transport, req=req)
+            if allowed:
+                assert not result.is_error, result.payload
+                assert "private-credential" not in str(result.payload)
+            else:
+                result.assert_wire_error("UNSUPPORTED_FEATURE", recovery="correctable")
+        elif allowed:
             env.call_impl(identity=identity, req=req)
-            assert resolver.await_count == 2
         else:
             with pytest.raises((AdCPCapabilityNotSupportedError, AdcpFailure)):
                 env.call_impl(identity=identity, req=req)
-            resolver.assert_not_called()
+        assert resolver.await_count == (2 if allowed else 0)
         env.get_session().expire_all()
         stored = env.get_one(MediaPackage, package_id="pkg").package_config
         assert "private-credential" not in str(stored)
