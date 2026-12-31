@@ -12,9 +12,9 @@ from adcp.types.domains.core.targeting import TargetingOverlay
 from adcp.types.domains.core.targeting_overlay_support import TargetingOverlaySupport
 from adcp.types.domains.media_buy.get_products_targeting_resolution import ProductDiscoveryTargetingResolution
 
-from src.core.database.mapping.configured_offer import overlay_fields, price_terms
 from src.core.database.models import ConfiguredOffer
 from src.core.database.models import Product as ProductRow
+from src.core.database.repositories.product import overlay_fields, price_terms
 from src.core.database.repositories.uow import ProductUoW
 from src.core.exceptions import AdCPProductExpiredError, AdCPProductUnavailableError, AdCPValidationError
 from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant

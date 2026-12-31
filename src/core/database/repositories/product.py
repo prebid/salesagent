@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from pydantic import BaseModel
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
@@ -23,6 +24,14 @@ from src.core.operator_errors import ProductNotFound
 from src.core.publisher_format_catalog import PublisherCatalog, format_option_refusal
 
 logger = logging.getLogger(__name__)
+
+
+def price_terms(options: list[Any]) -> list[dict[str, Any]]:
+    return [option.model_dump(mode="json", exclude_none=True) for option in options]
+
+
+def overlay_fields(overlay: BaseModel) -> dict[str, Any]:
+    return overlay.model_dump(mode="json", exclude_unset=True)
 
 
 @dataclass(frozen=True)
