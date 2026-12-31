@@ -125,8 +125,12 @@ a targeting contract.
 `AdCPValidationError` with GAM-style error strings when any fail:
 
 - The flight start must precede the end, and the end must be in the future.
-- Each package's impression goal must not exceed 1,000,000 (100,000,000 for
-  the `cpcv`, `cpv`, and `cpp` pricing models).
+- When the adapter configuration omits `test_behavior.max_impressions`, the
+  default limit is 1,000,000 impressions per package, or 100,000,000 for
+  `cpcv`, `cpv`, and `cpp`. A finite override sets the limit for all pricing
+  models. An explicit JSON `null` disables only the simulated impression
+  ceiling. The storyboard tenant sets this field to `null` so conformance
+  purchases still exercise the flight and budget rules at larger volumes.
 - The total budget must be greater than zero and at most $1,000,000.
 
 ## Test scenario keywords
