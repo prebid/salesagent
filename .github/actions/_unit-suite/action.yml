@@ -1,0 +1,33 @@
+name: Unit suite
+description: >
+  The unit + harness run both unit jobs make, Linux and Windows: the pinned AdCP
+  bundle, then pytest with the runner's own flags. Callers choose the OS, when to
+  run, and whether to collect coverage. Requires ./.github/actions/_setup-env.
+
+inputs:
+  with_coverage:
+    description: Collect coverage ("true" or "false").
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The storyboard structural guards resolve the pinned AdCP tree via
+    # storyboard_spec.adcp_home(), which prefers this extracted release
+    # bundle. Without it they skip, which silently disabled 23 guards in every
+    # unit run — they all pass once a tree is actually resolvable.
+    - uses: ./.github/actions/_adcp-bundle
+    - uses: ./.github/actions/_pytest
+      with:
+        paths: tests/unit/ tests/harness/
+        with_coverage: ${{ inputs.with_coverage }}
+        # Run the unit suite the way the runner does. Without these three
+        # flags this job cannot observe the failure it is meant to gate:
+        # `--json-report` is the discriminator (pytest-json-report attaches
+        # log-record dicts that execnet's exact-type dispatch refuses), `-n`
+        # is what puts a wire between the test and the report at all, and
+        # `--dist loadgroup` is what makes the `xdist_group` marker on the
+        # nested-pytest modules mean anything. Serially, all three are inert
+        # and a green run here says nothing about the parallel one.
+        # The JSON file is not consumed; producing it is the point.
+        extra_args: -n auto --dist loadgroup --json-report --json-report-file=unit-ci.json

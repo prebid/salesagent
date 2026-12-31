@@ -2635,9 +2635,10 @@ class BaseTestEnv:
                     from sqlalchemy import create_engine
 
                     from src.core.database.database_session import _pydantic_json_serializer
+                    from src.core.database.db_config import sqlalchemy_url
 
                     self._e2e_engine = create_engine(
-                        self._database_url, echo=False, json_serializer=_pydantic_json_serializer
+                        sqlalchemy_url(self._database_url), echo=False, json_serializer=_pydantic_json_serializer
                     )
                     self._guard("db_engine", self._dispose_engine)
                     engine = self._e2e_engine
@@ -3144,6 +3145,21 @@ class IntegrationEnv(BaseTestEnv):
         assert product is not None, f"no product {product_id!r} on tenant {self._tenant_id!r}"
         for column, value in columns.items():
             setattr(product, column, value)
+        self._commit_factory_data()
+
+    def set_adapter_config_columns(self, **columns: Any) -> None:
+        """Rewrite columns of this tenant's adapter config row, committed.
+
+        Uses the tenant-scoped repository so a scenario seeds adapter settings
+        the way production reads them, in both integration and e2e modes.
+        """
+        from src.core.database.repositories.adapter_config import AdapterConfigRepository
+
+        assert self._session is not None, "set_adapter_config_columns() needs the env's database session"
+        adapter_config = AdapterConfigRepository(self._session, self._tenant_id).find_by_tenant()
+        assert adapter_config is not None, f"no adapter config on tenant {self._tenant_id!r}"
+        for column, value in columns.items():
+            setattr(adapter_config, column, value)
         self._commit_factory_data()
 
     # -- Public query API (step functions must use these, not env._session) ----

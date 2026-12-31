@@ -259,6 +259,23 @@ def load_signing_keys() -> dict[str, Any]:
     return json.loads(_read("keys.json"))
 
 
+def kit_private_key(kid: str) -> Any:
+    """The private key for *kid*, built from ``keys.json``'s ``_private_d_for_test_only``.
+
+    Public spec data by the vector README's own statement. For test-side signing as the
+    conformance runner only; it must never reach this agent's own signing provider
+    (``settings.signing`` / :mod:`src.core.signing.provider`).
+    """
+    from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+
+    jwk = next(key for key in load_signing_keys()["keys"] if key["kid"] == kid)
+    encoded = jwk["_private_d_for_test_only"]
+    secret = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+    if jwk["kty"] == "OKP":
+        return ed25519.Ed25519PrivateKey.from_private_bytes(secret)
+    return ec.derive_private_key(int.from_bytes(secret, "big"), ec.SECP256R1())
+
+
 def vectors_with_expected_signature_base() -> dict[str, dict[str, Any]]:
     """The L1(a) set: every ROOT vector file shipping ``expected_signature_base``.
 

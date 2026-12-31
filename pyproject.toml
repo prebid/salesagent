@@ -7,7 +7,7 @@ requires-python = ">=3.12"
 
 dependencies = [
     "a2wsgi>=1.10.0",
-    "adcp==9.3.0",  # exact pin, resolved from PyPI — see docs/adcp-spec-version.md
+    "adcp==9.7.1",  # exact pin, resolved from PyPI — see docs/adcp-spec-version.md
     "fastmcp>=4.0.0,<5.0.0", # 4.0.0 is the first fastmcp whose mcp floor allows mcp 2.x, which adcp 9 requires; fastmcp.tools.tool moved to fastmcp.tools.base
     "mcp>=2.2.0", # adcp 9 requires mcp>=2.0,<3.0 (mcp.server.fastmcp was renamed mcp.server.mcpserver); 2.2.0 fixes CVE-2026-59951 / GHSA-84m7-p3x7-pcfv on the 2.x line; earlier CVE-2026-59950 / GHSA-vj7q-gjh5-988w
     "google-cloud-iam>=2.19.1",
@@ -19,9 +19,7 @@ dependencies = [
     "psycopg2-binary>=2.9.9",
     "authlib>=1.9.1",  # GHSA-8m4g-j4wp-wgcg (fixed in 1.9.1), GHSA-6v38-4h7w-rj9h + GHSA-fch4-3c6x-j4gc + GHSA-7vr2-2fgp-9w7p + GHSA-c5mf-xmp2-59rc + GHSA-x4rv-c3wx-4cr8 (1.9.0), GHSA-jj7h-c3hg-m23x (1.8.0); earlier GHSA-jj8c-mmj3-mmgv; PYSEC-2026-188
     "oauthlib>=4.0.0",  # GHSA-xpv3-w29h-x7cv / PYSEC-2026-4114; transitive via googleads -> google-auth-oauthlib -> requests-oauthlib
-    # FastAPI 0.137 nests included routers in app.routes (_IncludedRouter), which
-    # tests/harness/address_table.py walks to find the REST routes.
-    "fastapi>=0.133.0,<0.137",  # 0.133.0 adds starlette 1.0+ support (PYSEC-2026-161)
+    "fastapi>=0.169.1",
     "starlette>=1.0.1",  # PYSEC-2026-161 / CVE-2026-48710 (BadHost); explicit pin — fastapi allows 0.50.x
     "uvicorn>=0.23.0",
     # aiohttp dropped (93a35c946): retry_utils imported it only for exception
@@ -32,9 +30,7 @@ dependencies = [
     # the package is no longer resolved at all. Import is banned by
     # ruff-egress.toml.
     "alembic>=1.13.0",
-    # SQLAlchemy 2.1 maps postgresql:// to psycopg 3 (we ship psycopg2) and drops
-    # the sqlalchemy.ext.mypy plugin mypy.ini loads.
-    "sqlalchemy>=2.0.0,<2.1",
+    "sqlalchemy>=2.1.10",
     "waitress>=3.0.0",
     "pytz>=2024.1",
     "httpx>=0.28.1",
@@ -115,8 +111,7 @@ dev = [
     "pytest-cov>=6.2.1",
     "pytest-mock>=3.14.1",
     "pytest-timeout>=2.3.1",
-    # Keep the known-green 0.15.x formatter until its formatting changes are migrated.
-    "ruff>=0.8.0,<0.16",
+    "ruff>=0.17.8",
     "jsonref>=1.1.0",
     "types-psycopg2>=2.9.21.20251012",
     "types-requests>=2.32.4.20250913",
@@ -175,6 +170,10 @@ exclude = [
     "alembic/versions",  # Never format migration files
 ]
 
+[tool.ruff.format]
+# Keep intentionally aligned comments in Markdown examples and archived snippets.
+exclude = ["*.md"]
+
 [tool.ruff.lint]
 select = [
     "E",      # pycodestyle errors
@@ -202,6 +201,7 @@ ignore = [
     # --- Permanently accepted (low-signal style; ADR-009) ---
     "PLR0911", # too-many-return-statements — guard-clause returns; low signal
     "PLR0913", # too-many-arguments — wide spec-mirroring signatures; low signal
+    "PLR0917", # too-many-positional-parameters — same wide signatures as PLR0913
     "PLR2004", # magic-value comparisons — inline constants often readable
     #
     # --- Justified keep / boy-scout debt (not gated; clean up when touching) ---

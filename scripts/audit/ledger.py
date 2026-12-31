@@ -228,6 +228,8 @@ def load_obligation_section(repo: Path, rel: Path, key: str, *, required: bool) 
 
 
 ISSUE_MAP = Path("docs") / "test-obligations" / "storyboard-issue-map.yaml"
+#: The top-level key of the issue map that holds its per-storyboard rows.
+_ISSUE_MAP_ROWS = "storyboards"
 
 
 def load_issue_map(repo: Path) -> dict[str, dict[str, Any]]:
@@ -243,7 +245,12 @@ def load_issue_map(repo: Path) -> dict[str, dict[str, Any]]:
     means the pinned spec grades this, we do not test it, and nobody is
     tracking it.
     """
-    return load_obligation_section(repo, ISSUE_MAP, "storyboards", required=False) or {}
+    return load_obligation_section(repo, ISSUE_MAP, _ISSUE_MAP_ROWS, required=False) or {}
+
+
+def issue_map_rows(document: Any) -> dict[str, dict[str, Any]]:
+    """The ``storyboards`` rows of a parsed issue-map document; empty when it has none."""
+    return (document or {}).get(_ISSUE_MAP_ROWS) or {}
 
 
 WIREABILITY = Path("docs") / "test-obligations" / "storyboard-wireability.yaml"
