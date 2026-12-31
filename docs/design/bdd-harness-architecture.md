@@ -1,6 +1,3 @@
-<!-- FIXME(#2613): this page still names code by line number. Name the function, class, test,
-constant, or section instead, and lower its count in BASELINE in
-tests/unit/test_architecture_docs_no_line_numbers.py in the same change. -->
 # BDD harness architecture
 
 One Gherkin scenario runs on every transport this seller speaks, and passes on all of
@@ -25,9 +22,9 @@ The harness derives its addresses from those same three live registrations, so n
   names a transport is the declared exception, and it costs that scenario its
   parametrization.
 - The tool's address on each transport comes from live registration
-  (`tests/harness/address_table.py:1-34`).
+  (`AddressTable._build` in [`tests/harness/address_table.py`](../../tests/harness/address_table.py)).
 - The credential is a headers dict. No transport carries an identity object; the production
-  resolver builds one from the headers on every dispatch (`tests/harness/_base.py:511`).
+  resolver builds one on every dispatch from the headers supplied by `BaseTestEnv.credential` (`tests/harness/_base.py`).
 - The outcome is graded against the bytes the buyer received — the wire body on success,
   the two-layer error envelope on failure. There is no harness-side reconstruction to
   grade instead.
@@ -35,7 +32,7 @@ The harness derives its addresses from those same three live registrations, so n
 ## One scenario, several transports
 
 `Transport` has six members and every one of them dispatches over a real wire
-(`tests/harness/transport.py:142-157`). The three protocol members take their values from
+([`tests/harness/transport.py`](../../tests/harness/transport.py)). The three protocol members take their values from
 production's own `TransportProtocol`, so a transport is spelled once:
 
 | Member | Wire |
@@ -48,22 +45,22 @@ production's own `TransportProtocol`, so a transport is spelled once:
 | `E2E_A2A` | real A2A over HTTP to the same stack |
 
 `pytest_generate_tests` parametrizes the `ctx` fixture indirectly over those members
-(`tests/bdd/conftest.py:4344`), and the `ctx` fixture hands each step a fresh dict with
-`ctx["transport"]` set to the enum member (`:4624`). Which members are in play:
+([`tests/bdd/conftest.py`](../../tests/bdd/conftest.py)). The fixture gives each scenario
+a fresh dict with `ctx["transport"]` set to `request.param` for all its steps.
 
 - **`A2A`, `MCP`, `REST` always.** Every tool is reachable on every transport, because
   reachability is the registry's answer and all 14 rows carry a REST binding. No scenario
   is withheld from a transport.
 - **`E2E_REST` when `BDD_E2E_ENABLED=true`** — the in-network job. `_parametrize_ctx`
-  appends the e2e members only then (`:4104`).
+  appends the selected e2e members only then.
 - **`E2E_MCP` and `E2E_A2A` when `BDD_E2E_TRANSPORTS=all`.** Opt-in per run, and a capacity
   decision rather than a correctness one. Turning them on for every scenario takes the
   in-network selection from ~2.9k to ~8.6k variants against one shared server and one
   database, and a saturated box manufactures failures that read as defects. Roll them out
-  one feature at a time. The comment at `:4415-4438` carries the measured cost.
+  one feature at a time. The `BDD_E2E_TRANSPORTS` branch of `pytest_generate_tests` records the cost of run `sa-47b58c6f`.
 
 The pytest ids are **derived** from the enum values, never passed as a parallel list
-(`:4126-4135`). `tox.ini`'s `-k "e2e_rest or ..."` selector matches on those ids, so a
+in `_parametrize_ctx` (`ids=[t.value for t in transports]`). The `bdd_e2e` selector in `tox.ini` matches on those ids, so a
 hand-written id that disagrees collects a transport no environment selects — a scenario
 that dies dormant while the run stays green.
 
@@ -71,28 +68,27 @@ that dies dormant while the run stays green.
 
 **Transport-pinned scenarios.** A scenario carrying `@rest`, `@mcp`, or `@a2a` skips
 parametrization entirely and runs once, on whatever transport its When step names
-(`_TRANSPORT_SPECIFIC_TAGS`, `tests/bdd/conftest.py:4015`). This is the declared exception
-to transport independence, not a loophole in it: the tag exists so a scenario whose subject
-IS one transport's own frame can say so. Three such scenarios live in collected feature
-files — `T-UC-011-ext-c-a2a`, and the `T-UC-026-main-mcp` / `T-UC-026-main-rest` twins
-(measured 2026-09-15 by scanning `tests/bdd/features/*.feature` against the feature names
-referenced from `tests/bdd/test_*.py`).
+(`_TRANSPORT_SPECIFIC_TAGS` in `tests/bdd/conftest.py`). Reserve this exception for a
+check of one transport's own frame. A scan of `tests/bdd/features/*.feature` against
+the features referenced from `tests/bdd/test_*.py` on 2026-09-15 found three examples.
+`T-UC-011-ext-c-a2a` still names A2A. The former `T-UC-026-main-mcp` and
+`T-UC-026-main-rest` twins now share one parametrized scenario, as described below.
 
 **Single-transport scenarios** get a real one-element parametrization rather than being
-dropped (`_SINGLE_TRANSPORT_TAGS`, `:4039`). Dropping a transport at collection is exactly
+dropped (`pytest_generate_tests` reads `_SINGLE_TRANSPORT_TAGS`). Dropping a transport at collection is exactly
 as ungraded as an xfail and invisible to both escape-hatch detectors, so a genuine
 one-transport obligation keeps a real `[a2a]` test id that `--collect-only` shows.
 
 `_IMPL_ONLY` — the set of (use case, tag) pairs that skipped wire parametrization — is an
-empty set (`:4052`). No scenario bypasses the wire at collection.
+empty set in `tests/bdd/conftest.py`. No scenario bypasses the wire through that set.
 
 ### Two refusals that keep e2e honest
 
 - Reaching the `ctx` fixture with an `e2e_*` transport and no reachable stack raises
-  `RuntimeError` naming the cause (`:4638-4658`). A skipped e2e test turns a
+  `RuntimeError` naming the cause when `e2e_stack` returns `None`. A skipped e2e test turns a
   non-executed test into a false green, so it refuses to skip.
 - `BDD_E2E_ENABLED=true` under xdist without `E2E_PER_WORKER=1` is a `pytest.UsageError`
-  (`:337-360`). A worker's `pytest_generate_tests` silently drops the e2e transport at
+  in `pytest_configure`. A worker's `pytest_generate_tests` can silently drop the e2e transport at
   collection, so without that refusal the suite passes without ever having run it.
 
 ## Who owns what
@@ -100,52 +96,54 @@ empty set (`:4052`). No scenario bypasses the wire at collection.
 | Layer | Owns | Where |
 |---|---|---|
 | Feature file | the state, the tool, the outcome — and never the transport | `tests/bdd/features/` |
-| `ctx` fixture | which transport this run dispatches on; the e2e config | `tests/bdd/conftest.py:4624` |
-| `ENV_ROUTES` | which env builds and seeds this scenario | `tests/bdd/conftest.py:5281` |
+| `ctx` fixture | which transport this run dispatches on; the e2e config | `tests/bdd/conftest.py` |
+| `ENV_ROUTES` | which env builds and seeds this scenario | `tests/bdd/conftest.py` |
 | Env (`BaseTestEnv` and subclasses) | mocks, factories, the DB session, the credential, and how its own wire is typed | `tests/harness/_base.py` |
-| Dispatcher | one per transport: call the env, wrap the outcome in a `TransportResult` | `tests/harness/dispatchers.py:312` |
-| `AdCPTestClient` / `_dispatch_core` | address, wrap, deliver, unwrap — the one dispatch implementation | `tests/harness/client.py:656` |
-| `ADDRESS_TABLE` | where a tool lives on each transport, read from live registration | `tests/harness/address_table.py:232` |
+| `DISPATCHERS` | selects the dispatcher that calls the env and returns a `TransportResult` | [`tests/harness/dispatchers.py`](../../tests/harness/dispatchers.py) |
+| `AdCPTestClient` / `_dispatch_core` | address, wrap, deliver, unwrap — the one dispatch implementation | [`tests/harness/client.py`](../../tests/harness/client.py) |
+| `ADDRESS_TABLE` | where a tool lives on each transport, read from live registration | `tests/harness/address_table.py` |
 | Step dispatch entries | gate and record the payload, then publish one ctx contract | `tests/bdd/steps/generic/_dispatch.py` |
-| `TransportResult` + `_outcome_helpers` | the guarded reads and the assertions | `tests/harness/transport.py:276`, `tests/bdd/steps/_outcome_helpers.py` |
+| `TransportResult` + `_outcome_helpers` | the guarded reads and the assertions | `tests/harness/transport.py`, `tests/bdd/steps/_outcome_helpers.py` |
 
 ## The dispatch path
 
 Every dispatch is **address → wrap → deliver → unwrap**, and `_dispatch_core` is the one
-implementation (`tests/harness/client.py:656`).
+implementation (`tests/harness/client.py`).
 
-- **ADDRESS** resolves `(tool, transport)` through `ADDRESS_TABLE`, built from the three
-  objects production routes real traffic with: `mcp.list_tools()`, `create_agent_card()`,
-  and `app.routes` (`tests/harness/address_table.py:1-34`). A tool not registered on a
-  transport raises `NoAddressForTransport` (`:53`) instead of being quietly unreachable. A
-  REST handler name that is not a known tool name raises `UnresolvedRestHandlerName` at
-  table-build time (`:66`) rather than registering under the wrong name.
+- **ADDRESS** resolves `(tool, transport)` through `ADDRESS_TABLE`. In `tests/harness/address_table.py`,
+  `AddressTable._index_mcp` reads `mcp_app.list_tools()`, `_index_a2a` uses the card's
+  `_derived_skills()` without rendering a tenant card, and `_index_rest` walks the app's routes.
+  `AddressTable.resolve` raises `NoAddressForTransport` for a missing registration.
+  A REST handler name that is not a known tool name raises `UnresolvedRestHandlerName`
+  when the table is built, so a wrong name cannot become a registration.
 - **WRAP** and **UNWRAP** are per transport *family*: the same function object serves a
   transport and its E2E sibling, because the wire format is identical either way
-  (`client.py:173`, `:855`, `:864`).
-- **DELIVER** is the only per-transport half (`:454`). The in-process transports reuse the
+  (see `WRAP`, `UNWRAP_SUCCESS` and `UNWRAP_ERROR` in `client.py`).
+- **DELIVER** selects a function per transport from `DELIVER` in `client.py`. The in-process transports reuse the
   env primitives that already own the factory-commit and middleware plumbing; the three e2e
   transports are real HTTP.
 
 An env reaches that core rather than reimplementing it. `call_via` presents the env's
 credential unless the caller passed one, then routes to `DISPATCHERS[transport]`
-(`tests/harness/_base.py:674`). `deliver_mcp` / `deliver_a2a` are the override point and
-delegate through `_deliver_via_client`, which calls `_dispatch_core` and then re-parses the
-payload with the env's own `response_parser` — the core owns the dispatch, the env owns only
-how its wire is typed (`:762`, `:729`, `:780`). The base defines `call_mcp` / `call_a2a`
-once as `deliver_*(**kwargs).payload`, and nothing overrides them (`:826`, `:746`).
+([`tests/harness/_base.py`](../../tests/harness/_base.py)). `BaseTestEnv.deliver_mcp`
+and `deliver_a2a` delegate through `_dispatch_via_client` to `_dispatch_core`.
+The env supplies `address_tool` and `response_parser` to choose the target and
+type the payload. The base defines `call_mcp` and `call_a2a` once. Both raise
+`result.error` on failure and return `result.payload` on success.
 
-One delivery has one channel. `DeliverResult(payload, wire_response)` carries both the
-parsed payload and its wire bytes as the return value
-(`tests/harness/transport.py:250-269`). The per-env `_last_wire_response` stash that
+One delivery has one channel. The MCP primitive returns `DeliverResult` with
+`payload` and `wire_response`. Both env delivery methods return `TransportResult`,
+preserving wire evidence alongside the parsed result (`tests/harness/transport.py`).
+The per-env `_last_wire_response` stash that
 dispatchers used to read across the object boundary does not exist, which is what makes a
 second writer — and a stale wire — structurally impossible.
 
 ### The credential
 
-`env.credential()` returns the headers this env's buyer presents: the env principal's token
-plus `x-adcp-tenant` (`tests/harness/_base.py:511`). Four spellings cover every auth
-scenario:
+`BaseTestEnv.credential` in `tests/harness/_base.py` calls `credential_headers`
+with the principal's token, tenant ID and virtual host. The [header helper](../../tests/helpers/credentials.py)
+uses `Host` when available and otherwise uses `x-adcp-tenant`. It sends both
+only for an explicit `host_resolves_nothing=True` test. Four spellings cover the usual cases.
 
 - `env.credential()` presents the env principal with a valid token.
 - `env.credential(token=INVALID_TOKEN)` presents a token that resolves to no principal.
@@ -153,20 +151,20 @@ scenario:
 - `credential={}` on a dispatch presents no headers at all.
 
 Each transport injects that dict where it reads headers. `NO_IDENTITY_OVERRIDE`
-(`tests/harness/transport.py:186`) is the one shared sentinel distinguishing "the caller
+(`tests/harness/transport.py`) is the one shared sentinel distinguishing "the caller
 passed no `credential=`" from an explicit empty one. Every site imports it and none
 re-declares it, so two sentinels cannot share one name.
 
 ## What a step may publish, and what it may read
 
 Three step-level entries reach a transport, and all three publish through one writer,
-`_populate_ctx_from_result` (`tests/bdd/steps/generic/_dispatch.py:71`):
+`_populate_ctx_from_result` in [`tests/bdd/steps/generic/_dispatch.py`](../../tests/bdd/steps/generic/_dispatch.py).
 
-- `dispatch_request` (`:202`) takes the ordinary case — a keyword bag through
+- `dispatch_request` takes the ordinary case — a keyword bag through
   `env.call_via`.
-- `dispatch_via_client` (`:296`) takes scenarios wired onto `AdCPTestClient` directly.
-- `dispatch_raw_document` (`:281`) takes a document no request model accepts, through
-  `tests/harness/raw_wire.py`.
+- `dispatch_via_client` takes scenarios wired onto `AdCPTestClient` directly.
+- `dispatch_raw_document` takes a document no request model accepts, through
+  `dispatch_raw` in `tests/harness/raw_wire.py`.
 
 The single writer sets `ctx["result"]` always, then `ctx["error"]` plus
 `ctx["wire_error_envelope"]` on the error branch, or `ctx["wire_response"]` on the success
@@ -174,20 +172,20 @@ branch. Both branches go through it: unifying only the error branch leaves the s
 branch with two writers.
 
 **The ctx contract is typed.** `WireCtx` is a `TypedDict(total=False)` naming exactly what a
-dispatch may publish and with what type (`:27`). `ctx["error"]` is typed as the `WireError`
+dispatch may publish and with what type (`generic/_dispatch.py`). `ctx["error"]` is typed as the `WireError`
 carrier, so `ctx["error"] = AdCPValidationError(...)` is a mypy error rather than a
 convention someone must remember. There is deliberately no `response` key: a
 provenance-stripped copy of the payload cannot tell a Then whether it holds a wire fact or
 an in-process reconstruction.
 
 **One function normalizes `ctx["transport"]`.** `_as_transport` accepts the enum or a
-case-insensitive string and raises when the key is unset (`:138`) — a missing transport is a
+case-insensitive string and raises when the key is unset — a missing transport is a
 wiring bug, never a silent bypass of the wire.
 
-**Every dispatch gates and records before bytes move.** `gate_and_record` (`:178`) first
-calls `assert_declared_malformations` (`tests/factories/malformed.py:471`), which grades the
+**Every dispatch gates and records before bytes move.** `gate_and_record` in `generic/_dispatch.py` first
+calls `assert_declared_malformations` (`tests/factories/malformed.py`), which grades the
 payload against the pinned model. It then calls `record_dispatched_request`
-(`tests/bdd/payload_capture.py:168`), which makes the request-as-dispatched a measured
+(`tests/bdd/payload_capture.py`), which makes the request-as-dispatched a measured
 artifact that `scripts/audit/compare_payloads.py` compares across transports. The order
 matters in both directions. The gate must precede `json_safe`, which rebuilds every dict and
 drops the marker the declaration rides on. The capture must precede the transport, so the
@@ -196,7 +194,7 @@ same scenario's payload is comparable across a2a/mcp/rest.
 **No entry wraps its call in a blanket `except Exception`.** The "nothing crossed a wire"
 outcome travels on the return value: each in-process dispatcher wraps its own delivery and
 hands back an error `TransportResult` with `has_wire=False` and
-`envelope["status"] == "transport_fault"` (`tests/harness/transport.py:234`). Whatever still
+`envelope["status"] == "transport_fault"` (see `derive_error_status` in `tests/harness/transport.py`). Whatever still
 escapes `call_via` is harness wiring — a missing address, a missing tool name, an absent e2e
 config — and must fail loudly. The blanket clause came out only after a full in-process run
 without it produced zero outcome and zero traceback changes across 8164 common nodeids.
@@ -205,60 +203,60 @@ without it produced zero outcome and zero traceback changes across 8164 common n
 
 | Helper | Grades |
 |---|---|
-| `TransportResult.require_wire()` (`transport.py:496`) | the body the buyer received, or a loud failure naming which of two things went wrong |
-| `wire_field(ctx, path)` (`_outcome_helpers.py:124`) | present AND non-null at a dotted path |
-| `wire_absent(ctx, path)` (`:295`) | the strict complement — a serialized `null` counts as present and fails |
-| `wire_dict(ctx, path=None)` (`:146`) | the whole body, or the object at a path |
-| `wire_lookup(ctx, path)` (`:107`) | the shared resolver; asserts nothing, for genuinely tri-state checks only |
-| `require_payload(ctx)` / `payload_or_none(ctx)` (`:447`, `:428`) | the typed payload, with its provenance |
+| `TransportResult.require_wire()` (`transport.py`) | the body the buyer received, or a loud failure naming which of two things went wrong |
+| `wire_field(ctx, path)` ([`_outcome_helpers.py`](../../tests/bdd/steps/_outcome_helpers.py)) | present AND non-null at a dotted path |
+| `wire_absent(ctx, path)` | the strict complement — a serialized `null` counts as present and fails |
+| `wire_dict(ctx, path=None)` | the whole body, or the object at a path |
+| `wire_lookup(ctx, path)` | the shared resolver; asserts nothing, for genuinely tri-state checks only |
+| `require_payload(ctx)` / `payload_or_none(ctx)` | the typed payload, with its provenance |
 
-`_wire_body` delegates to `require_wire()` and has no serializer fallback (`:32`): a success
+`_wire_body` delegates to `require_wire()` and has no serializer fallback: a success
 result with no stashed wire means the dispatch bypassed the real pipeline, which is a defect
 in the env rather than a case to serialize around.
 
 ### Read a failure
 
 `TransportResult.assert_wire_error(code, ...)` is the one way to verify an error
-(`transport.py:568`). It reads the captured envelope and refuses a code absent from
+(`transport.py`). It reads the captured envelope and refuses a code absent from
 `CODE_TABLE` as unemittable. It defaults `recovery` from that table, so the assertion is
 non-vacuous without per-scenario duplication, then forwards to the single
-`assert_envelope_shape` locator. `assert_wire_rejection` (`_outcome_helpers.py:389`) is the
+`assert_envelope_shape` locator. `assert_wire_rejection` (`_outcome_helpers.py`) is the
 thin shared body behind every "rejected with CODE naming field f" step.
 
 `wire_error_envelope` holds the transport's own bytes or nothing: REST's ≥400 body, MCP's
 `ToolError` JSON, A2A's failed-Task artifact DataPart. `_wire_envelope_from_exception`
-returns only the real stash (`transport.py:97`); `None` is the honest answer when nothing
+returns only the real stash (`transport.py`); `None` is the honest answer when nothing
 crossed a wire, and the synthesizing fallback that used to sit there is gone —
 pinned by `tests/unit/test_harness_mcp_never_synthesizes.py`.
 
-The carrier is `WireError` (`tests/harness/_base.py:100`), deliberately not an
+The carrier is `WireError` (`tests/harness/transport.py`), deliberately not an
 `AdCPSalesAgentError` subclass and holding no code-to-class knowledge. An `isinstance` check
 against a production class fails loudly instead of passing quietly.
 
 There is one attribute-access site for the envelope in the whole step tree,
-`_real_wire_error_envelope` (`_outcome_helpers.py:307`), with three named accessors over it:
-`error_envelope_or_none` (`:326`), `wire_error_envelope_or_none` (`:348`), and the loud
-`wire_error_dict` (`:361`). Everywhere else calls an accessor.
+`_real_wire_error_envelope` (`_outcome_helpers.py`), with three named accessors over it:
+`error_envelope_or_none`, `wire_error_envelope_or_none`, and the loud
+`wire_error_dict`. Everywhere else calls an accessor.
 
 ## Env construction and seeding
 
 Routing a scenario to an env is a declarative registry, not a chain of conditionals. An
-`EnvRoute` row (`tests/bdd/conftest.py:4711`) carries `env_builder`, `seed`, an optional
+`EnvRoute` row (`tests/bdd/conftest.py`) carries `env_builder`, `seed`, an optional
 `xfail_reason`, and either a marker-set predicate (`when`) or a coarse `uc` bucket — one or
-the other, never both. `_run_env_route` is the single consumer (`:5009`). It enters
-`_db_scope_for` (`:4992`) before the builder runs, so on an e2e parametrization production's
+the other, never both. `_run_env_route` is the single consumer. It enters
+`_db_scope_for` before the builder runs, so on an e2e parametrization production's
 cached engine points at the live server DB before any factory writes happen. It then stashes
 `ctx["env"]`, builds `ctx["client"]` for every row, and seeds. The predicates live in rows
 rather than inside the env fixture so that the conftest and the audit join resolve a route
 from the same data.
 
 A Given means the same thing against a live stack through one decorator. `realize_e2e`
-(`tests/harness/_realize.py:60`) keeps the in-process body and calls the e2e realization
-with the same normalized arguments when `env.is_e2e` is true (`_base.py:435`) — one seam,
+(`tests/harness/_realize.py`) keeps the in-process body and calls the e2e realization
+with the same normalized arguments when `env.is_e2e` is true (`_base.py`) — one seam,
 no per-method branching in the steps. When the live stack gives no way to realize an intent,
-declare that at the env method with `e2e_unsupported(reason)` (`:94`), which raises
-`E2EUnsupportedSetup` (`:38`). The BDD report hook turns that into a non-strict xfail
-carrying the reason (`tests/bdd/conftest.py:297`, the `E2EUnsupportedSetup` branch), so the
+declare that at the env method with `e2e_unsupported(reason)`, which raises
+`E2EUnsupportedSetup`. The BDD report hook turns that into a non-strict xfail
+carrying the reason (`pytest_runtest_makereport` in `tests/bdd/conftest.py`), so the
 in-process transports of the same scenario still run. The declaration lives at the method,
 not in a nodeid ledger.
 
@@ -269,29 +267,31 @@ graded something from one that was xfailed out of existence in fixture setup. Th
 instruments answer that.
 
 **Liveness is measured, not read off a reason string.**
-`tests/bdd/scenario_liveness.py` records `steps_executed` from
-`pytest_bdd_before_step_call` (`:307`) — the hook pytest-bdd fires immediately before
-calling a step function — and `harness_wired` is an AND over that fact (`:106`,
-`:150-190`). A run that stops in fixture setup records `False` whatever its reason text
-says. The module measures `steps_bound` by walking every step of the scenario through
-pytest-bdd's own `get_step_function` before any body runs (`:276`), so a scenario whose
+In [`tests/bdd/scenario_liveness.py`](../../tests/bdd/scenario_liveness.py),
+`pytest_bdd_before_step_call` records the node in `_STEPS_RAN` immediately
+before each step body. `pytest_runtest_makereport` records that fact as
+`Observation.steps_executed`. `ScenarioLiveness.record_observation` combines
+it with AND for `harness_wired`. A run that stops in fixture setup records
+`False` whatever its reason text says. `pytest_bdd_before_scenario` measures
+`steps_bound` by walking every step through pytest-bdd's `get_step_function`
+before any body runs, so a scenario whose
 fourth step is unbound reports that step by name. Membership in the measurement is the
 `@T-*` identity tag. The module records the provenance tag as data, because that tag used
 to be a collection filter, where a retag silently deleted a scenario from the population.
 
 **The artifact records its own scope.** `test-results/bdd_scenario_liveness.json` carries a
 `run` block — collected, selection, markers, deselected, workers, exit status, failures —
-beside the scenarios (`:460`), so a narrowed `-k` run is visible in the file instead of
+beside the scenarios (`pytest_sessionfinish` calls `_run_scope`), so a narrowed `-k` run is visible in the file instead of
 reading as hundreds of dormant scenarios. A collect-only session writes nothing at all.
 Under xdist a worker ships its shard on `config.workeroutput` and only the controller
-writes, with each merged field's combine rule named (`:494-534`).
+writes. `_merge_shard` defines how to combine each field.
 
 **Three ledgers record what the suite does not grade, and all three may only shrink.**
 
 | Ledger | Holds | Enforced by |
 |---|---|---|
-| `tests/bdd/dormant_scenarios.txt` | 149 scenarios that grade nothing because a step has no binding, keyed `<tag> :: <step text>` | per-test, in `_record_dormancy` (`conftest.py:184`); `tests/unit/test_bdd_dormancy_baseline.py` |
-| `tests/bdd/e2e_rest_known_failures.txt` | 19 nodeids that fail over real HTTP for a production or harness reason | loaded at `conftest.py:44`; pinned exactly by `tests/unit/test_e2e_rest_ledger_state.py` |
+| [`tests/bdd/dormant_scenarios.txt`](../../tests/bdd/dormant_scenarios.txt) | Scenarios with no step binding, keyed `<tag> :: <step text>` (149 in the earlier snapshot) | `_record_dormancy` in `conftest.py` and `tests/unit/test_bdd_dormancy_baseline.py` |
+| [`tests/bdd/e2e_rest_known_failures.txt`](../../tests/bdd/e2e_rest_known_failures.txt) | Node IDs that fail over real HTTP for a production or harness reason (19 in the earlier snapshot) | `_E2E_REST_KNOWN_FAILURES` in `conftest.py` loads the ledger. `test_ledger_matches_expected_genuine_gaps` in `tests/unit/test_e2e_rest_ledger_state.py` checks the exact set. |
 | `tests/storyboard/known_failures.txt` | nothing, by decision — no conformance check is routed to xfail, so the job's failure count IS the gap count | a stale entry resolving to no collected check fails the session |
 
 Dormancy enforcement is per test rather than a count, which is what lets it fire on a
@@ -337,7 +337,7 @@ Each row names a mechanism that existed before the rework and no longer exists.
 
 | Gone | Replacement |
 |---|---|
-| `Transport.IMPL` and `ImplDispatcher` — a pseudo-transport calling `_impl` directly, parametrized beside the real ones | six wire members, no impl dispatcher (`transport.py:142-157`, `dispatchers.py:312`). `env.call_impl` survives and is not a transport (`_base.py:696`) |
+| `Transport.IMPL` and `ImplDispatcher` — a pseudo-transport calling `_impl` directly, parametrized beside the real ones | Six wire members in `Transport` (`transport.py`), each served by `DISPATCHERS` (`dispatchers.py`). `BaseTestEnv.call_impl` survives in `_base.py` outside transport dispatch. |
 | `TransportResult.synthesized_error_envelope` — "what production would emit for this exception", built by the harness from the exception it had caught | `wire_error_envelope` alone, holding the transport's own bytes or `None` |
 | `_envelope_to_adcp_error` and its wire-code-to-exception-class map (20 of 43 classes, and it always produced the first of two classes sharing a code) | `WireError`, carrying the envelope verbatim and no class knowledge |
 | `env._run_mcp_wrapper`, which skipped the FastMCP middleware chain and captured no envelope | `_run_mcp_client` through the real FastMCP client |
@@ -421,9 +421,10 @@ its response schema, so the schema resolves from the tool that was actually call
 pytest-bdd stores scenarios in a dict keyed by NAME. There is no duplicate check and no
 warning, so **stripping the transport phrase from two twins silently deletes one** — the
 file still shows both and the suite grades one fewer than it appears to contain. That is
-live in the tree: `BR-UC-026-package-media-buy.feature` carries "Create package via MCP —
-all required fields provided" (`:29-36`) and its REST twin (`:50`), in a collected file.
-Merge a twin-set into a single parametrized scenario; never rename it twice. Shard the work
+the case that [`BR-UC-026-package-media-buy.feature`](../../tests/bdd/features/BR-UC-026-package-media-buy.feature)
+now documents above `T-UC-026-main-required-fields`. It combines "Create package via MCP —
+all required fields provided" and its REST twin into one parametrized scenario.
+Merge a twin-set once. Renaming both to the same title loses one. Shard the work
 by feature file, never by tag — a tag-sharded run hands the two halves of a twin to
 different workers, and neither worker can see the collision it is half of.
 
@@ -434,8 +435,9 @@ production through per-tool `*_raw` wrappers, `src/core/transport_helpers.py`,
 `ProtocolEnvelope.wrap`, and a four-transport set including `impl` — none of which exists.
 Its decisions instruct you to build the wrong thing. D5 prescribed an `UpdateMediaBuyResult`
 wrapper carrying `{status, response}` with a `model_serializer` that overwrites the root
-`status`. What shipped instead is a common root class whose branches inherit the envelope
-and declare `status` as a field (`src/core/schemas/_base.py:919`), under a rule that allows
+`status`. In `src/core/schemas/_base.py`, `UpdateMediaBuyResult` inherits
+`SalesAgentAdcpResponse`. `UpdateMediaBuySuccess`, `UpdateMediaBuyError` and
+`UpdateMediaBuySubmitted` share that root and expose `status` as a field under a rule that allows
 exactly one serializer class and no per-class hooks. The one part worth keeping — its
 measurement of what `impl` uniquely graded — is in "What this replaced" above.
 
