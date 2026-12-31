@@ -7,11 +7,8 @@ import pytest
 from adcp.types import AccountReferenceById
 
 from src.compliance_testing import ComplyTestControllerRequest, _comply_test_controller_impl
-from src.compliance_testing.seeding import _CONFORMANCE_VERIFIER
-from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
-from tests.factories.account import seed_default_account
-from tests.factories.creative_asset import build_assets, manifest_image_spec
 from tests.harness import CreativeSyncEnv
+from tests.harness.provenance_audit import audit_creative, setup_placement, verifier_result
 
 pytestmark = pytest.mark.requires_db
 SCENARIO = "query_provenance_audit_observations"
@@ -28,56 +25,8 @@ def read(env, account_id):
     return asyncio.run(_comply_test_controller_impl(req=req, identity=env.identity))
 
 
-def setup(env):
-    tenant, principal = env.setup_default_data(approval_mode="auto-approve", account_sandbox=True)
-    for key in ("first", "other"):
-        seed_default_account(
-            env.identity.tenant_id,
-            env.identity.principal_id,
-            account_id=key,
-            natural_key=(f"{key}.example", "agency.example", True),
-        )
-    buy = MediaBuyFactory(tenant=tenant, principal=principal, account_id="first")
-    product = ProductFactory(
-        tenant=tenant,
-        product_id="audit",
-        seed_fixture={},
-        seed_principal_id=env.identity.principal_id,
-        seed_account_id="first",
-        creative_policy={
-            "co_branding": "none",
-            "landing_page": "any",
-            "templates_available": False,
-            "provenance_required": True,
-            "accepted_verifiers": [
-                {"agent_url": _CONFORMANCE_VERIFIER, "feature_id": "ai_generated", "providers": ["Encypher"]}
-            ],
-        },
-        format_options=[{"format_kind": "image", "format_option_id": "mrec", "params": {"width": 300, "height": 250}}],
-    )
-    MediaPackageFactory(media_buy=buy, package_id="placement", package_config={"product_id": product.product_id})
-    env._commit_factory_data()
-
-
 def upload(env, oversight, *, assign=True, preview=False):
-    creative = {
-        "creative_id": "probe",
-        "name": "Outdoor",
-        "format_kind": "image",
-        "assets": build_assets(manifest_image_spec()),
-        "provenance": {
-            "digital_source_type": "composite_with_trained_algorithmic_media",
-            "human_oversight": oversight,
-            "disclosure": {"required": False},
-            "embedded_provenance": [
-                {
-                    "method": "provenance_markers",
-                    "provider": "Encypher",
-                    "verify_agent": {"agent_url": _CONFORMANCE_VERIFIER},
-                }
-            ],
-        },
-    }
+    creative = audit_creative(oversight)
     kwargs = {"assignments": [{"creative_id": "probe", "package_id": "placement"}]} if assign else {}
     return env.call_impl(
         account=AccountReferenceById(account_id="first"), creatives=[creative], dry_run=preview, **kwargs
@@ -88,29 +37,14 @@ def upload(env, oversight, *, assign=True, preview=False):
 def test_read_real_sandbox_observation_scoped_to_revision_and_account(integration_db, oversight, monkeypatch):
     from src.compliance_testing.provenance import observe_assignments
 
-    observation = {
-        "code": "OVERSIGHT_DISCLOSURE_CARVEOUT_CLAIMED",
-        "severity": "audit-worthy",
-        "recovery": "informational",
-        "field": "creative_manifest.provenance.disclosure.required",
-        "message": "Review disclosure",
-        "details": {
-            "agent_url": _CONFORMANCE_VERIFIER,
-            "feature_id": "ai_generated",
-            "claimed_value": {"human_oversight": oversight, "disclosure_required": False},
-        },
-    }
     with (
         CreativeSyncEnv(ad_server="mock", account_sandbox=True) as env,
         patch("src.compliance_testing.provenance.call_mcp_tool") as dial,
     ):
         monkeypatch.setattr("src.core.tools.registry.sandbox_assignment_observer", observe_assignments)
-        setup(env)
+        setup_placement(env)
         dial.return_value.is_error = False
-        dial.return_value.structured_content = {
-            "results": [{"feature_id": "ai_generated", "value": True, "confidence": 0.97}],
-            "audit_observations": [observation],
-        }
+        dial.return_value.structured_content = verifier_result(oversight)
         upload(env, oversight, assign=False)
         upload(env, oversight, preview=True)
         dial.assert_not_called()
@@ -133,3 +67,18 @@ def test_read_real_sandbox_observation_scoped_to_revision_and_account(integratio
         updated = read(env, "first")
         assert updated.success, updated
         assert updated.audit_observations == []
+
+
+def test_verifier_deadline_cancels_stalled_request(monkeypatch):
+    from src.compliance_testing import provenance
+    from src.core.exceptions import AdCPServiceUnavailableError
+
+    async def stall(**kwargs):
+        await asyncio.sleep(5)
+
+    monkeypatch.setattr(provenance, "_VERIFIER_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(provenance, "request_signer_for_tenant", lambda **kwargs: None)
+    monkeypatch.setattr(provenance, "call_mcp_tool", stall)
+    with pytest.raises(AdCPServiceUnavailableError) as raised:
+        asyncio.run(provenance._observe("sandbox", {}))
+    assert isinstance(raised.value.__cause__, TimeoutError)

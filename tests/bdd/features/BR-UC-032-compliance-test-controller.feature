@@ -617,3 +617,10 @@ Feature: BR-UC-032 Compliance Test Controller (Sandbox-Only)
       | request carries context; response augments with seller-derived correlation field |
       | request carries context; success response omits context entirely (controller bug) |
       | request carries context; ControllerError omits context entirely (controller bug) |
+
+  @T-UC-032-provenance-audit @sandbox-gate @post-s2
+  Scenario: Only the assigning sandbox account can read the verifier observation
+    Given a sandbox placement with an advertised provenance audit query
+    When the buyer assigns a creative that claims a disclosure carveout
+    Then the Runner reads the verifier observation for that creative
+    And another sandbox account receives NOT_FOUND for the same creative

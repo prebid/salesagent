@@ -55,17 +55,24 @@ def _approved(product: Product, manifest: dict[str, Any]) -> bool:
     return nominated
 
 
+_VERIFIER_TIMEOUT_SECONDS = 10
+
+
 async def _observe(tenant_id: str, arguments: dict[str, Any]) -> list[dict]:
     """One call to the fixed non-billable test service. The response is the only evidence."""
-    result = await call_mcp_tool(
-        agent_url=_CONFORMANCE_VERIFIER,
-        tool="get_creative_features",
-        arguments=arguments,
-        max_attempts=1,
-        timeout=10,
-        # Keep the synchronous signing read off the transaction thread, including during sync_creatives.
-        sign=await asyncio.to_thread(request_signer_for_tenant, tenant_id=tenant_id),
-    )
+    try:
+        async with asyncio.timeout(_VERIFIER_TIMEOUT_SECONDS):
+            result = await call_mcp_tool(
+                agent_url=_CONFORMANCE_VERIFIER,
+                tool="get_creative_features",
+                arguments=arguments,
+                max_attempts=1,
+                timeout=_VERIFIER_TIMEOUT_SECONDS,
+                # Keep the synchronous signing read off the transaction thread, including during sync_creatives.
+                sign=await asyncio.to_thread(request_signer_for_tenant, tenant_id=tenant_id),
+            )
+    except TimeoutError as exc:
+        raise AdCPServiceUnavailableError() from exc
     if result.is_error:
         raise AdCPServiceUnavailableError()
     try:

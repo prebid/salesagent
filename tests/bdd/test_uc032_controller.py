@@ -144,3 +144,56 @@ def priced(ctx, product_id):
     )
     assert wire_field(ctx, "success")
     ctx["env"].assert_private_inventory(product_id)
+
+
+@scenario(FEATURE, "Only the assigning sandbox account can read the verifier observation")
+def test_provenance_audit():
+    pass
+
+
+@given("a sandbox placement with an advertised provenance audit query")
+def audit_placement(ctx):
+    from tests.harness.provenance_audit import setup_placement
+
+    setup_placement(ctx["env"])
+    ctx["account"] = {"sandbox": True, "account_id": "first"}
+    invoke(ctx, "list_scenarios")
+    assert "query_provenance_audit_observations" in wire_field(ctx, "scenarios")
+
+
+@when("the buyer assigns a creative that claims a disclosure carveout")
+def assign_creative(ctx):
+    from unittest.mock import patch
+
+    from tests.bdd.steps.generic._dispatch import dispatch_via_client
+    from tests.harness.provenance_audit import audit_creative, verifier_result
+
+    with patch("src.compliance_testing.provenance.call_mcp_tool") as dial:
+        dial.return_value.is_error = False
+        dial.return_value.structured_content = verifier_result("edited")
+        dispatch_via_client(
+            ctx,
+            "sync_creatives",
+            {
+                "account": {"account_id": "first"},
+                "creatives": [audit_creative("edited")],
+                "assignments": [{"creative_id": "probe", "package_id": "placement"}],
+                "idempotency_key": "sandbox-provenance-assignment",
+            },
+        )
+        assert not ctx["result"].is_error, ctx["result"]
+        dial.assert_awaited_once()
+
+
+@then("the Runner reads the verifier observation for that creative")
+def read_observation(ctx):
+    invoke(ctx, "query_provenance_audit_observations", creative_id="probe")
+    assert wire_field(ctx, "success")
+    assert wire_field(ctx, "audit_observations")[0]["code"] == "OVERSIGHT_DISCLOSURE_CARVEOUT_CLAIMED"
+
+
+@then("another sandbox account receives NOT_FOUND for the same creative")
+def other_account(ctx):
+    ctx["account"] = {"sandbox": True, "account_id": "other"}
+    invoke(ctx, "query_provenance_audit_observations", creative_id="probe")
+    assert wire_field(ctx, "error") == "NOT_FOUND"
