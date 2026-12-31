@@ -98,7 +98,7 @@ def given_seeded_tasks(ctx: dict) -> None:
     Through the env-bound factories, so on e2e_rest the rows land in the live server's
     database. One context owns them all: list_tasks scopes by the context's principal.
     """
-    context = ContextFactory(principal=ctx["principal"])
+    context = ContextFactory(principal=ctx["principal"], account_id=ctx["env"].setup_default_account().account_id)
     seeded: dict[str, _SeededTask] = {}
     for task in _seed_table(datetime.now(UTC)):
         step = WorkflowStepFactory(
@@ -252,7 +252,7 @@ def given_task_with_webhook_secrets(ctx: dict, tool: str, document: str, registr
     request_data, response_data = stored_webhook_documents(document, registration)
     now = datetime.now(UTC)
     step = WorkflowStepFactory(
-        context=ContextFactory(principal=ctx["principal"]),
+        context=ContextFactory(principal=ctx["principal"], account_id=ctx["env"].setup_default_account().account_id),
         tool_name=tool,
         status="completed",
         created_at=now - timedelta(minutes=10),

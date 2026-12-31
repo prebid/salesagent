@@ -480,7 +480,7 @@ def _declared_formats(tenant_id: str) -> dict[str, set[str]]:
     with ProductUoW(tenant_id) as uow:
         assert uow.products is not None
         declared: dict[str, set[str]] = {}
-        for product in uow.products.list_all():
+        for product in uow.products.list_public():
             for ref in product_format_references(product.format_contract.format_ids):
                 declared.setdefault(ref.id, set()).add(canonical_agent_url(ref.agent_url))
         return declared

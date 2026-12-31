@@ -10,7 +10,7 @@ diff --git a/node_modules/@adcp/sdk/dist/lib/testing/storyboard/runner.js b/node
 +    const fs = require("node:fs");
 +    const fd = Number(process.env.STORYBOARD_RESET_FD);
 +    const ack = Buffer.alloc(1);
-+    fs.writeSync(fd, "R");
++    fs.writeSync(fd, storyboard.fixtures?.products?.length ? "S" : "R");
 +    if (fs.readSync(fd, ack, 0, 1, null) !== 1 || ack.toString() !== "K") {
 +      throw new Error("Storyboard catalogue reset failed");
 +    }

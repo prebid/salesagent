@@ -313,6 +313,30 @@ def _tool_step_keys(adcp: Path) -> set[tuple[str, str]]:
     }
 
 
+def _unindexed_failures(
+    repo: Path, known_step_keys: set[tuple[str, str]], measured: dict[tuple[str, str], list[str]]
+) -> list[dict[str, Any]]:
+    """Reject stale ledger keys, but retain runtime-only failures outside the graded denominator."""
+    orphan_ledger_rows = sorted(
+        f"{storyboard_id}::{step_id}"
+        for storyboard_id, step_id in {(c.storyboard_key, c.step_id) for c in ledger.load(ledger.ledger_path(repo))}
+        if (storyboard_id, step_id) not in known_step_keys
+    )
+    if orphan_ledger_rows:
+        raise storyboard_spec.StoryboardAuditError(
+            f"{len(orphan_ledger_rows)} ledger row(s) in {ledger.LEDGER} name a step the pinned tree "
+            "does not produce — neither a graded check, nor a request-signing conformance fixture, nor "
+            "the runner synthetic. The ledger grades something the pin no longer has; re-seed it from a "
+            "measured run, or drop the rows:\n" + "\n".join(f"  {row}" for row in orphan_ledger_rows)
+        )
+
+    return [
+        {"storyboard_id": board, "step_id": step, "protocols": sorted(protocols)}
+        for (board, step), protocols in sorted(measured.items())
+        if (board, step) not in known_step_keys
+    ]
+
+
 def build(repo: Path, adcp: Path) -> dict[str, Any]:
     coverage = storyboard_coverage_map.build(repo, adcp)
     dist = storyboard_spec.dist_root(adcp, coverage["pinned_version"])
@@ -495,19 +519,6 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
         | {ledger.RUNNER_SYNTHETIC_KEY}
         | _tool_step_keys(adcp)
     )
-    orphan_ledger_rows = sorted(
-        f"{storyboard_id}::{step_id}"
-        for storyboard_id, step_id in {(c.storyboard_key, c.step_id) for c in ledger.measured_failures(repo)}
-        if (storyboard_id, step_id) not in known_step_keys
-    )
-    if orphan_ledger_rows:
-        raise storyboard_spec.StoryboardAuditError(
-            f"{len(orphan_ledger_rows)} ledger row(s) in {ledger.LEDGER} name a step the pinned tree "
-            "does not produce — neither a graded check, nor a request-signing conformance fixture, nor "
-            "the runner synthetic. The ledger grades something the pin no longer has; re-seed it from a "
-            "measured run, or drop the rows:\n" + "\n".join(f"  {row}" for row in orphan_ledger_rows)
-        )
-
     # Every derived metric below is scoped to the GRADED surface (gate="ON-PATH").
     # A gated check has no ledger entry by construction and its BDD/wireability
     # status grades nothing, so folding it into "claimed by a scenario" or
@@ -518,6 +529,7 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
     graded = [r for r in records if r.gate == "ON-PATH"]
     gaps = [r for r in graded if not r.scenarios and not r.issues]
     return {
+        "unindexed_failures": _unindexed_failures(repo, known_step_keys, ledger_failures),
         "pinned_version": coverage["pinned_version"],
         "liveness_measured": liveness_measured,
         "totals": {
@@ -790,6 +802,10 @@ def render(result: dict[str, Any]) -> str:
         tools = ", ".join(f"`{t}`" for t in r["required_tools"]) or "—"
         out.append(f"| {_check_id(r)} | `{r['storyboard']}` | {tools} |")
 
+    if result.get("unindexed_failures"):
+        out.extend(["", "## Measured failures outside the check index", ""])
+        for row in result["unindexed_failures"]:
+            out.append(f"- `{row['storyboard_id']}::{row['step_id']}` ({', '.join(row['protocols'])})")
     return "\n".join(out) + "\n"
 
 
