@@ -30,4 +30,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_index("ix_configured_offer_expiry", table_name="configured_offers")
     op.drop_table("configured_offers")

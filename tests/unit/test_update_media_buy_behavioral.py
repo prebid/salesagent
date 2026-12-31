@@ -899,6 +899,32 @@ class TestUC003UpdateCreativeIds:
 
         return mock_session, creatives
 
+    @pytest.mark.parametrize(
+        "config, expected_product_id",
+        [
+            ({"paused": False}, None),
+            ({"product_id": "prod_1"}, "prod_1"),
+            ({"product_id": "offer_1", "source_product_id": "prod_1"}, "prod_1"),
+        ],
+        ids=["unlinked", "catalog", "configured"],
+    )
+    def test_creative_assignment_uses_catalog_product(self, config, expected_product_id):
+        """Resolve a configured offer to its source and skip lookup for unlinked packages."""
+        from src.core.tools.media_buy_update import _package_product
+
+        with MediaBuyUpdateEnv() as env:
+            uow = env.mock["uow"].return_value
+            uow.media_buys.get_package.return_value = stub_package_row(package_config=config)
+            product, contract = _package_product(uow, "mb_creative", "pkg_1", 0)
+
+            if expected_product_id is None:
+                uow.products.get_by_id.assert_not_called()
+                assert product is None and contract is None
+            else:
+                uow.products.get_by_id.assert_called_once_with(expected_product_id)
+                assert product is uow.products.get_by_id.return_value
+                assert contract is not None
+
     def test_creative_existence_validation(self):
         """Creative IDs not found in library returns creatives_not_found.
 
