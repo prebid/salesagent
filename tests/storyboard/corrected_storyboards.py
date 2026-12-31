@@ -1,6 +1,6 @@
-"""Storyboard corrections: give ``webhook_emission`` a product to buy.
+"""Fixture corrections for wholesale pagination (#2876) and webhook emission.
 
-Filed upstream as adcontextprotocol/adcp#7609.
+The webhook fixture is tracked upstream as adcontextprotocol/adcp#7609.
 
 ``compliance/universal/webhook-emission.yaml`` drives four ``create_media_buy`` steps
 and never discovers a product first. Its only preceding step is
@@ -25,7 +25,7 @@ knows which to drive").
 THE PINNED TREE IS NOT EDITED. This runs over the sibling corrected tree that
 :func:`tests.storyboard.corrected_vectors.corrected_compliance_tree` materializes.
 
-What is corrected, and nothing else: one step is ADDED. No existing step, validation or
+For webhook emission, one step is ADDED. No existing step, validation or
 expected outcome is touched, so every check the storyboard graded before it still grades
 the same thing — the four triggers simply reach the agent's create path instead of
 dying on a placeholder.
@@ -82,6 +82,29 @@ _DISCOVERY_STEP: dict[str, Any] = {
         }
     ],
 }
+
+
+def correct_wholesale_pagination_accounts(tree: Path) -> None:
+    """Read the same sandbox catalog the controller seeds on both pages.
+
+    AdCP 3.2.14 seeds live and sandbox accounts with the same brand and operator.
+    Both sample requests omit sandbox, which selects the live account and hides
+    both seeded products. Keep the filters, cursor binding and checks intact.
+    """
+    path = tree / "universal/get-products-pagination-integrity.yaml"
+    board = yaml.safe_load(path.read_text(encoding="utf-8"))
+    (walk,) = (phase for phase in board["phases"] if phase["id"] == "wholesale_pagination_walk")
+    steps = {step["id"]: step for step in walk["steps"]}
+    changed = False
+    for name in ("wholesale_first_page", "wholesale_terminal_page"):
+        account = steps[name]["sample_request"]["account"]
+        if account.get("sandbox") is False:
+            raise ValueError("Wholesale pagination explicitly requests a live account. Revisit the sandbox fixture.")
+        if "sandbox" not in account:
+            account["sandbox"] = True
+            changed = True
+    if changed:
+        path.write_text(yaml.safe_dump(board, sort_keys=False, allow_unicode=True), encoding="utf-8")
 
 
 def correct_webhook_emission(tree: Path) -> Path:

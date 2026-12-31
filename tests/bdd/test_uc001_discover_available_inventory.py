@@ -309,3 +309,18 @@ def test_filtered_out_without_diagnostics() -> None:
 @scenario(FEATURE, "Filtered discovery - structured AdCP filters applied")
 def test_delivery_type_and_countries_filters() -> None:
     """filters.delivery_type and filters.countries each exclude the products they do not match."""
+
+
+@scenario(FEATURE, "Paginated discovery - first page with more results available")
+def test_paginated_first_page() -> None:
+    """A full page advertises a continuation when another product matches."""
+
+
+@scenario(FEATURE, "Paginated discovery - subsequent page via cursor")
+def test_paginated_next_page() -> None:
+    """The seller's own cursor retrieves the next product without repeating the first page."""
+
+
+@scenario(FEATURE, "Paginated discovery - last page with no more results")
+def test_paginated_last_page() -> None:
+    """A terminal page omits the continuation cursor."""

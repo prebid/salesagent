@@ -33,7 +33,7 @@ from typing import Any
 
 from pytest_bdd import given, parsers, then, when
 
-from tests.bdd.steps._outcome_helpers import sole_audit_row, wire_field, wire_product_ids
+from tests.bdd.steps._outcome_helpers import sole_audit_row, wire_absent, wire_field, wire_product_ids
 from tests.bdd.steps.domain.uc_get_products_inventory import given_tenant
 from tests.bdd.steps.generic._brand_param import parse_brand_gherkin_param
 from tests.bdd.steps.generic._dispatch import dispatch_request
@@ -543,6 +543,8 @@ def when_get_products_with_table(ctx: dict, datatable: list) -> None:
     table = table_rows(datatable)
     assert table and set(table[0]) == {"field", "value"}, f"expected a field/value table, got {datatable[0]}"
     request = {row["field"].strip(): parse_brand_gherkin_param(row["value"].strip()) for row in table}
+    if request.get("pagination", {}).get("cursor") == "<opaque_cursor>":
+        request["pagination"]["cursor"] = wire_field(ctx, "pagination.cursor")
     # What the buyer asked for, which a Then compares the wire against (required_policies).
     ctx["get_products_request"] = request
     dispatch_request(ctx, **request)
@@ -986,3 +988,58 @@ def when_get_products_buying_mode(ctx: dict, row: str) -> None:
     if token == "refine_mode_without_search_criterion":
         assert not {"brief", "brand", "filters"} & request.keys(), request
     dispatch_request(ctx, **request)
+
+
+@given("the product catalog contains more products than the requested page size")
+def given_two_product_pages(ctx: dict) -> None:
+    """The Background supplies one product. Add ten for the feature's ten-row page."""
+    for index in range(10):
+        _add_catalog_product(ctx, f"prod_page_{index}", f"Display slot {index}")
+
+
+@given("a previous get_products response included a pagination cursor")
+@given("a previous get_products response indicated more results")
+def given_product_cursor(ctx: dict) -> None:
+    given_two_product_pages(ctx)
+    dispatch_request(ctx, buying_mode="brief", brief="Display ads", pagination={"max_results": 10})
+    assert wire_product_ids(ctx) == ctx["catalog"][:10]
+    assert wire_field(ctx, "pagination.has_more") is True
+    assert wire_field(ctx, "pagination.cursor")
+
+
+@when("the Buyer Agent sends a get_products request with the cursor for the last page")
+def when_fetch_last_product_page(ctx: dict) -> None:
+    pagination = {"cursor": wire_field(ctx, "pagination.cursor"), "max_results": 10}
+    dispatch_request(ctx, buying_mode="brief", brief="Display ads", pagination=pagination)
+
+
+@then(parsers.parse("the response should contain at most {limit:d} products"))
+def then_first_product_page(ctx: dict, limit: int) -> None:
+    assert wire_product_ids(ctx) == ctx["catalog"][:limit]
+
+
+@then("the response should contain the next page of products")
+def then_next_product_page(ctx: dict) -> None:
+    assert wire_product_ids(ctx) == ctx["catalog"][10:]
+
+
+@then('the response pagination should have "has_more" as true')
+def then_more_products(ctx: dict) -> None:
+    assert wire_field(ctx, "pagination.has_more") is True
+
+
+@then('the response pagination should include a "cursor" value')
+def then_product_cursor(ctx: dict) -> None:
+    assert wire_field(ctx, "pagination.cursor")
+
+
+@then("the pagination should indicate whether more results exist")
+@then('the response pagination should have "has_more" as false')
+def then_last_product_page(ctx: dict) -> None:
+    assert wire_product_ids(ctx) == ctx["catalog"][10:]
+    assert wire_field(ctx, "pagination.has_more") is False
+
+
+@then('the response pagination should NOT include a "cursor" value')
+def then_no_product_cursor(ctx: dict) -> None:
+    wire_absent(ctx, "pagination.cursor")

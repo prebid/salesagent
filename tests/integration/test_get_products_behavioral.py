@@ -898,3 +898,70 @@ class TestSearchCriteriaValidation:
                 await _get_products_impl(req, env.identity)
 
         assert exc_info.value.error_code == "VALIDATION_ERROR"
+
+
+class TestBuyingModesAndPagination:
+    """AdCP get-products-pagination-integrity, including discovery without a search term."""
+
+    @pytest.mark.parametrize("query", [{"buying_mode": "wholesale"}, {"brief": "display ads"}])
+    async def test_page_walk(self, integration_db, query):
+        from src.core.schemas import GetProductsRequest
+        from src.core.tools.products import _get_products_impl
+
+        with ProductEnv(tenant_id="page-walk", principal_id="buyer") as env:
+            tenant = TenantFactory(tenant_id="page-walk", subdomain="page-walk")
+            PrincipalFactory(tenant=tenant, principal_id="buyer")
+            for product_id in ("product-b", "product-a"):
+                PricingOptionFactory(product=ProductFactory(tenant=tenant, product_id=product_id))
+            hidden = ProductFactory(tenant=tenant, product_id="product-0", allowed_principal_ids=["another-buyer"])
+            PricingOptionFactory(product=hidden)
+            env._commit_factory_data()
+
+            async def fetch(**page):
+                req = GetProductsRequest.model_validate({**query, "pagination": {"max_results": 1, **page}})
+                response = await _get_products_impl(req, env.identity)
+                return response.model_dump(mode="json", exclude_none=True)
+
+            first = await fetch()
+            assert [p["product_id"] for p in first["products"]] == ["product-a"]
+            assert first["pagination"]["has_more"] is True
+            assert first["pagination"]["total_count"] == 2
+            cursor = first["pagination"]["cursor"]
+            # A cursor from the same catalog under different search criteria cannot skip products.
+            with pytest.raises(AdCPValidationError) as exc:
+                await env.call_impl(brief="another campaign", pagination={"cursor": cursor})
+            assert exc.value.field == "pagination.cursor"
+            last = await fetch(cursor=cursor, max_results=3)
+            assert [p["product_id"] for p in last["products"]] == ["product-b"]
+            assert last["pagination"] == {"has_more": False, "total_count": 2}
+            if query.get("buying_mode") == "wholesale":
+                assert all("brief_relevance" not in p for p in first["products"] + last["products"])
+
+    async def test_discovered_wholesale_needs_no_search_criteria(self, integration_db):
+        from src.core.schemas import GetProductsRequest
+        from src.core.tools.capabilities import _get_adcp_capabilities_impl
+        from src.core.tools.products import _get_products_impl
+
+        with ProductEnv(tenant_id="feed", principal_id="buyer") as env:
+            tenant = TenantFactory(tenant_id="feed", subdomain="feed")
+            PrincipalFactory(tenant=tenant, principal_id="buyer")
+            PricingOptionFactory(product=ProductFactory(tenant=tenant, product_id="listed"))
+            env._commit_factory_data()
+            caps = _get_adcp_capabilities_impl(None, env.identity).model_dump(mode="json", exclude_none=True)
+            assert caps["media_buy"]["buying_modes"] == ["brief", "wholesale"]
+            response = await _get_products_impl(
+                GetProductsRequest.model_validate({"buying_mode": "wholesale"}), env.identity
+            )
+            assert [p.product_id for p in response.products] == ["listed"]
+            assert response.products[0].pricing_options
+            assert response.pagination is not None and not response.pagination.has_more
+
+    @pytest.mark.parametrize("cursor", ["", "broken!", "0" * 64])
+    async def test_bad_cursor_does_not_restart_the_feed(self, integration_db, cursor):
+        with ProductEnv(tenant_id="cursor", principal_id="buyer") as env:
+            tenant = TenantFactory(tenant_id="cursor", subdomain="cursor")
+            PrincipalFactory(tenant=tenant, principal_id="buyer")
+            PricingOptionFactory(product=ProductFactory(tenant=tenant))
+            with pytest.raises(AdCPValidationError) as exc:
+                await env.call_impl(brief="display ads", pagination={"cursor": cursor})
+            assert exc.value.field == "pagination.cursor"

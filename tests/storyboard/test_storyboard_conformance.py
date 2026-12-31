@@ -356,25 +356,27 @@ def _graded_compliance_dir() -> str:
 
     THE PINNED TREE IS NOT EDITED. This writes a sibling (``adcp-<version>-corrected/``,
     covered by the runner directory's existing ``adcp-*/`` ignore) and hands the runner
-    that. Two corrections, both to fixtures rather than to anything a check grades:
+    that. Only setup data is corrected:
 
     * request-signing vector BODIES (``corrected_vectors``, adcp#7567). A seller
       validates the payload before it authenticates the caller, so the corpus's stub
       bodies (``{"plan_id":"plan_001"}``) are answered ``INVALID_REQUEST`` and the RFC
       9421 checklist never runs — measured here as all 27 graded signed-requests checks
       failing with ``got 200 (error="(none)")``.
+    * the sandbox account on both wholesale pages so they read the seeded catalog (#2876).
     * a product for ``webhook_emission`` to buy (``corrected_storyboards``, adcp#7609).
       That storyboard discovers no product, so its four ``create_media_buy`` triggers
       ship the SDK's ``"test-product"`` placeholder and are answered
       ``PRODUCT_NOT_FOUND`` — measured as 4 of the 7 webhook_emission failures in run
       innet_200926_0635.
 
-    Everything else is copied through byte-for-byte. Both are local stand-ins until the
+    Everything else is copied through byte-for-byte. These are local stand-ins until the
     fixes land upstream.
     """
     source = Path(_bundle_path(_COMPLIANCE_DIR_ENV))
     dest = source.parent.parent / f"{source.parent.name}-corrected" / source.name
     tree = corrected_vectors.corrected_compliance_tree(source, dest)
+    corrected_storyboards.correct_wholesale_pagination_accounts(tree)
     corrected_storyboards.correct_webhook_emission(tree)
     return str(tree)
 

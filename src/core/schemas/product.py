@@ -218,6 +218,10 @@ class ProductMediaBuySupportRequirements(SchemaDependencies, LibraryProductMedia
     _SCHEMA_DEPENDENCIES = {"frequency_cap_constraints": ("frequency_cap",)}
 
 
+# One ordered declaration for get_products dispatch and capability discovery.
+SERVED_BUYING_MODES = (BuyingMode.brief, BuyingMode.wholesale)
+
+
 class GetProductsRequest(SchemaDependencies, BuyerRequest, LibraryGetProductsRequest):
     """Extends the pinned library ``GetProductsRequest``.
 

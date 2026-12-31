@@ -4,13 +4,15 @@ This module contains the get_products tool implementation following the MCP/A2A
 shared implementation pattern from CLAUDE.md.
 """
 
+import hashlib
+import json
 import logging
 import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from adcp.types import BuyingMode, PropertyListReference
+from adcp.types import BuyingMode, PaginationRequest, PaginationResponse, PropertyListReference
 from adcp.types.domains.core.product_filters import RequiredVendorMetric
 from adcp.types.legacy import LegacyProduct as LibraryProduct
 
@@ -44,6 +46,7 @@ from src.core.format_satisfaction import accepts_legacy_reference
 from src.core.helpers import enum_value
 from src.core.helpers.brand_key import brand_key_parts
 from src.core.helpers.channel_helpers import effective_channel_names
+from src.core.idempotency_canonical import canonical_request_hash
 from src.core.logging_config import log_safe
 from src.core.resolved_identity import PublicIdentity
 from src.core.schemas import (
@@ -55,6 +58,7 @@ from src.core.schemas import (
     Product,  # Extends library Product
 )
 from src.core.schemas.pricing import without_prices
+from src.core.schemas.product import SERVED_BUYING_MODES
 from src.services.ai import AIServiceFactory
 from src.services.ai.factory import AIProviderError
 from src.services.policy_check_service import PolicyCheckService, PolicyStatus
@@ -62,8 +66,50 @@ from src.services.setup_checklist_service import require_advertising_policy
 
 logger = logging.getLogger(__name__)
 
-#: The buying modes this seller serves; ``refine`` is not one of them (#2710 D2).
-_SERVED_BUYING_MODES: frozenset[BuyingMode] = frozenset({BuyingMode.brief, BuyingMode.wholesale})
+
+def _product_page(
+    products: list[Product], req: GetProductsRequest, identity: PublicIdentity
+) -> tuple[list[Product], PaginationResponse | None]:
+    """Walk the visible, ordered feed. Preserve unpaginated brief discovery.
+
+    The cursor identifies the prefix already returned. Recompute authorization
+    and filtering on every call and refuse a changed prefix instead of skipping
+    a product or returning page one again. The buyer may change the page size.
+    """
+    if req.pagination is None and req.buying_mode != BuyingMode.wholesale:
+        return products, None
+    page = req.pagination or PaginationRequest()
+    limit = page.max_results or 50  # core/pagination-request.json default
+    # Page size, continuation and per-call metadata do not change what the
+    # seller is asked to return. The shared canonicalizer excludes idempotency keys.
+    query = req.model_copy(update={"pagination": None, "context": None, "push_notification_config": None})
+    scope = [identity.tenant.tenant_id, identity.principal_id, canonical_request_hash(query)]
+    prefix = hashlib.sha256(json.dumps(scope, sort_keys=True).encode())
+
+    def advance(product: Product) -> None:
+        prefix.update(b"\n")
+        prefix.update(json.dumps(product.product_id).encode())
+
+    start = 0
+    if page.cursor is not None:
+        for offset, product in enumerate(products, 1):
+            advance(product)
+            if prefix.hexdigest() == page.cursor:
+                start = offset
+                break
+        else:
+            raise AdCPValidationError(field="pagination.cursor")
+
+    items = products[start : start + limit]
+    has_more = start + len(items) < len(products)
+    if has_more:
+        for product in items:
+            advance(product)
+    return items, PaginationResponse(
+        has_more=has_more,
+        cursor=prefix.hexdigest() if has_more else None,
+        total_count=len(products),
+    )
 
 
 def get_recommended_cpm(product: Product) -> float | None:
@@ -263,22 +309,20 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     tenant = identity.tenant
     require_advertising_policy(tenant.tenant_id, tenant.advertising_policy, tenant.ai_config)
 
-    # refine is a buying mode this seller does not serve (#2710 D2): it declares no
-    # media_buy.buying_modes, so it does not offer refine (refine_products.yaml requires it
-    # there), and get_products is deprecated in 3.2 for refine_proposals. Refused rather than
-    # answered as a brief, which would drop the refine array and its refinement_applied.
-    if req.buying_mode is not None and req.buying_mode not in _SERVED_BUYING_MODES:
+    # Refine still requires a separate implementation of refinement_applied (#2710 D2).
+    if req.buying_mode is not None and req.buying_mode not in SERVED_BUYING_MODES:
         raise AdCPCapabilityNotSupportedError(
             field="buying_mode",
             details=CapabilityRefusalDetails(
                 capability="buying_mode",
                 rejected_value=req.buying_mode.value,
-                accepted_values=sorted(mode.value for mode in _SERVED_BUYING_MODES),
+                accepted_values=sorted(mode.value for mode in SERVED_BUYING_MODES),
             ),
         )
 
-    # Require at least one search criterion (brief, brand, or filters)
-    if not req.brief and not req.brand and not req.filters:
+    # Wholesale enumerates the visible catalog. Tenant credential and brand
+    # requirements still apply, even for an otherwise unfiltered feed.
+    if req.buying_mode != BuyingMode.wholesale and not req.brief and not req.brand and not req.filters:
         raise AdCPValidationError()
 
     principal_id: str | None = identity.principal_id
@@ -532,7 +576,11 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         # response at all (#2291).
         our_agent_url = tenant.agent_url
 
-        dynamic_variants = await generate_variants_for_brief(tenant.tenant_id, brief_text, our_agent_url)
+        dynamic_variants = (
+            []
+            if req.buying_mode == BuyingMode.wholesale
+            else await generate_variants_for_brief(tenant.tenant_id, brief_text, our_agent_url)
+        )
         if dynamic_variants:
             # Convert Product models to Product schemas for response
 
@@ -906,6 +954,9 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         # CPA requires a fixed_price: a CPA-only product has no price-free representation.
         eligible_products = [product for product in eligible_products if product.pricing_options]
 
+    # Bound the final result before computing page-relative advisory indexes.
+    eligible_products, pagination = _product_page(eligible_products, req, identity)
+
     # FORMAT_DECLARATION_DIVERGENT, on a POPULATED SUCCESS. The pinned enum calls the code a
     # "Non-fatal advisory", says "Hard-failing the entire get_products response is
     # discouraged", and makes errors[] the single surface; `source` is producer because the
@@ -951,6 +1002,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     # but mypy still needs cast() due to list invariance in static typing
     resp = GetProductsResponse(
         products=cast(list[LibraryProduct], eligible_products),
+        pagination=pagination,
         errors=format_declaration_advisories or None,
         message=_products_message(len(eligible_products), anonymous=principal_id is None),
     )

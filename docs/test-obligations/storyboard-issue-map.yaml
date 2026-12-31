@@ -204,7 +204,7 @@ storyboards:
       generic integrity storyboard grades every paginated tool.
   universal/get-products-pagination-integrity.yaml:
     coverage: none
-    note: get_products pagination integrity is graded by 3.1.1 and untracked.
+    note: The wholesale walk requires two seeded products sharing a unique format and a terminal page without a cursor.
   universal/get-media-buys-pagination-integrity.yaml:
     coverage: none
     note: get_media_buys pagination integrity is graded by 3.1.1 and untracked.
@@ -403,6 +403,9 @@ storyboards:
   protocols/media-buy/scenarios/account_change_feed.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.
+  protocols/media-buy/scenarios/advanced_delivery_reporting.yaml:
+    coverage: none
+    note: Wholesale discovery makes the delivery report's format breakdown, truncation and sort metadata applicable.
   protocols/media-buy/scenarios/available_actions.yaml:
     coverage: none
     note: On-path since the 3.2.1 pin; not yet triaged against a measured run.

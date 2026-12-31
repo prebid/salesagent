@@ -41,6 +41,7 @@ from adcp.types.domains.protocol.get_adcp_capabilities_response import (
 )
 from adcp.types.domains.protocol.get_adcp_capabilities_response import (
     Adcp,
+    BuyingMode,
     CreativeApprovalMode,
     Execution,
     GeoMetros,
@@ -72,6 +73,7 @@ from src.core.schemas.capability_declarations import (
     CapabilityDeclarations,
     SigningPlatformBacking,
 )
+from src.core.schemas.product import SERVED_BUYING_MODES
 from src.core.signing.posture import (
     IdentityDeclaration,
     RequestSigningPosture,
@@ -750,6 +752,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # emitted no webhook-triggering field at all would satisfy the invariant only because
     # nothing could fire it.
     media_buy = MediaBuy(
+        buying_modes=[BuyingMode(mode.value) for mode in SERVED_BUYING_MODES],
         portfolio=portfolio,
         features=features,
         execution=execution,
