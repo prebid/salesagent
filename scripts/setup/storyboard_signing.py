@@ -473,21 +473,10 @@ def _seed_webhook_storyboard_account(session: Session, tenant_id: str, bearer_id
 
 
 def _seed_vector_product(session: Session, tenant_id: str) -> None:
-    """The product our CORRECTED request-signing bodies name, so their creates resolve.
+    """Seed the product named by the published signing vectors and local stub repairs.
 
-    adcp#7567/#7583: the pinned vectors ship `create_media_buy` bodies no seller can parse,
-    so `corrected_vectors.py` rewrites them from this repo's own conformant payload —
-    which is built by `tests/factories/request.py`'s `PackageRequestFactory`, whose
-    defaults are `product_id="prod-1"` and `pricing_option_id="cpm_usd_fixed"`.
-
-    Nothing seeded those. Measured on the box: `[GET_PRODUCTS] Got 2 products` (the real
-    catalog answers), then thirteen creates requesting `prod-1`, and thirteen
-    `product miss: requested=['prod-1'] missing=['prod-1']`. The vectors were correct and
-    the catalog was correct; they simply named different products.
-
-    Read off the factory rather than restated, so a factory default that moves cannot
-    leave this seeding the old id — the same rule the account seeding follows for the
-    natural key it reads off the request builder.
+    Both use the package factory's defaults (prod-1 and cpm_usd_fixed).
+    Without this catalog entry, signed creates reach the tool but fail product lookup.
     """
     from sqlalchemy import select
 

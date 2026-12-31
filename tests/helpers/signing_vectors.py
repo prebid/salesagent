@@ -224,19 +224,6 @@ def _selected_vector_sources() -> dict[str, Path]:
     return out
 
 
-def profile_document_vector_ids() -> dict[str, str]:
-    """``"profile-3.2/<bucket>/<stem>"`` -> the vector id that document is driven under.
-
-    The inverse of the profile selection, for the profile documents only. A profile
-    document the selection drives under no id (the ungradeable orphan) is absent.
-    """
-    return {
-        str(source.relative_to(VECTORS_DIR).with_suffix("")): vector_id
-        for vector_id, source in _selected_vector_sources().items()
-        if source.relative_to(VECTORS_DIR).parts[0] == "profile-3.2"
-    }
-
-
 @lru_cache(maxsize=1)
 def load_canonicalization_cases() -> tuple[dict[str, Any], ...]:
     """The flat URL-canonicalization cases from ``canonicalization.json``.
@@ -351,11 +338,6 @@ def _idempotency_key(vector_id: str) -> str:
 
     Spelled to the pin's ``^[A-Za-z0-9_.:-]{16,255}$``: the vector id's ``/`` is the one
     character in it the pattern refuses.
-
-    The prefix carries NO local name. It used to be ``b3-``, this repo's own task
-    reference, and these keys travel: ``tests/storyboard/corrected_vectors.py`` writes them
-    into a corpus proposed to the spec, where a reader has no way to learn what ``b3``
-    meant. Only the two properties above are load-bearing.
     """
     return f"vector-{vector_id.replace('/', '-')}"
 
@@ -393,30 +375,21 @@ def transplant_body(vector_id: str) -> bytes:
     vector = load_signing_vectors()[vector_id]
     if not TRANSPLANT[vector_id].route_named:
         return vector["request"].get("body", "").encode()
-    return json.dumps(create_media_buy_body(vector_id), separators=(",", ":")).encode()
+    payload = create_media_buy_body(vector_id, vector["request"].get("body", ""))
+    return json.dumps(payload, separators=(",", ":")).encode()
 
 
-def create_media_buy_body(vector_id: str) -> dict[str, Any]:
-    """The conformant ``create_media_buy`` payload *vector_id* transplants onto.
+def create_media_buy_body(vector_id: str, original: str) -> dict[str, Any]:
+    """Build the shared payload from the caller's own vector body.
 
-    The THREE CLAUSES, without the routing gate. :func:`transplant_body` asks a REST
-    question first — does this vector's wire URL name a registry binding, so that a DTO
-    ever sees the body — and answers the body question only if it does. The corrected
-    storyboard corpus (``tests/storyboard/corrected_vectors.py``) asks the body question
-    ALONE, because the storyboard runner's MCP mode routes every vector to the MCP
-    endpoint and names the operation in the ``tools/call`` envelope, so the URL's shape
-    decides nothing about whether the payload is parsed.
-
-    Split out rather than copied so there is still ONE conformant payload in this repo:
-    a second builder here is the drift that makes a vector pass at one layer and fail at
-    the other for reasons nobody can see.
+    L2 reads the SDK snapshot. The storyboard runner reads its independently
+    pinned release, which can have different documents under the same ids.
     """
     from tests.factories import CreateMediaBuyRequestFactory
     from tests.factories.webhook import PushNotificationConfigRequestFactory, hmac_authentication
 
-    original = load_signing_vectors()[vector_id]["request"].get("body", "").encode()
     payload = CreateMediaBuyRequestFactory.payload(idempotency_key=_idempotency_key(vector_id))
-    sent = json.loads(original) if original.strip().startswith(b"{") else {}
+    sent = json.loads(original) if original.strip().startswith("{") else {}
     if "plan_id" in sent:
         payload["plan_id"] = sent["plan_id"]
     registered = sent.get("push_notification_config") or {}

@@ -153,3 +153,45 @@ def test_grading_trusts_the_kits_public_signing_keys() -> None:
     assert {entry["keyid"] for entry in kit["runner_signing_keys"]} <= trusted
     for key in jwks["keys"]:
         assert {"d", "_private_d_for_test_only", "$comment"}.isdisjoint(key)
+
+
+@requires_pinned_bundle
+def test_only_routable_signing_stubs_are_corrected(tmp_path: Path) -> None:
+    """Protect the published vector bytes, including the unroutable multiple-trailing-dots case."""
+    from src.core.tools.registry import TOOLS
+    from tests.storyboard.corrected_vectors import corrected_compliance_tree
+
+    assert ADCP_HOME is not None
+    source = spec.dist_root(ADCP_HOME, spec.pinned_version(REPO_ROOT))
+    vectors = Path("test-vectors/request-signing")
+    original = {p.relative_to(source / vectors): p.read_bytes() for p in (source / vectors).rglob("*.json")}
+    tree = corrected_compliance_tree(source, tmp_path / "graded")
+    changed = set()
+    for path, before in original.items():
+        assert (source / vectors / path).read_bytes() == before
+        after = (tree / vectors / path).read_bytes()
+        if before == after:
+            continue
+        changed.add(path.as_posix())
+        stub = json.loads(before)["request"]["body"]
+        body = json.loads(after)["request"]["body"]
+        assert json.loads(stub) == {"plan_id": "plan_001"}, path
+        TOOLS["create_media_buy"].dto.model_validate_json(body)
+        assert json.loads(body)["plan_id"] == "plan_001"
+        assert after == before.replace(json.dumps(stub).encode(), json.dumps(body).encode(), 1), path
+    assert changed == {
+        "positive/002-post-with-content-digest.json",
+        "negative/018-digest-covered-when-forbidden.json",
+        "profile-3.2/positive/001-post-with-content-digest.json",
+        "profile-3.2/negative/001-base64url-sf-binary.json",
+    }
+
+
+def test_upstream_repair_at_a_known_stub_path_survives_verbatim() -> None:
+    from tests.factories import CreateMediaBuyRequestFactory
+    from tests.storyboard.corrected_vectors import correct_vector_text
+
+    body = CreateMediaBuyRequestFactory.payload(plan_id="upstream-plan")
+    request = {"url": "https://seller.example.com/adcp/create_media_buy", "body": json.dumps(body)}
+    source = json.dumps({"request": request}, indent=2)
+    assert correct_vector_text("positive/002-post-with-content-digest", source) == source

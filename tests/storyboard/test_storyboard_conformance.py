@@ -358,11 +358,9 @@ def _graded_compliance_dir() -> str:
     covered by the runner directory's existing ``adcp-*/`` ignore) and hands the runner
     that. Two corrections, both to fixtures rather than to anything a check grades:
 
-    * request-signing vector BODIES (``corrected_vectors``, adcp#7567). A seller
-      validates the payload before it authenticates the caller, so the corpus's stub
-      bodies (``{"plan_id":"plan_001"}``) are answered ``INVALID_REQUEST`` and the RFC
-      9421 checklist never runs — measured here as all 27 graded signed-requests checks
-      failing with ``got 200 (error="(none)")``.
+    * The remaining plan-only signing requests (``corrected_vectors``, adcp#7567).
+      The seller validates before authentication, so these would otherwise fail
+      before the signature check. Complete upstream requests pass through unchanged.
     * a product for ``webhook_emission`` to buy (``corrected_storyboards``, adcp#7609).
       That storyboard discovers no product, so its four ``create_media_buy`` triggers
       ship the SDK's ``"test-product"`` placeholder and are answered
