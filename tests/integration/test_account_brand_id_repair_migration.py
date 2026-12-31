@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from src.core.database.models import Account
 from src.core.helpers.brand_key import brand_key_parts
@@ -116,7 +116,13 @@ def _load_through_orm(engine, account_id: str) -> Account:
     here and cannot be materialised at all.
     """
     with Session(engine) as session:
-        account = session.get(Account, {"tenant_id": _TENANT, "account_id": account_id})
+        # Columns added by later revisions do not exist yet at this one, so only the
+        # key and the validated column are selected.
+        account = session.get(
+            Account,
+            {"tenant_id": _TENANT, "account_id": account_id},
+            options=[load_only(Account.tenant_id, Account.account_id, Account.brand)],
+        )
         assert account is not None, f"{account_id} is missing from the database"
         # Touch the validated column inside the session so the read (and its
         # validation) actually happens rather than being deferred.
