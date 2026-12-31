@@ -260,7 +260,8 @@ class MockAdServer(AdServerAdapter):
             if package_pricing_info and package.package_id in package_pricing_info:
                 pricing_model = package_pricing_info[package.package_id].get("pricing_model")
 
-            limit = 100000000 if pricing_model in ["cpcv", "cpv", "cpp"] else 1000000
+            default_limit = 100_000_000 if pricing_model in ["cpcv", "cpv", "cpp"] else 1_000_000
+            limit = self._test_behavior.get("max_impressions", default_limit)
             if package.impressions > limit:
                 problems.append(
                     ErrorProblem(

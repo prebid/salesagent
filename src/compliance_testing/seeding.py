@@ -25,14 +25,15 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from adcp.server import TestControllerError
 from adcp.types import PricingOption as LibraryPricingOption
 from adcp.types import ReportingCapabilities as LibraryReportingCapabilities
+from adcp.types.domains.core.product import Product as LibraryProduct
 from adcp.types.domains.core.product_format_declaration import ProductFormatDeclaration as LibraryFormatDeclaration
-from pydantic import TypeAdapter, ValidationError
+from pydantic import BaseModel, TypeAdapter, ValidationError
 
 from src.core.creative_agent_registry import PUBLIC_DEFAULT_AGENT_URL
 from src.core.database.models import PricingOption, Product
@@ -85,6 +86,30 @@ def validate_fixture(label: str) -> Iterator[None]:
         raise TestControllerError("INVALID_PARAMS", f"{label}: {exc.errors()[0]['msg']}") from exc
 
 
+def validate_id(value: str, field: str) -> None:
+    if not isinstance(value, str) or not value.strip() or len(value) > 100:
+        raise TestControllerError("INVALID_PARAMS", f"{field} must be a nonempty string of at most 100 characters")
+
+
+def validate_fields(model: type[BaseModel], fixture: Mapping[str, Any], fields: tuple[str, ...]) -> None:
+    """Apply the pinned field types to a partial fixture before writing even an unpriced row."""
+    if not isinstance(fixture, Mapping):
+        raise TestControllerError("INVALID_PARAMS", "fixture must be an object")
+    for name in fields:
+        if name in fixture:
+            with validate_fixture(name):
+                TypeAdapter(model.model_fields[name].rebuild_annotation()).validate_python(fixture[name])
+
+
+def fixture_changes(stored: Mapping[str, Any], wanted: Mapping[str, Any]) -> list[str]:
+    """Report extra, missing and changed keys, including fields with no mapped column."""
+    return sorted(
+        key
+        for key in stored.keys() | wanted.keys()
+        if key not in stored or key not in wanted or stored[key] != wanted[key]
+    )
+
+
 def diverging(stored: Mapping[str, Any], wanted: Mapping[str, Any]) -> list[str]:
     return sorted(field for field, value in wanted.items() if stored.get(field) != value)
 
@@ -116,7 +141,12 @@ def _stored_amount(pricing_option_id: str, name: str, value: Any) -> Decimal | N
     """
     if value is None:
         return None
-    amount = Decimal(str(value))
+    try:
+        amount = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise TestControllerError("INVALID_PARAMS", f"Invalid {name}") from exc
+    if not amount.is_finite() or abs(amount) >= 100_000_000:
+        raise TestControllerError("INVALID_PARAMS", f"{name} exceeds the stored amount range")
     if amount != amount.quantize(_STORED_SCALE):
         raise TestControllerError(
             "INVALID_PARAMS",
@@ -128,11 +158,19 @@ def _stored_amount(pricing_option_id: str, name: str, value: Any) -> Decimal | N
 
 def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingOption:
     """The stored row for a wire ``PricingOption`` fixture (the inverse of ``convert_pricing_option_to_adcp``)."""
+    validate_id(pricing_option_id, "pricing_option_id")
+    if not isinstance(fixture, Mapping):
+        raise TestControllerError("INVALID_PARAMS", "pricing option must be an object")
     with validate_fixture(f"pricing option {pricing_option_id!r}"):
         _PRICING_OPTION.validate_python({**fixture, "pricing_option_id": pricing_option_id})
     pricing_model = str(fixture["pricing_model"]).lower()
     fixed = fixture.get("fixed_price")
     floor = fixture.get("floor_price")
+    if fixed is None and floor is None:
+        raise TestControllerError("INVALID_PARAMS", "An auction pricing option requires floor_price")
+    for field in ("price_guidance", "parameters"):
+        if fixture.get(field) is not None and not isinstance(fixture[field], Mapping):
+            raise TestControllerError("INVALID_PARAMS", f"{field} must be an object")
     guidance = dict(fixture.get("price_guidance") or {})
     # Every auction option keeps its floor in the guidance (the ``check_auction_has_price_guidance``
     # constraint requires ``price_guidance.floor`` on an auction row); an auction CPV option also
@@ -148,7 +186,7 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
         **(fixture.get("parameters") or {}),
         **{name: fixture[name] for name in _CPA_EVENT_FIELDS if fixture.get(name) is not None},
     }
-    return PricingOption.create(
+    row = PricingOption.create(
         pricing_option_id=pricing_option_id,
         pricing_model=pricing_model,
         currency=str(fixture["currency"]),
@@ -158,6 +196,10 @@ def _pricing_row(pricing_option_id: str, fixture: Mapping[str, Any]) -> PricingO
         parameters=parameters or None,
         min_spend_per_package=_stored_amount(pricing_option_id, "min_spend_per_package", min_spend),
     )
+
+    # Inline fixtures carry the selector inside the object, standalone calls carry it outside.
+    row.seed_fixture = {key: value for key, value in fixture.items() if key != "pricing_option_id"}
+    return row
 
 
 def _pricing_shape(option: PricingOption) -> dict[str, Any]:
@@ -178,9 +220,11 @@ def seed_pricing_option(
     identity: AccountIdentity, product_id: str, pricing_option_id: str, fixture: Mapping[str, Any]
 ) -> SeedOutcome:
     """Add *pricing_option_id* to an already-seeded *product_id*, or confirm an equivalent one."""
+    validate_id(product_id, "product_id")
     row = _pricing_row(pricing_option_id, fixture)
     with ProductUoW(identity.tenant_id) as uow:
         assert uow.products is not None
+        uow.products.lock_seed("product", product_id)
         product = uow.products.get_by_id_with_pricing(product_id)
         if product is None:
             raise TestControllerError(
@@ -193,9 +237,10 @@ def seed_pricing_option(
             raise TestControllerError("NOT_FOUND", "seeded product not found")
         for existing in product.pricing_options:
             if existing.pricing_option_id == pricing_option_id:
-                refuse_divergence(
-                    "pricing option", pricing_option_id, diverging(_pricing_shape(existing), _pricing_shape(row))
-                )
+                changed = diverging(_pricing_shape(existing), _pricing_shape(row))
+                if existing.seed_fixture is not None:
+                    changed.extend(fixture_changes(existing.seed_fixture, row.seed_fixture or {}))
+                refuse_divergence("pricing option", pricing_option_id, sorted(set(changed)))
                 return SeedOutcome(created=False, message=f"pricing option {pricing_option_id!r} already seeded")
         uow.products.add_pricing_option(product_id, row)
         _refuse_unservable(uow, identity, product_id)
@@ -298,10 +343,20 @@ def _build_product(
     _check_verifier_destinations(fixture.get("creative_policy"))
     with validate_fixture(f"product {product_id!r} format_options"):
         format_options = _FORMAT_OPTIONS.validate_python(_declarations(fixture))
-    pricing = [
-        _pricing_row(str(option.get("pricing_option_id") or ""), option)
-        for option in fixture.get("pricing_options") or []
-    ]
+    pricing = []
+    ids = set()
+    options = fixture.get("pricing_options", [])
+    if not isinstance(options, list):
+        raise TestControllerError("INVALID_PARAMS", "pricing_options must be an array")
+    for option in options:
+        if not isinstance(option, Mapping):
+            raise TestControllerError("INVALID_PARAMS", "Each pricing option must be an object")
+        option_id = option.get("pricing_option_id", "")
+        validate_id(option_id, "pricing_option_id")
+        if option_id in ids:
+            raise TestControllerError("INVALID_PARAMS", "Duplicate pricing_option_id")
+        ids.add(option_id)
+        pricing.append(_pricing_row(option_id, option))
     product = build_seed_product(
         tenant_id=tenant_id,
         product_id=product_id,
@@ -352,10 +407,32 @@ def _refuse_unservable(uow: ProductUoW, identity: AccountIdentity, product_id: s
 
 def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[str, Any]) -> SeedOutcome:
     """Create *product_id* from *fixture*, or confirm an equivalent one."""
+    validate_id(product_id, "product_id")
+    validate_fields(
+        LibraryProduct,
+        fixture,
+        (
+            "delivery_type",
+            "channels",
+            "name",
+            "description",
+            "creative_policy",
+            "is_custom",
+            "property_targeting_allowed",
+            "signal_targeting_allowed",
+        ),
+    )
+    if len(fixture.get("name") or "") > 200:
+        raise TestControllerError("INVALID_PARAMS", "Product name exceeds 200 characters")
+    if "reporting_capabilities" in fixture and not isinstance(fixture["reporting_capabilities"], Mapping):
+        raise TestControllerError("INVALID_PARAMS", "reporting_capabilities must be an object")
+    if "publisher_properties" in fixture and not isinstance(fixture["publisher_properties"], list):
+        raise TestControllerError("INVALID_PARAMS", "publisher_properties must be an array")
     unapplied = sorted(set(fixture) - _PRODUCT_BUILT - set(_PRODUCT_COLUMNS))
     note = f"; fields not applied (no column): {', '.join(unapplied)}" if unapplied else ""
     with ProductUoW(identity.tenant_id) as uow:
         assert uow.products is not None
+        uow.products.lock_seed("product", product_id)
         existing = uow.products.get_by_id_with_pricing(product_id)
         if existing is not None:
             if (existing.seed_principal_id, existing.seed_account_id) != (
@@ -363,13 +440,7 @@ def seed_product(identity: AccountIdentity, product_id: str, fixture: Mapping[st
                 identity.account.account_id,
             ):
                 raise TestControllerError("NOT_FOUND", "seeded product not found")
-            stored = existing.seed_fixture or {}
-            fields = [
-                key
-                for key in stored.keys() | fixture.keys()
-                if key not in stored or key not in fixture or stored[key] != fixture[key]
-            ]
-            refuse_divergence("product", product_id, sorted(fields))
+            refuse_divergence("product", product_id, fixture_changes(existing.seed_fixture or {}, fixture))
             return SeedOutcome(created=False, message=f"product {product_id!r} already seeded{note}")
         wanted = _build_product(identity.tenant_id, product_id, fixture, _publisher_selectors(uow, fixture))
         wanted.seed_principal_id = identity.principal_id

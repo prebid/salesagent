@@ -14,9 +14,9 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 
-def reset_products(tenant_id: str, principal_id: str) -> None:
+def reset_products(tenant_id: str, principal_id: str, *, seeded: bool = False) -> None:
     """Clear only controller-created products. Pricing and selections cascade."""
-    from sqlalchemy import delete
+    from sqlalchemy import delete, select
 
     from src.core.database.database_session import get_db_session
     from src.core.database.models import Product
@@ -25,10 +25,19 @@ def reset_products(tenant_id: str, principal_id: str) -> None:
         session.execute(
             delete(Product).where(Product.tenant_id == tenant_id, Product.seed_principal_id == principal_id)
         )
+        # Keep the generic test catalogue for boards without product fixtures.
+        # Temporarily restrict only unrestricted rows, leaving other ACLs alone.
+        marker = ["__storyboard_fixture_only__"]
+        ordinary = select(Product).where(Product.tenant_id == tenant_id, Product.seed_principal_id.is_(None))
+        for product in session.scalars(ordinary):
+            if seeded and product.allowed_principal_ids is None:
+                product.allowed_principal_ids = marker
+            elif not seeded and product.allowed_principal_ids == marker:
+                product.allowed_principal_ids = None
         session.commit()
 
 
-def storyboard_reset(tenant_id: str, auth_token: str) -> Callable[[], None]:
+def storyboard_reset(tenant_id: str, auth_token: str) -> Callable[[bool], None]:
     """Bind the reset to the same tenant and principal the test runner uses."""
     from scripts.setup.production_guard import refuse_on_production
     from src.core.credentials import hash_token
@@ -41,23 +50,29 @@ def storyboard_reset(tenant_id: str, auth_token: str) -> Callable[[], None]:
         if principal is None:
             raise RuntimeError("Storyboard principal is missing")
         principal_id = principal.principal_id
-    return lambda: reset_products(tenant_id, principal_id)
+    return lambda seeded: reset_products(tenant_id, principal_id, seeded=seeded)
 
 
 @contextmanager
-def catalog_boundaries(reset: Callable[[], None]) -> Iterator[socket.socket]:
+def catalog_boundaries(reset: Callable[[bool], None]) -> Iterator[socket.socket]:
     """Yield the socket the runner inherits. A failed reset must stop the runner."""
     parent, child = socket.socketpair()
 
     def serve() -> int:
         count = 0
         with parent:
-            while request := parent.recv(1):
-                if request != b"R":
-                    raise RuntimeError("Unexpected storyboard boundary signal")
-                reset()
-                count += 1
-                parent.sendall(b"K")
+            seeded = False
+            try:
+                while request := parent.recv(1):
+                    if request not in (b"R", b"S"):
+                        raise RuntimeError("Unexpected storyboard boundary signal")
+                    seeded = request == b"S"
+                    reset(seeded)
+                    count += 1
+                    parent.sendall(b"K")
+            finally:
+                if seeded:
+                    reset(False)
         return count
 
     with ThreadPoolExecutor(max_workers=1) as pool:

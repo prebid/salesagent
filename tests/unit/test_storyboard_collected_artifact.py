@@ -103,3 +103,27 @@ class TestTheSessionHookIsWired:
 
         storyboard_conftest.pytest_sessionfinish(_Session())
         assert not (tmp_path / "out.json").exists()
+
+
+def test_unindexed_runtime_failure_is_reported_but_stale_ledger_entry_still_fails(tmp_path, monkeypatch):
+    import pytest
+
+    from scripts.audit import ledger
+
+    run = tmp_path / "run"
+    (run / "storyboard").mkdir(parents=True)
+    monkeypatch.setattr(ledger.run_identity, "newest_run", lambda *_: run)
+    board = "inline_creatives_without_sync"
+    step = "assert_inline_creative_path"
+    failure = _check(track="media_buy_seller", storyboard=board, step=step)
+    failure["status"] = "fail"
+    (run / "storyboard/summary_mcp.json").write_text(json.dumps({"failures": [failure]}))
+    failures = storyboard_check_index._ledger_steps(tmp_path)
+    assert storyboard_check_index._unindexed_failures(tmp_path, set(), failures) == [
+        {"storyboard_id": board, "step_id": step, "protocols": ["mcp"]}
+    ]
+    path = ledger.ledger_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f"test_storyboard_check[mcp::media_buy_seller::{board}::{step}]\n")
+    with pytest.raises(storyboard_spec.StoryboardAuditError, match="ledger row"):
+        storyboard_check_index._unindexed_failures(tmp_path, set(), failures)

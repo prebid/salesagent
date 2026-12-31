@@ -115,4 +115,5 @@ async def _comply_test_controller_impl(
     result = await dispatch(store, req, sandbox=scoped is None or scoped.in_sandbox)
     if result.get("error") == "INTERNAL_ERROR":
         logger.error("comply_test_controller %s failed: %s", req.scenario, result.get("error_detail"))
+        result["error_detail"] = "The controller could not complete the scenario. Retry once."
     return _RESULT.validate_python(result)

@@ -541,7 +541,7 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
             assert uow.products is not None
             per_product = [
                 effective_channel_names(product.channels, adapter_defaults=defaults)
-                for product in uow.products.list_all()
+                for product in uow.products.list_public()
             ]
         names = set().union(*per_product) if per_product else effective_channel_names(None, adapter_defaults=defaults)
         # Emitted in the pinned enum's own order (channels.json#/enum), not the
