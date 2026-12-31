@@ -4,13 +4,9 @@ An open-source implementation of the [Ad Context Protocol (AdCP)](https://adcont
 sales-agent role, maintained under Prebid.org. It lets AI agents discover and buy advertising
 inventory through standardized MCP and A2A interfaces.
 
-> **Status: alpha.** A pre-1.0 implementation of a pre-release protocol,
-> under active development. APIs still change between
-> releases — `v2.0.0` introduced breaking changes — so pin a version and expect
-> to adapt on upgrade. It is one of several AdCP sales-agent implementations,
-> not a sole or canonical reference. The codebase is substantial and functional
-> (Google Ad Manager integration, multi-tenant isolation, 16 AdCP tools,
-> extensive tests), but treat it as alpha and validate before relying on it.
+> **Status: alpha.** Prebid Sales Agent is one of several implementations
+> of the AdCP sales-agent role. It supports Google Ad Manager and multi-tenant
+> isolation. Validate your integration before relying on it in production.
 
 ## What is this?
 
@@ -22,12 +18,20 @@ The Prebid Sales Agent is a server that:
 
 ## AdCP Compatibility
 
-This implementation targets AdCP through the `adcp` Python SDK, pinned exactly in
-`pyproject.toml`. The protocol is pre-1.0 — request/response shapes still move
-between spec releases, and SDK bumps can change them. See
-[docs/adcp-spec-version.md](docs/adcp-spec-version.md) for how to resolve the pin
-and for the bump procedure. The pin is enforced by a CI guard
-(`tests/unit/test_adcp_spec_version.py`), which fails on drift.
+The seller and the storyboard tests can use different AdCP releases.
+
+- **Seller API.** [`pyproject.toml`](pyproject.toml) pins the `adcp` Python SDK.
+  The SDK supplies the seller’s request and response types and determines which
+  AdCP spec version the seller advertises. [CI checks the vendored schemas and
+  signing vectors](tests/unit/test_adcp_spec_version.py) against that version.
+- **Storyboard grading.** [`.storyboard-version`](.storyboard-version) selects
+  the compliance suite and grading schemas. Updating it changes the tests the
+  seller faces without changing the API it advertises.
+  [CI checks the storyboard fixtures and citations](tests/unit/test_storyboard_compliance_pin.py)
+  against this release.
+
+See [AdCP spec versions](docs/adcp-spec-version.md) for commands to check both
+versions and instructions for upgrading each one.
 
 ## Choose Your Path
 
@@ -71,8 +75,9 @@ The app itself is platform-agnostic — beyond the walkthroughs above you can ho
 
 See `docs/deployment/` for platform-specific guides.
 
-Because this is alpha software tracking a beta protocol, pin the version you deploy
-and re-test after every upgrade — minor releases can carry breaking changes.
+Pin the Sales Agent release you deploy. Review the [changelog](CHANGELOG.md)
+and retest your integration before upgrading. SDK updates can change request
+and response shapes.
 
 ### After Deployment
 
@@ -171,15 +176,15 @@ docker compose logs adcp-server | head -50
 
 ## AdCP Tools
 
-The MCP server exposes 16 AdCP tools (registered in
-[`src/core/main.py`](src/core/main.py)). The server also exposes AdCP operations over A2A as JSON-RPC skills; the exact set differs slightly from the MCP tool list.
+The [tool registry](src/core/tools/registry.py) defines the MCP tools below
+and the skills the server advertises over A2A.
 
 | Area | Tools |
 |------|-------|
-| **Discovery** | `get_products`, `list_creative_formats`, `list_authorized_properties`, `get_adcp_capabilities` |
-| **Media buys** | `create_media_buy`, `update_media_buy`, `get_media_buys`, `get_media_buy_delivery`, `update_performance_index` |
+| **Discovery** | `get_products`, `list_creative_formats`, `get_adcp_capabilities` |
+| **Media buys** | `create_media_buy`, `update_media_buy`, `get_media_buys`, `get_media_buy_delivery` |
 | **Creatives** | `sync_creatives`, `list_creatives` |
-| **Tasks / workflow** | `list_tasks`, `get_task`, `complete_task` |
+| **Tasks / workflow** | `list_tasks`, `get_task_status`, `complete_task` |
 | **Accounts** | `list_accounts`, `sync_accounts` |
 
 ## Ad Server Adapters
