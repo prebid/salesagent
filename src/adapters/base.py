@@ -332,6 +332,9 @@ class CreativeEngineAdapter(ABC):
 class AdServerAdapter(ABC):
     """Abstract base class for ad server adapters."""
 
+    # An adapter opts in only when it can book and forecast the predicates it offers.
+    configured_targeting: frozenset[str] = frozenset()
+
     # Default advertising channels supported by this adapter
     # Subclasses should override with their supported channels
     default_channels: list[str] = []

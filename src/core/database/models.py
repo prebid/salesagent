@@ -3327,3 +3327,23 @@ class ReplayNonce(Base):
 
     def __repr__(self):
         return f"<ReplayNonce(keyid='{self.keyid}', nonce='{self.nonce}', expires_at={self.expires_at})>"
+
+
+class ConfiguredOffer(Base):
+    """A discovery agreement. Only its underlying inventory belongs in the catalogue."""
+
+    __tablename__ = "configured_offers"
+    tenant_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    offer_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    product_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    principal_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    account_id: Mapped[str | None] = mapped_column(String(100))
+    targeting: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    prices: Mapped[list] = mapped_column(JSONType, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "product_id"], ["products.tenant_id", "products.product_id"], ondelete="CASCADE"
+        ),
+        Index("ix_configured_offer_expiry", "tenant_id", "expires_at"),
+    )

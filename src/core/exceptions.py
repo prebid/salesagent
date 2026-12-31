@@ -1637,6 +1637,12 @@ class AdCPBudgetExceededError(AdCPSalesAgentError[BudgetDetails]):
     _code: ClassVar[ErrorCodeT] = ErrorCode.BUDGET_EXCEEDED
 
 
+class AdCPProductExpiredError(AdCPSalesAgentError[EntityRefDetails]):
+    """A known offer owned by this buyer passed its booking deadline."""
+
+    _code: ClassVar[ErrorCodeT] = ErrorCode.PRODUCT_EXPIRED
+
+
 class AdCPProductUnavailableError(AdCPSalesAgentError[EntityRefDetails]):
     """Product is offline, sold out, deactivated, or otherwise unavailable (422).
 

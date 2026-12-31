@@ -10,12 +10,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
-from src.core.database.models import InventoryProfile, Product, Publisher, Tenant
+from src.core.database.models import ConfiguredOffer, InventoryProfile, Product, Publisher, Tenant
 from src.core.database.repositories.base import Repository
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
 from src.core.operator_errors import ProductNotFound
@@ -103,6 +104,27 @@ class ProductRepository(Repository):
     # ------------------------------------------------------------------
     # Single Product lookups
     # ------------------------------------------------------------------
+
+    def issue_offers(self, rows: list[ConfiguredOffer]) -> None:
+        """Keep expired IDs for a day so a late buyer gets PRODUCT_EXPIRED."""
+        if any(row.tenant_id != self._tenant_id for row in rows):
+            raise ValueError("Offer tenant mismatch")
+        self._session.execute(
+            delete(ConfiguredOffer).where(
+                ConfiguredOffer.tenant_id == self._tenant_id,
+                ConfiguredOffer.expires_at < datetime.now(UTC) - timedelta(days=1),
+            )
+        )
+        self._session.add_all(rows)
+
+    def configured_offers(self, ids: Collection[str], principal_id: str, account_id: str) -> dict[str, ConfiguredOffer]:
+        stmt = select(ConfiguredOffer).where(
+            ConfiguredOffer.tenant_id == self._tenant_id,
+            ConfiguredOffer.offer_id.in_(ids),
+            ConfiguredOffer.principal_id == principal_id,
+            (ConfiguredOffer.account_id.is_(None)) | (ConfiguredOffer.account_id == account_id),
+        )
+        return {row.offer_id: row for row in self._session.scalars(stmt)}
 
     def get_by_id(self, product_id: str) -> Product | None:
         """Get a product by its ID within the tenant."""

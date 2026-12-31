@@ -156,6 +156,8 @@ class MockAdServer(AdServerAdapter):
         supports_realtime_reporting=True,
     )
 
+    configured_targeting = frozenset({"geo_countries", "demographics"})
+
     # Supported targeting dimensions (mock supports everything)
     SUPPORTED_DEVICE_TYPES = {"mobile", "desktop", "tablet", "ctv", "dooh", "audio"}
     SUPPORTED_MEDIA_TYPES = {"olv", "display", "social", "streaming_audio", "dooh"}

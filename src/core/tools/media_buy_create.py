@@ -2580,10 +2580,21 @@ async def _create_media_buy_impl(
             # The products buyers are offered, through the read get_products and the catalog
             # use: a product no verified property backs is unknown here too, on the path that
             # holds the buy for review as much as on the auto-approved one (#1845).
-            products = [offered.product for offered in validation_uow.list_offered(product_ids)]
+            from src.core.configured_products import accept_offers
+
+            offers = {}
+            if any(pid.startswith("offer_") for pid in product_ids):
+                assert validation_uow.products is not None
+                offers = validation_uow.products.configured_offers(
+                    product_ids, principal_id, identity.account.account_id
+                )
+            sources = {key: value.product_id for key, value in offers.items()}
+            lookup_ids = [sources.get(pid, pid) for pid in product_ids]
+            products = [offered.product for offered in validation_uow.list_offered(lookup_ids)]
 
             # Build product lookup map
             product_map = {p.product_id: p for p in products}
+            req = accept_offers(req, identity, offers, product_map)
 
             # Validate all requested product_ids exist
             missing_product_ids = set(product_ids) - set(product_map.keys())
@@ -2972,7 +2983,12 @@ async def _create_media_buy_impl(
                     )
 
         # targeting_overlay is at package level per AdCP spec.
-        refuse_invalid_package_overlays([pkg.targeting_overlay for pkg in req.packages or []])
+        refuse_invalid_package_overlays(
+            [pkg.targeting_overlay for pkg in req.packages or []],
+            configured_packages=frozenset(
+                index for index, pkg in enumerate(req.packages or []) if pkg.product_id in sources
+            ),
+        )
 
     except (AdCPSalesAgentError, ValueError, PermissionError) as e:
         # Audit-update then re-raise via the shared helper so this early-validation
@@ -3347,6 +3363,10 @@ async def _create_media_buy_impl(
         catalog = get_product_catalog(tenant_id=tenant.tenant_id)
         product_ids = req.get_product_ids()
         products_in_buy = [p for p in catalog if p.product_id in product_ids]
+        for offer_id, source_id in sources.items():
+            products_in_buy.extend(
+                p.model_copy(update={"product_id": offer_id}) for p in catalog if p.product_id == source_id
+            )
 
         # Validate and auto-generate GAM implementation_config for each product if needed
         if adapter.__class__.__name__ == "GoogleAdManager":
