@@ -505,15 +505,18 @@ class GoogleAdManager(AdServerAdapter):
                     # raw column dropped the profile's inventory.
                     impl_config = dict(product.effective_implementation_config)
                     activation_key = getattr(product, "activation_key", None)
-                    if getattr(product, "is_dynamic_variant", False) and activation_key:
+                    if getattr(product, "is_dynamic_variant", False):
                         # Guard against stale persisted variants that predate signal targeting:
                         # merge the current audience criterion when booking, and refuse the
-                        # variant when the tenant can no longer map its activation key.
+                        # variant when it has no activation key or the tenant can no longer
+                        # map its key.
                         adapter_config = AdapterConfigRepository(db_session, self.tenant_id).find_by_tenant()
                         targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
-                        if not activation_key_can_target(activation_key, targeting_key_ids, axe_include_key):
+                        if not activation_key or not activation_key_can_target(
+                            activation_key, targeting_key_ids, axe_include_key
+                        ):
                             logger.error(
-                                f"Dynamic variant {product.product_id} cannot target its activation key "
+                                f"Dynamic variant {product.product_id} has no usable activation key "
                                 "with the tenant's GAM targeting settings; refusing booking"
                             )
                             raise AdCPProductUnavailableError()

@@ -1387,3 +1387,46 @@ class TestSignalActivationTargetingGuards:
             response = await env.call_impl(brief="test brief")
 
         assert variant_id not in [product.product_id for product in response.products]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("activation_key", "label"), [(None, "none"), ({}, "empty")])
+    async def test_stale_legacy_variant_with_missing_or_empty_key_is_not_offered(
+        self, integration_db, activation_key, label
+    ):
+        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = f"dyn-2993-key-{label}"
+        variant_id = f"tmpl_2993_key_{label}__variant_legacy"
+        static_id = f"prod_2993_static_{label}"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            template = ProductFactory(
+                tenant=tenant,
+                product_id=f"tmpl_2993_key_{label}",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=["sig_agent_1"],
+                max_signals=5,
+                implementation_config={"targeted_ad_unit_ids": ["111"]},
+            )
+            PricingOptionFactory(product=template)
+            ProductFactory(
+                tenant=tenant,
+                product_id=variant_id,
+                is_dynamic=False,
+                is_dynamic_variant=True,
+                parent_product_id=template.product_id,
+                implementation_config={"targeted_ad_unit_ids": ["111"]},
+                activation_key=activation_key,
+                allowed_principal_ids=None,
+            )
+            static_product = ProductFactory(tenant=tenant, product_id=static_id)
+            PricingOptionFactory(product=static_product)
+            env.mock["dynamic_variants"].return_value = []
+
+            response = await env.call_impl(brief="test brief")
+
+        ids = [product.product_id for product in response.products]
+        assert variant_id not in ids
+        assert static_id in ids
