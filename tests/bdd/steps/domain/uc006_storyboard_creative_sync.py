@@ -43,6 +43,7 @@ from tests.bdd.steps._outcome_helpers import (
     payload_or_none,
     stored_creative_column,
     wire_dict,
+    wire_entry_errors,
 )
 from tests.bdd.steps.domain.uc006_sync_creatives import (
     _action_str,
@@ -224,7 +225,7 @@ def then_verifier_count(ctx: dict, count: int) -> None:
 
 @then("the contradiction contains only the audit-safe evidence from the verifier")
 def then_contradiction_evidence(ctx: dict) -> None:
-    error = wire_dict(ctx)["creatives"][0]["errors"][0]
+    error = wire_entry_errors(ctx, "creatives", index=0)[0]
     assert error["details"] == {
         "agent_url": ctx["verifier_url"],
         "feature_id": "ai_generated",
