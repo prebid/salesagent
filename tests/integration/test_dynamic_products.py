@@ -896,13 +896,14 @@ class TestDynamicVariantPricingAndResponse:
 
     @pytest.mark.asyncio
     async def test_get_products_repairs_legacy_unpriced_variant_first(self, integration_db):
-        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.factories import AdapterConfigFactory, PricingOptionFactory, ProductFactory, TenantFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = "dyn-2291-legacy"
         variant_id = "tmpl_2291__variant_legacy"
         with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
             tenant = TenantFactory(tenant_id=tenant_id)
+            AdapterConfigFactory(tenant=tenant, custom_targeting_keys={"interest": "123"})
             template = ProductFactory(
                 tenant=tenant,
                 product_id="tmpl_2291",
@@ -919,6 +920,7 @@ class TestDynamicVariantPricingAndResponse:
                 is_dynamic=False,
                 is_dynamic_variant=True,
                 parent_product_id="tmpl_2291",
+                activation_key={"type": "key_value", "key": "interest", "value": "sports"},
                 allowed_principal_ids=None,
             )
 
