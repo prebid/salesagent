@@ -576,7 +576,7 @@ def _package_product(
     package = uow.media_buys.get_package_or_raise(
         media_buy_id, package_id, field=package_field_path("package_id", pkg_index)
     )
-    product_id = package.package_config.get("product_id") if package.package_config else None
+    product_id = package.catalog_product_id
     product = uow.products.get_by_id(product_id) if product_id else None
     return product, booked_format_contract(package) if product is not None else None
 
@@ -1082,6 +1082,7 @@ def _update_media_buy_impl(
                 # validated is the overlay that is stored.
                 patched_overlays: dict[str, TargetingInput] = {}
                 package_overlays: list[TargetingInput | None] = []
+                configured: set[int] = set()
                 for pkg_update in req.packages:
                     if pkg_update.targeting_overlay is None:
                         package_overlays.append(None)
@@ -1092,10 +1093,15 @@ def _update_media_buy_impl(
                         else None
                     )
                     patched = _patched_overlay(stored_package, pkg_update.targeting_overlay)
+                    if stored_package and (stored_package.package_config or {}).get("source_product_id"):
+                        from src.core.configured_products import booking_dimensions
+
+                        if "demographics" in booking_dimensions(identity, uow.adapter_configs):
+                            configured.add(len(package_overlays))
                     if pkg_update.package_id:
                         patched_overlays[pkg_update.package_id] = patched
                     package_overlays.append(patched)
-                refuse_invalid_package_overlays(package_overlays)
+                refuse_invalid_package_overlays(package_overlays, configured_packages=frozenset(configured))
 
                 property_targeting_violations: list[str] = []
                 for pkg_update in req.packages:
@@ -1108,7 +1114,7 @@ def _update_media_buy_impl(
                     media_package = uow.media_buys.get_package(req.media_buy_id, pkg_update.package_id)
                     if media_package is None:
                         continue
-                    package_product_id = (media_package.package_config or {}).get("product_id")
+                    package_product_id = media_package.catalog_product_id
                     if not package_product_id:
                         continue
                     product = uow.products.get_by_id(package_product_id)

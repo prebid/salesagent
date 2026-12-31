@@ -304,7 +304,7 @@ def _process_assignments(
                     )
 
                 # Get product_id from package_config
-                product_id = db_package.package_config.get("product_id") if db_package.package_config else None
+                product_id = db_package.catalog_product_id
                 product = assignment_repo.get_product_by_id(product_id) if product_id else None
                 contract = booked_format_contract(db_package) if product is not None else None
                 if contract is not None:

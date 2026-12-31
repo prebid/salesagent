@@ -143,8 +143,11 @@ def _package_creatives(
     """
     from src.core.format_resolver import booked_format_contract
 
+    sources = {key: row.catalog_product_id for key, row in (stored or {}).items()}
     product_ids_needed = {
-        package.product_id for package in packages if _get_creative_ids(package) and package.product_id
+        pid
+        for package in packages
+        if _get_creative_ids(package) and (pid := sources.get(package.package_id) or package.product_id)
     }
     if not product_ids_needed:
         return []
@@ -158,7 +161,8 @@ def _package_creatives(
     for index in range(len(packages)):
         package = packages[index]
         pkg_creative_ids = _get_creative_ids(package)
-        product = products_by_id.get(package.product_id) if package.product_id else None
+        source_id = sources.get(package.package_id) or package.product_id
+        product = products_by_id.get(source_id) if source_id else None
         if not pkg_creative_ids or product is None:
             continue
         contract = product.format_contract if stored is None else booked_format_contract(stored[package.package_id])

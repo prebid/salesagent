@@ -12,12 +12,14 @@ from adcp.types.domains.core.targeting import TargetingOverlay
 from adcp.types.domains.core.targeting_overlay_support import TargetingOverlaySupport
 from adcp.types.domains.media_buy.get_products_targeting_resolution import ProductDiscoveryTargetingResolution
 
+from src.adapters import get_adapter_class
 from src.core.database.models import ConfiguredOffer
 from src.core.database.models import Product as ProductRow
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.product import overlay_fields, price_terms
 from src.core.database.repositories.uow import ProductUoW
 from src.core.exceptions import AdCPProductExpiredError, AdCPProductUnavailableError, AdCPValidationError
-from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant
+from src.core.helpers.adapter_helpers import adapter_context_of, get_adapter_class_for_tenant
 from src.core.product_conversion import convert_pricing_option_to_adcp
 from src.core.resolved_identity import AccountIdentity, PublicIdentity
 from src.core.schemas import CreateMediaBuyRequest, GetProductsRequest, Product
@@ -75,9 +77,9 @@ def _forecast(product: Product, targets: dict[str, Any], expiry: datetime) -> De
     age = targets.get("demographics", {}).get("age", {})
     low = age.get("min") or 0
     high = age["max"] if age.get("max") is not None else 100
-    if low > high or high > 100:
+    if low > high:
         raise AdCPValidationError(field="targeting_overlay.demographics.age")
-    available = round(1_000_000 * len(markets) * (high - low + 1) / 101)
+    available = round(1_000_000 * len(markets) * max(0, min(high, 100) - low + 1) / 101)
     return DeliveryForecast.model_validate(
         {
             "method": "modeled",
@@ -94,6 +96,7 @@ def configure_products(
 ) -> tuple[list[Product], ProductDiscoveryTargetingResolution | None]:
     inferred = _hard_requirements(req.brief or "")
     explicit = overlay_fields(req.targeting_overlay) if req.targeting_overlay else {}
+    explicit = {k: v for k, v in explicit.items() if v is not None}
     for name in explicit.keys() & inferred.keys():
         if inferred.pop(name) != explicit[name]:
             raise AdCPValidationError(field="brief")
@@ -110,8 +113,6 @@ def configure_products(
     declaration = TargetingOverlaySupport.model_validate(
         {key: {"age": True} if key == "demographics" else True for key in supported}
     )
-    if not targets:
-        return [p.model_copy(update={"overlay_support": declaration}) for p in products], None
     scope = identity.replay_scope()
     if not scope:
         return [], None
@@ -119,9 +120,18 @@ def configure_products(
     expiry = datetime.now(UTC) + timedelta(hours=1)
     configured = []
     rows = []
+    # Use the same bookable source terms at issuance and acceptance. Dynamic guidance
+    # may have enriched the discovery DTO or even added a synthetic auction option.
+    with ProductUoW(tenant_id) as catalog:
+        assert catalog.products is not None
+        bookable = {
+            row.product_id: [convert_pricing_option_to_adcp(option) for option in row.pricing_options]
+            for row in catalog.products.list_by_ids([p.product_id for p in products])
+        }
     for product in products:
-        if not _covered(product, targets) or product.is_custom or not product.pricing_options:
+        if not _covered(product, targets) or product.is_custom or not bookable.get(product.product_id):
             continue
+        product = product.model_copy(update={"pricing_options": bookable[product.product_id]})
         offer_id = f"offer_{uuid4().hex}"
         rows.append(
             ConfiguredOffer(
@@ -158,15 +168,24 @@ def configure_products(
     return configured, resolution
 
 
+def booking_dimensions(identity: AccountIdentity, configs: AdapterConfigRepository | None) -> frozenset[str]:
+    """Resolve the capability in the existing write transaction, preserving any revision lock."""
+    assert configs is not None
+    selected = adapter_context_of(identity.tenant, configs.find_by_tenant())
+    return get_adapter_class(selected.adapter_type).configured_targeting
+
+
 def accept_offers(
     req: CreateMediaBuyRequest,
     identity: AccountIdentity,
     offers: dict[str, ConfiguredOffer],
     products: dict[str, ProductRow],
+    configs: AdapterConfigRepository | None,
 ) -> CreateMediaBuyRequest:
     """Recheck current authorization and prices. Preserve omission versus explicit null."""
     if not offers:
         return req
+    dimensions = booking_dimensions(identity, configs)
     packages = []
     for index, package in enumerate(req.packages or []):
         offer = offers.get(package.product_id)
@@ -184,9 +203,7 @@ def accept_offers(
             raise AdCPProductUnavailableError(field=field)
         patch = overlay_fields(package.targeting_overlay) if package.targeting_overlay else {}
         targets = {k: v for k, v in {**offer.targeting, **patch}.items() if v is not None}
-        if not _supported(targets, get_adapter_class_for_tenant(identity.tenant).configured_targeting) or not _covered(
-            source, targets
-        ):
+        if not _supported(targets, dimensions) or not _covered(source, targets):
             raise AdCPProductUnavailableError(field=field)
         products[offer.offer_id] = source
         packages.append(package.model_copy(update={"targeting_overlay": TargetingInput.model_validate(targets)}))

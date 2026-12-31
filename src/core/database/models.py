@@ -1789,6 +1789,12 @@ class MediaPackage(Base):
 
     __tablename__ = "media_packages"
 
+    @property
+    def catalog_product_id(self) -> str | None:
+        """The product behind a booking survives expiry and collection of its discovery offer."""
+        config = self.package_config or {}
+        return config.get("source_product_id") or config.get("product_id")
+
     media_buy_id: Mapped[str] = mapped_column(
         String(100), ForeignKey("media_buys.media_buy_id"), primary_key=True, nullable=False
     )

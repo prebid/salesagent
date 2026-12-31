@@ -361,6 +361,7 @@ def _requested_package(
     pricing_info: dict[str, Any] | None,
     paused: bool,
     product_arms: tuple[list[Any], list[Any]],
+    source_product_id: str | None = None,
 ) -> RequestedPackage:
     """What one package's row records, on either create path.
 
@@ -378,6 +379,7 @@ def _requested_package(
 
     format_options, format_ids = product_arms
     return RequestedPackage(
+        source_product_id=source_product_id,
         package_id=package_id,
         request=request,
         pricing_info=pricing_info,
@@ -1065,7 +1067,9 @@ def execute_approved_media_buy(
                         return ApprovalResult.failed(_stored_error(package_id=package_id, field="product_id"))
 
                     # Load product to get name, delivery_type, format_ids
-                    stmt_product = select(ProductModel).filter_by(tenant_id=tenant_id, product_id=product_id)
+                    stmt_product = select(ProductModel).filter_by(
+                        tenant_id=tenant_id, product_id=db_pkg.catalog_product_id
+                    )
                     product = session.scalars(stmt_product).first()
 
                     if not product:
@@ -2594,7 +2598,7 @@ async def _create_media_buy_impl(
 
             # Build product lookup map
             product_map = {p.product_id: p for p in products}
-            req = accept_offers(req, identity, offers, product_map)
+            req = accept_offers(req, identity, offers, product_map, validation_uow.adapter_configs)
 
             # Validate all requested product_ids exist
             missing_product_ids = set(product_ids) - set(product_map.keys())
@@ -3124,7 +3128,9 @@ async def _create_media_buy_impl(
             # VALIDATION_ERROR for format mismatch.
             _pre_validate_package_creatives(
                 [
-                    _AssignedPackage(package_id, pkg.product_id, _get_creative_ids(pkg) or [])
+                    _AssignedPackage(
+                        package_id, sources.get(pkg.product_id, pkg.product_id), _get_creative_ids(pkg) or []
+                    )
                     for package_id, pkg in zip(minted_package_ids, req.packages, strict=True)
                 ],
                 tenant.tenant_id,
@@ -3205,6 +3211,7 @@ async def _create_media_buy_impl(
                     pricing_info=package_pricing_info_by_index.get(idx),
                     paused=bool(req_pkg.paused),
                     product_arms=declared_format_arms[req_pkg.product_id],
+                    source_product_id=sources.get(req_pkg.product_id),
                 )
                 for idx, (minted_id, req_pkg) in enumerate(zip(minted_package_ids, req.packages, strict=True))
             ]
@@ -3729,7 +3736,19 @@ async def _create_media_buy_impl(
 
         # PRE-VALIDATE: Check all creatives have required fields BEFORE calling adapter
         # This prevents GAM order creation when creatives are invalid (all-or-nothing approach)
-        carriers = _pre_validate_package_creatives(packages, tenant.tenant_id, principal_id, ctx_manager, step)
+        validation_packages = (
+            [
+                pkg.model_copy(update={"product_id": sources[pkg.product_id]})
+                if pkg.product_id and pkg.product_id in sources
+                else pkg
+                for pkg in packages
+            ]
+            if sources
+            else packages
+        )
+        carriers = _pre_validate_package_creatives(
+            validation_packages, tenant.tenant_id, principal_id, ctx_manager, step
+        )
         carriers = await _with_html5_bundles(adapter, carriers, packages)
 
         # What the adapters read, projected off the buyer's request ONCE and handed to
@@ -3797,6 +3816,7 @@ async def _create_media_buy_impl(
                 pricing_info=package_pricing_info.get(resp_package.package_id),
                 paused=bool(resp_package.paused),
                 product_arms=declared_format_arms[req_pkg.product_id],
+                source_product_id=sources.get(req_pkg.product_id),
             )
             for req_pkg, resp_package, snapshots in zip(
                 req.packages, response.packages, format_snapshots_by_index, strict=True
