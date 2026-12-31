@@ -913,8 +913,8 @@ Feature: BR-UC-006 Sync Creative Assets
   @T-UC-006-rule-094-inv2 @invariant @BR-RULE-094
   Scenario: INV-2 — provenance present when required passes normally
     Given the Buyer is authenticated
-    And a product with creative_policy.provenance_required = true
     And a creative with provenance metadata
+    And the creative is assigned to a product with creative_policy.provenance_required = true
     When the Buyer Agent syncs the creative
     Then the response is compliant with the sync_creatives success spec
     And the creative should be processed normally
@@ -933,8 +933,8 @@ Feature: BR-UC-006 Sync Creative Assets
   @T-UC-006-rule-094-inv4 @invariant @BR-RULE-094
   Scenario: INV-4 — creative_policy null on product means check skipped
     Given the Buyer is authenticated
-    And a product with creative_policy = null
     And a creative with no provenance metadata
+    And the creative is assigned to a product with creative_policy = null
     When the Buyer Agent syncs the creative
     Then the response is compliant with the sync_creatives success spec
     And the creative should be processed normally
@@ -1107,11 +1107,11 @@ Feature: BR-UC-006 Sync Creative Assets
 
     Examples: Provenance partitions
       | partition                        | provenance_setup                        | policy_setup                                              | outcome                                          |
-      | provenance_present_required      | a creative with provenance metadata     | a product with creative_policy.provenance_required = true | the creative should be processed without warning |
+      | provenance_present_required      | a creative with provenance metadata     | the creative is assigned to a product with creative_policy.provenance_required = true | the creative should be processed without warning |
       | provenance_present_not_required  | a creative with provenance metadata     | no product with provenance_required                       | the creative should be processed without warning |
       | provenance_absent_not_required   | a creative without provenance metadata  | no product with provenance_required                       | the creative should be processed without warning |
-      | provenance_absent_when_required  | a creative without provenance metadata  | a product with creative_policy.provenance_required = true | the creatives entry carries error code "PROVENANCE_REQUIRED" |
-      | provenance_absent_not_required_explicitly | a creative without provenance metadata | a product with creative_policy.provenance_required = false | the creative should be processed without warning |
+      | provenance_absent_when_required  | a creative without provenance metadata  | the creative is assigned to a product with creative_policy.provenance_required = true | the creatives entry carries error code "PROVENANCE_REQUIRED" |
+      | provenance_absent_not_required_explicitly | a creative without provenance metadata | the creative is assigned to a product with creative_policy.provenance_required = false | the creative should be processed without warning |
 
   @T-UC-006-partition-assignments-structure @partition @assignments-structure
   Scenario Outline: Assignments array structure — <partition>
@@ -1426,12 +1426,12 @@ Feature: BR-UC-006 Sync Creative Assets
 
     Examples:
       | boundary_point                                                 | provenance_state                       | policy_state                                               | expected                                          |
-      | provenance present + policy requires provenance                | a creative with provenance metadata    | a product with creative_policy.provenance_required = true  | the creative should be processed without warning  |
-      | provenance absent + policy requires provenance                 | a creative without provenance metadata | a product with creative_policy.provenance_required = true  | the creatives entry carries error code "PROVENANCE_REQUIRED" |
+      | provenance present + policy requires provenance                | a creative with provenance metadata    | the creative is assigned to a product with creative_policy.provenance_required = true  | the creative should be processed without warning  |
+      | provenance absent + policy requires provenance                 | a creative without provenance metadata | the creative is assigned to a product with creative_policy.provenance_required = true  | the creatives entry carries error code "PROVENANCE_REQUIRED" |
       | provenance present + no provenance policy                      | a creative with provenance metadata    | no product with provenance_required                        | the creative should be processed without warning  |
       | provenance absent + no provenance policy                       | a creative without provenance metadata | no product with provenance_required                        | the creative should be processed without warning  |
-      | provenance absent + creative_policy is null                    | a creative without provenance metadata | a product with creative_policy = null                      | the creative should be processed without warning  |
-      | provenance absent + creative_policy exists but provenance_required=false | a creative without provenance metadata | a product with creative_policy.provenance_required = false | the creative should be processed without warning  |
+      | provenance absent + creative_policy is null                    | a creative without provenance metadata | the creative is assigned to a product with creative_policy = null                      | the creative should be processed without warning  |
+      | provenance absent + creative_policy exists but provenance_required=false | a creative without provenance metadata | the creative is assigned to a product with creative_policy.provenance_required = false | the creative should be processed without warning  |
 
   @T-UC-006-boundary-assignments-structure @boundary @assignments-structure
   Scenario Outline: Assignments structure boundary — <boundary_point>
@@ -1644,8 +1644,8 @@ Feature: BR-UC-006 Sync Creative Assets
 
   @T-UC-006-storyboard-provenance-required-rejection @uc006-storyboard-routing @storyboard-v3.1 @v3-1 @provenance @rejection
   Scenario: PROVENANCE_REQUIRED -- provenance object absent on creative under a policy that requires it
-    Given a product with creative_policy.provenance_required = true
-    And the Buyer Agent submits a creative whose manifest carries no provenance object at all
+    Given the Buyer Agent submits a creative whose manifest carries no provenance object at all
+    And the creative is assigned to a product with creative_policy.provenance_required = true
     When the Buyer Agent sends sync_creatives
     Then the response is compliant with the sync_creatives success spec
     And the per-creative result should report action "failed"
@@ -1657,8 +1657,8 @@ Feature: BR-UC-006 Sync Creative Assets
 
   @T-UC-006-storyboard-provenance-digital-source-type-missing @uc006-storyboard-routing @storyboard-v3.1 @v3-1 @provenance @rejection
   Scenario: PROVENANCE_DIGITAL_SOURCE_TYPE_MISSING -- provenance present but digital_source_type omitted
-    Given the tenant has a product with creative_policy.provenance_requirements.require_digital_source_type = true
-    And the Buyer Agent submits a creative whose provenance object omits digital_source_type
+    Given the Buyer Agent submits a creative whose provenance object omits digital_source_type
+    And the creative is assigned to a product with creative_policy.provenance_requirements.require_digital_source_type = true
     When the Buyer Agent sends sync_creatives
     Then the response is compliant with the sync_creatives success spec
     And the per-creative result should report action "failed"
@@ -1671,8 +1671,8 @@ Feature: BR-UC-006 Sync Creative Assets
 
   @T-UC-006-storyboard-provenance-disclosure-missing @uc006-storyboard-routing @storyboard-v3.1 @v3-1 @provenance @rejection
   Scenario: PROVENANCE_DISCLOSURE_MISSING -- provenance present but disclosure block omitted under require_disclosure_metadata
-    Given the tenant has a product with creative_policy.provenance_requirements.require_disclosure_metadata = true
-    And the Buyer Agent submits a creative whose provenance object lacks a disclosure block
+    Given the Buyer Agent submits a creative whose provenance object lacks a disclosure block
+    And the creative is assigned to a product with creative_policy.provenance_requirements.require_disclosure_metadata = true
     When the Buyer Agent sends sync_creatives
     Then the response is compliant with the sync_creatives success spec
     And the per-creative result should report action "failed"

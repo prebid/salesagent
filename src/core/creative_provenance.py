@@ -26,23 +26,6 @@ from src.core.schemas import CreativeFormatIdentity, canonical_agent_url
 from src.core.validation_helpers import run_async_in_sync_context
 
 
-def library_policy(policies: Iterable[dict[str, Any]]) -> dict[str, Any] | None:
-    """Until adcp#9873 settles standalone sync, enforce only a uniform catalog policy.
-
-    Include unrestricted products. Discovery order and a union of verifier lists are
-    both unsafe ways to select a verifier for an unassigned library item.
-    """
-    common = None
-    for policy in policies:
-        current = {
-            key: policy.get(key) for key in ("provenance_required", "provenance_requirements", "accepted_verifiers")
-        }
-        if common is not None and current != common:
-            return None
-        common = current
-    return common
-
-
 def _claims(manifest: dict[str, Any]) -> Iterator[tuple[str, Provenance, dict[str, Any]]]:
     """core/provenance.json: a slot declaration replaces inherited provenance in full."""
     inherited: dict[str, Any] = {}

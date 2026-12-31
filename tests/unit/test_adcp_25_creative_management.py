@@ -55,7 +55,6 @@ class TestSyncCreativesCreativeIdsFilter:
         # Mock UoW with creative repo
         mock_uow = MagicMock()
         mock_creative_repo = MagicMock()
-        mock_creative_repo.get_provenance_policies.return_value = []
         mock_creative_repo.get_by_id.return_value = None  # No existing creatives
         mock_uow.creatives = mock_creative_repo
         mock_uow_cls.return_value.__enter__.return_value = mock_uow

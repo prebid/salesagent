@@ -8,7 +8,7 @@ roundtrip). These scenarios previously auto-xfailed at
 .
 
 The provenance scenarios grade ``check_provenance_policy``
-(src/core/tools/creatives/_validation.py): a creative that does not meet the
+(src/core/creative_provenance.py): a creative that does not meet the
 product's provenance policy is a per-creative ``action="failed"`` result carrying
 the pin's ``PROVENANCE_REQUIRED`` / ``PROVENANCE_DIGITAL_SOURCE_TYPE_MISSING`` /
 ``PROVENANCE_DISCLOSURE_MISSING`` code (core/creative-policy.json makes the
@@ -75,7 +75,9 @@ from tests.factories.request import OMIT, CreativeAssetRequestFactory
 # ═══════════════════════════════════════════════════════════════════════
 
 
-@given("the tenant has a product with creative_policy.provenance_requirements.require_digital_source_type = true")
+@given(
+    "the creative is assigned to a product with creative_policy.provenance_requirements.require_digital_source_type = true"
+)
 def given_tenant_product_requires_digital_source_type(ctx: dict) -> None:
     """Product creative_policy nests provenance_requirements.require_digital_source_type.
 
@@ -92,7 +94,9 @@ def given_tenant_product_requires_digital_source_type(ctx: dict) -> None:
     )
 
 
-@given("the tenant has a product with creative_policy.provenance_requirements.require_disclosure_metadata = true")
+@given(
+    "the creative is assigned to a product with creative_policy.provenance_requirements.require_disclosure_metadata = true"
+)
 def given_tenant_product_requires_disclosure_metadata(ctx: dict) -> None:
     """Product creative_policy nests provenance_requirements.require_disclosure_metadata (see above)."""
     _setup_product_with_creative_policy(

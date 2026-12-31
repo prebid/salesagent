@@ -461,11 +461,6 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         self._session.add(review)
         return review
 
-    def get_provenance_policies(self) -> list[dict]:
-        """Return every product's policy, including products with no restrictions."""
-        stmt = select(Product.creative_policy).filter_by(tenant_id=self._tenant_id)
-        return [policy or {} for policy in self._session.scalars(stmt)]
-
     def assigned_policies(self, creative_id: str, principal_id: str) -> list[dict]:
         """Resolve only this principal's existing package bindings on a library replacement."""
         from src.core.database.repositories.media_buy import MediaBuyRepository

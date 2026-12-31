@@ -1439,6 +1439,8 @@ def _seed_existing_assignment(
     *,
     product_format: Callable[[dict, Any], dict[str, str]],
     creative_format: Callable[[dict, Any], dict[str, str]],
+    creative_policy: dict | None = None,
+    resubmit_assignment: bool = True,
 ) -> None:
     """The request's creative already in the library, assigned to a package, so the sync upserts.
 
@@ -1457,7 +1459,9 @@ def _seed_existing_assignment(
         given_creative_with_format(ctx)
     # Not delivering: the seeded row's content differs from the payload, and a content change to
     # a creative on an active package is refused (sync_creatives.mdx v3.2.7, best practice 6).
-    media_buy, package = _setup_assignment_package(ctx, product_format=product_format, **_not_yet_started())
+    media_buy, package = _setup_assignment_package(
+        ctx, product_format=product_format, creative_policy=creative_policy, **_not_yet_started()
+    )
     creative_payload = ctx["creatives"][-1]
     creative_id = creative_payload["creative_id"]
     # The row names the agent the synced creative names, or the sync re-points it.
@@ -1472,7 +1476,8 @@ def _seed_existing_assignment(
     ctx["existing_assignment_id"] = existing_assignment.assignment_id
     ctx["existing_assignment_weight_before"] = 50
     ctx["idempotent_package_id"] = package.package_id
-    ctx["assignments"] = {creative_id: [package.package_id]}
+    if resubmit_assignment:
+        ctx["assignments"] = {creative_id: [package.package_id]}
 
 
 @given("an assignment that already exists for this creative")
@@ -1694,6 +1699,7 @@ def _setup_assignment_package(
     *,
     package_id: str | None = None,
     product_format: Callable[[dict, Any], dict[str, str]] = _product_format_entry,
+    creative_policy: dict | None = None,
     tenant: Any = None,
     principal: Any = None,
     **buy: Any,
@@ -1715,7 +1721,7 @@ def _setup_assignment_package(
 
     # Use UUID-based IDs for e2e_rest to avoid collisions with Docker's persistent DB.
     mb_kwargs: dict = {"tenant": tenant, "principal": principal, "status": "active", **buy}
-    prod_kwargs: dict = {"tenant": tenant, "format_ids": [product_format(ctx, env)]}
+    prod_kwargs: dict = {"tenant": tenant, "format_ids": [product_format(ctx, env)], "creative_policy": creative_policy}
     if is_e2e(ctx):
         mb_kwargs["media_buy_id"] = mint_id("mb")
         prod_kwargs["product_id"] = mint_id("prod")
@@ -2819,19 +2825,19 @@ def given_creative_without_provenance(ctx: dict) -> None:
     _build_creative_payload(ctx, provenance=None)
 
 
-@given("a product with creative_policy.provenance_required = true")
+@given("the creative is assigned to a product with creative_policy.provenance_required = true")
 def given_product_with_provenance_required_true(ctx: dict) -> None:
     """Create a product whose creative_policy requires provenance."""
-    _setup_product_with_creative_policy(ctx, provenance_required=True)
+    _setup_product_with_creative_policy(ctx, creative_policy={"provenance_required": True})
 
 
-@given("a product with creative_policy.provenance_required = false")
+@given("the creative is assigned to a product with creative_policy.provenance_required = false")
 def given_product_with_provenance_required_false(ctx: dict) -> None:
     """Create a product whose creative_policy explicitly does NOT require provenance."""
-    _setup_product_with_creative_policy(ctx, provenance_required=False)
+    _setup_product_with_creative_policy(ctx, creative_policy={"provenance_required": False})
 
 
-@given("a product with creative_policy = null")
+@given("the creative is assigned to a product with creative_policy = null")
 def given_product_with_null_creative_policy(ctx: dict) -> None:
     """Create a product whose creative_policy is null (not set)."""
     _setup_product_with_creative_policy(ctx, creative_policy=None)
@@ -2863,35 +2869,15 @@ def given_tenant_no_slack_webhook(ctx: dict) -> None:
     _configure_tenant_field(ctx, "slack_webhook_url", None)
 
 
-def _setup_product_with_creative_policy(
-    ctx: dict,
-    *,
-    provenance_required: bool | None = None,
-    creative_policy: dict | None | object = ...,
-) -> None:
-    """Create a product with specified creative_policy for provenance boundary tests."""
-    from tests.factories import ProductFactory
-
-    env = ctx["env"]
-    ensure_tenant_principal(ctx, env)
-    tenant = ctx["tenant"]
-    format_id, agent_url, _assets = _format_payload(ctx, env)
-
-    product_kwargs: dict = {
-        "tenant": tenant,
-        "format_ids": [{"agent_url": agent_url, "id": format_id}],
-    }
-
-    if creative_policy is None:
-        product_kwargs["creative_policy"] = None
-    elif creative_policy is not ...:
-        product_kwargs["creative_policy"] = creative_policy
-    elif provenance_required is not None:
-        product_kwargs["creative_policy"] = {"provenance_required": provenance_required}
-
-    product = ProductFactory(**product_kwargs)
-    env._commit_factory_data()
-    ctx["product"] = product
+def _setup_product_with_creative_policy(ctx: dict, *, creative_policy: dict | None) -> None:
+    """A replacement must satisfy its booked product even without a new assignment."""
+    _seed_existing_assignment(
+        ctx,
+        product_format=_product_format_entry,
+        creative_format=_product_format_entry,
+        creative_policy=creative_policy,
+        resubmit_assignment=False,
+    )
 
 
 @then("the creative should be processed without warning")

@@ -10,7 +10,7 @@ from adcp.types import CreativeAction
 from adcp.types.legacy import LegacyCreativeAsset as CreativeAsset
 from pydantic import BaseModel
 
-from src.core.creative_provenance import check_upload, library_policy
+from src.core.creative_provenance import check_upload
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.errors.details import CapabilityRefusalDetails, ValidationDetails
 from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPGoneError, AdCPSalesAgentError, adcp_error_for
@@ -237,8 +237,6 @@ def sync_creatives(
         local_only = dry_run or identity.in_sandbox
         prior_policies: dict[str, list[dict]] = {}
 
-        common_policy = library_policy(creative_repo.get_provenance_policies())
-
         # Process each creative with proper transaction isolation
         for creative_index, raw_creative in enumerate(creatives):
             try:
@@ -322,6 +320,8 @@ def sync_creatives(
                     # creative identified by format_kind reached review as "format: None".
                     incoming_identity = incoming_identity_of(creative, all_formats)
 
+                    # Without a destination, store the claims for later. Even unanimous
+                    # product policies cannot authorize a library upload's verifier (adcp#9873).
                     # New assignments are checked after format validation at the package
                     # gate. Replacing an already assigned creative must also satisfy its
                     # existing destinations, even when the buyer sends no assignments.
@@ -332,8 +332,6 @@ def sync_creatives(
                         # it has checked the booked formats. Evaluate each claim once.
                         prior_policies[cid] = policies
                         policies = []
-                    elif not policies and not assigned_by_caller and common_policy:
-                        policies = [common_policy]
                     observations = (
                         check_upload(
                             creative,
