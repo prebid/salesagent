@@ -16,7 +16,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from src.adapters.gam_implementation_config_schema import CustomTargeting, GamBookingSettings, GAMImplementationConfig
+from src.adapters.gam.implementation_config_schema import CustomTargeting, GamBookingSettings, GAMImplementationConfig
 
 #: The two models a stored setting is read through.
 both_models = pytest.mark.parametrize("model", [GamBookingSettings, GAMImplementationConfig])

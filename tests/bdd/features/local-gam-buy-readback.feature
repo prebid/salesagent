@@ -15,7 +15,7 @@
 # presence of `media_buy_deliveries` and `totals.spend`, and that `by_package[*].package_id`
 # contains both packages the create returned (DR-0001). It runs against the Mock adapter and
 # reads no package's figures, and no storyboard reads `by_package[].rate`. These scenarios grade
-# the ids and the figures for a GAM seller, with the real GoogleAdManager adapter and only
+# the ids and the figures for a GAM seller, with the real gam.Adapter adapter and only
 # Google's SOAP client and report download stood in. The buyer observes the outcome on the
 # get_media_buy_delivery response.
 #

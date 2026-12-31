@@ -246,18 +246,18 @@ class TestAdapterClassAttributes:
     """Verify adapter classes declare default_delivery_measurement."""
 
     def test_gam_adapter_has_delivery_measurement(self):
-        """GoogleAdManager declares default_delivery_measurement."""
-        from src.adapters.google_ad_manager import GoogleAdManager
+        """gam.Adapter declares default_delivery_measurement."""
+        from src.adapters import gam
 
-        assert hasattr(GoogleAdManager, "default_delivery_measurement")
-        assert GoogleAdManager.default_delivery_measurement["provider"] == "google_ad_manager"
+        assert hasattr(gam.Adapter, "default_delivery_measurement")
+        assert gam.Adapter.default_delivery_measurement["provider"] == "google_ad_manager"
 
     def test_mock_adapter_has_delivery_measurement(self):
-        """MockAdServer declares default_delivery_measurement."""
-        from src.adapters.mock_ad_server import MockAdServer
+        """mock.Adapter declares default_delivery_measurement."""
+        from src.adapters import mock
 
-        assert hasattr(MockAdServer, "default_delivery_measurement")
-        assert MockAdServer.default_delivery_measurement["provider"] == "mock"
+        assert hasattr(mock.Adapter, "default_delivery_measurement")
+        assert mock.Adapter.default_delivery_measurement["provider"] == "mock"
 
     def test_base_adapter_has_default(self):
         """AdServerAdapter base class has publisher default."""

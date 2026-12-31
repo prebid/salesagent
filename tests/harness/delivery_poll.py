@@ -2,7 +2,7 @@
 
 Patches: get_adapter, and Google's GAM SOAP client and report download for a GAM seller.
 ``report_through_gam`` (``GamSellerMixin.sell_through_gam``) turns the adapter patch into
-production's ``get_adapter``, so a GAM seller runs the real ``GoogleAdManager`` adapter.
+production's ``get_adapter``, so a GAM seller runs the real ``gam.Adapter`` adapter.
 Real: MediaBuyUoW and the buy's MediaPackage rows (all hit real DB).
 
 Requires: integration_db fixture (creates test PostgreSQL DB).
@@ -112,7 +112,7 @@ class DeliveryPollEnv(GamSellerMixin, DeliveryDispatchMixin, DeliveryPollMixin, 
     """Integration test environment for _get_media_buy_delivery_impl.
 
     Only mocks the adapter (external ad server), or, for a GAM seller, Google's SOAP client
-    and report download under the real GoogleAdManager adapter. Everything else is real:
+    and report download under the real gam.Adapter adapter. Everything else is real:
     - Real MediaBuyUoW -> real DB queries, the buy's MediaPackage rows included
     - The principal comes off the identity; nothing looks one up
 

@@ -147,17 +147,16 @@ class TestAdapterFactory:
         """Test that get_adapter() correctly instantiates all adapter types.
 
         This test catches constructor signature mismatches like the bug where
-        GoogleAdManager required keyword-only arguments but get_adapter() was
+        gam.Adapter required keyword-only arguments but get_adapter() was
         passing positional arguments.
 
-        Regression test for: GoogleAdManager constructor argument mismatch.
+        Regression test for: gam.Adapter constructor argument mismatch.
         """
-        from src.adapters.google_ad_manager import GoogleAdManager
-        from src.adapters.mock_ad_server import MockAdServer
+        from src.adapters import gam, mock
 
         adapter_type_map = {
-            "mock": MockAdServer,
-            "google_ad_manager": GoogleAdManager,
+            "mock": mock.Adapter,
+            "google_ad_manager": gam.Adapter,
         }
 
         for adapter_type, tenant_id, principal_id in setup_adapters:
@@ -191,7 +190,7 @@ class TestAdapterFactory:
         """Test that GAM adapter correctly receives network_code from factory.
 
         Specific regression test for the bug where network_code was missing,
-        causing: "GoogleAdManager.__init__() takes 3 positional arguments but
+        causing: "gam.Adapter.__init__() takes 3 positional arguments but
         4 positional arguments (and 1 keyword-only argument) were given"
         """
         identity = _identity_for("test_factory_gam", "gam_principal")
@@ -200,9 +199,9 @@ class TestAdapterFactory:
         adapter = get_adapter(identity)
 
         # Verify it's actually a GAM adapter, not mock fallback
-        from src.adapters.google_ad_manager import GoogleAdManager
+        from src.adapters import gam
 
-        assert isinstance(adapter, GoogleAdManager), (
+        assert isinstance(adapter, gam.Adapter), (
             f"Expected GAM adapter, got {type(adapter).__name__}. Check tenant/adapter_config setup."
         )
 

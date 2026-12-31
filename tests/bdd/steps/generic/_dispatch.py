@@ -451,3 +451,20 @@ def dispatch_via_client(
     else:
         result = client.call(tool, payload, transport)
     _populate_ctx_from_result(cast("WireCtx", ctx), result)
+
+
+def read_back(ctx: dict, tool: str, payload: dict[str, Any]) -> dict:
+    """The wire body *tool* answers *payload* with, on the scenario's transport, without touching the graded result.
+
+    A read-back (a ``list_creatives`` after a sync, a ``get_task_status`` after an update) reaches a
+    transport like any dispatch, through :func:`dispatch_via_client`, in a ctx of its own: the
+    scenario's ``ctx["result"]`` is the one being graded and must not be overwritten. Raises when
+    the read-back carried no success body.
+    """
+    from tests.harness.client import AdCPTestClient
+
+    reading: dict = {"client": ctx.get("client") or AdCPTestClient(ctx["env"]), "transport": ctx["transport"]}
+    dispatch_via_client(reading, tool, payload)
+    wire = reading["result"].wire_response
+    assert isinstance(wire, dict), f"{tool} returned no wire body to read back (error={reading['result'].error!r})"
+    return wire

@@ -341,7 +341,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/test_tenant_utils.py", "test_serialize_tenant_nullable_fields_have_defaults"),
     # tests/integration/test_update_media_buy_persistence.py
     ("tests/integration/test_update_media_buy_persistence.py", "test_tenant_setup"),
-    ("tests/integration/test_update_media_buy_persistence.py", "test_update_media_buy_with_database_persisted_buy"),
     # tests/integration/test_workflow_lifecycle.py
     ("tests/integration/test_workflow_lifecycle.py", "setup"),
     # tests/integration/conftest.py
@@ -929,11 +928,8 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_media_buy_repository.py", "tenant_b"),
     ("tests/integration/test_media_buy_repository.py", "test_create_from_request_stores_idempotency_key"),
     ("tests/integration/test_media_buy_repository.py", "test_does_not_return_other_tenant_media_buy"),
-    ("tests/integration/test_media_buy_repository.py", "test_excludes_other_tenant_packages"),
     ("tests/integration/test_media_buy_repository.py", "test_find_by_idempotency_key_returns_existing"),
     ("tests/integration/test_media_buy_repository.py", "test_find_by_idempotency_key_returns_none_when_missing"),
-    ("tests/integration/test_media_buy_repository.py", "test_get_by_id_or_idempotency_key_threads_account_id"),
-    ("tests/integration/test_media_buy_repository.py", "test_groups_packages_by_media_buy"),
     ("tests/integration/test_media_buy_repository.py", "test_idempotency_key_scoped_to_tenant"),
     ("tests/integration/test_media_buy_repository.py", "test_media_buy_ids_filter"),
     ("tests/integration/test_media_buy_repository.py", "test_relationship_empty_when_no_packages"),
@@ -952,9 +948,7 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ("tests/integration/test_media_buy_repository_writes.py", "principal_b"),
     ("tests/integration/test_media_buy_repository_writes.py", "tenant_a"),
     ("tests/integration/test_media_buy_repository_writes.py", "tenant_b"),
-    ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_bulk_create"),
     ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_create_and_read_back"),
-    ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_create_package"),
     ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_update_config"),
     ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_update_fields"),
     ("tests/integration/test_media_buy_repository_writes.py", "test_roundtrip_update_package_fields"),

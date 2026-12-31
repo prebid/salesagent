@@ -674,7 +674,8 @@ def assert_refusal_problems(ctx: dict, code: str, expected: list[dict[str, str]]
     unknown = [column for column in columns if column not in _PROBLEM_COLUMNS]
     assert not unknown, f"the problems table names {unknown}, which are none of {list(_PROBLEM_COLUMNS)}"
     assert "code" in columns, f"the problems table names {columns} and no 'code', which every problem has"
-    problems = _require(ctx, "result", hint="no dispatch was recorded").wire_error_details(code).get("problems") or []
+    result = _require(ctx, "result", hint="no dispatch was recorded")
+    problems = result.wire_error_details(code).get("problems") or []
     held = sorted(tuple(str(problem.get(column) or "") for column in columns) for problem in problems)
     wanted = sorted(tuple(row[column] for column in columns) for row in expected)
     assert held == wanted, f"the {code} refusal's problems are {held} as {columns}, not {wanted}: {problems}"

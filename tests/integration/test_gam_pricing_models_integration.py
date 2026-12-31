@@ -78,7 +78,7 @@ def _stub_gam_client():
     adapter performs on the way to those calls, so the client is a stand-in
     (``tests/helpers/gam_client``) and nothing leaves the process.
     """
-    with patch("src.adapters.google_ad_manager.GAMClientManager") as client_manager:
+    with patch("src.adapters.gam.adapter.GAMClientManager") as client_manager:
         client_manager.return_value = stub_gam_client_manager()
         yield
 

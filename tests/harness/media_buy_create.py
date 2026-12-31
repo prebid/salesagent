@@ -6,7 +6,7 @@ the worker's peer, which answers previews.
 Real: get_db_session, MediaBuyRepository, all validation (all hit real DB).
 ``GamSellerMixin.sell_through_tenant_adapter`` (``tests/harness/gam.py``) turns the adapter
 patch into production's ``get_adapter``, so the tenant's own adapter runs: the real Mock
-adapter, or after ``sell_through_gam`` the real ``GoogleAdManager`` adapter over the stand-in
+adapter, or after ``sell_through_gam`` the real ``gam.Adapter`` adapter over the stand-in
 SOAP client.
 
 Requires: integration_db fixture.
@@ -22,8 +22,8 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import MagicMock
 
+from src.adapters import mock
 from src.adapters.base import AdapterCreateResult, ResponsePackage
-from src.adapters.mock_ad_server import MockAdServer
 from src.core.schemas import CreateMediaBuyRequest, Principal
 from src.core.schemas._base import CreateMediaBuyResult
 from tests.factories.mint import mint, mint_id
@@ -74,7 +74,7 @@ def _live_ad_server_on_the_live_stack(self: MediaBuyCreateEnv, adapter_type: str
 #: ``"<adapter_name>.<operation>"`` — so the lookup below is a substring match.
 _CREATIVE_PUSH_OPERATION = "add_creative_assets"
 
-#: Audit operation ``MockAdServer`` writes once per ``create_media_buy`` it is handed.
+#: Audit operation ``mock.Adapter`` writes once per ``create_media_buy`` it is handed.
 _ADAPTER_CREATE_OPERATION = "create_media_buy"
 
 
@@ -86,7 +86,7 @@ def _adapter_operation_receipts(self: MediaBuyCreateEnv, operation: str) -> list
     would report nothing on every branch — which is worse than no evidence, because a
     scenario asserting something did NOT happen would pass vacuously.
 
-    What the server leaves behind is a row. ``MockAdServer`` calls
+    What the server leaves behind is a row. ``mock.Adapter`` calls
     ``audit_logger.log_operation(...)`` in production code for this operation,
     on its own session, committed before the create response returns — so the receipt exists
     by the time a Then runs, with no polling. (Same seam shape as
@@ -113,7 +113,7 @@ def _adapter_operation_receipts(self: MediaBuyCreateEnv, operation: str) -> list
     rows = [
         row
         for row in AuditLogRepository(session, self.tenant_id).find_by_operation(operation)
-        if (row.operation or "").startswith(f"{MockAdServer.adapter_name}.")
+        if (row.operation or "").startswith(f"{mock.ID}.")
     ]
     return [row.details or {} for row in sorted(rows, key=lambda r: r.log_id)]
 
@@ -126,7 +126,7 @@ def _adapter_create_receipts_on_the_live_stack(self: MediaBuyCreateEnv) -> int:
 def _inject_create_failure_on_the_live_stack(self: MediaBuyCreateEnv, error: Exception, **behavior: Any) -> None:
     """Realize ``fail_adapter_create`` on the live stack: the ``test_behavior`` row.
 
-    The live server runs the real ``MockAdServer``, which reads injected faults from
+    The live server runs the real ``mock.Adapter``, which reads injected faults from
     ``AdapterConfig.config_json["test_behavior"]``. *error* is the in-process carrier and has
     no meaning in another process; *behavior* names the same fault in the adapter's knobs.
     """
@@ -143,7 +143,7 @@ def _uploaded_assets_from_the_audit_trail(self: MediaBuyCreateEnv) -> list[dict[
     which is worse than no evidence, because a scenario asserting that something was NOT
     sent would pass vacuously.
 
-    What the server leaves behind is a row. ``MockAdServer._add_creative_assets_immediate``
+    What the server leaves behind is a row. ``mock.Adapter._add_creative_assets_immediate``
     calls ``audit_logger.log_operation(operation="add_creative_assets", ...)`` in production
     code, on its own session, committed before the create response returns — so the receipt
     exists by the time a Then runs, with no polling. That audit record carries the asset
@@ -345,17 +345,15 @@ class MediaBuyCreateEnv(
         )
         return product, options[0] if options else None
 
-    def set_product_format_ids(self, product_id: str, format_ids: list[dict[str, str]]) -> None:
-        """Declare *format_ids* as the product's legacy formats, in-process and on the live server alike."""
-        self.set_product_columns(product_id, format_ids=format_ids)
-
     def _build_mock_context_manager(self, tool_name: str) -> MagicMock:
         """Mock context manager that delegates create_context / create_workflow_step /
-        link_workflow_to_object to the REAL one.
+        link_workflow_to_object, and the step's status writes, to the REAL one.
 
         Persisting real Context / WorkflowStep / ObjectWorkflowMapping rows lets both
         the manual-approval path and the auto-approve path satisfy the FK constraints
-        that _send_push_notifications relies on to deliver webhooks.
+        that _send_push_notifications relies on to deliver webhooks. The step's status is
+        written for real too (``update_workflow_step``, ``audit_workflow_step_result``):
+        get_task_status and list_tasks read it, as they do on the live server.
         """
         from src.core.context_manager import get_context_manager
 
@@ -394,7 +392,8 @@ class MediaBuyCreateEnv(
         mgr.get_or_create_context.side_effect = _get_or_create_context
         mgr.create_workflow_step.side_effect = _create_workflow_step
         mgr.link_workflow_to_object.side_effect = _link_workflow_to_object
-        mgr.update_workflow_step.return_value = None
+        mgr.update_workflow_step.side_effect = real.update_workflow_step
+        mgr.audit_workflow_step_result.side_effect = real.audit_workflow_step_result
         mgr.add_message.return_value = None
         return mgr
 
@@ -510,13 +509,13 @@ class MediaBuyCreateEnv(
         # The pre-creation check is the REAL mock ad server's, not a constant. It is a
         # production step: ``_create_media_buy_impl`` asks the adapter for its problems and
         # refuses with VALIDATION_ERROR when there are any, and the e2e_rest server runs
-        # ``MockAdServer`` unpatched. A ``return_value = None`` here answered "no problems"
+        # ``mock.Adapter`` unpatched. A ``return_value = None`` here answered "no problems"
         # for every request, so the three in-process transports accepted creates the live
         # seller refuses -- a CPA package among them, which ``get_supported_pricing_models``
         # does not list. Only the ad-server CALLS are faked; the seller's own rules are not.
         # The check reads nothing off the principal or the config, so the env's own ids
         # and an empty config are all it needs.
-        mock_adapter.validate_media_buy_request.side_effect = MockAdServer(
+        mock_adapter.validate_media_buy_request.side_effect = mock.Adapter(
             config={},
             principal=Principal(principal_id=self._principal_id, name=self._principal_id, platform_mappings={}),
             tenant_id=self._tenant_id,
@@ -540,7 +539,7 @@ class MediaBuyCreateEnv(
         mock_adapter.manual_approval_operations = []
         # What the mock ad server declares, not a MagicMock answering truthy for every flag:
         # core reads the adapter's capabilities to decide what it does before booking.
-        mock_adapter.capabilities = MockAdServer.capabilities
+        mock_adapter.capabilities = mock.Adapter.capabilities
         self.mock["adapter"].return_value = mock_adapter
 
         # The audit logger is NOT patched: it is our own code, and the audit trail it writes
@@ -665,7 +664,7 @@ class MediaBuyCreateEnv(
         :class:`AdminClient` (``approve_creative_as_seller``), each with this env's adapter
         patch in force and production's engine pointed at the live server's database. So the
         call lands on this mock over e2e_rest too. The server leaves no trace to read
-        instead: ``MockAdServer`` has no ``creatives_manager``, so a server-side approval
+        instead: ``mock.Adapter`` has no ``creatives_manager``, so a server-side approval
         replay skips the upload ("Adapter does not support creative upload") and a
         server-side push returns that refusal, writing nothing.
         """
@@ -711,7 +710,7 @@ class MediaBuyCreateEnv(
         in-process transports, and on every transport the manual-approval execution the
         operator step runs (``run_approval`` calls ``execute_approved_media_buy`` here,
         with the env's adapter patch in force). A create that reaches the ad server inside
-        the e2e_rest container is served by ``MockAdServer``, which reports no deadline, so
+        the e2e_rest container is served by ``mock.Adapter``, which reports no deadline, so
         a scenario reading this value off an AUTO-approved create on e2e_rest would need a
         live-stack realization this method does not have.
         """
@@ -721,12 +720,12 @@ class MediaBuyCreateEnv(
     def adapter_create_calls(self) -> int:
         """How many times the create path handed the ad server a media buy.
 
-        The fourth-transport answer is the receipt the server's ``MockAdServer`` writes per
+        The fourth-transport answer is the receipt the server's ``mock.Adapter`` writes per
         ``create_media_buy`` it is handed, for the reason ``uploaded_adapter_assets`` reads
         one: a mock in this process cannot see a call made in the server container, so a
         scenario asserting the ad server was NOT reached would pass vacuously over e2e_rest.
 
-        One asymmetry, so a caller does not lean on it: ``MockAdServer`` raises a
+        One asymmetry, so a caller does not lean on it: ``mock.Adapter`` raises a
         ``test_behavior`` fault BEFORE it writes the receipt, so after ``fail_adapter_create``
         the live count is 0 where the in-process count is 1. Count only creates that reached
         the ad server unfaulted.
@@ -737,7 +736,7 @@ class MediaBuyCreateEnv(
     def fail_adapter_create(self, error: Exception, **behavior: Any) -> None:
         """Make the ad server refuse ``create_media_buy`` with *error*.
 
-        *behavior* is the same fault spelled in ``MockAdServer``'s ``test_behavior`` knobs,
+        *behavior* is the same fault spelled in ``mock.Adapter``'s ``test_behavior`` knobs,
         which is how the live stack's real adapter is told to raise it.
         """
         self.mock["adapter"].return_value.create_media_buy.side_effect = error
@@ -756,7 +755,7 @@ class MediaBuyCreateEnv(
            ad server. No credential is seeded, and that is the point — the one
            thing a deployment with no GAM credential can honestly do with a live
            GAM selection is refuse it:
-           ``GoogleAdManager.__init__`` raises
+           ``gam.Adapter.__init__`` raises
            ``AdCPConfigurationError(field="authentication")``
            (google_ad_manager.py:176) before it builds a client manager, so the
            refusal reaches the wire as CONFIGURATION_ERROR and costs no network

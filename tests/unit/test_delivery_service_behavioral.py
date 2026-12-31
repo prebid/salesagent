@@ -85,7 +85,6 @@ class TestCircuitBreakerOpensAfterRetriesExhausted:
         with DeliveryPollEnv() as env:
             env.set_circuit_open(True)
             env.add_buy(media_buy_id="mb_001")
-            env.set_adapter_response("mb_001", impressions=5000, spend=250.0)
 
             response = env.call_impl(
                 media_buy_ids=["mb_001"],
@@ -110,7 +109,6 @@ class TestCircuitBreakerOpensAfterRetriesExhausted:
         with DeliveryPollEnv() as env:
             env.set_circuit_open(False)
             env.add_buy(media_buy_id="mb_001")
-            env.set_adapter_response("mb_001", impressions=5000, spend=250.0)
 
             response = env.call_impl(
                 media_buy_ids=["mb_001"],

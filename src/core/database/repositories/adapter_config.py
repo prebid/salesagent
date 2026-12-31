@@ -142,7 +142,7 @@ class AdapterConfigRepository:
 
     @staticmethod
     def get_gam_config(config: AdapterConfig) -> dict[str, Any]:
-        """Build GAM config dict suitable for GoogleAdManager / GAMAuthManager.
+        """Build GAM config dict suitable for gam.Adapter / GAMAuthManager.
 
         Delegates to ``build_gam_config_from_adapter()`` — the canonical builder
         that handles both OAuth and service account auth methods.

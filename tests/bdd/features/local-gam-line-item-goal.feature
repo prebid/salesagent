@@ -28,7 +28,7 @@
 # budgets and checks the response schema, `packages[0].package_id`, `media_buy_status` and
 # `upstream_traffic`. The sales-guaranteed storyboard's step sends one package and grades the
 # submitted task. Neither reads a line item's type, priority or goal, so these scenarios grade
-# the booking in-process: the real GoogleAdManager adapter runs, and only Google's SOAP client
+# the booking in-process: the real gam.Adapter adapter runs, and only Google's SOAP client
 # is stood in.
 #
 # Transports: a2a, mcp and rest. On e2e the tenant

@@ -27,7 +27,7 @@ def test_update_package_budget_syncs_the_line_item():
     The seller's record of the budget is the package's budget column, which the update
     tool writes inside its unit of work; the adapter opens no session (#2647).
     """
-    from src.adapters.google_ad_manager import GoogleAdManager
+    from src.adapters import gam
 
     media_buy_id = "mb_test123"
     package_id = "pkg_test456"
@@ -46,7 +46,7 @@ def test_update_package_budget_syncs_the_line_item():
     }
 
     # Create a minimal mock adapter with orders_manager
-    mock_adapter = Mock(spec=GoogleAdManager)
+    mock_adapter = Mock(spec=gam.Adapter)
     mock_adapter.log = Mock()
     mock_adapter.tenant_id = "tenant_test123"  # Add tenant_id for tenant isolation
     mock_adapter._is_admin_principal = Mock(return_value=False)
@@ -57,7 +57,7 @@ def test_update_package_budget_syncs_the_line_item():
     mock_adapter.orders_manager.update_line_item_budget = Mock(return_value=True)
 
     # Call the actual method (bind to real class)
-    result = GoogleAdManager.update_media_buy(
+    result = gam.Adapter.update_media_buy(
         mock_adapter,
         media_buy_id=media_buy_id,
         action="update_package_budget",
@@ -83,14 +83,14 @@ def test_update_package_budget_syncs_the_line_item():
 
 def test_update_package_budget_returns_error_when_package_not_found():
     """Test that update_package_budget returns error when package doesn't exist."""
-    from src.adapters.google_ad_manager import GoogleAdManager
+    from src.adapters import gam
 
     media_buy_id = "mb_test123"
     package_id = "pkg_nonexistent"
     new_budget = 30000
 
     # Create a minimal mock adapter
-    mock_adapter = Mock(spec=GoogleAdManager)
+    mock_adapter = Mock(spec=gam.Adapter)
     mock_adapter.log = Mock()
     mock_adapter.tenant_id = "tenant_test123"  # Add tenant_id for tenant isolation
     mock_adapter._is_admin_principal = Mock(return_value=False)
@@ -101,7 +101,7 @@ def test_update_package_budget_returns_error_when_package_not_found():
 
     # The buy holds no package with this id.
     with pytest.raises(AdCPPackageNotFoundError):
-        GoogleAdManager.update_media_buy(
+        gam.Adapter.update_media_buy(
             mock_adapter,
             media_buy_id=media_buy_id,
             action="update_package_budget",
@@ -114,12 +114,12 @@ def test_update_package_budget_returns_error_when_package_not_found():
 
 def test_unsupported_action_returns_explicit_error():
     """Test that unsupported actions return explicit error (no silent success)."""
-    from src.adapters.google_ad_manager import GoogleAdManager
+    from src.adapters import gam
 
     media_buy_id = "mb_test123"
 
     # Create a minimal mock adapter
-    mock_adapter = Mock(spec=GoogleAdManager)
+    mock_adapter = Mock(spec=gam.Adapter)
     mock_adapter.log = Mock()
     mock_adapter._is_admin_principal = Mock(return_value=False)
     mock_adapter._requires_manual_approval = Mock(return_value=False)
@@ -127,7 +127,7 @@ def test_unsupported_action_returns_explicit_error():
     from src.core.exceptions import AdCPCapabilityNotSupportedError
 
     with pytest.raises(AdCPCapabilityNotSupportedError) as _ei:
-        GoogleAdManager.update_media_buy(
+        gam.Adapter.update_media_buy(
             mock_adapter,
             media_buy_id=media_buy_id,
             action="delete_media_buy",  # Not supported
@@ -141,7 +141,7 @@ def test_unsupported_action_returns_explicit_error():
 
 def test_pause_resume_package_actions_work():
     """Test that pause/resume package actions work via GAM API."""
-    from src.adapters.google_ad_manager import GoogleAdManager
+    from src.adapters import gam
 
     media_buy_id = "mb_test123"
     package_id = "pkg_test456"
@@ -156,7 +156,7 @@ def test_pause_resume_package_actions_work():
     }
 
     # Create a minimal mock adapter with orders_manager
-    mock_adapter = Mock(spec=GoogleAdManager)
+    mock_adapter = Mock(spec=gam.Adapter)
     mock_adapter.log = Mock()
     mock_adapter.tenant_id = "tenant_test123"  # Add tenant_id for tenant isolation
     mock_adapter._is_admin_principal = Mock(return_value=False)
@@ -170,7 +170,7 @@ def test_pause_resume_package_actions_work():
     packages = [_stored(package_id, mock_package.package_config)]
 
     # Test pause_package
-    result = GoogleAdManager.update_media_buy(
+    result = gam.Adapter.update_media_buy(
         mock_adapter,
         media_buy_id=media_buy_id,
         action="pause_package",
@@ -192,7 +192,7 @@ def test_pause_resume_package_actions_work():
     mock_adapter.orders_manager.resume_line_item.reset_mock()
 
     # Test resume_package
-    result = GoogleAdManager.update_media_buy(
+    result = gam.Adapter.update_media_buy(
         mock_adapter,
         media_buy_id=media_buy_id,
         action="resume_package",
@@ -212,7 +212,7 @@ def test_pause_resume_package_actions_work():
 
 def test_pause_resume_media_buy_actions_work():
     """Test that pause/resume media buy actions work via GAM API (all packages)."""
-    from src.adapters.google_ad_manager import GoogleAdManager
+    from src.adapters import gam
 
     media_buy_id = "mb_test123"
 
@@ -226,7 +226,7 @@ def test_pause_resume_media_buy_actions_work():
     mock_package2.package_config = {"platform_line_item_id": "222"}
 
     # Create a minimal mock adapter with orders_manager
-    mock_adapter = Mock(spec=GoogleAdManager)
+    mock_adapter = Mock(spec=gam.Adapter)
     mock_adapter.log = Mock()
     mock_adapter.tenant_id = "tenant_test123"  # Add tenant_id for tenant isolation
     mock_adapter._is_admin_principal = Mock(return_value=False)
@@ -240,7 +240,7 @@ def test_pause_resume_media_buy_actions_work():
     packages = [_stored(p.package_id, p.package_config) for p in (mock_package1, mock_package2)]
 
     # Test pause_media_buy
-    result = GoogleAdManager.update_media_buy(
+    result = gam.Adapter.update_media_buy(
         mock_adapter,
         media_buy_id=media_buy_id,
         action="pause_media_buy",
@@ -264,7 +264,7 @@ def test_pause_resume_media_buy_actions_work():
     mock_adapter.orders_manager.resume_line_item.reset_mock()
 
     # Test resume_media_buy
-    result = GoogleAdManager.update_media_buy(
+    result = gam.Adapter.update_media_buy(
         mock_adapter,
         media_buy_id=media_buy_id,
         action="resume_media_buy",
@@ -298,10 +298,10 @@ class TestGAMUpdateMediaBuyTaxonomyRaiseSites:
 
     @staticmethod
     def _build_mock_adapter():
-        """A Mock(spec=GoogleAdManager) wired for the update_media_buy entry checks."""
-        from src.adapters.google_ad_manager import GoogleAdManager
+        """A Mock(spec=gam.Adapter) wired for the update_media_buy entry checks."""
+        from src.adapters import gam
 
-        mock_adapter = Mock(spec=GoogleAdManager)
+        mock_adapter = Mock(spec=gam.Adapter)
         mock_adapter.log = Mock()
         mock_adapter.tenant_id = "tenant_test123"
         mock_adapter._is_admin_principal = Mock(return_value=False)
@@ -313,7 +313,7 @@ class TestGAMUpdateMediaBuyTaxonomyRaiseSites:
     def test_activate_order_guaranteed_workflow_failure_raises_activation_error(self):
         """activate_order on a guaranteed order whose activation workflow step
         fails to create raises AdCPActivationWorkflowError (ACTIVATION_WORKFLOW_FAILED)."""
-        from src.adapters.google_ad_manager import GoogleAdManager
+        from src.adapters import gam
         from src.core.exceptions import AdCPActivationWorkflowError
 
         mock_adapter = self._build_mock_adapter()
@@ -323,7 +323,7 @@ class TestGAMUpdateMediaBuyTaxonomyRaiseSites:
         mock_adapter.workflow_manager.create_activation_workflow_step = Mock(return_value=None)
 
         with pytest.raises(AdCPActivationWorkflowError) as exc_info:
-            GoogleAdManager.update_media_buy(
+            gam.Adapter.update_media_buy(
                 mock_adapter,
                 media_buy_id="mb_test123",
                 action="activate_order",
@@ -337,7 +337,7 @@ class TestGAMUpdateMediaBuyTaxonomyRaiseSites:
 
     def test_update_package_budget_gam_sync_failure_raises_gam_update_error(self):
         """A failed GAM line-item budget sync raises AdCPGamUpdateError (GAM_UPDATE_FAILED)."""
-        from src.adapters.google_ad_manager import GoogleAdManager
+        from src.adapters import gam
         from src.core.exceptions import AdCPGamUpdateError
 
         package_id = "pkg_test456"
@@ -354,7 +354,7 @@ class TestGAMUpdateMediaBuyTaxonomyRaiseSites:
         mock_adapter.orders_manager.update_line_item_budget = Mock(return_value=False)
 
         with pytest.raises(AdCPGamUpdateError) as exc_info:
-            GoogleAdManager.update_media_buy(
+            gam.Adapter.update_media_buy(
                 mock_adapter,
                 media_buy_id="mb_test123",
                 action="update_package_budget",
@@ -369,7 +369,7 @@ class TestGAMUpdateMediaBuyTaxonomyRaiseSites:
     def test_pause_media_buy_partial_gam_failure_raises_bulk_update_error(self):
         """When some line items fail to pause in GAM, the bulk operation raises
         AdCPBulkUpdateError (PARTIAL_FAILURE)."""
-        from src.adapters.google_ad_manager import GoogleAdManager
+        from src.adapters import gam
         from src.core.exceptions import AdCPBulkUpdateError
 
         mock_pkg1 = Mock()
@@ -384,7 +384,7 @@ class TestGAMUpdateMediaBuyTaxonomyRaiseSites:
         mock_adapter.orders_manager.pause_line_item = Mock(side_effect=[True, False])
 
         with pytest.raises(AdCPBulkUpdateError) as exc_info:
-            GoogleAdManager.update_media_buy(
+            gam.Adapter.update_media_buy(
                 mock_adapter,
                 media_buy_id="mb_test123",
                 action="pause_media_buy",

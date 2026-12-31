@@ -18,7 +18,7 @@ differing types rather than by the value that actually identifies the format.
 
 import pytest
 
-from src.adapters.mock_creative_engine import MockCreativeEngine
+from src.adapters.mock.creative_engine import MockCreativeEngine
 from src.core.schemas import Creative
 
 AGENT_URL = "https://creative.adcontextprotocol.org"

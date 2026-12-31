@@ -20,7 +20,7 @@
 #   of the listed sizes; the seller picks which size to request at impression time."
 # Ungraded by the storyboard runner.
 #
-# Transports: a2a, mcp and rest with the real GoogleAdManager adapter over a stand-in SOAP
+# Transports: a2a, mcp and rest with the real gam.Adapter adapter over a stand-in SOAP
 # client. On e2e the tenant
 # sells on the GAM network the environment configures, and each GAM Then reads it back
 # (tests/harness/gam_network.py); a Given the configured network cannot be made into
@@ -242,6 +242,37 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
       | state          | status        | paused |
       | before start   | pending_start | left   |
       | paused package | active        | paused |
+
+  # A request reaches only the buys of the account it names. docs/building/by-layer/L1/security.mdx
+  # (v3.2.7) :280: "Every piece of state — media buys, creatives, idempotency cache entries,
+  # session IDs, governance tokens — is scoped to the account that owns it", and "the `account` on
+  # the request is what billing relationship the call is acting on. Isolation requires both
+  # checks." A package of a buy on another of the buyer's accounts is therefore not found, with the
+  # code sync_creatives.mdx :1052 gives a package it cannot find, PACKAGE_NOT_FOUND, and :286 forbids
+  # an answer that tells it from an absent one. The other account's own state does not show: a
+  # suspended one answers the same. A sandbox one matters most: the request names a production
+  # account, and sandbox.mdx :232 allows a sandbox buy no call to the live ad server.
+  #
+  # sync_creatives is atomic (sync-creatives-request.json: "'strict' fails entire sync on any
+  # validation error"), so the creative sent beside the assignment is not stored either. Ungraded
+  # by the storyboards.
+  @T-UC-006-local-gam-assignment-outside-the-requests-account
+  Scenario Outline: An assignment to a package of a buy outside the request's account is refused, and nothing is written - <buy>
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000020" in status "pending_start" whose package "pkg-elsewhere" is line item "5000020" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}, {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_html"}]}'
+    And <the buy's account>
+    And the buyer holds an approved 300x250 HTML creative "cr-html" with markup "<div>Example ad</div>", recorded with the creative agent's preview link "https://preview.example.com/cr-html" as its URL
+    When the Buyer Agent references library creative "cr-html", without resending it, assigned to package "pkg-elsewhere"
+    Then the response contains error code <code>
+    And the error recovery should be "<recovery>"
+    And Google Ad Manager created no creative
+    And list_creatives lists no creative "cr-html-unassigned"
+    And list_creatives reports creative "cr-html" assigned to no package
+
+    Examples:
+      | buy                   | the buy's account                                                                     | code                | recovery    |
+      | another account       | the account of the buyer's buy with package "pkg-elsewhere" is active                 | PACKAGE_NOT_FOUND   | correctable |
+      | a suspended account   | the account of the buyer's buy with package "pkg-elsewhere" is suspended              | PACKAGE_NOT_FOUND   | correctable |
+      | a sandbox account     | the account of the buyer's buy with package "pkg-elsewhere" is active, and a sandbox  | PACKAGE_NOT_FOUND   | correctable |
 
   # The same content sent again under review is not a revision: nothing enters review, and GAM
   # keeps serving it.

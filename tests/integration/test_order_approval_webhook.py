@@ -28,7 +28,7 @@ case green. That behaviour change is named in the PR, not smuggled.
 
 Why the signing obligations are graded HERE and not in BDD (salesagent-47n9.21):
 ``_send_approval_webhook`` has exactly one production trigger — the GAM adapter
-body at ``src/adapters/google_ad_manager.py:757``, reached only when the
+body at ``src/adapters/gam/adapter.py:757``, reached only when the
 synchronous ``approve_order`` returns False — and that trigger fires it on a
 daemon thread, long after ``create_media_buy`` already returned its response to
 the buyer. No request/response cycle is in flight at webhook time, so there is

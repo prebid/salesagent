@@ -1,17 +1,22 @@
-"""
-Google Ad Manager (GAM) Adapter Modules
+"""The Google Ad Manager (GAM) adapter.
 
-This package contains the modular components of the Google Ad Manager adapter:
+The package exposes ``ID`` and ``Adapter``. Its internals:
 
+- adapter: the ``Adapter`` class, which orchestrates the managers
 - auth: Authentication and OAuth credential management
 - client: API client initialization and management
 - managers: Core business logic managers (orders, line items, creatives, targeting)
 - utils: Shared utilities and helpers
 """
 
-from .auth import GAMAuthManager
-from .client import GAMClientManager
-from .managers import (
+from typing import Final
+
+ID: Final = "google_ad_manager"
+
+from .adapter import Adapter  # noqa: E402
+from .auth import GAMAuthManager  # noqa: E402
+from .client import GAMClientManager  # noqa: E402
+from .managers import (  # noqa: E402
     GAMCreativesManager,
     GAMOrdersManager,
     GAMTargetingManager,
@@ -47,6 +52,8 @@ def build_gam_config_from_adapter(adapter_config) -> dict:
 
 
 __all__ = [
+    "ID",
+    "Adapter",
     "GAMAuthManager",
     "GAMClientManager",
     "GAMCreativesManager",

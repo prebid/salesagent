@@ -4,7 +4,7 @@
 profile's three inventory keys. The orchestrator's GAM gate then refused the buy for want of
 ``priority``, and had it passed, the line item would have lost every other setting the product
 configured. The real create path runs here: ``_create_media_buy_impl`` and the real
-``GoogleAdManager`` adapter, with only Google's SOAP client stood in
+``gam.Adapter`` adapter, with only Google's SOAP client stood in
 (``GamSellerMixin.sell_through_gam``).
 """
 

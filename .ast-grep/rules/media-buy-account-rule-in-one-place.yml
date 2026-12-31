@@ -1,0 +1,97 @@
+# The account a request names scopes the buys it reaches in one place: `_on_account` in
+# src/core/database/repositories/media_buy.py (#2523).
+#
+# docs/building/by-layer/L1/security.mdx (v3.2.7): state "is scoped to the account that owns
+# it". `_on_account(tenant_id, principal_id, account_id)` is that rule as a clause: the buys on
+# the named account, or the buys on every account the principal holds a grant for when the
+# request names none. A second spelling of it is a read the next change to the rule misses.
+#
+# WHAT THIS BANS, in src/ and scripts/ outside `_on_account`: filtering on a buy's account by
+# its column (`MediaBuy.account_id` compared with ==, !=, in, not in, is, or through
+# `.in_()`, `.is_()` and their kin), by its relationship (`MediaBuy.account == ...`,
+# `MediaBuy.account.has(...)`), or by `filter_by(account_id=...)` on a select of MediaBuy.
+# Call `_on_account(tenant_id, principal_id, account_id)` instead.
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: media-buy-account-rule-in-one-place
+language: Python
+severity: error
+message: >-
+  The account a request names scopes the buys it reaches in one place: _on_account in
+  src/core/database/repositories/media_buy.py. Apply _on_account(tenant_id, principal_id,
+  account_id) instead of filtering MediaBuy on its account here.
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+utils:
+  account-column:
+    any:
+      - pattern: MediaBuy.account_id
+      - pattern: $M.MediaBuy.account_id
+  account-relationship:
+    any:
+      - pattern: MediaBuy.account
+      - pattern: $M.MediaBuy.account
+  media-buy-select:
+    any:
+      - pattern: select(MediaBuy)
+      - pattern: select(MediaBuy, $$$)
+      - pattern: select($M.MediaBuy)
+      - pattern: select($M.MediaBuy, $$$)
+rule:
+  all:
+    - any:
+        - kind: comparison_operator
+          has:
+            any:
+              - matches: account-column
+              - matches: account-relationship
+        - kind: call
+          has:
+            field: function
+            kind: attribute
+            all:
+              - has:
+                  field: object
+                  matches: account-column
+              - has:
+                  field: attribute
+                  regex: ^(__eq__|__ne__|is_|is_not|isnot|in_|not_in|notin_|is_distinct_from|is_not_distinct_from|isnot_distinct_from)$
+        - kind: call
+          has:
+            field: function
+            kind: attribute
+            all:
+              - has:
+                  field: object
+                  matches: account-relationship
+              - has:
+                  field: attribute
+                  regex: ^(has|any)$
+        - kind: call
+          all:
+            - has:
+                field: function
+                kind: attribute
+                all:
+                  - has:
+                      field: attribute
+                      regex: ^filter_by$
+                  - has:
+                      field: object
+                      stopBy: end
+                      matches: media-buy-select
+            - has:
+                field: arguments
+                has:
+                  kind: keyword_argument
+                  has:
+                    field: name
+                    regex: ^account_id$
+    - not:
+        inside:
+          stopBy: end
+          kind: function_definition
+          has:
+            field: name
+            regex: ^_on_account$

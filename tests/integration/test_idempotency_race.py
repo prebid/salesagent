@@ -16,6 +16,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.exc import IntegrityError
 
+from tests.factories.account import seed_default_account
 from tests.harness._base import DEFAULT_TEST_ACCOUNT_ID, BareIntegrationEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -47,6 +48,7 @@ class TestIdempotencyRaceDbLevel:
             principal = PrincipalFactory(tenant=tenant)
             principal_id = principal.principal_id
             principal_name = principal.name
+            seed_default_account(tenant_id, principal_id)
             env.get_session()  # commit factory data
 
         # Use separate UoW instances (like production code) to test the constraint
@@ -62,6 +64,7 @@ class TestIdempotencyRaceDbLevel:
                 start_time=datetime(2026, 1, 1, tzinfo=UTC),
                 end_time=datetime(2026, 12, 31, tzinfo=UTC),
                 status="active",
+                account_id=DEFAULT_TEST_ACCOUNT_ID,
             )
             # UoW commits on exit
 
@@ -78,6 +81,7 @@ class TestIdempotencyRaceDbLevel:
                     start_time=datetime(2026, 1, 1, tzinfo=UTC),
                     end_time=datetime(2026, 12, 31, tzinfo=UTC),
                     status="active",
+                    account_id=DEFAULT_TEST_ACCOUNT_ID,
                 )
 
 
@@ -202,18 +206,13 @@ class TestIdempotencyRaceRecovery:
             principal = PrincipalFactory(tenant=tenant)
             principal_id = principal.principal_id
 
-            # Create the "winner" media buy with idempotency_key.
-            # account_id=None DELIBERATELY, against the factory's default: this test grades
-            # the DB unique constraint on the key, and the loser below is written by
-            # ``create_from_request``, which carries no account. Two rows in two different
-            # account scopes do not collide, so the duplicate would simply insert and the
-            # IntegrityError this test exists for would never fire.
+            # Create the "winner" media buy with idempotency_key, on the default account the
+            # loser below names too: two rows in two account scopes would not collide.
             winner = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
                 idempotency_key=idem_key,
                 status="active",
-                account_id=None,
             )
             winner_id = winner.media_buy_id
             MediaPackageFactory(media_buy=winner, package_id="pkg_race_1")
@@ -234,6 +233,7 @@ class TestIdempotencyRaceRecovery:
                     start_time=datetime(2026, 1, 1, tzinfo=UTC),
                     end_time=datetime(2026, 12, 31, tzinfo=UTC),
                     status="active",
+                    account_id=DEFAULT_TEST_ACCOUNT_ID,
                 )
                 # UoW __exit__ calls commit — IntegrityError fires here
         except IntegrityError as exc:
@@ -246,8 +246,7 @@ class TestIdempotencyRaceRecovery:
                     tenant_id,
                     idem_key,
                     principal_id,
-                    # Matches the winner's scope above, which is deliberately account-less.
-                    account_id=None,
+                    account_id=DEFAULT_TEST_ACCOUNT_ID,
                 )
             assert exc_info.value.error_code == "IDEMPOTENCY_IN_FLIGHT"
 
@@ -256,8 +255,9 @@ class TestIdempotencyRaceRecovery:
         # Verify only ONE media buy exists for this key
         with MediaBuyUoW(tenant_id) as verify_uow:
             assert verify_uow.media_buys is not None
-            # None, matching the deliberately account-less winner seeded above.
-            existing = verify_uow.media_buys.find_by_idempotency_key(idem_key, principal_id, account_id=None)
+            existing = verify_uow.media_buys.find_by_idempotency_key(
+                idem_key, principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID
+            )
             assert existing is not None
             assert existing.media_buy_id == winner_id
 

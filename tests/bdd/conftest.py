@@ -83,6 +83,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc002_invariants",
     "tests.bdd.steps.domain.uc002_creative_kind",
     "tests.bdd.steps.domain.gam_seller",
+    "tests.bdd.steps.domain.request_account_scope",
     "tests.bdd.steps.domain.uc003_update_media_buy",
     "tests.bdd.steps.domain.uc003_ext_error_scenarios",
     "tests.bdd.steps.domain.uc003_storyboard_generic_client",
@@ -119,6 +120,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc_get_products_format_options",
     "tests.bdd.steps.domain.uc_get_products_format_id_filter",
     "tests.bdd.steps.domain.uc_get_products_canonical_format_filters",
+    "tests.bdd.steps.domain.ad_server_factory",
     "tests.bdd.steps.domain.uc_format_satisfaction",
     "tests.bdd.steps.domain.egress_ssrf",
     "tests.bdd.steps.domain.local_constraint_relaxations",
@@ -1982,7 +1984,7 @@ _X = _CatchallXfail
 # Graduated: T-UC-002-partition-pricing-option-xor cpa_model. Strict XPASS on a2a/mcp/rest in
 # innet_291026_2322 because MediaBuyCreateEnv stubbed the adapter's pre-creation check to "no
 # problems"; e2e_rest answered VALIDATION_ERROR (UNSUPPORTED_FEATURE on
-# packages[0].pricing_option_id). The harness now runs MockAdServer's real check and the row
+# packages[0].pricing_option_id). The harness now runs mock.Adapter's real check and the row
 # expects that refusal.
 _UC002_UC003_LEDGER: tuple[_CatchallXfail, ...] = (
     _X("T-UC-002-alt-manual-reject-override", _LEDGER_SEED_MEDIA_BUY),
@@ -4875,23 +4877,17 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         #     complete post-update state for each modified package". The paused resume and
         #     already-paused rows now start from a package created paused, so a seller that
         #     ignored the resume reports the stored pause and fails.
-        # The two "existing values preserved" REST rows stay routed below, with their own
-        # reason: their xpass is vacuous on the claim the row names. They XPASSED again in
-        # innet_291026_0257 on the same vacuous Then, so they are not graduated from it. The
-        # vacuity is now removed: the Given creates the package with catalogs, create records
-        # them in package_config, and _assert_unnamed_catalogs_preserved compares the
-        # snapshot's catalogs with the created ones (3.2.7 media-buy/package-update.json,
-        # "Omit to leave catalogs unchanged"). They graduate, with their a2a, mcp and
-        # e2e_rest siblings now graded by the same check, on the first box run of that change.
+        # Graduated: the two "existing values preserved" REST rows. Their xpass in
+        # innet_291026_0257 graded nothing, because the package was created with no catalogs.
+        # The Given now creates it with catalogs and _assert_unnamed_catalogs_preserved
+        # compares the update's snapshot with the catalogs the Given sent, with no silent
+        # return when the create's echo lacks them (3.2.7 media-buy/package-update.json,
+        # "Omit to leave catalogs unchanged"). Both rows xpassed on rest in innet_281226_0531,
+        # innet_281226_1353 and innet_281226_1509, with their a2a, mcp and e2e_rest siblings
+        # passing unrouted under the same check.
         _UC026_SHAPE_ROW_ANSWERED_UNSUPPORTED = (
             "answered UNSUPPORTED_FEATURE where the row expects INVALID_REQUEST, on a2a, mcp, "
             "rest and e2e_rest (innet_291026_0008)"
-        )
-        _UC026_PRESERVATION_UNGRADED = (
-            "the row's xpass in innet_291026_0257 graded nothing about preservation (the package "
-            "was created with no catalogs); the Given now seeds catalogs, create persists them and "
-            "the effect check compares them, so this row graduates on the first box run that "
-            "measures that change"
         )
         _UC026_PARTITION_SELECTIVE: list[tuple[str, set[str], str]] = [
             # Moved here from _UC026_XFAIL_TAGS, narrowed from the whole tag to one row.
@@ -5048,11 +5044,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                 "pricing_option validation returns 'validation_error' instead of AdCP 'INVALID_REQUEST' / "
                 "max_bid pricing requires bid_price / last-entry pricing_option rejects valid id — spec-production gap",
             ),
-            # Replacement: the REST "existing values preserved" rows, which are routed for their own
-            # reason (_UC026_PRESERVATION_UNGRADED). Their a2a, mcp and e2e_rest siblings run
-            # unrouted; the Given now seeds catalogs and create persists them, so all four
-            # rows grade preservation (see the note above _UC026_SHAPE_ROW_ANSWERED_UNSUPPORTED).
-            #
             # Graduated: replace_catalogs on every transport, and the REST siblings
             # [rest-replace_catalogs / [rest-catalogs provided / [rest-only scalar fields
             # updated (salesagent-mx7a8). catalogs is now applied: 3.2
@@ -5070,8 +5061,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # no `kind`; an assignment to a creative never put in the library); the
             # @T-UC-003-*-optimization-goals and @T-UC-003-*-creative-replacement outlines
             # grade both replacements.
-            ("T-UC-026-partition-replacement", {"[rest-omit_array_fields"}, _UC026_PRESERVATION_UNGRADED),
-            ("T-UC-026-boundary-replacement", {"[rest-all array fields omitted"}, _UC026_PRESERVATION_UNGRADED),
         ]
         for tag, substrings, reason in _UC026_PARTITION_SELECTIVE:
             if tag in marker_names:
@@ -5553,7 +5542,7 @@ def _uc010_wired_tags() -> frozenset[str]:
             "T-UC-010-v31-request-signing-subset",
             "T-UC-010-v31-webhook-signing",
             # Batch 17 — a GAM seller declares only the geo targeting it books
-            # (local-uc010-declaration-backing.feature): the real GoogleAdManager class
+            # (local-uc010-declaration-backing.feature): the real gam.Adapter class
             # answers get_targeting_capabilities.
             "T-UC-010-local-gam-postal",
         }
@@ -6159,7 +6148,7 @@ def _seed_buy_readback(ctx: dict, env: object) -> None:
 
     The read-back scenarios grade what a real adapter's create leaves behind, so the
     in-process transports run the tenant's own adapter as the live server does: the Mock
-    adapter (whose creative upload is #2420), or ``GoogleAdManager`` once a Given makes the
+    adapter (whose creative upload is #2420), or ``gam.Adapter`` once a Given makes the
     tenant a GAM seller.
     """
     _seed_media_buy_chain_create_dispatch(ctx, env)
@@ -6455,8 +6444,11 @@ _UC003_INLINE_CREATIVES_READBACK_TAGS = frozenset(
         "T-UC-003-local-atomic-two-package-budgets",
         "T-UC-003-local-atomic-budget-and-campaign-pause",
         "T-UC-003-local-atomic-refused-midway",
+        "T-UC-003-local-campaign-pause-refused",
         "T-UC-003-local-atomic-assignments-and-inline-creatives",
         "T-UC-003-media-buy-name-absent",
+        # It reads the package's creatives back after a refused inline creative.
+        "T-UC-003-local-ext-k-inline-creative-refused",
     }
 )
 
@@ -6764,6 +6756,15 @@ ENV_ROUTES: list[EnvRoute] = [
         tag="local-buy-readback",
         when=lambda m: any(t.startswith(("T-UC-002-local-initial-status-", "T-UC-004-local-gam-readback-")) for t in m),
         env_builder=_build_media_buy_create_list_env,
+        seed=_seed_buy_readback,
+    ),
+    # local-request-account-scope: a created buy, updated and read, on the env that serves all three.
+    EnvRoute(
+        tag="request-account-scope",
+        when=lambda m: "request_account_scope" in m,
+        env_builder=_env(
+            "tests.harness.media_buy_create_update_list.MediaBuyCreateUpdateListEnv", principal_id="buyer-001"
+        ),
         seed=_seed_buy_readback,
     ),
     # ── @tenantid (local tenant-identification-routes feature) ──────────────

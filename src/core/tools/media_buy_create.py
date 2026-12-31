@@ -119,6 +119,7 @@ from enum import StrEnum
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from src.adapters import gam
 from src.adapters.base import AdapterCreateRequest, AdapterCreateResult
 from src.core.audit_logger import get_audit_logger
 from src.core.context_manager import get_context_manager
@@ -931,7 +932,6 @@ def execute_approved_media_buy(
         The ``ApprovalResult``: what the approval did, and the typed error it stopped on.
     """
 
-    from src.core.database.models import MediaPackage as DBMediaPackage
     from src.core.database.repositories import MediaBuyUoW
 
     logger.info(log_safe(f"[APPROVAL] Executing adapter creation for approved media buy {media_buy_id}"))
@@ -998,16 +998,6 @@ def execute_approved_media_buy(
             # detaches when this block commits); the executor acts on it below.
             buy_account_id = media_buy.account_id
 
-            # ``account`` is resolved from the PERSISTED ROW, never synthesised:
-            # MediaBuy.account_id is what the boundary resolved this buy's reference to,
-            # so it is the same account. A row with no account_id is a seller-side store
-            # defect and is refused (No Quiet Failures), not given a stand-in; the
-            # census of such rows is a ticket question, not a code path.
-            if buy_account_id is None:
-                # The buy's id is a fact, so it rides the declared details class;
-                # nothing here was caught, so there is no cause to chain.
-                raise _stored_error(None, media_buy_id=media_buy_id)
-
             # What the adapter reads, built from the ROW through the carrier's own
             # persisted-request constructor. This replay is not a request: it reruns a
             # buy the seller already accepted, so it builds the adapter carrier and
@@ -1033,10 +1023,8 @@ def execute_approved_media_buy(
                 total_budget=media_buy.budget or Decimal(0),
             )
 
-            # Load packages from media_packages table
-            # FIXME(#1119): migrate to uow.media_buys.get_packages()
-            stmt_packages = select(DBMediaPackage).filter_by(media_buy_id=media_buy_id)
-            db_packages = session.scalars(stmt_packages).all()
+            # The buy's packages, read through its one package collection
+            db_packages = list(media_buy.packages)
 
             if not db_packages:
                 logger.error(f"[APPROVAL] No packages found for media buy {media_buy_id}")
@@ -1565,8 +1553,8 @@ def execute_approved_media_buy(
             )
 
     except AdCPPersistedStateError as e:
-        # The persisted row refused reconstruction (a NULL account_id, above); no adapter
-        # ran, so this is a store defect and not an adapter failure. The buy stays
+        # The persisted row refused reconstruction; no adapter ran, so this is a store
+        # defect and not an adapter failure. The buy stays
         # pending_approval so an operator who repairs the row can retry.
         logger.error(f"[APPROVAL] Persisted media buy {media_buy_id} cannot be acted on: {e}", exc_info=True)
         return ApprovalResult.failed(e)
@@ -2152,7 +2140,7 @@ def _raise_degraded_replay_outcome(
     idempotency_key: str,
     principal_id: str,
     *,
-    account_id: str | None = None,
+    account_id: str,
     req: CreateMediaBuyRequest | None = None,
 ) -> NoReturn:
     """Fail closed when the dup-booking backstop fired.
@@ -2271,7 +2259,7 @@ def _resolve_idempotency_race_or_raise(
     *,
     idempotency_key: str | None,
     principal_id: str,
-    account_id: str | None,
+    account_id: str,
     req: CreateMediaBuyRequest | None = None,
     media_buy_id: str | None = None,
 ) -> NoReturn:
@@ -3348,7 +3336,7 @@ async def _create_media_buy_impl(
         products_in_buy = [p for p in catalog if p.product_id in product_ids]
 
         # Validate and auto-generate GAM implementation_config for each product if needed
-        if adapter.__class__.__name__ == "GoogleAdManager":
+        if isinstance(adapter, gam.Adapter):
             gam_validator = GAMProductConfigService()
             config_errors = []
 
@@ -3469,7 +3457,7 @@ async def _create_media_buy_impl(
         # Note: Key-value pairs are NOT aggregated here anymore.
         # Each product maintains its own custom_targeting_keys in implementation_config
         # which will be applied separately to its corresponding line item in GAM.
-        # GoogleAdManager.create_media_buy reads it into a CustomTargeting and ANDs it with the
+        # gam.Adapter.create_media_buy reads it into a CustomTargeting and ANDs it with the
         # buyer's in GAMTargetingManager.build_targeting.
 
         # Convert products to MediaPackages
