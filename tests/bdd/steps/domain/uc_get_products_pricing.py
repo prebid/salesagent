@@ -289,6 +289,15 @@ def given_refused_dynamic_variant(ctx: dict, case: str) -> None:
     elif case == "channel":
         invalid = ProductFactory(tenant=tenant, product_id="bad", dynamic_template=True)
         store_channel_residue(invalid, ["hologram"])
+        # The new copy is refused and the pre-existing unpriced row cannot
+        # inherit these channels, even without a matching signal.
+        ProductFactory(
+            tenant=tenant,
+            product_id="bad__variant_legacy",
+            parent_product_id="bad",
+            is_dynamic_variant=True,
+            activation_key={"type": "key_value", "key": "axe_segment", "value": "legacy"},
+        )
     elif case == "publisher format":
         catalog_first_publisher_leaderboard(tenant)
         ProductFactory(

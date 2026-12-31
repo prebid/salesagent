@@ -44,7 +44,7 @@ from src.core.helpers import enum_value
 from src.core.helpers.brand_key import brand_key_parts
 from src.core.helpers.channel_helpers import effective_channel_names
 from src.core.logging_config import log_safe
-from src.core.operator_errors import OperatorRefusal
+from src.core.media_channels import MEDIA_CHANNEL_VALUES
 from src.core.resolved_identity import PublicIdentity
 from src.core.schemas import (
     Error,
@@ -463,17 +463,17 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                     continue
                 # Repair in place even on an outage or a different brief. Deleting
                 # this row would also delete the seller's manual inventory mappings.
-                try:
-                    product_obj = repair_variant_from_template(
-                        product_obj,
-                        owner,
-                        uow.products,
-                        targeting_key_ids=targeting_key_ids,
-                        axe_include_key=axe_include_key,
-                    )
-                except OperatorRefusal:
-                    logger.exception("Cannot repair saved variant %s from its template", product_obj.product_id)
+                # Stored channel residue may be readable but cannot be written
+                # back onto a legacy variant. Never broaden it to all channels.
+                if not product_obj.channels and not MEDIA_CHANNEL_VALUES.issuperset(owner.channels or ()):
                     continue
+                product_obj = repair_variant_from_template(
+                    product_obj,
+                    owner,
+                    uow.products,
+                    targeting_key_ids=targeting_key_ids,
+                    axe_include_key=axe_include_key,
+                )
                 if not product_obj.pricing_options:
                     continue
             try:
