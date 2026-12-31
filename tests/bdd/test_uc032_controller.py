@@ -256,12 +256,10 @@ def cumulative(ctx):
 
     totals = wire_field(ctx, "cumulative")
     assert (totals["impressions"], totals["clicks"], totals["reported_spend"]["amount"]) == (10000, 150, 150)
+    read_back = {"media_buy_ids": ["mb-789"], "account": {"account_id": ctx["account"]["account_id"]}}
     for transport in (ctx["transport"], Transport.REST):
-        report = ctx["client"].call(
-            "get_media_buy_delivery",
-            {"media_buy_ids": ["mb-789"], "account": {"account_id": ctx["account"]["account_id"]}},
-            transport,
-        )
+        gate_and_record(read_back)
+        report = ctx["client"].call("get_media_buy_delivery", read_back, transport)
         assert report.wire_response, report.error
         buy = report.wire_response["media_buy_deliveries"][0]
         for row in (buy["totals"], buy["by_package"][0]):

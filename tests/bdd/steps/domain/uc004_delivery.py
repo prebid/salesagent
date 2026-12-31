@@ -30,7 +30,7 @@ from tests.bdd.steps._outcome_helpers import (
     wire_field,
     wire_matching_entries,
 )
-from tests.bdd.steps.generic._dispatch import dispatch_request
+from tests.bdd.steps.generic._dispatch import dispatch_request, gate_and_record
 from tests.bdd.steps.generic._table import rows as table_rows
 from tests.bdd.steps.generic.then_error import _get_error_message
 from tests.bdd.steps.generic.then_payload import register_boundary_handler
@@ -4988,11 +4988,9 @@ def injected_delivery(ctx, installed_controller, impressions, clicks, spend):
         ),
         ("simulate_delivery", metrics),
     ):
-        result = ctx["client"].call(
-            "comply_test_controller",
-            {"scenario": scenario, "params": {"media_buy_id": buy, **fields}, "account": account},
-            setup_transport,
-        )
+        seed = {"scenario": scenario, "params": {"media_buy_id": buy, **fields}, "account": account}
+        gate_and_record(seed)
+        result = ctx["client"].call("comply_test_controller", seed, setup_transport)
         assert result.wire_response and result.wire_response["success"], result
     ctx["injection"] = (buy, account["account_id"], impressions, clicks, spend)
 
