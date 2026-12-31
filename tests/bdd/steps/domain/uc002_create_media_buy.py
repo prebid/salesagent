@@ -2437,3 +2437,94 @@ def then_ad_server_receives_no_clickthrough(ctx: dict) -> None:
         f"manifest never identified as the click destination -- that is the mechanism guess "
         f"core/assets/url-asset.json forbids"
     )
+
+
+@given(parsers.parse('a selectable two-channel bundle with collection mode "{mode}"'))
+def selectable_bundle(ctx: dict, mode: str) -> None:
+    _set_collection_bundle(ctx, ["retro", "classic"])
+    selection: dict = {"mode": mode}
+    if mode == "selected":
+        selection["collections"] = [{"publisher_domain": "owner.example", "collection_ids": ["retro"]}]
+    _first_package(ctx)["targeting_overlay"] = {"collection_selection": selection}
+
+
+@then(parsers.parse('the package names the committed channels "{channels}"'))
+def committed_channels(ctx: dict, channels: str) -> None:
+    package = wire_entry(ctx, "packages", index=0)
+    assert package["targeting_overlay"]["collection_selection"] == {
+        "mode": "selected",
+        "collections": [{"publisher_domain": "owner.example", "collection_ids": channels.split(",")}],
+    }
+
+
+def _set_collection_bundle(ctx: dict, channels: list[str]) -> None:
+    product = ctx["default_product"]
+    product.collections = [{"publisher_domain": "owner.example", "collection_ids": channels}]
+    product.collection_targeting_allowed = True
+    ctx["env"].get_session().commit()
+
+
+@given("a selectable bundle containing retro, classic and live channels")
+def three_channel_bundle(ctx: dict) -> None:
+    _set_collection_bundle(ctx, ["retro", "classic", "live"])
+    _first_package(ctx)["targeting_overlay"] = {"collection_selection": {"mode": "default"}}
+
+
+@when("the buyer includes retro and classic but excludes classic on the booked package")
+def narrow_booked_bundle(ctx: dict) -> None:
+    from unittest.mock import patch
+
+    from fastmcp.client.client import CallToolResult
+
+    from tests.bdd.steps.generic._dispatch import dispatch_via_client
+
+    package_id = wire_entry(ctx, "packages", index=0)["package_id"]
+    ctx["booked_package_id"] = package_id
+    lists = {"include": ["retro", "classic"], "exclude": ["classic"]}
+
+    async def governance_agent(*, arguments, **kwargs):
+        key = arguments["list_id"]
+        return CallToolResult(
+            content=[],
+            meta=None,
+            structured_content={
+                "list": {"list_id": key, "name": key},
+                "collections": [
+                    {"name": name, "publisher_domain": "owner.example", "collection_id": name} for name in lists[key]
+                ],
+            },
+        )
+
+    ref = {"agent_url": "https://governance.example/mcp", "auth_token": "test-delegated-token"}
+    overlay = {
+        "collection_list": {**ref, "list_id": "include"},
+        "collection_list_exclude": {**ref, "list_id": "exclude"},
+    }
+    with patch("src.core.collection_list_resolver.call_mcp_tool", side_effect=governance_agent):
+        dispatch_via_client(
+            ctx,
+            "update_media_buy",
+            {
+                "account": ctx["env"].default_account_reference().model_dump(mode="json"),
+                "idempotency_key": uuid.uuid4().hex,
+                "media_buy_id": wire_field(ctx, "media_buy_id"),
+                "packages": [{"package_id": package_id, "targeting_overlay": overlay}],
+            },
+        )
+    assert not ctx["result"].is_error, ctx["result"]
+
+
+@then("the seller persists only the retro channel on that package")
+def persisted_channel(ctx: dict) -> None:
+    from src.core.database.models import MediaPackage
+
+    env = ctx["env"]
+    env.get_session().expire_all()
+    package = env.get_one(MediaPackage, package_id=ctx["booked_package_id"])
+    overlay = package.package_config["targeting_overlay"]
+    assert overlay["collection_selection"] == {
+        "mode": "selected",
+        "collections": [{"publisher_domain": "owner.example", "collection_ids": ["retro"]}],
+    }
+    assert overlay.get("collection_list") is None
+    assert overlay.get("collection_list_exclude") is None

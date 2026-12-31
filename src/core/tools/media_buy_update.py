@@ -22,6 +22,7 @@ from adcp.types import MediaBuyStatus
 from src.core.tools._media_buy_status import UNSUPPORTED_ACTIONS, seller_valid_actions
 from src.core.tools._media_buy_transitions import advance_past_pending_creatives
 from src.core.tools.media_buy_list import _compute_status
+from src.services.collection_targeting import without_collection_tokens
 
 if TYPE_CHECKING:
     from src.core.database.models import MediaBuy
@@ -988,7 +989,7 @@ def _update_media_buy_impl(
             owner="principal",
             status="in_progress",
             tool_name="update_media_buy",
-            request_data=req,
+            request_data=without_collection_tokens(req),
         )
         # Only a package's inline creatives read it (the joined sync_creatives below).
         inline_creative_catalogue = (
@@ -1093,13 +1094,43 @@ def _update_media_buy_impl(
                         else None
                     )
                     patched = _patched_overlay(stored_package, pkg_update.targeting_overlay)
+                    from src.core.validation_helpers import run_async_in_sync_context
+                    from src.services.collection_targeting import COLLECTION_FIELDS, commit_collections
+
+                    if set(COLLECTION_FIELDS).intersection(pkg_update.targeting_overlay.model_fields_set):
+                        product_id = (stored_package.package_config or {}).get("product_id") if stored_package else None
+                        bundle = uow.products.get_by_id(product_id) if product_id else None
+                        patched = run_async_in_sync_context(
+                            commit_collections(bundle, patched, identity, len(package_overlays), uow.adapter_configs)
+                        )
                     if pkg_update.package_id:
                         patched_overlays[pkg_update.package_id] = patched
                     package_overlays.append(patched)
                 refuse_invalid_package_overlays(package_overlays)
+                # Approval and adapter dispatch receive the same concrete scope as storage.
+                # Delegated list tokens must never become replayable workflow inputs.
+                if any(
+                    pkg.targeting_overlay
+                    and (pkg.targeting_overlay.collection_list or pkg.targeting_overlay.collection_list_exclude)
+                    for pkg in req.packages
+                ):
+                    req = req.model_copy(
+                        update={
+                            "packages": [
+                                pkg.model_copy(update={"targeting_overlay": package_overlays[i]})
+                                if pkg.targeting_overlay
+                                and (
+                                    pkg.targeting_overlay.collection_list
+                                    or pkg.targeting_overlay.collection_list_exclude
+                                )
+                                else pkg
+                                for i, pkg in enumerate(req.packages)
+                            ]
+                        }
+                    )
 
                 property_targeting_violations: list[str] = []
-                for pkg_update in req.packages:
+                for pkg_update in req.packages or []:
                     if (
                         pkg_update.targeting_overlay is None
                         or pkg_update.targeting_overlay.property_list is None
@@ -1739,9 +1770,7 @@ def _update_media_buy_impl(
                         # Flag the JSON field as modified so SQLAlchemy persists it
                         attributes.flag_modified(media_package, "package_config")
                         session.flush()
-                        logger.info(
-                            f"[update_media_buy] Updated package {pkg_update.package_id} targeting: {pkg_update.targeting_overlay}"
-                        )
+                        logger.info(f"[update_media_buy] Updated package {pkg_update.package_id} targeting")
 
                         # Track targeting update in affected_packages
                         _package_changes(changes_by_package, pkg_update.package_id)

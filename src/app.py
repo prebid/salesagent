@@ -48,6 +48,7 @@ from src.landing import generate_tenant_landing_page
 from src.landing.landing_page import generate_fallback_landing_page
 from src.routes.api_v1 import REST_COMPONENT_SCHEMAS
 from src.routes.api_v1 import router as api_v1_router
+from src.routes.collection_webhooks import router as collection_webhooks_router
 from src.routes.health import debug_router as health_debug_router
 from src.routes.health import router as health_router
 from src.routes.health import tls_ask_router
@@ -553,6 +554,7 @@ async def a2a_messageid_compatibility_middleware(request: Request, call_next):
 # ---------------------------------------------------------------------------
 
 app.include_router(api_v1_router)
+app.include_router(collection_webhooks_router)
 
 
 def include_optional_routers(target: FastAPI, deployment: Settings) -> None:

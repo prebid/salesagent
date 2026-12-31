@@ -329,6 +329,8 @@ class IntegrationSettings(BaseSettings):
     #: thing a format reference's ``agent_url`` is recognized by. ``None`` means the public
     #: reference agent, ``https://creative.adcontextprotocol.org``.
     creative_agent_origin: str | None = None
+    collection_list_agent_url: str | None = None
+    collection_list_webhook_secret: SecretStr | None = None
     approximated_api_key: str | None = None
     approximated_backend_url: str = "adcp-sales-agent.fly.dev"
     approximated_proxy_ip: str = "37.16.24.200"

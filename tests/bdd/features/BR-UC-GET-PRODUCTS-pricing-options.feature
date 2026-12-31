@@ -108,3 +108,10 @@ Feature: Pricing options a seller stores are announced to buyers on the wire
       | a fixed "cpa" pricing option at 25.00 "USD" with parameters none                |
       | a fixed "cpa" pricing option at 25.00 "USD" with parameters {"event_type": "teleport"} |
       | a fixed "time" pricing option at 100.00 "USD" with parameters none              |
+
+  @T-UC-GET-PRODUCTS-collection-bundle @pricing_option_announcement @requires_db
+  Scenario: A selectable collection bundle declares inclusion and exclusion alongside its price
+    Given the seller stores a fixed "cpm" pricing option at 5.00 "USD" with parameters none
+    And this priced product offers a selectable collection bundle
+    When the buyer requests products
+    Then the buyer sees the bundle and both collection list capabilities

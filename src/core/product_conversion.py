@@ -499,6 +499,18 @@ def convert_product_model_to_schema(
     product_data["is_custom"] = product_model.is_custom if product_model.is_custom else False
 
     # fields — direct attribute access on typed Mapped[] columns
+    if product_model.effective_collections:
+        from src.adapters import get_adapter_class
+
+        product_data["collections"] = product_model.effective_collections
+        selectable = bool(
+            product_model.collection_targeting_allowed
+            and adapter_type
+            and get_adapter_class(adapter_type).supports_collection_targeting
+        )
+        product_data["collection_targeting_allowed"] = selectable
+        if selectable:
+            product_data["overlay_support"] = {"collection_list": True, "collection_list_exclude": True}
     if product_model.property_targeting_allowed is not None:
         product_data["property_targeting_allowed"] = product_model.property_targeting_allowed
     if product_model.signal_targeting_allowed is not None:

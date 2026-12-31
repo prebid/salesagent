@@ -334,6 +334,7 @@ class AdServerAdapter(ABC):
 
     # Default advertising channels supported by this adapter
     # Subclasses should override with their supported channels
+    supports_collection_targeting: ClassVar[bool] = False
     default_channels: list[str] = []
 
     # Default delivery measurement provider for products created by this adapter.

@@ -671,3 +671,20 @@ def test_overlong_product_id_refused_before_insert(integration_db):
         result = env.call_impl("seed_product", {"product_id": "p" * 101, "fixture": _PRODUCT})
         assert (result.success, result.error) == (False, "INVALID_PARAMS")
         assert "product_id" in result.error_detail
+
+
+def test_seed_exposes_domain_qualified_collection_bundle(integration_db):
+    selectors = [{"publisher_domain": "owner.example", "collection_ids": ["retro", "classic"]}]
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        fixture = {
+            **_PRODUCT,
+            "collections": selectors,
+            "collection_targeting_allowed": True,
+            "pricing_options": [{"pricing_option_id": "cpm", **_PRICING}],
+        }
+        assert env.call_impl("seed_product", {"product_id": "bundle", "fixture": fixture}).success
+        product = env.offered_product("bundle")
+        assert product.collection_targeting_allowed is True
+        assert product.collections[0].publisher_domain == "owner.example"
+        assert product.collections[0].collection_ids == ["retro", "classic"]

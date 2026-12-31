@@ -311,3 +311,23 @@ You usually don't need to set the following variables:
 - [Multi-tenant setup](multi-tenant.md) - host-based tenant routing and per-tenant domains
 - [Security and authentication](../security.md) - how secrets and sessions are handled
 - [Architecture guide](../development/architecture.md) - deployment topology and component map
+
+### Collection list invalidation
+
+The mock seller can receive AdCP 3.x legacy HMAC notifications from one
+governance agent. Leave these settings unset to keep the endpoint disabled.
+Register the seller's HTTPS path `/webhooks/collection-list-changed` with
+that agent out of band and configure both variables on each worker.
+
+| Variable | Value |
+| --- | --- |
+| `COLLECTION_LIST_AGENT_URL` | Exact HTTPS MCP URL used in collection list references. Include the path and match the trailing slash. |
+| `COLLECTION_LIST_WEBHOOK_SECRET` | Dedicated shared secret of at least 32 characters. Store it in the deployment secret manager and coordinate rotation with the sender. |
+
+The receiver checks the timestamp within five minutes and authenticates the
+raw body using the signature and timestamp headers. A repeated event key
+within the deduplication window does not clear a refreshed entry. The cache
+and replay tracking live in each worker. A notification reaches only the
+worker handling the request. Other workers expire public results at the
+earlier of the provider's expiry and five minutes. Requests with delegated
+tokens bypass this cache. Notifications do not change committed packages.

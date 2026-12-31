@@ -487,6 +487,16 @@ class Product(Base, JSONValidatorMixin):
     reporting_capabilities: Mapped[dict | None] = mapped_column(JSONType, nullable=True)
 
     # product fields
+    collections: Mapped[list[dict] | None] = mapped_column(JSONType, nullable=True)
+    collection_targeting_allowed: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false"
+    )
+
+    @property
+    def effective_collections(self) -> list[dict]:
+        """Never invent a collection from a hosting property or its domain."""
+        return self.collections or []
+
     property_targeting_allowed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     signal_targeting_allowed: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False)
     # Type hint: CatalogMatch object (matching criteria for product catalogs)

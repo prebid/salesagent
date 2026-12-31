@@ -517,6 +517,8 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         advisories, "adapter", lambda: get_adapter_class_for_tenant(tenant), default=None
     )
 
+    collection_lists = False
+
     def _map_portfolio_channels() -> None:
         # portfolio.primary_channels is the "Complete list of AdCP media channels for which
         # this sales agent accepts and can meaningfully answer product-discovery briefs"
@@ -534,15 +536,19 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # product that declares none.
         from src.core.database.repositories.uow import ProductUoW
 
+        nonlocal collection_lists
         defaults = adapter.default_channels if adapter and hasattr(adapter, "default_channels") else []
         # Resolved INSIDE the UoW block: the rows are session-bound, and reading
         # `channels` after the block closed raises DetachedInstanceError.
         with ProductUoW(tenant_id) as uow:
             assert uow.products is not None
-            per_product = [
-                effective_channel_names(product.channels, adapter_defaults=defaults)
-                for product in uow.products.list_public()
-            ]
+            public = uow.products.list_public()
+            collection_lists = bool(
+                adapter
+                and getattr(adapter, "supports_collection_targeting", False) is True
+                and any(product.collection_targeting_allowed and product.effective_collections for product in public)
+            )
+            per_product = [effective_channel_names(product.channels, adapter_defaults=defaults) for product in public]
         names = set().union(*per_product) if per_product else effective_channel_names(None, adapter_defaults=defaults)
         # Emitted in the pinned enum's own order (channels.json#/enum), not the
         # catalog's or a set's. A union has no order, and the wire list must be
@@ -720,6 +726,8 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         geo_countries=targeting_caps.geo_countries if targeting_caps else True,
         geo_regions=targeting_caps.geo_regions if targeting_caps else True,
         geo_metros=geo_metros,
+        collection_list=collection_lists or None,
+        collection_list_exclude=collection_lists or None,
         geo_postal_areas=geo_postal_areas,
     )
 

@@ -3860,12 +3860,9 @@ Feature: BR-UC-002 Create Media Buy
     When the Buyer Agent sends the create_media_buy request
     Then the response is compliant with the create_media_buy spec
     And the result should be <outcome>
-    # Corrected to the pin. The rows said "targeting validation passes", but both dimensions
-    # say "Seller must declare support in get_adcp_capabilities", and this seller declares
-    # neither (no media_buy.execution.targeting.collection_list / collection_list_exclude, no
-    # Product.overlay_support). core/targeting.json: "A fresh create/update request MUST be
-    # applied exactly or rejected", so an undeclared dimension is refused UNSUPPORTED_FEATURE,
-    # never accepted and dropped.
+    # These packages have no selectable bundle. Both dimensions require seller support
+    # and an eligible product. A capability on another product cannot authorize this one.
+    # core/targeting.json requires the seller to apply the request exactly or refuse it.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/targeting.json pointer=/properties/collection_list
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/protocol/get-adcp-capabilities-response.json pointer=/properties/media_buy/properties/execution/properties/targeting/properties/collection_list
 
@@ -4102,3 +4099,30 @@ Feature: BR-UC-002 Create Media Buy
     # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=create_without_creatives step=create_buy_no_creatives
     # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=supply_creatives step=assign_creative_to_package
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/specification.mdx section="Media Buy State Transitions"
+
+  @T-UC-002-select-collections @requires_db
+  Scenario Outline: The seller commits a concrete collection bundle on the package
+    Given the tenant is configured for auto-approval
+    And a valid create_media_buy request
+    And the account exists and is active
+    And a selectable two-channel bundle with collection mode "<mode>"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response is compliant with the create_media_buy success spec
+    And the package names the committed channels "<channels>"
+
+    Examples:
+      | mode     | channels      |
+      | selected | retro         |
+      | default  | retro,classic |
+
+  @T-UC-002-update-collection-lists @requires_db
+  Scenario: A list update narrows the booked bundle and persists the remaining channel
+    Given the tenant is configured for auto-approval
+    And a valid create_media_buy request
+    And the account exists and is active
+    And a selectable bundle containing retro, classic and live channels
+    When the Buyer Agent sends the create_media_buy request
+    Then the response is compliant with the create_media_buy success spec
+    And the package names the committed channels "retro,classic,live"
+    When the buyer includes retro and classic but excludes classic on the booked package
+    Then the seller persists only the retro channel on that package
