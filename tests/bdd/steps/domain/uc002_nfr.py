@@ -14,7 +14,7 @@ import uuid
 
 from pytest_bdd import given, parsers, then
 
-from tests.bdd.steps._outcome_helpers import payload_or_none, require_payload
+from tests.bdd.steps._outcome_helpers import success_wire_or_none, wire_dict
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.factories.mint import mint
 
@@ -160,7 +160,7 @@ def then_auth_before_business_logic(ctx: dict) -> None:
     # exception (salesagent-3dawm.18). The payload itself is read through the
     # transport-generic accessor (#1802) rather than ctx["response"], so the
     # fallback branch below holds identically on every transport.
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     result = ctx.get("result")
     first_code = result.wire_error_code() if result is not None else None
     if first_code is not None:
@@ -219,7 +219,7 @@ def then_rate_limiting_enforced(ctx: dict) -> None:
     from src.core.schemas import CreateMediaBuyRequest
 
     # The original request already succeeded (from the When step).
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     # Make a rapid follow-up call THROUGH THE WIRE to trigger rate limiting.
     # The follow-up needs a FRESH idempotency_key — reusing the original's
@@ -413,7 +413,7 @@ def then_budget_validated_against_min_order(ctx: dict) -> None:
     )
 
     # Step 1: Original request should have succeeded (budget >= min)
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     error = ctx.get("error")
     assert resp is not None and error is None, (
         f"Expected the original request to succeed (budget >= min_package_budget), but got error: {error}"

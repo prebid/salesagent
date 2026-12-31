@@ -25,7 +25,7 @@ from adcp.types import ContextObject
 from src.core.schemas.account import (
     ListAccountsRequest,
 )
-from tests.bdd.steps._outcome_helpers import require_payload
+from tests.bdd.steps._outcome_helpers import wire_dict
 from tests.harness.account_list import AccountListEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -114,7 +114,7 @@ class TestBDDTransportBypass:
 
             # The dispatch result, not a copy of it: dispatch_request stashes the
             # TransportResult and the payload is read through the shared accessor.
-            response = require_payload(bdd_ctx)
+            response = wire_dict(bdd_ctx)
 
-        assert response.context is not None
-        assert response.context.channel == "dispatch-test"
+        assert response.get("context") is not None
+        assert response["context"]["channel"] == "dispatch-test"

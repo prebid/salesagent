@@ -41,7 +41,15 @@ from pytest_bdd import given, parsers, then, when
 
 from src.core.errors.codes import ErrorCode
 from tests.bdd.steps._harness_db import db_session
-from tests.bdd.steps._outcome_helpers import is_e2e, payload_or_none, require_payload, wire_field
+from tests.bdd.steps._outcome_helpers import (
+    is_e2e,
+    success_wire_or_none,
+    wire_absent,
+    wire_advisory_errors,
+    wire_dict,
+    wire_entry_errors,
+    wire_field,
+)
 from tests.bdd.steps.generic._account_resolution import ensure_tenant_principal
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import comma_list
@@ -557,17 +565,18 @@ def then_proceed_with_resolved_account(ctx: dict) -> None:
     is always scoped to the authenticated principal regardless of which account
     resolved. It is kept as cheap defense against a mis-scoping regression.
     """
-    from src.core.schemas import SyncCreativesResponse
 
     # 1. Response succeeded with correct type
     assert "error" not in ctx, f"Expected success but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    assert isinstance(resp, SyncCreativesResponse), f"Expected SyncCreativesResponse, got {type(resp).__name__}"
+    resp = wire_dict(ctx)
+    assert isinstance(resp, dict) and isinstance(resp.get("creatives"), list), (
+        f"Expected sync creatives response, got {resp!r}"
+    )
 
     # 2. Production processed the request (account resolution succeeded)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    results = _creative_results(ctx)
     assert results, "Expected at least one creative result — account resolution should allow processing"
-    actions = [str(getattr(getattr(r, "action", None), "value", getattr(r, "action", None))) for r in results]
+    actions = [r.get("action") for r in results]
     assert any(a in ("created", "updated", "unchanged") for a in actions), (
         f"Expected a success action proving account was resolved, got {actions}"
     )
@@ -629,6 +638,8 @@ def _extract_error_code_and_suggestion(ctx: dict, error: object) -> tuple[str | 
     wire = result.wire_error_object() if result is not None else None
     if wire:
         return wire.get("code"), wire.get("suggestion")
+    if isinstance(error, dict):
+        return error.get("code"), error.get("suggestion")
     code = getattr(error, "error_code", None) or getattr(error, "code", None)
     return code, getattr(error, "suggestion", None)
 
@@ -871,7 +882,7 @@ def _assert_workflow_steps(env: object, *, expect_present: bool) -> list:
 def _assert_success_response(ctx: dict) -> None:
     """Assert dispatch succeeded with no error."""
     assert "error" not in ctx, f"Expected success but got error: {ctx.get('error')}"
-    assert payload_or_none(ctx) is not None, "Expected a response but got None"
+    assert success_wire_or_none(ctx) is not None, "Expected a response but got None"
 
 
 def _creative_status_values() -> frozenset[str]:
@@ -1872,13 +1883,26 @@ def given_assignment_entry_missing_package_id_alias(ctx: dict) -> None:
 # ═══════════════════════════════════════════════════════════════════════
 
 
+def _creative_results(ctx: dict) -> list[dict]:
+    """Check the array before any step reads a creative's action or assignments."""
+    results = wire_field(ctx, "creatives")
+    assert isinstance(results, list) and all(isinstance(row, dict) for row in results), (
+        f"Expected an array of creative results, got {results!r}"
+    )
+    return results
+
+
 def _get_creative_assigned_to(ctx: dict) -> list[str]:
     """Return the assigned_to list from the response's first creative result."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     # SyncCreativesResponse.creatives is list[SyncCreativeResult] (adcp 3.9 schema)
-    results = resp.creatives
+    results = _creative_results(ctx)
     assert results, f"Response has no creatives: {resp}"
-    return list(results[0].assigned_to or [])
+    assigned = results[0].get("assigned_to", [])
+    assert isinstance(assigned, list) and all(isinstance(item, str) for item in assigned), (
+        f"Expected an array of package IDs in assigned_to, got {assigned!r}"
+    )
+    return assigned
 
 
 def _get_assignment_from_db(ctx: dict) -> object:
@@ -1984,7 +2008,7 @@ def then_existing_assignment_updated_not_duplicated(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: idempotent upsert should succeed, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     assignment_id = ctx["existing_assignment_id"]
     tenant_id = ctx["tenant"].tenant_id
@@ -2028,11 +2052,11 @@ def then_no_assignment_processing(ctx: dict) -> None:
     SyncCreativeResult.assigned_to is None/empty.
     """
     assert "error" not in ctx, f"Expected success (no assignments) but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     # There may be 0 results if the creative also failed validation for other reasons,
     # but the defining property is: no assigned_to populated.
-    for r in resp.creatives:
-        assigned = r.assigned_to or []
+    for r in resp["creatives"]:
+        assigned = r.get("assigned_to") or []
         assert not assigned, (
             f"Expected no assignments processed (the request omitted the assignments field), "
             f"but SyncCreativeResult({r.creative_id}).assigned_to={assigned}"
@@ -2133,7 +2157,7 @@ def _assert_auth_rejection(ctx: dict, expected_code: str) -> None:
     error = ctx.get("error")
     actual_code = _wire_code(ctx)
     if actual_code is None:
-        assert error is not None, f"Expected {expected_code} error but got response: {payload_or_none(ctx)}"
+        assert error is not None, f"Expected {expected_code} error but got response: {success_wire_or_none(ctx)}"
         actual_code, _ = _extract_error_code_and_suggestion(ctx, error)
     detail = f" ({type(error).__name__}: {error})" if error is not None else ""
     assert actual_code == expected_code, f"Expected error code '{expected_code}', got '{actual_code}'{detail}"
@@ -2142,15 +2166,11 @@ def _assert_auth_rejection(ctx: dict, expected_code: str) -> None:
 @then("the creative should be processed successfully")
 def then_creative_processed_successfully(ctx: dict) -> None:
     """Assert the sync returned a response and the creative was created."""
-    from src.core.schemas import SyncCreativesResponse
 
     assert "error" not in ctx, f"Expected success but got error: {ctx.get('error')}"
-    resp = payload_or_none(ctx)
-    assert isinstance(resp, SyncCreativesResponse), (
-        f"Expected SyncCreativesResponse, got {type(resp).__name__ if resp else None}"
-    )
-    results = getattr(resp, "results", None) or getattr(resp, "creatives", None) or []
-    actions_str = [str(getattr(getattr(r, "action", None), "value", getattr(r, "action", None))) for r in results]
+    resp = success_wire_or_none(ctx)
+    results = _creative_results(ctx)
+    actions_str = [r.get("action") for r in results]
     assert any(a in ("created", "updated", "unchanged") for a in actions_str), (
         f"Expected at least one action in (created, updated, unchanged), got {actions_str}"
     )
@@ -2187,14 +2207,13 @@ def then_creative_action_created(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected action='created', but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, f"Expected at least one SyncCreativeResult in response, got: {resp}"
     first = results[0]
-    action_val = getattr(first, "action", None)
-    action_str = str(getattr(action_val, "value", action_val))
+    action_str = first.get("action")
     assert action_str == "created", (
-        f"Expected creative action 'created', got '{action_str}' (errors={getattr(first, 'errors', None)})"
+        f"Expected creative action 'created', got '{action_str}' (errors={wire_entry_errors(ctx, 'creatives', index=0)})"
     )
 
 
@@ -2207,19 +2226,18 @@ def then_creative_action_failed(ctx: dict) -> None:
     Promotes the first error string to ctx["error"] as a synthetic object
     so downstream generic Then steps (error code, message, suggestion) can run.
     """
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     err = ctx.get("error")
     assert resp is not None, (
         f"SPEC-PRODUCTION GAP: scenario expects action='failed' on a SyncCreativeResult but the dispatch raised {type(err).__name__}: {err}"
     )
 
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    results = _creative_results(ctx)
     assert results, f"Expected at least one SyncCreativeResult in response, got: {resp}"
     first = results[0]
-    action_val = getattr(first, "action", None)
-    action_str = str(getattr(action_val, "value", action_val))
+    action_str = first.get("action")
     assert action_str == "failed", (
-        f"Expected creative action 'failed', got '{action_str}' (errors={getattr(first, 'errors', None)})"
+        f"Expected creative action 'failed', got '{action_str}' (errors={wire_entry_errors(ctx, 'creatives', index=0)})"
     )
 
     # Only the promotion, which the docstring above describes and which
@@ -2229,24 +2247,12 @@ def then_creative_action_failed(ctx: dict) -> None:
     # name occurred exactly once in the tree, at its own assignment. A Then that
     # writes state nothing reads makes later steps depend on assertion order for
     # nothing in return.
-    errs = getattr(first, "errors", None) or []
+    errs = wire_entry_errors(ctx, "creatives", index=0)
     _promote_creative_errors_to_ctx(ctx, errs)
 
 
 def _promote_creative_errors_to_ctx(ctx: dict, errs: list) -> None:
-    """Promote SyncCreativeResult.errors[] to ctx["error"] for downstream Then steps.
-
-    Production emits per-creative failures as TYPED errors — src/core/tools/creatives/
-    _processing.py builds each entry with build_error_object(), so every element is an
-    adcp Error carrying code/recovery/suggestion/field/details. This helper therefore
-    just forwards the first one.
-
-    It used to SYNTHESIZE an error object, inferring the code from the message text with
-    a keyword ladder. That existed because production once emitted unstructured strings
-    here; it no longer does, and inferring a code from prose is the exact defect this
-    epic removes — it laundered a guess into something downstream steps read as if it
-    were the real typed error.
-    """
+    """Promote the first wire entry error to ctx["error"] for downstream Then steps."""
     if not errs:
         return
     ctx["error"] = errs[0]
@@ -2287,13 +2293,13 @@ def then_operation_fails_with_assignment_error(ctx: dict) -> None:
     error = ctx.get("error")
     if error is None:
         # Promote response.errors if available (partial-success pattern), then re-check
-        resp = payload_or_none(ctx)
-        if resp is not None and getattr(resp, "errors", None):
-            error = resp.errors[0]
+        resp = success_wire_or_none(ctx)
+        if resp is not None and (errors := wire_advisory_errors(ctx)):
+            error = errors[0]
             ctx["error"] = error
 
     assert error is not None, (
-        f"SPEC-PRODUCTION GAP: expected an assignment error but production succeeded. Response: {payload_or_none(ctx)!r}"
+        f"SPEC-PRODUCTION GAP: expected an assignment error but production succeeded. Response: {success_wire_or_none(ctx)!r}"
     )
 
     # MCP/TypeAdapter pre-impl rejection of FormatId pattern — surface as gap
@@ -2397,7 +2403,7 @@ def then_assignment_processing_should_abort(ctx: dict) -> None:
     error = ctx.get("error")
     assert error is not None, (
         "Strict mode with non-existent package should abort with an error, "
-        f"but production succeeded. Response: {payload_or_none(ctx)}"
+        f"but production succeeded. Response: {success_wire_or_none(ctx)}"
     )
     # Graded on the WIRE: the code says WHICH failure, details say which package.
     # The old form accepted three different things -- an AdCPNotFoundError instance,
@@ -2427,7 +2433,7 @@ def then_behavior_matches_strict_mode(ctx: dict) -> None:
     error = ctx.get("error")
     assert error is not None, (
         "Default validation_mode should be 'strict' (abort on error), "
-        f"but production succeeded without raising. Response: {payload_or_none(ctx)}"
+        f"but production succeeded without raising. Response: {success_wire_or_none(ctx)}"
     )
     # Graded on the wire, and on the codes strict-mode abort actually emits.
     result = ctx["result"]
@@ -2715,14 +2721,12 @@ def given_creative_invalid_schema(ctx: dict) -> None:
     ctx.setdefault("creatives", []).append(creative_payload)
 
 
-def _get_sync_creative_result(ctx: dict) -> object:
+def _get_sync_creative_result(ctx: dict) -> dict:
     """Extract the first SyncCreativeResult from the response."""
-    from src.core.schemas import SyncCreativesResponse
 
     assert "error" not in ctx, f"Expected success but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    assert isinstance(resp, SyncCreativesResponse), f"Expected SyncCreativesResponse, got {type(resp).__name__}"
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, f"Expected at least one SyncCreativeResult, got empty: {resp}"
     return results[0]
 
@@ -2731,7 +2735,7 @@ def _get_sync_creative_result(ctx: dict) -> object:
 def then_response_includes_creative_with_action(ctx: dict, action: str) -> None:
     """Assert the creative's action on the WIRE (POST-S2).
 
-    Migrated off ``require_payload`` to the wire entry, for the reason
+    Migrated off ``wire_dict`` to the wire entry, for the reason
     ``_assert_creative_status`` gives one screen up: POST-S2 is a promise about what
     the BUYER is told, so the response body is the authoritative observable and the
     reconstructed payload model is a second representation of it. Reading the model
@@ -2898,11 +2902,11 @@ def _setup_product_with_creative_policy(
 def then_creative_processed_without_warning(ctx: dict) -> None:
     """Assert the creative was processed successfully with no provenance warnings."""
     assert "error" not in ctx, f"Expected successful processing without warning, but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    results = resp.creatives
-    assert results, "Expected creative results for provenance check, but response.creatives is empty"
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
+    assert results, "Expected creative results for provenance check, but the creatives array is empty"
     first = results[0]
-    warnings = first.warnings or []
+    warnings = first.get("warnings") or []
     provenance_warnings = [w for w in warnings if "provenance" in str(w).lower()]
     assert not provenance_warnings, f"Expected no provenance warnings, got: {provenance_warnings}"
 
@@ -3669,15 +3673,15 @@ def _assert_format_check_outcome(ctx: dict, label: str) -> None:
     warnings. ``label`` tags the outcome in the failure messages.
     """
     assert "error" not in ctx, f"format check ({label}): expected no error, but production raised: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, f"format check ({label}): expected at least one SyncCreativeResult"
     first = results[0]
-    action_str = str(getattr(getattr(first, "action", None), "value", getattr(first, "action", None)))
+    action_str = first.get("action")
     assert action_str in ("created", "updated", "unchanged"), (
         f"format check ({label}): expected creative accepted (created/updated/unchanged), got action='{action_str}'"
     )
-    warnings = getattr(first, "warnings", None) or []
+    warnings = first.get("warnings") or []
     format_warnings = [w for w in warnings if "format" in str(w).lower()]
     assert not format_warnings, f"format check ({label}): expected no format warnings, got: {format_warnings}"
 
@@ -4079,10 +4083,10 @@ def then_creative_processed_normally(ctx: dict) -> None:
     """Assert the creative was processed with a success action (created/updated)."""
     error = ctx.get("error")
     assert error is None, f"Expected normal processing, but got {type(error).__name__}: {error}"
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, f"Expected at least one creative result, got empty from {type(resp).__name__}"
-    actions = [str(getattr(getattr(r, "action", None), "value", getattr(r, "action", None))) for r in results]
+    actions = [r.get("action") for r in results]
     assert any(a in ("created", "updated") for a in actions), (
         f"Expected a success action (created/updated) for normal processing, got {actions}"
     )
@@ -4092,9 +4096,9 @@ def then_creative_processed_normally(ctx: dict) -> None:
 def then_no_provenance_warning(ctx: dict) -> None:
     """Assert no provenance-related warnings in the response."""
     assert "error" not in ctx, f"Expected no provenance warnings, but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    for r in resp.creatives:
-        warnings = r.warnings or []
+    resp = wire_dict(ctx)
+    for r in resp["creatives"]:
+        warnings = r.get("warnings") or []
         provenance_warnings = [w for w in warnings if "provenance" in str(w).lower()]
         assert not provenance_warnings, f"Expected no provenance warnings, got: {provenance_warnings}"
 
@@ -4194,7 +4198,7 @@ def then_existing_creative_updated_by_triple_key(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected creative update by triple key, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     creative_id = ctx["pre_existing_creative_id"]
     tenant = ctx["tenant"]
@@ -4213,9 +4217,9 @@ def then_existing_creative_updated_by_triple_key(ctx: dict) -> None:
             f"found {len(rows)} — upsert should have matched by triple key, not duplicated"
         )
 
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    results = _creative_results(ctx)
     if results:
-        action_str = str(getattr(getattr(results[0], "action", None), "value", getattr(results[0], "action", None)))
+        action_str = results[0].get("action")
         assert action_str == "updated", f"Expected action 'updated' for triple-key match, got '{action_str}'"
 
 
@@ -4256,14 +4260,14 @@ def when_sync_both_creatives(ctx: dict) -> None:
     dispatch_request(ctx, creatives=ctx["creatives"])
 
 
-def _get_creative_result_by_id(ctx: dict, creative_id: str) -> object | None:
+def _get_creative_result_by_id(ctx: dict, creative_id: str) -> dict | None:
     """Find a SyncCreativeResult by creative_id in the response."""
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     if resp is None:
         return None
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    results = _creative_results(ctx)
     for r in results:
-        if getattr(r, "creative_id", None) == creative_id:
+        if r.get("creative_id") == creative_id:
             return r
     return None
 
@@ -4277,7 +4281,7 @@ def then_valid_creative_action(ctx: dict, action: str) -> None:
     )
     result = _get_creative_result_by_id(ctx, ctx["valid_creative_id"])
     assert result is not None, f"No result found for valid creative {ctx['valid_creative_id']}"
-    action_str = str(getattr(getattr(result, "action", None), "value", getattr(result, "action", None)))
+    action_str = result.get("action")
     assert action_str == action, f"Expected valid creative action '{action}', got '{action_str}'"
 
 
@@ -4290,7 +4294,7 @@ def then_invalid_creative_action(ctx: dict, action: str) -> None:
     )
     result = _get_creative_result_by_id(ctx, ctx["invalid_creative_id"])
     assert result is not None, f"No result found for invalid creative {ctx['invalid_creative_id']}"
-    action_str = str(getattr(getattr(result, "action", None), "value", getattr(result, "action", None)))
+    action_str = result.get("action")
     assert action_str == action, f"Expected invalid creative action '{action}', got '{action_str}'"
 
 
@@ -4301,12 +4305,12 @@ def then_valid_not_affected_by_invalid(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected per-creative isolation, but dispatch raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert len(results) == 2, f"Expected 2 creative results (one valid, one failed), got {len(results)}"
     valid_result = _get_creative_result_by_id(ctx, ctx["valid_creative_id"])
     assert valid_result is not None, "Valid creative result missing from response"
-    action_str = str(getattr(getattr(valid_result, "action", None), "value", getattr(valid_result, "action", None)))
+    action_str = valid_result.get("action")
     assert action_str in (
         "created",
         "updated",
@@ -4385,11 +4389,11 @@ def then_processed_without_external_validation(ctx: dict) -> None:
     assert "error" not in ctx, (
         f"Expected adapter format to skip external validation, but production raised: {ctx.get('error')}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, "Expected at least one SyncCreativeResult"
     first = results[0]
-    action_str = str(getattr(getattr(first, "action", None), "value", getattr(first, "action", None)))
+    action_str = first.get("action")
     assert action_str in ("created", "updated", "unchanged"), (
         f"Expected creative processed successfully (created/updated/unchanged), got action='{action_str}'"
     )
@@ -4416,11 +4420,11 @@ def then_creative_action_created_or_updated(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected action created/updated, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, "Expected at least one SyncCreativeResult"
     first = results[0]
-    action_str = str(getattr(getattr(first, "action", None), "value", getattr(first, "action", None)))
+    action_str = first.get("action")
     assert action_str in ("created", "updated"), f"Expected action 'created' or 'updated', got '{action_str}'"
 
 
@@ -4440,7 +4444,7 @@ def then_assignment_should_fail_with(ctx: dict, error_code: str) -> None:
 
     error = ctx.get("error")
     assert error is not None, (
-        f"Expected assignment failure with {error_code}, but production succeeded. Response: {payload_or_none(ctx)}"
+        f"Expected assignment failure with {error_code}, but production succeeded. Response: {success_wire_or_none(ctx)}"
     )
     # The message-based escape hatch for FORMAT_MISMATCH is gone. It existed because
     # "production may use different code names", and it matched on
@@ -4495,12 +4499,12 @@ def then_valid_assignment_created(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: lenient mode should continue despite invalid assignment, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, (
         "SPEC-PRODUCTION GAP: expected creative results with assignment info, but response has no creatives/results."
     )
-    assigned = results[0].assigned_to or []
+    assigned = results[0].get("assigned_to") or []
     valid_pkg = ctx["valid_package"].package_id
     assert valid_pkg in assigned, (
         f"SPEC-PRODUCTION GAP: lenient mode should create valid assignment to {valid_pkg}, but assigned_to={assigned}"
@@ -4523,12 +4527,12 @@ def then_nonexistent_package_reported_as_warning(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: lenient mode should warn about non-existent package, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, "Lenient mode must return per-creative results (POST-S1/S2)"
     first = results[0]
-    assignment_errors = getattr(first, "assignment_errors", None) or {}
-    warnings_list = getattr(first, "warnings", None) or []
+    assignment_errors = first.get("assignment_errors") or {}
+    warnings_list = first.get("warnings") or []
     bad_pkg = ctx["nonexistent_package_id"]
     found = any(
         bad_pkg in str(e)
@@ -4554,10 +4558,10 @@ def then_processing_continues_normally(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: lenient mode should continue normally, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, "Expected at least one creative result from a completed sync"
-    actions = [str(getattr(getattr(r, "action", None), "value", getattr(r, "action", None))) for r in results]
+    actions = [r.get("action") for r in results]
     assert any(a in ("created", "updated") for a in actions), (
         f"Expected a success action (created/updated) confirming sync completed, got {actions}"
     )
@@ -4622,10 +4626,10 @@ def then_request_proceed_normally(ctx: dict) -> None:
     """
     error = ctx.get("error")
     assert error is None, f"Expected request to proceed normally, but production raised {type(error).__name__}: {error}"
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     # Confirm the response is a successful result, not an error envelope
-    has_products = getattr(resp, "products", None) is not None
-    has_creatives = getattr(resp, "creatives", None) is not None or getattr(resp, "results", None) is not None
+    has_products = resp.get("products") is not None
+    has_creatives = "creatives" in resp
     assert has_products or has_creatives, (
         f"Expected a successful response with products or creatives, got {type(resp).__name__}"
     )
@@ -4919,9 +4923,9 @@ def _assert_standard_processing(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected 'standard processing' but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
-    actions = [str(getattr(getattr(r, "action", None), "value", getattr(r, "action", None))) for r in results]
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
+    actions = [r.get("action") for r in results]
     assert any(a in ("created", "updated", "unchanged") for a in actions), (
         f"Expected created/updated/unchanged for static processing, got {actions}"
     )
@@ -4941,9 +4945,9 @@ def _assert_generative_build(ctx: dict, prompt_source: str) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected 'generative build' but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
-    actions = [str(getattr(getattr(r, "action", None), "value", getattr(r, "action", None))) for r in results]
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
+    actions = [r.get("action") for r in results]
     assert any(a in ("created", "updated") for a in actions), (
         f"Expected created/updated for generative build, got {actions}"
     )
@@ -5228,9 +5232,9 @@ def then_invoke_generative_with_asset_prompt(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected 'generative build' but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
-    actions = [str(getattr(getattr(r, "action", None), "value", getattr(r, "action", None))) for r in results]
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
+    actions = [r.get("action") for r in results]
     assert any(a in ("created", "updated") for a in actions), (
         f"Expected created/updated for generative build, got {actions}"
     )
@@ -5488,9 +5492,9 @@ def then_processed_as_generative(ctx: dict) -> None:
     """
     error = ctx.get("error")
     assert error is None, f"SPEC-PRODUCTION GAP: expected generative processing but got {type(error).__name__}: {error}"
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
-    actions = [str(getattr(getattr(r, "action", None), "value", getattr(r, "action", None))) for r in results]
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
+    actions = [r.get("action") for r in results]
     assert any(a in ("created", "updated") for a in actions), (
         f"Expected created/updated for generative processing, got {actions}"
     )
@@ -5545,7 +5549,7 @@ def then_generative_build_uses_prompt(ctx: dict, expected_prompt: str) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected generative build with prompt '{expected_prompt}' but got {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     message_arg = _last_build_prompt(ctx)
     assert message_arg == expected_prompt, f"Expected prompt '{expected_prompt}', got '{message_arg}'"
@@ -5561,9 +5565,9 @@ def then_generative_build_skipped(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected generative build to be skipped but got {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
-    actions = [str(getattr(getattr(r, "action", None), "value", getattr(r, "action", None))) for r in results]
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
+    actions = [r.get("action") for r in results]
     assert any(a in ("updated", "unchanged") for a in actions), (
         f"Expected updated/unchanged when build skipped, got {actions}"
     )
@@ -5780,11 +5784,11 @@ def then_response_includes_assignment_errors(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: lenient mode should return response with assignment_errors, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, "Expected at least one creative result to check for assignment_errors"
     first = results[0]
-    assignment_errors = getattr(first, "assignment_errors", None) or []
+    assignment_errors = first.get("assignment_errors") or []
     assert assignment_errors, (
         f"SPEC-PRODUCTION GAP: expected non-empty assignment_errors on creative result (INV-4 lenient mode), but assignment_errors is empty: {assignment_errors!r}"
     )
@@ -5824,7 +5828,7 @@ def then_creative_associated_with_principal(ctx: dict, principal_id: str) -> Non
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected creative created for principal '{principal_id}', but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     creative_id = latest_creative_id(ctx)
     tenant_id = ctx["tenant"].tenant_id
@@ -5935,14 +5939,13 @@ def then_new_creative_created_for_principal(ctx: dict, principal_id: str) -> Non
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected creative created for principal '{principal_id}', but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     # Assert response has action="created"
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    results = _creative_results(ctx)
     assert results, f"Expected at least one SyncCreativeResult in response, got: {resp}"
     first = results[0]
-    action_val = getattr(first, "action", None)
-    action_str = str(getattr(action_val, "value", action_val))
+    action_str = first.get("action")
     assert action_str == "created", f"Expected creative action 'created' for cross-principal sync, got '{action_str}'"
 
     # Assert DB creative has correct principal_id
@@ -6016,12 +6019,12 @@ def then_creative_validated_by_agent(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected creative agent validation, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     # Assert observable outcome: the creative was successfully synced
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    results = _creative_results(ctx)
     assert results, "Expected at least one SyncCreativeResult from agent-validated sync"
-    actions = [str(getattr(getattr(r, "action", None), "value", getattr(r, "action", None))) for r in results]
+    actions = [r.get("action") for r in results]
     assert any(a in ("created", "updated") for a in actions), (
         f"Expected created/updated action for agent-validated creative, got {actions}"
     )
@@ -6045,15 +6048,15 @@ def then_response_includes_one_creative_with_action(ctx: dict, action: str) -> N
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected one creative with action '{action}', but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, f"Expected at least one SyncCreativeResult, got empty: {resp}"
 
     all_actions = []
     found = False
     for r in results:
-        action_val = getattr(r, "action", None)
-        action_str = str(getattr(action_val, "value", action_val))
+        action_val = r.get("action")
+        action_str = action_val
         all_actions.append(action_str)
         if action_str == action:
             found = True
@@ -6243,7 +6246,7 @@ def then_second_is_idempotent_upsert(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: idempotent upsert should succeed, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     tenant_id = ctx["tenant"].tenant_id
     creative_id = latest_creative_id(ctx)
@@ -6311,11 +6314,11 @@ def then_response_includes_creative_with_assignment_results(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected creative with assignment results, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, f"Expected at least one SyncCreativeResult, got empty: {resp}"
     first = results[0]
-    assigned = first.assigned_to or []
+    assigned = first.get("assigned_to") or []
     # The response should include assignment results (assigned_to list)
     assert assigned, f"POST-S3: Expected non-empty assigned_to on SyncCreativeResult, got assigned_to={assigned}"
 
@@ -6336,7 +6339,7 @@ def then_operation_should_abort_package_not_found(ctx: dict) -> None:
 
     error = ctx.get("error")
     assert error is not None, (
-        f"SPEC-PRODUCTION GAP: strict mode with non-existent package should abort with PACKAGE_NOT_FOUND, but production succeeded without raising. Response: {payload_or_none(ctx)!r}"
+        f"SPEC-PRODUCTION GAP: strict mode with non-existent package should abort with PACKAGE_NOT_FOUND, but production succeeded without raising. Response: {success_wire_or_none(ctx)!r}"
     )
 
     # The xfail that used to sit here said "AdCPNotFoundError.error_code is
@@ -6367,13 +6370,13 @@ def then_assignment_errors_contain_package_id(ctx: dict) -> None:
         f"SPEC-PRODUCTION GAP: lenient mode should return response with assignment_errors, but production raised {type(error).__name__}: {error}"
     )
 
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    results = _creative_results(ctx)
     assert results, f"Response has no creative results: {resp}"
 
     first = results[0]
-    assignment_errors = getattr(first, "assignment_errors", None)
+    assignment_errors = first.get("assignment_errors")
     assert assignment_errors, (
         f"SPEC-PRODUCTION GAP: expected non-empty assignment_errors in response, but got assignment_errors={assignment_errors!r}"
     )
@@ -6414,7 +6417,7 @@ def then_system_should_reject_validation_error(ctx: dict) -> None:
     wire_code = result.wire_error_code()
     assert wire_code is not None, (
         f"validation_mode 'partial' is not in the pinned enum [strict, lenient] and must be "
-        f"refused, but no error reached the wire. Response: {payload_or_none(ctx)!r}"
+        f"refused, but no error reached the wire. Response: {success_wire_or_none(ctx)!r}"
     )
     expected_codes = {"VALIDATION_ERROR", "INVALID_REQUEST"}
     assert wire_code in expected_codes, (
@@ -6439,11 +6442,11 @@ def then_compatible_package_assignment_created(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected compatible assignment to succeed, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, f"Expected at least one SyncCreativeResult, got empty: {resp}"
     first = results[0]
-    assigned = first.assigned_to or []
+    assigned = first.get("assigned_to") or []
     compatible_pkg = ctx["compatible_package"]
     assert compatible_pkg.package_id in assigned, (
         f"Expected compatible package {compatible_pkg.package_id!r} in assigned_to, got {assigned}"
@@ -6468,13 +6471,13 @@ def then_assignment_skipped_with_warning(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: lenient mode should skip and warn, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, f"Expected at least one SyncCreativeResult, got empty: {resp}"
     first = results[0]
 
     # The non-existent package should NOT be in assigned_to
-    assigned = first.assigned_to or []
+    assigned = first.get("assigned_to") or []
     creative_id = latest_creative_id(ctx)
     nonexistent_pkgs = ctx["assignments"][creative_id]
     for pkg_id in nonexistent_pkgs:
@@ -6483,8 +6486,8 @@ def then_assignment_skipped_with_warning(ctx: dict) -> None:
         )
 
     # There should be a warning or assignment_error referencing the skipped package
-    assignment_errors = first.assignment_errors or {}
-    warnings = first.warnings or []
+    assignment_errors = first.get("assignment_errors") or {}
+    warnings = first.get("warnings") or []
     has_error_entry = any(pkg_id in assignment_errors for pkg_id in nonexistent_pkgs)
     has_warning_entry = any(any(pkg_id in w for pkg_id in nonexistent_pkgs) for w in warnings)
     assert has_error_entry or has_warning_entry, (
@@ -6511,11 +6514,11 @@ def then_assignment_results_list_assigned_packages(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected assignment results, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, f"Expected at least one SyncCreativeResult, got empty: {resp}"
     first = results[0]
-    assigned = first.assigned_to or []
+    assigned = first.get("assigned_to") or []
 
     # Get the expected package_ids from the Given step's assignments
     creative_id = latest_creative_id(ctx)
@@ -6535,11 +6538,11 @@ def then_two_assignments_created_successfully(ctx: dict) -> None:
     assert error is None, (
         f"SPEC-PRODUCTION GAP: expected 2 successful assignments, but production raised {type(error).__name__}: {error}"
     )
-    resp = require_payload(ctx)
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    resp = wire_dict(ctx)
+    results = _creative_results(ctx)
     assert results, f"Expected at least one SyncCreativeResult, got empty: {resp}"
     first = results[0]
-    assigned = first.assigned_to or []
+    assigned = first.get("assigned_to") or []
 
     # Assert exactly 2 successful assignments
     assert len(assigned) == 2, f"Expected exactly 2 assigned packages, got {len(assigned)}: {assigned}"
@@ -6564,13 +6567,13 @@ def then_response_includes_assignment_errors_for_nonexistent(ctx: dict) -> None:
         f"SPEC-PRODUCTION GAP: lenient mode should return response with assignment_errors, but production raised {type(error).__name__}: {error}"
     )
 
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
-    results = getattr(resp, "creatives", None) or getattr(resp, "results", None) or []
+    results = _creative_results(ctx)
     assert results, f"Expected at least one SyncCreativeResult, got empty: {resp}"
 
     first = results[0]
-    assignment_errors = getattr(first, "assignment_errors", None)
+    assignment_errors = first.get("assignment_errors")
     nonexistent_pkg_id = ctx["nonexistent_package_id"]
 
     assert assignment_errors, (
@@ -6651,13 +6654,9 @@ def given_creative_exists_for_principal_scope(ctx: dict, creative_id: str, princ
 # ═══════════════════════════════════════════════════════════════════════
 
 
-def _get_action_str(result: object) -> str:
-    """Extract the action string from a SyncCreativeResult.
-
-    The action field is a CreativeAction enum; normalise to a plain string.
-    """
-    action_val = getattr(result, "action", None)
-    return str(getattr(action_val, "value", action_val))
+def _get_action_str(result: dict) -> str:
+    """Read the action exactly as the seller sent it."""
+    return result["action"]
 
 
 @then(parsers.parse('the action should be "{expected_action}"'))
@@ -6702,7 +6701,7 @@ def then_new_creative_created_for_principal_scope(ctx: dict, principal_id: str) 
 
     from src.core.database.models import Creative
 
-    creative_id = getattr(result, "creative_id", None) or latest_creative_id(ctx)
+    creative_id = result.get("creative_id") or latest_creative_id(ctx)
     assert creative_id is not None, "No creative_id found in result or ctx"
 
     env = ctx["env"]
@@ -6848,8 +6847,10 @@ def then_success_variant_with_creatives(ctx: dict) -> None:
     assert ctx.get("error") is None, (
         f"expected the success variant, but got an operation-level error: {ctx.get('error')!r}"
     )
-    response = require_payload(ctx)
-    assert isinstance(response.creatives, list), f"creatives must be a list, got {type(response.creatives).__name__}"
+    response = wire_dict(ctx)
+    assert isinstance(response["creatives"], list), (
+        f"creatives must be a list, got {type(response['creatives']).__name__}"
+    )
 
 
 @then(parsers.parse('every creative result has action "{action}"'))
@@ -6864,16 +6865,11 @@ def then_every_creative_action(ctx: dict, action: str) -> None:
     live control binds this same step, so preview and live are compared on the
     same field.
 
-    Read off the typed success payload through ``require_payload`` -- the one
-    guarded accessor for the dispatch's own payload -- because CreativeSyncEnv
-    stashes no success-path wire envelope on a2a (verified). Deliberately NOT an
-    either-layer wire-or-typed fallback -- that is the antipattern that lets a
-    one-layer regression pass every call site. One locus, stated.
     """
-    response = require_payload(ctx)
+    response = wire_dict(ctx)
     assert response is not None, "expected a sync_creatives response payload"
-    assert response.creatives, "expected at least one per-creative result"
-    actions = [_action_str(c.action) for c in response.creatives]
+    assert response["creatives"], "expected at least one per-creative result"
+    actions = [c["action"] for c in response["creatives"]]
     assert actions == [action] * len(actions), f"expected every action == {action!r}, got {actions}"
 
 
@@ -6885,11 +6881,7 @@ def then_no_operation_level_errors(ctx: dict) -> None:
     unique to the SyncCreativesError variant). Per-creative errors live on each
     result's own `errors`, which is distinct.
     """
-    response = require_payload(ctx)
-    operation_errors = getattr(response, "errors", None)
-    assert operation_errors is None, (
-        f"success variant must not carry operation-level errors[]; got {operation_errors!r}"
-    )
+    wire_absent(ctx, "errors")
 
 
 # ═══════════════════════════════════════════════════════════════════════
@@ -7085,11 +7077,11 @@ def given_creative_already_synced_with_key(ctx: dict, key: str) -> None:
     when_sync_creative(ctx)
 
     assert ctx.get("error") is None, f"the first sync under idempotency_key {key!r} failed: {ctx['error']}"
-    first = payload_or_none(ctx)
+    first = success_wire_or_none(ctx)
     assert first is not None, f"the first sync under idempotency_key {key!r} returned no response"
-    assert [_action_str(c.action) for c in first.creatives] == ["created"], (
+    assert [c["action"] for c in first["creatives"]] == ["created"], (
         "the first sync must CREATE the creative so the retry has something to replay; got "
-        f"{[_action_str(c.action) for c in first.creatives]}"
+        f"{[c['action'] for c in first['creatives']]}"
     )
 
     ctx["workflow_steps_before_retry"] = len(ctx["env"].get_workflow_steps())
@@ -7125,10 +7117,10 @@ def then_no_changes_list(ctx: dict) -> None:
     None default serializes to the spec-invalid ``null`` on MCP (see the comment
     on that field). Asserting ``is None`` was unsatisfiable by construction.
     """
-    response = payload_or_none(ctx)
+    response = success_wire_or_none(ctx)
     assert response is not None, "expected a sync_creatives response payload"
-    assert response.creatives, "expected at least one per-creative result"
-    changes = [c.changes for c in response.creatives]
+    assert response["creatives"], "expected at least one per-creative result"
+    changes = [c.get("changes") for c in response["creatives"]]
     assert not any(changes), (
         f"a replayed sync must record no field changes; got {changes} — the retry re-wrote the creative"
     )

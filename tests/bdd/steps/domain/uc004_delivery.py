@@ -23,9 +23,9 @@ from pytest_bdd import given, parsers, then, when
 from tests.bdd.steps._outcome_helpers import (
     assert_by_package_exactly,
     error_envelope_or_none,
-    payload_or_none,
-    require_payload,
+    success_wire_or_none,
     wire_advisory_errors,
+    wire_dict,
     wire_entry,
     wire_field,
     wire_matching_entries,
@@ -164,9 +164,17 @@ def _get_last_webhook_headers(ctx: dict) -> Any:
     return _last_webhook_delivery(ctx).headers
 
 
-def _collect_all_packages(resp: Any) -> list[Any]:
-    """Collect all packages across all deliveries in a response."""
-    return [pkg for d in resp.media_buy_deliveries for pkg in d.by_package]
+def _wire_packages(ctx: dict) -> list[dict]:
+    """Read every package before the harness can drop unknown fields or coerce values."""
+    deliveries = wire_field(ctx, "media_buy_deliveries")
+    assert isinstance(deliveries, list) and deliveries, "Expected non-empty media_buy_deliveries"
+    packages = []
+    for delivery in deliveries:
+        rows = delivery.get("by_package")
+        assert isinstance(rows, list) and rows, f"Missing package data in delivery {delivery!r}"
+        assert all(isinstance(row, dict) for row in rows), f"Invalid package rows: {rows!r}"
+        packages.extend(rows)
+    return packages
 
 
 def _extract_webhook_success(ctx: dict) -> bool:
@@ -199,23 +207,17 @@ def _assert_placements_sorted_by(packages: list[Any], metric: str, *, fallback: 
     """
     checked = False
     for pkg in packages:
-        placements = getattr(pkg, "by_placement", None) or []
+        placements = pkg.get("by_placement") or []
         if not placements or not isinstance(placements, list):
             continue
-        # Need at least 2 placements to verify sort order
-        if isinstance(placements[0], dict):
-            first_val = placements[0].get(metric)
-        else:
-            first_val = getattr(placements[0], metric, None)
         suffix = " (fallback)" if fallback else ""
-        assert first_val is not None, (
-            f"by_placement entries lack metric {metric!r}{suffix}; a sort assertion needs the value it sorts by"
-        )
         values = []
-        for p in placements:
-            val = p.get(metric) if isinstance(p, dict) else getattr(p, metric, None)
-            if val is not None:
-                values.append(val)
+        for placement in placements:
+            value = placement.get(metric)
+            assert type(value) in (int, float), (
+                f"by_placement entries lack numeric metric {metric!r}{suffix}: {placement!r}"
+            )
+            values.append(value)
         assert values == sorted(values, reverse=True), (
             f"Placement breakdown not sorted by '{metric}' descending: {values}"
         )
@@ -1847,9 +1849,9 @@ def when_request_without_field(ctx: dict, mb_id: str, field: str) -> None:
 @then(parsers.re(r'the response should include delivery data for "(?P<mb_id1>[^"]+)" and "(?P<mb_id2>[^"]+)"'))
 def then_includes_delivery_data_both(ctx: dict, mb_id1: str, mb_id2: str) -> None:
     """Assert response includes delivery data for both media buys."""
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
-    mb_ids = [d.media_buy_id for d in deliveries]
+    resp = wire_dict(ctx)
+    deliveries = resp.get("media_buy_deliveries") or []
+    mb_ids = [d["media_buy_id"] for d in deliveries]
     assert mb_id1 in mb_ids, f"Expected delivery data for '{mb_id1}', got: {mb_ids}"
     assert mb_id2 in mb_ids, f"Expected delivery data for '{mb_id2}', got: {mb_ids}"
 
@@ -1857,18 +1859,18 @@ def then_includes_delivery_data_both(ctx: dict, mb_id1: str, mb_id2: str) -> Non
 @then(parsers.re(r'the response should include delivery data for "(?P<mb_id>[^"]+)"$'))
 def then_includes_delivery_data(ctx: dict, mb_id: str) -> None:
     """Assert response includes delivery data for the given media buy."""
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
-    mb_ids = [d.media_buy_id for d in deliveries]
+    resp = wire_dict(ctx)
+    deliveries = resp.get("media_buy_deliveries") or []
+    mb_ids = [d["media_buy_id"] for d in deliveries]
     assert mb_id in mb_ids, f"Expected delivery data for '{mb_id}', got: {mb_ids}"
 
 
 @then(parsers.parse('the response should include delivery data for "{mb_id}" only'))
 def then_includes_delivery_data_only(ctx: dict, mb_id: str) -> None:
     """Assert response includes delivery data for ONLY the given media buy."""
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
-    mb_ids = [d.media_buy_id for d in deliveries]
+    resp = wire_dict(ctx)
+    deliveries = resp.get("media_buy_deliveries") or []
+    mb_ids = [d["media_buy_id"] for d in deliveries]
     assert mb_ids == [mb_id], f"Expected only '{mb_id}', got: {mb_ids}"
 
 
@@ -1876,7 +1878,7 @@ def then_includes_delivery_data_only(ctx: dict, mb_id: str) -> None:
 def then_excludes_delivery_data(ctx: dict, mb_id: str) -> None:
     """Assert the response arrived and carries no delivery row for *mb_id*.
 
-    ``require_payload``, not ``payload_or_none``: every scenario binding this
+    ``wire_dict``, not ``success_wire_or_none``: every scenario binding this
     sentence asserts ``the response is compliant with the get_media_buy_delivery
     spec`` first, so a dispatch that produced no payload is a failed request, not
     an omission. The previous ``if resp is None: return`` graded that failure as
@@ -1891,17 +1893,16 @@ def then_excludes_delivery_data(ctx: dict, mb_id: str) -> None:
     sit here (``then_no_delivery_data``) competed for both of them, and which one
     ran was decided by plugin registration order.
     """
-    resp = require_payload(ctx)
-    mb_ids = [d.media_buy_id for d in (getattr(resp, "media_buy_deliveries", None) or [])]
+    resp = wire_dict(ctx)
+    mb_ids = [d["media_buy_id"] for d in (resp.get("media_buy_deliveries") or [])]
     assert mb_id not in mb_ids, f"Expected no delivery data for '{mb_id}', got: {mb_ids}"
 
 
 @then("the response should have an empty media_buy_deliveries array")
 def then_empty_deliveries(ctx: dict) -> None:
     """Assert response has empty media_buy_deliveries."""
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
-    assert len(deliveries) == 0, f"Expected empty deliveries, got {len(deliveries)}"
+    deliveries = wire_field(ctx, "media_buy_deliveries")
+    assert deliveries == [], f"Expected empty deliveries, got {deliveries!r}"
 
 
 @then("the delivery data should include impressions, spend, and clicks")
@@ -1911,26 +1912,26 @@ def then_has_metrics(ctx: dict) -> None:
     Asserts type correctness and cross-field consistency rather than
     hardcoded mock-adapter values.
     """
-    resp = require_payload(ctx)
-    d = resp.media_buy_deliveries[0]
-    totals = d.totals
+    resp = wire_dict(ctx)
+    d = resp["media_buy_deliveries"][0]
+    totals = d["totals"]
     # Type correctness: impressions and spend must be numeric
-    assert isinstance(totals.impressions, (int, float)), (
-        f"impressions must be numeric, got {type(totals.impressions).__name__}"
+    assert type(totals["impressions"]) in (int, float), (
+        f"impressions must be numeric, got {type(totals['impressions']).__name__}"
     )
-    assert isinstance(totals.spend, (int, float)), f"spend must be numeric, got {type(totals.spend).__name__}"
+    assert type(totals["spend"]) in (int, float), f"spend must be numeric, got {type(totals['spend']).__name__}"
     # clicks is present (may be None or numeric per schema)
-    assert totals.clicks is None or isinstance(totals.clicks, (int, float)), (
-        f"clicks must be numeric or None, got {type(totals.clicks).__name__}"
+    assert totals.get("clicks") is None or type(totals.get("clicks")) in (int, float), (
+        f"clicks must be numeric or None, got {type(totals.get('clicks')).__name__}"
     )
     # Cross-field consistency: nonzero spend implies nonzero impressions
-    if totals.spend > 0:
-        assert totals.impressions > 0, f"Nonzero spend ({totals.spend}) with zero impressions"
+    if totals["spend"] > 0:
+        assert totals["impressions"] > 0, f"Nonzero spend ({totals['spend']}) with zero impressions"
     # Aggregation: package-level impressions must sum to totals
-    packages = d.by_package
-    pkg_impressions = sum(p.impressions for p in packages)
-    assert totals.impressions == pkg_impressions, (
-        f"Totals impressions ({totals.impressions}) != sum of package impressions ({pkg_impressions})"
+    packages = d["by_package"]
+    pkg_impressions = sum(p["impressions"] for p in packages)
+    assert totals["impressions"] == pkg_impressions, (
+        f"Totals impressions ({totals['impressions']}) != sum of package impressions ({pkg_impressions})"
     )
 
 
@@ -1941,21 +1942,21 @@ def then_has_packages(ctx: dict) -> None:
     Verifies structural correctness: packages exist, have distinct IDs,
     and their impressions roll up to the media-buy totals.
     """
-    resp = require_payload(ctx)
-    d = resp.media_buy_deliveries[0]
-    packages = d.by_package
+    resp = wire_dict(ctx)
+    d = resp["media_buy_deliveries"][0]
+    packages = d["by_package"]
     assert isinstance(packages, list), f"by_package must be a list, got {type(packages).__name__}"
     assert packages, "by_package list is empty"
     # Every package must have a non-empty package_id
-    ids = [p.package_id for p in packages]
+    ids = [p.get("package_id") for p in packages]
     for pid in ids:
         assert isinstance(pid, str) and pid, f"package_id must be a non-empty string, got {pid!r}"
     # Package IDs must be unique
     assert len(ids) == len(set(ids)), f"Duplicate package_ids: {ids}"
     # Package impressions must sum to media-buy totals (rollup invariant)
-    pkg_impressions = sum(p.impressions for p in packages)
-    assert pkg_impressions == d.totals.impressions, (
-        f"Package impressions ({pkg_impressions}) != media-buy total ({d.totals.impressions})"
+    pkg_impressions = sum(p["impressions"] for p in packages)
+    assert pkg_impressions == d["totals"].impressions, (
+        f"Package impressions ({pkg_impressions}) != media-buy total ({d['totals'].impressions})"
     )
 
 
@@ -1966,19 +1967,19 @@ def then_has_reporting_period(ctx: dict) -> None:
     reporting_period is on the response object (GetMediaBuyDeliveryResponse),
     not on individual MediaBuyDeliveryData entries.
     """
-    resp = require_payload(ctx)
-    period = getattr(resp, "reporting_period", None)
+    resp = wire_dict(ctx)
+    period = resp.get("reporting_period")
     assert period is not None, "Response missing reporting_period"
-    assert period.start is not None, "Reporting period start is None"
-    assert period.end is not None, "Reporting period end is None"
+    assert period["start"] is not None, "Reporting period start is None"
+    assert period["end"] is not None, "Reporting period end is None"
 
 
 @then(parsers.parse('the response should include the media buy status "{status}"'))
 def then_has_mb_status(ctx: dict, status: str) -> None:
     """Assert response includes the expected media buy status."""
-    resp = require_payload(ctx)
-    d = resp.media_buy_deliveries[0]
-    assert d.status == status, f"Expected status '{status}', got '{d.status}'"
+    resp = wire_dict(ctx)
+    d = resp["media_buy_deliveries"][0]
+    assert d["status"] == status, f"Expected status '{status}', got '{d['status']}'"
 
 
 @then(parsers.parse('buyers MAY treat the legacy alias "{legacy_status}" as equivalent to "{status}"'))
@@ -1989,10 +1990,10 @@ def then_legacy_status_alias(ctx: dict, legacy_status: str, status: str) -> None
     the new one as equivalent" to be meaningful at all) rather than silently
     also emitting the retired legacy value.
     """
-    resp = require_payload(ctx)
-    d = resp.media_buy_deliveries[0]
-    assert d.status == status, f"Expected canonical status {status!r}, got {d.status!r}"
-    assert d.status != legacy_status, (
+    resp = wire_dict(ctx)
+    d = resp["media_buy_deliveries"][0]
+    assert d["status"] == status, f"Expected canonical status {status!r}, got {d['status']!r}"
+    assert d["status"] != legacy_status, (
         f"response carries the retired legacy status {legacy_status!r} instead of canonical {status!r}"
     )
 
@@ -2000,18 +2001,18 @@ def then_legacy_status_alias(ctx: dict, legacy_status: str, status: str) -> None
 @then("the response should include aggregated totals across both media buys")
 def then_has_aggregated_totals(ctx: dict) -> None:
     """Assert aggregated totals equal the sum of per-delivery totals."""
-    resp = require_payload(ctx)
-    agg = resp.aggregated_totals
-    deliveries = resp.media_buy_deliveries
+    resp = wire_dict(ctx)
+    agg = resp["aggregated_totals"]
+    deliveries = resp["media_buy_deliveries"]
     # Aggregated impressions must equal the sum of individual delivery impressions
-    individual_impressions = sum(d.totals.impressions for d in deliveries)
-    assert agg.impressions == individual_impressions, (
-        f"aggregated_totals.impressions ({agg.impressions}) != sum of individual impressions ({individual_impressions})"
+    individual_impressions = sum(d["totals"].impressions for d in deliveries)
+    assert agg["impressions"] == individual_impressions, (
+        f"aggregated_totals.impressions ({agg['impressions']}) != sum of individual impressions ({individual_impressions})"
     )
     # Aggregated spend must equal the sum of individual delivery spend
-    individual_spend = sum(d.totals.spend for d in deliveries)
-    assert agg.spend == individual_spend, (
-        f"aggregated_totals.spend ({agg.spend}) != sum of individual spend ({individual_spend})"
+    individual_spend = sum(d["totals"].spend for d in deliveries)
+    assert agg["spend"] == individual_spend, (
+        f"aggregated_totals.spend ({agg['spend']}) != sum of individual spend ({individual_spend})"
     )
 
 
@@ -2026,11 +2027,11 @@ def then_aggregated_roas(ctx: dict) -> None:
     from production's own per-delivery output) means a same-source extraction
     bug cannot self-validate (PR #1430 review).
     """
-    resp = require_payload(ctx)
-    agg = resp.aggregated_totals
-    roas = getattr(agg, "roas", None)
+    resp = wire_dict(ctx)
+    agg = resp["aggregated_totals"]
+    roas = agg.get("roas")
     assert roas is not None, "aggregated_totals.roas is missing — production does not compute roas"
-    conversion_values = [getattr(d.totals, "conversion_value", None) for d in resp.media_buy_deliveries]
+    conversion_values = [d["totals"].get("conversion_value") for d in resp["media_buy_deliveries"]]
     assert all(v is not None for v in conversion_values), (
         f"per-delivery totals.conversion_value missing (roas input must be reported per buy): {conversion_values}"
     )
@@ -2049,13 +2050,13 @@ def then_aggregated_cost_per_acquisition(ctx: dict) -> None:
     each, so cpa = 500 / 20 = 25.0. Literal assertion for the same
     same-source-extraction reason as the roas step above.
     """
-    resp = require_payload(ctx)
-    agg = resp.aggregated_totals
-    cpa = getattr(agg, "cost_per_acquisition", None)
+    resp = wire_dict(ctx)
+    agg = resp["aggregated_totals"]
+    cpa = agg.get("cost_per_acquisition")
     assert cpa is not None, (
         "aggregated_totals.cost_per_acquisition is missing — production does not compute cost_per_acquisition"
     )
-    conversions = [getattr(d.totals, "conversions", None) for d in resp.media_buy_deliveries]
+    conversions = [d["totals"].get("conversions") for d in resp["media_buy_deliveries"]]
     assert all(c is not None for c in conversions), (
         f"per-delivery totals.conversions missing (cpa input must be reported per buy): {conversions}"
     )
@@ -2067,34 +2068,34 @@ def then_aggregated_cost_per_acquisition(ctx: dict) -> None:
 @then(parsers.parse('the aggregated_totals should include "media_buy_count" equal to {count:d}'))
 def then_aggregated_media_buy_count(ctx: dict, count: int) -> None:
     """Assert aggregated_totals.media_buy_count matches the scenario's buy count."""
-    resp = require_payload(ctx)
-    agg = resp.aggregated_totals
-    assert agg.media_buy_count == count, (
-        f"aggregated_totals.media_buy_count ({agg.media_buy_count}) != expected ({count})"
+    resp = wire_dict(ctx)
+    agg = resp["aggregated_totals"]
+    assert type(agg["media_buy_count"]) is int and agg["media_buy_count"] == count, (
+        f"aggregated_totals.media_buy_count ({agg['media_buy_count']}) != expected ({count})"
     )
 
 
 @then("the aggregated impressions should equal the sum of individual impressions")
 def then_aggregated_impressions(ctx: dict) -> None:
     """Assert aggregated impressions equal sum of individual values."""
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
-    individual_sum = sum(getattr(getattr(d, "totals", None), "impressions", 0.0) for d in deliveries)
-    agg = getattr(resp, "aggregated_totals", None)
+    resp = wire_dict(ctx)
+    deliveries = resp.get("media_buy_deliveries") or []
+    individual_sum = sum(d["totals"]["impressions"] for d in deliveries)
+    agg = resp.get("aggregated_totals")
     assert agg is not None, "Missing aggregated_totals"
-    agg_impressions = getattr(agg, "impressions", 0.0)
+    agg_impressions = agg.get("impressions", 0.0)
     assert agg_impressions == individual_sum, f"Aggregated impressions {agg_impressions} != sum {individual_sum}"
 
 
 @then("the aggregated spend should equal the sum of individual spend")
 def then_aggregated_spend(ctx: dict) -> None:
     """Assert aggregated spend equals sum of individual values."""
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
-    individual_sum = sum(getattr(getattr(d, "totals", None), "spend", 0.0) for d in deliveries)
-    agg = getattr(resp, "aggregated_totals", None)
+    resp = wire_dict(ctx)
+    deliveries = resp.get("media_buy_deliveries") or []
+    individual_sum = sum(d["totals"]["spend"] for d in deliveries)
+    agg = resp.get("aggregated_totals")
     assert agg is not None, "Missing aggregated_totals"
-    agg_spend = getattr(agg, "spend", 0.0)
+    agg_spend = agg.get("spend", 0.0)
     assert agg_spend == individual_sum, f"Aggregated spend {agg_spend} != sum {individual_sum}"
 
 
@@ -2144,23 +2145,23 @@ def then_response_errors_include_for_mb(ctx: dict, code: str, mb_id: str) -> Non
     that object. That is the same promotion ``then_operation_fails`` performs, made
     explicit and narrowed to the error this step actually found.
     """
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     assert resp is not None, (
         f"No response payload to read errors[] from -- the dispatch produced nothing. ctx: {list(ctx)}"
     )
-    errors = list(getattr(resp, "errors", None) or [])
+    errors = list(wire_advisory_errors(ctx) or [])
     assert errors, (
         f"Response carries an EMPTY errors[], so it reports no task-level failure at all. "
         f"Expected {code!r} for media buy {mb_id!r}."
     )
     for err in errors:
-        details = getattr(err, "details", None) or {}
-        if getattr(err, "code", None) == code and details.get("media_buy_id") == mb_id:
+        details = err.get("details") or {}
+        if err.get("code") == code and details.get("media_buy_id") == mb_id:
             ctx["error"] = err
             return
     raise AssertionError(
         f"No errors[] entry with code {code!r} for media buy {mb_id!r}. Carried: "
-        f"{[(getattr(e, 'code', None), (getattr(e, 'details', None) or {}).get('media_buy_id')) for e in errors]}"
+        f"{[(e.get('code'), (e.get('details') or {}).get('media_buy_id')) for e in errors]}"
     )
 
 
@@ -2181,16 +2182,16 @@ def then_only_status(ctx: dict, status: str) -> None:
     MediaBuyDeliveryStatus is an Enum (not a str-enum), so identity-compares
     against the plain wire string would otherwise fail.
     """
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
+    resp = wire_dict(ctx)
+    deliveries = resp.get("media_buy_deliveries") or []
     assert deliveries, (
         f"Filter '{status}' returned no media buys — the scenario must seed a buy "
         f"for this status or the assertion passes vacuously."
     )
     for d in deliveries:
-        raw = getattr(d, "status", None)
-        actual = getattr(raw, "value", raw)  # Enum -> wire string; str passthrough
-        assert actual == status, f"Expected status '{status}', got '{actual}' for {d.media_buy_id}"
+        raw = d.get("status")
+        actual = raw  # Enum -> wire string; str passthrough
+        assert actual == status, f"Expected status '{status}', got '{actual}' for {d['media_buy_id']}"
 
 
 # ── Reporting period assertions ────────────────────────────────────
@@ -2199,20 +2200,20 @@ def then_only_status(ctx: dict, status: str) -> None:
 @then(parsers.parse('the response reporting_period start should be "{date}"'))
 def then_period_start(ctx: dict, date: str) -> None:
     """Assert reporting period start date (response-level, not per-delivery)."""
-    resp = require_payload(ctx)
-    period = getattr(resp, "reporting_period", None)
+    resp = wire_dict(ctx)
+    period = resp.get("reporting_period")
     assert period is not None, "Response missing reporting_period"
-    actual = str(period.start)[:10]
+    actual = str(period["start"])[:10]
     assert actual == date, f"Expected period start '{date}', got '{actual}'"
 
 
 @then(parsers.parse('the response reporting_period end should be "{date}"'))
 def then_period_end(ctx: dict, date: str) -> None:
     """Assert reporting period end date (response-level, not per-delivery)."""
-    resp = require_payload(ctx)
-    period = getattr(resp, "reporting_period", None)
+    resp = wire_dict(ctx)
+    period = resp.get("reporting_period")
     assert period is not None, "Response missing reporting_period"
-    actual = str(period.end)[:10]
+    actual = str(period["end"])[:10]
     assert actual == date, f"Expected period end '{date}', got '{actual}'"
 
 
@@ -2221,11 +2222,11 @@ def then_period_end_today(ctx: dict) -> None:
     """Assert reporting period end is today (response-level)."""
     from datetime import UTC, datetime
 
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     today = datetime.now(UTC).strftime("%Y-%m-%d")
-    period = getattr(resp, "reporting_period", None)
+    period = resp.get("reporting_period")
     assert period is not None, "Response missing reporting_period"
-    actual = str(period.end)[:10]
+    actual = str(period["end"])[:10]
     assert actual == today, f"Expected period end '{today}', got '{actual}'"
 
 
@@ -2950,19 +2951,19 @@ def then_has_deliveries_field(ctx: dict) -> None:
     request included specific media_buy_ids, verifies that every returned
     delivery corresponds to a requested ID (filtering correctness).
     """
-    resp = require_payload(ctx)
-    deliveries = resp.media_buy_deliveries
+    resp = wire_dict(ctx)
+    deliveries = resp["media_buy_deliveries"]
     assert isinstance(deliveries, list), f"Expected media_buy_deliveries to be a list, got {type(deliveries).__name__}"
     # Every delivery item must carry a non-empty media_buy_id
     for d in deliveries:
-        assert isinstance(d.media_buy_id, str) and d.media_buy_id, (
-            f"Delivery item has invalid media_buy_id: {d.media_buy_id!r}"
+        assert isinstance(d["media_buy_id"], str) and d["media_buy_id"], (
+            f"Delivery item has invalid media_buy_id: {d['media_buy_id']!r}"
         )
     # Filtering correctness: returned IDs must be a subset of requested IDs
     request_params = ctx.get("request_params", {})
     requested_ids = request_params.get("media_buy_ids")
     if requested_ids:
-        returned_ids = {d.media_buy_id for d in deliveries}
+        returned_ids = {d["media_buy_id"] for d in deliveries}
         assert returned_ids <= set(requested_ids), (
             f"Response contains unrequested media_buy_ids: {returned_ids - set(requested_ids)}"
         )
@@ -2978,15 +2979,12 @@ def then_has_errors_field(ctx: dict) -> None:
     present, not just that some field exists.
     """
     error_exc = ctx.get("error")
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     assert resp is not None or error_exc is not None, (
         "Expected either a response with errors or an exception, got neither"
     )
     if resp is not None:
-        try:
-            errors = resp.errors
-        except AttributeError:
-            errors = []
+        errors = wire_advisory_errors(ctx)
         if not errors:
             # Must have an exception instead
             assert error_exc is not None, "Response has no errors list and no exception was raised"
@@ -2999,10 +2997,10 @@ def then_has_errors_field(ctx: dict) -> None:
 @then('the response should not contain "media_buy_deliveries" field')
 def then_no_deliveries_field(ctx: dict) -> None:
     """Assert media_buy_deliveries is absent or empty in the serialized response."""
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     if resp is not None:
         # Check serialized form — field should not be present or should be empty
-        dumped = resp.model_dump() if hasattr(resp, "model_dump") else {}
+        dumped = resp
         deliveries = dumped.get("media_buy_deliveries") or []
         assert not deliveries, f"Expected 'media_buy_deliveries' to be absent or empty in response, got: {deliveries}"
     else:
@@ -3152,41 +3150,42 @@ def then_packages_include_breakdown(ctx: dict, field: str) -> None:
     has impressions), and dimensional segmentation (each entry carries the
     dimension identifier, e.g. "device_type" for "by_device_type").
     """
-    resp = require_payload(ctx)
-    packages = _collect_all_packages(resp)
+    packages = _wire_packages(ctx)
     checked = 0
     # Derive the dimension identifier from the field name: "by_device_type" -> "device_type"
-    dimension_key = field[3:] if field.startswith("by_") else field
+    dimension_key = {"by_geo": "geo_code", "by_placement": "placement_id"}.get(field, field.removeprefix("by_"))
     for pkg in packages:
-        value = getattr(pkg, field)
-        assert isinstance(value, list), f"Package {pkg.package_id!r} missing '{field}' breakdown array: {value!r}"
-        assert value, f"Package {pkg.package_id!r} has empty '{field}' breakdown"
+        value = pkg.get(field)
+        assert isinstance(value, list), (
+            f"Package {pkg.get('package_id')!r} missing '{field}' breakdown array: {value!r}"
+        )
+        assert value, f"Package {pkg.get('package_id')!r} has empty '{field}' breakdown"
         # Each breakdown entry must have impressions AND the dimension identifier
         identifiers_seen: set[str] = set()
         for entry in value:
-            entry_impressions = (
-                entry.get("impressions") if isinstance(entry, dict) else getattr(entry, "impressions", None)
+            entry_impressions = entry.get("impressions")
+            assert type(entry_impressions) in (int, float), (
+                f"Breakdown entry in {pkg.get('package_id')!r}.{field} missing numeric 'impressions'"
             )
-            assert entry_impressions is not None, f"Breakdown entry in {pkg.package_id!r}.{field} missing 'impressions'"
             # Dimension identifier: proves data is actually segmented
-            dim_value = entry.get(dimension_key) if isinstance(entry, dict) else getattr(entry, dimension_key, None)
+            dim_value = entry.get(dimension_key)
             # A breakdown entry with no dimension identifier is not a breakdown. The xfail
             # that stood here excused the one condition that makes the whole claim false --
             # unsegmented rows -- while the assert two lines down already refuses an EMPTY
             # identifier. Absent and empty are the same defect.
             assert dim_value is not None, (
-                f"Breakdown entry in {pkg.package_id!r}.{field} is missing dimension "
+                f"Breakdown entry in {pkg.get('package_id')!r}.{field} is missing dimension "
                 f"identifier {dimension_key!r}: entries are not segmented by dimension"
             )
             assert dim_value, (
-                f"Breakdown entry in {pkg.package_id!r}.{field} has empty "
+                f"Breakdown entry in {pkg.get('package_id')!r}.{field} has empty "
                 f"dimension identifier '{dimension_key}': {dim_value!r}"
             )
             identifiers_seen.add(str(dim_value))
         # With multiple entries, dimension identifiers should be distinct
         if len(value) > 1:
             assert len(identifiers_seen) > 1, (
-                f"Package {pkg.package_id!r}.{field} has {len(value)} entries "
+                f"Package {pkg.get('package_id')!r}.{field} has {len(value)} entries "
                 f"but only 1 distinct '{dimension_key}' value: {identifiers_seen} — "
                 f"not truly segmented by dimension"
             )
@@ -3196,20 +3195,14 @@ def then_packages_include_breakdown(ctx: dict, field: str) -> None:
 
 @then(parsers.parse('the response packages should NOT include "{field}" breakdown arrays'))
 def then_packages_exclude_breakdown(ctx: dict, field: str) -> None:
-    """Assert no package in the response has field as a list.
+    """An excluded field must be absent, including fields unknown to the SDK."""
+    _assert_package_field_absent(ctx, field)
 
-    Uses ``model_dump()`` to check the serialised dict so the assertion is
-    meaningful even for fields that are absent from the model (e.g. 'by_audience'
-    which PackageDelivery never defines — a ``getattr`` check would always pass
-    vacuously).
-    """
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", []) or []
-    packages = [pkg for d in deliveries for pkg in (getattr(d, "by_package", None) or [])]
-    for pkg in packages:
-        dumped = pkg.model_dump()
-        assert field not in dumped or not isinstance(dumped[field], list), (
-            f"Package {pkg.package_id!r} should not have '{field}' breakdown array: {dumped.get(field)!r}"
+
+def _assert_package_field_absent(ctx: dict, field: str) -> None:
+    for pkg in _wire_packages(ctx):
+        assert field not in pkg, (
+            f"Package {pkg.get('package_id')!r} should not have field {field!r}: {pkg.get(field)!r}"
         )
 
 
@@ -3220,19 +3213,18 @@ def then_packages_limited(ctx: dict, field: str, n: int) -> None:
     Verifies the count constraint and that entries are properly typed (list
     of dicts/objects with at least one field populated).
     """
-    resp = require_payload(ctx)
-    packages = _collect_all_packages(resp)
+    packages = _wire_packages(ctx)
     checked = 0
     for pkg in packages:
-        value = getattr(pkg, field)
-        assert isinstance(value, list), f"Package {pkg.package_id!r} missing '{field}' as a list: {value!r}"
+        value = pkg.get(field)
+        assert isinstance(value, list), f"Package {pkg.get('package_id')!r} missing '{field}' as a list: {value!r}"
         actual_count = len(value)
         assert actual_count <= n, (
-            f"Package {pkg.package_id!r} '{field}' has {actual_count} entries, expected at most {n}"
+            f"Package {pkg.get('package_id')!r} '{field}' has {actual_count} entries, expected at most {n}"
         )
         # Each entry must be a non-empty dict or object (not bare None)
         for entry in value:
-            assert entry is not None, f"Package {pkg.package_id!r} '{field}' contains a None entry"
+            assert entry is not None, f"Package {pkg.get('package_id')!r} '{field}' contains a None entry"
         checked += 1
     assert checked >= 1, "Response has no packages to check"
 
@@ -3244,11 +3236,10 @@ def then_field_true(ctx: dict, field: str) -> None:
     Truncation flags (by_geo_truncated, by_device_type_truncated) live on
     PackageDelivery, not on the top-level response object.
     """
-    resp = require_payload(ctx)
-    packages = _collect_all_packages(resp)
+    packages = _wire_packages(ctx)
     assert packages, "Response has no packages to check"
     for pkg in packages:
-        value = getattr(pkg, field, None)
+        value = pkg.get(field)
         assert value is True, f"Expected response package.{field} to be True, got {value!r}"
 
 
@@ -3259,11 +3250,10 @@ def then_field_false(ctx: dict, field: str) -> None:
     Truncation flags (by_geo_truncated, by_device_type_truncated) live on
     PackageDelivery, not on the top-level response object.
     """
-    resp = require_payload(ctx)
-    packages = _collect_all_packages(resp)
+    packages = _wire_packages(ctx)
     assert packages, "Response has no packages to check"
     for pkg in packages:
-        value = getattr(pkg, field, None)
+        value = pkg.get(field)
         assert value is False, f"Expected response package.{field} to be False, got {value!r}"
 
 
@@ -3274,18 +3264,17 @@ def then_packages_include_field(ctx: dict, field: str) -> None:
     Verifies the field is non-None and, for numeric fields, is a proper
     numeric type. For string fields, verifies non-empty.
     """
-    resp = require_payload(ctx)
-    packages = _collect_all_packages(resp)
+    packages = _wire_packages(ctx)
     checked = 0
     for pkg in packages:
-        value = getattr(pkg, field)
-        assert value is not None, f"Package {pkg.package_id!r} missing field {field!r}"
+        value = pkg.get(field)
+        assert value is not None, f"Package {pkg.get('package_id')!r} missing field {field!r}"
         # Type-specific validation
         if isinstance(value, str):
-            assert value, f"Package {pkg.package_id!r} field {field!r} is empty string"
+            assert value, f"Package {pkg.get('package_id')!r} field {field!r} is empty string"
         elif isinstance(value, list):
             # List fields should be non-empty
-            assert value, f"Package {pkg.package_id!r} field {field!r} is empty list"
+            assert value, f"Package {pkg.get('package_id')!r} field {field!r} is empty list"
         checked += 1
     assert checked >= 1, "Response has no packages to check"
 
@@ -3343,33 +3332,21 @@ def then_package_currency(ctx: dict, expected: str, pkg_id: str) -> None:
 @then(parsers.parse('the response packages should include "{f1}" and "{f2}" breakdowns'))
 def then_packages_include_two(ctx: dict, f1: str, f2: str) -> None:
     """Assert every package has both named breakdown fields as non-empty lists."""
-    resp = require_payload(ctx)
-    packages = _collect_all_packages(resp)
+    packages = _wire_packages(ctx)
     checked = 0
     for pkg in packages:
         for field in (f1, f2):
-            value = getattr(pkg, field, None)
-            assert isinstance(value, list), f"Package {pkg.package_id!r} missing '{field}' breakdown: {value!r}"
-            assert value, f"Package {pkg.package_id!r} has empty '{field}' breakdown list"
+            value = pkg.get(field)
+            assert isinstance(value, list), f"Package {pkg.get('package_id')!r} missing '{field}' breakdown: {value!r}"
+            assert value, f"Package {pkg.get('package_id')!r} has empty '{field}' breakdown list"
         checked += 1
     assert checked >= 1, "Response has no packages to check"
 
 
 @then(parsers.parse('the response packages should NOT include "{field}"'))
 def then_packages_exclude_field(ctx: dict, field: str) -> None:
-    """Assert no package has the named field set to a non-None value.
-
-    Uses ``model_dump()`` so the assertion is meaningful even for fields that
-    are absent from the model (e.g. 'by_audience' which PackageDelivery never
-    defines — a ``getattr`` check would always pass vacuously).
-    """
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", []) or []
-    packages = [pkg for d in deliveries for pkg in (getattr(d, "by_package", None) or [])]
-    for pkg in packages:
-        dumped = pkg.model_dump()
-        value = dumped.get(field)
-        assert value is None, f"Package {pkg.package_id!r} should not have field {field!r}: {value!r}"
+    """An excluded field must be absent, including fields unknown to the SDK."""
+    _assert_package_field_absent(ctx, field)
 
 
 @then(parsers.parse('the response geo breakdown should use classification system "{system}"'))
@@ -3380,9 +3357,9 @@ def then_geo_system(ctx: dict, system: str) -> None:
     then xfails on the specific missing field (by_geo with system).
     """
     assert "error" not in ctx, f"Expected valid response but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    assert resp.media_buy_deliveries, "Expected non-empty media_buy_deliveries"
-    assert resp.reporting_period is not None, "Expected reporting_period"
+    resp = wire_dict(ctx)
+    assert resp["media_buy_deliveries"], "Expected non-empty media_buy_deliveries"
+    assert resp["reporting_period"] is not None, "Expected reporting_period"
 
     # The subject must be there for the claim to mean anything. The pinned 3.1
     # get-media-buy-delivery-response.json makes by_geo conditional ("Available when the
@@ -3390,16 +3367,15 @@ def then_geo_system(ctx: dict, system: str) -> None:
     # so absence is legal in general — but a scenario asking which CLASSIFICATION SYSTEM
     # the geo rows use has already asserted the rows exist. The xfail that stood here
     # excused exactly the case the step is for.
-    packages = _collect_all_packages(resp)
-    has_geo = any(getattr(pkg, "by_geo", None) for pkg in packages)
+    packages = _wire_packages(ctx)
+    has_geo = any(pkg.get("by_geo") for pkg in packages)
     assert has_geo, f"no package carried by_geo, so the classification-system claim ({system!r}) graded nothing"
     # If geo data is present, verify system field
     for pkg in packages:
-        by_geo = getattr(pkg, "by_geo", None) or []
+        by_geo = pkg.get("by_geo") or []
         for entry in by_geo:
-            geo_system = entry.get("system") if isinstance(entry, dict) else getattr(entry, "system", None)
-            if geo_system is not None:
-                assert geo_system == system, f"Geo breakdown system mismatch: expected '{system}', got '{geo_system}'"
+            geo_system = entry.get("system")
+            assert geo_system == system, f"Geo breakdown system mismatch: expected '{system}', got '{geo_system}'"
 
 
 @then(parsers.parse('the response placement breakdown should be sorted by "{metric}" (fallback)'))
@@ -3410,11 +3386,11 @@ def then_placement_sorted_fallback(ctx: dict, metric: str) -> None:
     then verifies sort order if by_placement is populated.
     """
     assert "error" not in ctx, f"Expected valid response but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    assert resp.media_buy_deliveries, "Expected non-empty media_buy_deliveries"
-    assert resp.reporting_period is not None, "Expected reporting_period"
+    resp = wire_dict(ctx)
+    assert resp["media_buy_deliveries"], "Expected non-empty media_buy_deliveries"
+    assert resp["reporting_period"] is not None, "Expected reporting_period"
 
-    packages = _collect_all_packages(resp)
+    packages = _wire_packages(ctx)
     _assert_placements_sorted_by(packages, metric, fallback=True)
 
 
@@ -3431,15 +3407,12 @@ def then_placement_ordered(ctx: dict, order: str) -> None:
     """
     expected = [segment.strip().strip('"') for segment in order.split(",")]
     assert "error" not in ctx, f"Expected valid response but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
     checked = False
-    for pkg in _collect_all_packages(resp):
-        placements = getattr(pkg, "by_placement", None) or []
+    for pkg in _wire_packages(ctx):
+        placements = pkg.get("by_placement") or []
         if not placements:
             continue
-        actual = [
-            p.get("placement_id") if isinstance(p, dict) else getattr(p, "placement_id", None) for p in placements
-        ]
+        actual = [p.get("placement_id") for p in placements]
         assert actual == expected, f"placement breakdown order {actual} is not the expected {expected}"
         checked = True
     assert checked, (
@@ -3456,11 +3429,11 @@ def then_placement_sorted(ctx: dict, metric: str) -> None:
     then verifies sort order if by_placement is populated with the metric.
     """
     assert "error" not in ctx, f"Expected valid response but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    assert resp.media_buy_deliveries, "Expected non-empty media_buy_deliveries"
-    assert resp.reporting_period is not None, "Expected reporting_period"
+    resp = wire_dict(ctx)
+    assert resp["media_buy_deliveries"], "Expected non-empty media_buy_deliveries"
+    assert resp["reporting_period"] is not None, "Expected reporting_period"
 
-    packages = _collect_all_packages(resp)
+    packages = _wire_packages(ctx)
     _assert_placements_sorted_by(packages, metric, fallback=False)
 
 
@@ -3475,14 +3448,14 @@ def then_attribution_model(ctx: dict, model: str) -> None:
     equals the expected model string.
     """
     assert "error" not in ctx, f"Expected valid response but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    assert resp.media_buy_deliveries, "Expected non-empty media_buy_deliveries"
-    assert resp.reporting_period is not None, "Expected reporting_period"
+    resp = wire_dict(ctx)
+    assert resp["media_buy_deliveries"], "Expected non-empty media_buy_deliveries"
+    assert resp["reporting_period"] is not None, "Expected reporting_period"
 
-    aw = getattr(resp, "attribution_window", None)
+    aw = resp.get("attribution_window")
     assert aw is not None, f"Response missing attribution_window — expected model '{model}' to be echoed"
-    assert aw.model is not None, "attribution_window.model is None"
-    actual_model = aw.model.value if hasattr(aw.model, "value") else str(aw.model)
+    assert aw.get("model") is not None, "attribution_window.model is None"
+    actual_model = aw.get("model")
     assert actual_model == model, f"attribution_window.model should be '{model}', got '{actual_model}'"
 
 
@@ -3503,13 +3476,13 @@ def then_attribution_echo(ctx: dict) -> None:
     the defect was not a weak comparison, it was a comparison against a constant.
     """
     assert "error" not in ctx, f"Expected valid response but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    assert resp.media_buy_deliveries, "Expected non-empty media_buy_deliveries"
+    resp = wire_dict(ctx)
+    assert resp["media_buy_deliveries"], "Expected non-empty media_buy_deliveries"
 
-    aw = getattr(resp, "attribution_window", None)
+    aw = resp.get("attribution_window")
     assert aw is not None, "Response missing attribution_window — expected post_click echo"
 
-    pc = aw.post_click
+    pc = aw.get("post_click")
     assert pc is not None, (
         "attribution_window.post_click is None — buyer requested a post_click window which should be echoed"
     )
@@ -3527,10 +3500,10 @@ def then_attribution_echo(ctx: dict) -> None:
     req_interval = requested_pc["interval"]
     req_unit = requested_pc["unit"]
 
-    assert pc.interval == req_interval, (
-        f"attribution_window.post_click.interval should echo the requested {req_interval}, got {pc.interval}"
+    assert pc["interval"] == req_interval, (
+        f"attribution_window.post_click.interval should echo the requested {req_interval}, got {pc['interval']}"
     )
-    pc_unit = pc.unit.value if hasattr(pc.unit, "value") else str(pc.unit)
+    pc_unit = pc["unit"]
     assert pc_unit == req_unit, (
         f"attribution_window.post_click.unit should echo the requested {req_unit!r}, got {pc_unit!r}"
     )
@@ -3547,20 +3520,20 @@ def then_attribution_default(ctx: dict) -> None:
     from src.core.tools.media_buy_delivery import PLATFORM_DEFAULT_ATTRIBUTION_MODEL
 
     assert "error" not in ctx, f"Expected valid response but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    assert resp.media_buy_deliveries, "Expected non-empty media_buy_deliveries"
-    assert resp.reporting_period is not None, "Expected reporting_period in response"
+    resp = wire_dict(ctx)
+    assert resp["media_buy_deliveries"], "Expected non-empty media_buy_deliveries"
+    assert resp["reporting_period"] is not None, "Expected reporting_period in response"
 
     # Attribution window must be present
-    aw = getattr(resp, "attribution_window", None)
+    aw = resp.get("attribution_window")
     assert aw is not None, (
         "Response missing attribution_window — production should always "
         "echo an attribution window even for unsupported sellers"
     )
-    assert aw.model is not None, "attribution_window.model is None — must carry the model"
+    assert aw.get("model") is not None, "attribution_window.model is None — must carry the model"
 
     # Model should be the platform default
-    actual_model = aw.model.value if hasattr(aw.model, "value") else str(aw.model)
+    actual_model = aw.get("model")
     expected_model = (
         PLATFORM_DEFAULT_ATTRIBUTION_MODEL.value
         if hasattr(PLATFORM_DEFAULT_ATTRIBUTION_MODEL, "value")
@@ -3572,8 +3545,8 @@ def then_attribution_default(ctx: dict) -> None:
 
     # When seller does not support configurable windows, post_click/post_view
     # should be None — the buyer's requested window must be discarded.
-    pc = getattr(aw, "post_click", "MISSING")
-    pv = getattr(aw, "post_view", "MISSING")
+    pc = aw.get("post_click", "MISSING")
+    pv = aw.get("post_view", "MISSING")
     if pc != "MISSING" or pv != "MISSING":
         # This was `try: assert ... except AssertionError: pytest.xfail(...)` — the purest
         # form of the defect this epic names: catch the failure and excuse it, so the step
@@ -3602,15 +3575,15 @@ def then_attribution_has_model(ctx: dict) -> None:
     from adcp.types.domains.enums.attribution_model import AttributionModel
 
     assert "error" not in ctx, f"Expected valid response but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    assert resp.media_buy_deliveries, "Expected non-empty media_buy_deliveries"
+    resp = wire_dict(ctx)
+    assert resp["media_buy_deliveries"], "Expected non-empty media_buy_deliveries"
 
-    aw = getattr(resp, "attribution_window", None)
+    aw = resp.get("attribution_window")
     assert aw is not None, "Response missing attribution_window — BR-RULE-092 requires it"
-    assert aw.model is not None, "attribution_window.model is None — required by spec (BR-RULE-092)"
+    assert aw.get("model") is not None, "attribution_window.model is None — required by spec (BR-RULE-092)"
     # Model must be one of the spec-allowed values
     valid_models = {m.value for m in AttributionModel}
-    actual_model = aw.model.value if hasattr(aw.model, "value") else str(aw.model)
+    actual_model = aw.get("model")
     assert actual_model in valid_models, (
         f"attribution_window.model '{actual_model}' is not a valid AttributionModel value: {valid_models}"
     )
@@ -3627,16 +3600,16 @@ def then_attribution_default_model(ctx: dict) -> None:
     from src.core.tools.media_buy_delivery import PLATFORM_DEFAULT_ATTRIBUTION_MODEL
 
     assert "error" not in ctx, f"Expected valid response but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    assert resp.media_buy_deliveries, "Expected non-empty media_buy_deliveries"
-    assert resp.reporting_period is not None, "Expected reporting_period in response"
+    resp = wire_dict(ctx)
+    assert resp["media_buy_deliveries"], "Expected non-empty media_buy_deliveries"
+    assert resp["reporting_period"] is not None, "Expected reporting_period in response"
 
-    aw = getattr(resp, "attribution_window", None)
+    aw = resp.get("attribution_window")
     assert aw is not None, (
         "Response missing attribution_window — production should echo the platform default when buyer omits it"
     )
-    assert aw.model is not None, "attribution_window.model is None — must carry the platform default"
-    actual_model = aw.model.value if hasattr(aw.model, "value") else str(aw.model)
+    assert aw.get("model") is not None, "attribution_window.model is None — must carry the platform default"
+    actual_model = aw.get("model")
     expected_model = (
         PLATFORM_DEFAULT_ATTRIBUTION_MODEL.value
         if hasattr(PLATFORM_DEFAULT_ATTRIBUTION_MODEL, "value")
@@ -3657,31 +3630,31 @@ def then_attribution_campaign_length(ctx: dict) -> None:
     unit is 'days' and interval >= 1.
     """
     assert "error" not in ctx, f"Expected valid response but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     # Response-level structural assertions
-    assert resp.media_buy_deliveries, "Expected non-empty media_buy_deliveries"
-    assert resp.reporting_period is not None, "Expected reporting_period in response"
+    assert resp["media_buy_deliveries"], "Expected non-empty media_buy_deliveries"
+    assert resp["reporting_period"] is not None, "Expected reporting_period in response"
 
     # Attribution window assertions
-    aw = getattr(resp, "attribution_window", None)
+    aw = resp.get("attribution_window")
     assert aw is not None, (
         "Response missing attribution_window — production should resolve "
         "campaign-unit window and echo it in the response"
     )
-    assert aw.model is not None, "attribution_window.model is None — must carry the attribution model"
+    assert aw.get("model") is not None, "attribution_window.model is None — must carry the attribution model"
 
     # post_click must be present and resolved from campaign to days
-    pc = aw.post_click
+    pc = aw.get("post_click")
     assert pc is not None, (
         "attribution_window.post_click is None — buyer requested post_click={interval:1, unit:campaign}"
     )
-    pc_unit = pc.unit.value if hasattr(pc.unit, "value") else str(pc.unit)
+    pc_unit = pc["unit"]
     assert pc_unit == "days", (
         f"attribution_window.post_click.unit should be 'days' (resolved from 'campaign'), got '{pc_unit}'"
     )
-    assert pc.interval >= 1, (
-        f"attribution_window.post_click.interval should be >= 1 (campaign length in days), got {pc.interval}"
+    assert pc["interval"] >= 1, (
+        f"attribution_window.post_click.interval should be >= 1 (campaign length in days), got {pc['interval']}"
     )
 
 
@@ -3691,12 +3664,12 @@ def then_attribution_campaign_length(ctx: dict) -> None:
 @then(parsers.parse('the response should indicate "{mb_id}" has partial_data or delayed metrics'))
 def then_partial_data(ctx: dict, mb_id: str) -> None:
     """Assert the named media buy has reporting_delayed status."""
-    resp = require_payload(ctx)
-    deliveries = getattr(resp, "media_buy_deliveries", []) or []
-    target = next((d for d in deliveries if d.media_buy_id == mb_id), None)
+    resp = wire_dict(ctx)
+    deliveries = resp.get("media_buy_deliveries", []) or []
+    target = next((d for d in deliveries if d["media_buy_id"] == mb_id), None)
     assert target is not None, f"No delivery found for {mb_id!r}"
-    assert target.status == "reporting_delayed", (
-        f"Expected status='reporting_delayed' for partial/delayed metrics on {mb_id!r}, got {target.status!r}"
+    assert target["status"] == "reporting_delayed", (
+        f"Expected status='reporting_delayed' for partial/delayed metrics on {mb_id!r}, got {target['status']!r}"
     )
 
 
@@ -3734,8 +3707,8 @@ def then_delivery_report_has_packages(ctx: dict, mb_id: str, datatable: list[lis
 @then("no real billing records should have been created")
 def then_no_billing(ctx: dict) -> None:
     """Assert sandbox mode — verify via response flag and absence of billing adapter calls."""
-    resp = require_payload(ctx)
-    sandbox = getattr(resp, "sandbox", None)
+    resp = wire_dict(ctx)
+    sandbox = resp.get("sandbox")
     assert sandbox is True, (
         f"Expected sandbox=True in response indicating no real billing records were created, got sandbox={sandbox!r}"
     )
@@ -3778,9 +3751,9 @@ def _delivery_boundary_handler(ctx: dict, field: str, expected: str) -> bool:
     fall back to other domains (e.g. UC-005 creative formats). Behavior matches
     the delivery branch previously embedded in generic/then_payload.
     """
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     is_delivery = field.strip().lower().replace(" ", "_") in _DELIVERY_BOUNDARY_FIELDS or (
-        resp is not None and hasattr(resp, "media_buy_deliveries")
+        resp is not None and ("media_buy_deliveries" in resp)
     )
     if not is_delivery:
         return False
@@ -3807,92 +3780,86 @@ def _delivery_boundary_handler(ctx: dict, field: str, expected: str) -> bool:
     else:
         assert "error" not in ctx, f"Expected valid '{field}' boundary but got error: {ctx.get('error')}"
         assert resp is not None, f"Expected delivery response for valid '{field}' boundary"
-        deliveries = getattr(resp, "media_buy_deliveries", None) or []
+        deliveries = resp.get("media_buy_deliveries") or []
         assert deliveries, f"Valid '{field}' boundary: expected non-empty media_buy_deliveries"
     return True
 
 
 def _assert_valid_content(ctx: dict, field: str) -> None:
     """Per-field content assertion for 'valid' partition/boundary outcomes."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     if field in ("status_filter", "filter"):
-        deliveries = getattr(resp, "media_buy_deliveries", None) or []
+        deliveries = resp.get("media_buy_deliveries") or []
         request_params = ctx.get("request_params", {})
         requested_filter = request_params.get("status_filter")
         if requested_filter and deliveries:
             for d in deliveries:
-                actual_status = getattr(d, "status", None)
+                actual_status = d.get("status")
                 if actual_status:
                     assert actual_status in requested_filter, (
                         f"Status filter violation: got status '{actual_status}' but filter requested {requested_filter}"
                     )
 
     elif field == "resolution":
-        deliveries = getattr(resp, "media_buy_deliveries", None) or []
+        deliveries = resp.get("media_buy_deliveries") or []
         request_params = ctx.get("request_params", {})
         requested_ids = request_params.get("media_buy_ids")
         if requested_ids and deliveries:
-            returned_ids = {getattr(d, "media_buy_id", None) for d in deliveries}
+            returned_ids = {d.get("media_buy_id") for d in deliveries}
             for req_id in requested_ids:
                 assert req_id in returned_ids, (
                     f"Resolution violation: requested media_buy_id '{req_id}' not in response: {returned_ids}"
                 )
 
     elif field in ("reporting_dimensions", "reporting dimensions"):
-        deliveries = getattr(resp, "media_buy_deliveries", None) or []
+        deliveries = resp.get("media_buy_deliveries") or []
         assert deliveries, f"Valid {field}: expected non-empty deliveries"
         # Each delivery must have at least one package with data
         for d in deliveries:
-            pkgs = getattr(d, "by_package", None) or []
+            pkgs = d.get("by_package") or []
             assert pkgs, (
-                f"Valid {field}: delivery {getattr(d, 'media_buy_id', '?')!r} "
-                f"has no package data — dimensions not populated"
+                f"Valid {field}: delivery {d.get('media_buy_id', '?')!r} has no package data — dimensions not populated"
             )
 
     elif field in ("attribution_window", "attribution window"):
-        resp_dict = resp.model_dump() if hasattr(resp, "model_dump") else {}
-        if isinstance(resp_dict, dict):
-            aw = resp_dict.get("attribution_window")
-            if aw is not None:
-                assert "model" in aw, f"Valid {field}: attribution_window missing 'model'"
+        aw = resp.get("attribution_window")
+        if aw is not None:
+            assert "model" in aw, f"Valid {field}: attribution_window missing 'model'"
 
     elif field in ("daily_breakdown", "daily breakdown", "include_package_daily_breakdown"):
-        deliveries = getattr(resp, "media_buy_deliveries", None) or []
+        deliveries = resp.get("media_buy_deliveries") or []
         assert deliveries, f"Valid {field}: expected non-empty deliveries"
-        # Verify daily breakdown data is structurally present
-        for d in deliveries:
-            pkgs = getattr(d, "by_package", None) or []
-            for pkg in pkgs:
-                daily = getattr(pkg, "daily", None) or getattr(pkg, "by_day", None)
-                if daily is not None:
-                    assert isinstance(daily, list), (
-                        f"Valid {field}: package {getattr(pkg, 'package_id', '?')!r} "
-                        f"daily field is not a list: {type(daily).__name__}"
+        for pkg in _wire_packages(ctx):
+            for key in ("daily_breakdown", "daily", "by_day"):
+                if key in pkg:
+                    assert isinstance(pkg[key], list), (
+                        f"Valid {field}: package {pkg.get('package_id', '?')!r} "
+                        f"{key} field is not a list: {type(pkg[key]).__name__}"
                     )
 
     elif field == "account":
-        deliveries = getattr(resp, "media_buy_deliveries", None) or []
+        deliveries = resp.get("media_buy_deliveries") or []
         assert deliveries, f"Valid {field}: expected non-empty deliveries"
         # Verify account context is present in response when account was provided
         for d in deliveries:
-            mb_id = getattr(d, "media_buy_id", None)
+            mb_id = d.get("media_buy_id")
             assert mb_id is not None, f"Valid {field}: delivery missing media_buy_id"
 
     elif field in ("date_range", "date range"):
-        period = getattr(resp, "reporting_period", None)
+        period = resp.get("reporting_period")
         if period is not None:
-            start = getattr(period, "start", None)
-            end = getattr(period, "end", None)
+            start = period.get("start")
+            end = period.get("end")
             assert start is not None, f"Valid {field}: reporting_period.start is None"
             assert end is not None, f"Valid {field}: reporting_period.end is None"
 
     elif field == "ownership":
-        deliveries = getattr(resp, "media_buy_deliveries", None) or []
+        deliveries = resp.get("media_buy_deliveries") or []
         assert deliveries, f"Valid {field}: expected non-empty deliveries"
         # Verify each delivery belongs to a known media buy
         for d in deliveries:
-            mb_id = getattr(d, "media_buy_id", None)
+            mb_id = d.get("media_buy_id")
             assert mb_id is not None, f"Valid {field}: delivery missing media_buy_id"
 
 
@@ -4006,7 +3973,7 @@ def _assert_partition_or_boundary(ctx: dict, expected: str, field: str = "unknow
         # demanding one would fail them for the wrong reason.
         if ctx.get("constructed_request") is not None:
             return
-        require_payload(ctx)  # raises if the dispatch produced no payload for this field
+        wire_dict(ctx)  # raises if the dispatch produced no payload for this field
         _assert_valid_content(ctx, field)
         return
     if expected == "invalid":
@@ -4060,9 +4027,9 @@ def then_filter_result(ctx: dict, expected: str) -> None:
 
     if expected == "valid":
         assert "error" not in ctx, f"Expected valid status_filter result but got error: {ctx.get('error')}"
-        require_payload(ctx)  # raises if the dispatch produced no payload
-        resp = require_payload(ctx)
-        deliveries = getattr(resp, "media_buy_deliveries", None) or []
+        wire_dict(ctx)  # raises if the dispatch produced no payload
+        resp = wire_dict(ctx)
+        deliveries = resp.get("media_buy_deliveries") or []
 
         # Determine what filter was requested by inspecting the When step's kwargs.
         # dispatch_request passes status_filter to call_impl; we reconstruct
@@ -4076,11 +4043,11 @@ def then_filter_result(ctx: dict, expected: str) -> None:
             # Concrete filter: every returned delivery must have a matching status
             assert deliveries, f"Expected non-empty deliveries for valid status_filter={request_filter}"
             for d in deliveries:
-                actual_status = getattr(d, "status", None)
+                actual_status = d.get("status")
                 if actual_status is not None:
                     status_str = actual_status.value if hasattr(actual_status, "value") else str(actual_status)
                     assert status_str in request_filter, (
-                        f"Status filter violation: delivery {getattr(d, 'media_buy_id', '?')!r} "
+                        f"Status filter violation: delivery {d.get('media_buy_id', '?')!r} "
                         f"has status '{status_str}' but filter requested {request_filter}"
                     )
         else:
@@ -4701,7 +4668,7 @@ def _assert_no_error_for_mb(ctx: dict, mb_id: str) -> None:
     3. Per-delivery error field for this real_id must be None
     """
     real_id = _resolve_media_buy_id(ctx, mb_id)
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     error = ctx.get("error")
     assert resp is not None or error is not None, "Neither error nor response in ctx — test setup failed"
     # If a general error occurred, check it's not about this specific mb_id
@@ -4711,7 +4678,7 @@ def _assert_no_error_for_mb(ctx: dict, mb_id: str) -> None:
     # If response exists, check response-level errors list and per-delivery errors
     if resp is not None:
         # Check response-level errors array (e.g. resp.errors)
-        resp_errors = getattr(resp, "errors", None)
+        resp_errors = wire_advisory_errors(ctx)
         if resp_errors:
             for err in resp_errors:
                 err_str = _get_error_message(err).lower()
@@ -4719,68 +4686,12 @@ def _assert_no_error_for_mb(ctx: dict, mb_id: str) -> None:
                     f"Response-level errors list mentions '{mb_id}' (real_id={real_id}): {err}"
                 )
         # Check per-delivery error field
-        deliveries = getattr(resp, "media_buy_deliveries", None) or []
+        deliveries = resp.get("media_buy_deliveries") or []
         for d in deliveries:
-            d_id = getattr(d, "media_buy_id", None)
+            d_id = d.get("media_buy_id")
             if d_id == real_id:
-                d_error = getattr(d, "error", None)
+                d_error = d.get("error")
                 assert d_error is None, f"Delivery for '{mb_id}' (real_id={real_id}) has error: {d_error}"
-
-
-def _find_field_in_response(resp: object, field: str) -> tuple[object, str]:
-    """Find a boolean field in the response, searching through all nesting levels.
-
-    Truncation flags (by_*_truncated) live at the package level inside
-    media_buy_deliveries[*].by_package[*]. This function searches:
-    1. Top-level response
-    2. Delivery level (media_buy_deliveries[0])
-    3. Package level (media_buy_deliveries[*].by_package[*])
-
-    Returns (value, location_description) or raises AssertionError if not found.
-    """
-    resp_dict = resp.model_dump() if hasattr(resp, "model_dump") else resp
-    if isinstance(resp_dict, dict) and field in resp_dict:
-        return resp_dict[field], "top-level response"
-
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
-    for d in deliveries:
-        d_dict = d.model_dump() if hasattr(d, "model_dump") else d
-        if isinstance(d_dict, dict) and field in d_dict:
-            return d_dict[field], f"delivery {getattr(d, 'media_buy_id', '?')}"
-        # Check package level — where truncation flags actually live
-        packages = d_dict.get("by_package", []) if isinstance(d_dict, dict) else []
-        if not packages:
-            packages = getattr(d, "by_package", None) or []
-        for pkg in packages:
-            pkg_dict = pkg.model_dump() if hasattr(pkg, "model_dump") else (pkg if isinstance(pkg, dict) else {})
-            if field in pkg_dict:
-                pkg_id = pkg_dict.get("package_id", "?")
-                return pkg_dict[field], f"package {pkg_id}"
-
-    raise AssertionError(
-        f"Field '{field}' not found at any level (response, delivery, package). "
-        f"Deliveries: {len(deliveries)}, "
-        f"packages checked: {sum(len(getattr(d, 'by_package', None) or []) for d in deliveries)}"
-    )
-
-
-def _assert_placement_sorted_by(ctx: dict, metric: str) -> None:
-    """Assert by_placement in at least one package is sorted descending by *metric*."""
-    resp = payload_or_none(ctx)
-    assert resp is not None, "No response in ctx — When step must dispatch so a payload exists"
-    deliveries = getattr(resp, "media_buy_deliveries", None) or []
-    assert deliveries, "No deliveries in response"
-    found_placement = False
-    for d in deliveries:
-        by_package = getattr(d, "by_package", None) or []
-        for pkg in by_package:
-            placements = getattr(pkg, "by_placement", None)
-            if not placements:
-                continue
-            found_placement = True
-            values = [(p.get(metric) if isinstance(p, dict) else getattr(p, metric, None)) or 0 for p in placements]
-            assert values == sorted(values, reverse=True), f"by_placement not sorted descending by '{metric}': {values}"
-    assert found_placement, "No by_placement breakdown found in any package"
 
 
 def _dispatch_webhook_credentials(ctx: dict, value: str) -> None:

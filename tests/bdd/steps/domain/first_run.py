@@ -5,7 +5,7 @@ from urllib.parse import urlsplit
 from httpx import Response
 from pytest_bdd import given, parsers, then, when
 
-from tests.bdd.steps._outcome_helpers import require_payload, wire_dict
+from tests.bdd.steps._outcome_helpers import wire_dict
 from tests.bdd.steps.generic._dispatch import dispatch_request
 
 
@@ -43,7 +43,6 @@ def demo_buyer(ctx: dict) -> None:
 def demo_works(ctx: dict) -> None:
     assert ctx["env"].demo_exit_code == 0, ctx["env"].demo_output
     assert ctx["env"].tenant_ids() == ["demo"]
-    assert require_payload(ctx).accounts == []
     assert wire_dict(ctx)["accounts"] == []
 
 

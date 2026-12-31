@@ -465,18 +465,14 @@ produced, through the transport-independent accessors on `TransportResult`.
 ```python
 result = env.call_via(transport, media_buy_ids=[buy.media_buy_id])
 assert result.is_success
-assert result.payload.deliveries[0].impressions == 5000
+assert result.require_wire()["media_buy_deliveries"][0]["impressions"] == 5000
 ```
 
-Two accessors, two jobs. `result.payload` is the typed response model — the
-default for checking values. `result.require_wire()` is the serialized body
-the buyer actually received — required when the assertion is about
-serialization itself (field names, key presence or absence, wire types),
-because `payload` fields are already coerced to their declared types and
-cannot catch a serialization regression; it raises on a success with no
-stored body instead of falling back to re-serializing the payload. In BDD
-steps the same pair is `require_payload(ctx)` and `wire_field(ctx, "field")` /
-`wire_dict(ctx)` from `tests/bdd/steps/_outcome_helpers.py`.
+Use `result.require_wire()` for buyer-facing assertions. The typed
+`result.payload` can coerce a numeric string or supply an omitted default.
+BDD steps use `wire_field(ctx, "field")` or `wire_dict(ctx)` from
+`tests/bdd/steps/_outcome_helpers.py`. Both fail on a missing success body.
+Use `success_wire_or_none(ctx)` only when the step also grades the error branch.
 
 **The pitfall — a Then that checks the Given.** The value you check must be
 one the `When` produced, after making the full trip Given → production →
@@ -489,12 +485,12 @@ instead:
   (`env.mock["adapter"].return_value...`) — hard rule 5: the assertion and
   the setup are the same object;
 - recomputing the expected value from `ctx` or env state the Given stored,
-  rather than reading the dispatched result through `require_payload(ctx)` or
+  rather than reading the dispatched result through `wire_dict(ctx)` or
   `wire_field(ctx, ...)` — the same circular check, one step removed.
 
 The test for an assertion that cannot fail: if the When step were deleted,
 could the Then still compute its actual value? Only the `TransportResult`
-returned by `call_via` — reached in BDD through `require_payload(ctx)` and
+returned by `call_via` — reached in BDD through `wire_dict(ctx)` and
 `wire_field(ctx, ...)` — came out of the run. Set a distinctive value in the Given (`impressions=5000`, not a factory
 default) and read it back off the result — then the assertion can only pass
 if production carried the value through.

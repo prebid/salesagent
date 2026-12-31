@@ -210,7 +210,7 @@ without it produced zero outcome and zero traceback changes across 8164 common n
 | `wire_absent(ctx, path)` (`:295`) | the strict complement — a serialized `null` counts as present and fails |
 | `wire_dict(ctx, path=None)` (`:146`) | the whole body, or the object at a path |
 | `wire_lookup(ctx, path)` (`:107`) | the shared resolver; asserts nothing, for genuinely tri-state checks only |
-| `require_payload(ctx)` / `payload_or_none(ctx)` (`:447`, `:428`) | the typed payload, with its provenance |
+| `success_wire_or_none(ctx)` | select the success branch and require its captured body |
 
 `_wire_body` delegates to `require_wire()` and has no serializer fallback (`:32`): a success
 result with no stashed wire means the dispatch bypassed the real pipeline, which is a defect
@@ -343,7 +343,7 @@ Each row names a mechanism that existed before the rework and no longer exists.
 | `env._run_mcp_wrapper`, which skipped the FastMCP middleware chain and captured no envelope | `_run_mcp_client` through the real FastMCP client |
 | Per-env `call_mcp` / `call_a2a` / `build_rest_body` / `parse_rest_response` — the hand-written quartet on ~33 env classes | one pair on the base, delegating to `_dispatch_core`; `deliver_*` as the allowlisted override point |
 | `env._last_wire_response` — one delivery with two channels | `DeliverResult(payload, wire_response)` |
-| `ctx["response"]` — a provenance-stripped payload copy with three writers and three meanings | `require_payload(ctx)` / `payload_or_none(ctx)`, plus the explicitly named `ctx["self_dispatched_response"]` |
+| `ctx["response"]` — a provenance-stripped payload copy with three writers and three meanings | `wire_dict(ctx)` / `wire_field(ctx, ...)` on the captured response |
 | The `model_dump()` fallback in the success-path readers | `require_wire()`, which raises |
 | A blanket `except Exception: ctx["error"] = exc` at each dispatch entry | `has_wire=False` plus `status == "transport_fault"` on the return value |
 | `AdCPTestClient.call(..., identity=...)` — an identity object on the test client | `credential=`, a headers dict |

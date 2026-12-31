@@ -16,7 +16,7 @@ from pytest_bdd import parsers, then
 
 from tests.bdd.steps._outcome_helpers import (
     assert_refusal_problems,
-    payload_or_none,
+    success_wire_or_none,
     wire_advisory_errors,
     wire_entry_errors,
     wire_error_dict,
@@ -120,6 +120,8 @@ def _wire_of(error: object) -> dict | None:
     """
     from tests.helpers import locate_envelope_error
 
+    if isinstance(error, dict):
+        return error
     envelope = getattr(error, "envelope", None)
     if not isinstance(envelope, dict):
         return None
@@ -473,18 +475,18 @@ def then_operation_fails(ctx: dict) -> None:
     if error is not None:
         _assert_meaningful_error(error)
         return
-    resp = payload_or_none(ctx)
-    if resp is not None and hasattr(resp, "errors") and resp.errors:
+    resp = success_wire_or_none(ctx)
+    if resp is not None and (advisories := wire_advisory_errors(ctx)):
         # Promote the first response error to ctx["error"] so downstream
         # Then steps (error_code, error_message) can find it.
-        first_error = resp.errors[0]
+        first_error = advisories[0]
         assert first_error is not None, "response.errors[0] is None — expected a concrete error object"
         _assert_meaningful_error(first_error)
         ctx["error"] = first_error
         return
     raise AssertionError(
         "Expected the operation to fail but no error was recorded. "
-        f"ctx keys: {list(ctx.keys())}, response: {payload_or_none(ctx)!r}"
+        f"ctx keys: {list(ctx.keys())}, response: {success_wire_or_none(ctx)!r}"
     )
 
 
@@ -520,11 +522,11 @@ def then_entire_sync_operation_fails(ctx: dict) -> None:
     """
     # ── Resolve the error object ────────────────────────────────────
     error = ctx.get("error")
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
 
     # Promote response.errors if no top-level error was captured
-    if error is None and resp is not None and hasattr(resp, "errors") and resp.errors:
-        first_error = resp.errors[0]
+    if error is None and resp is not None and (advisories := wire_advisory_errors(ctx)):
+        first_error = advisories[0]
         assert first_error is not None, "response.errors[0] is None -- expected a concrete error"
         ctx["error"] = first_error
         error = first_error
@@ -542,14 +544,13 @@ def then_entire_sync_operation_fails(ctx: dict) -> None:
     # If a response exists with item-level results, none may have succeeded.
     if resp is not None:
         for attr in ("catalogs", "results", "items"):
-            items = getattr(resp, attr, None)
+            items = resp.get(attr)
             if items is None:
                 continue
             successful = [
                 item
                 for item in items
-                if getattr(item, "action", None) not in (None, "failed", "error", "rejected")
-                or getattr(item, "status", None) == "success"
+                if item.get("action") not in (None, "failed", "error", "rejected") or item.get("status") == "success"
             ]
             assert not successful, (
                 f"Expected entire sync to fail but found {len(successful)} "
@@ -1423,7 +1424,7 @@ def then_terminal_failure(ctx: dict) -> None:
     error = ctx.get("error")
     assert error is not None, (
         "Expected a terminal failure but no error was recorded. "
-        f"ctx keys: {list(ctx.keys())}, response: {payload_or_none(ctx)!r}"
+        f"ctx keys: {list(ctx.keys())}, response: {success_wire_or_none(ctx)!r}"
     )
     _assert_meaningful_error(error)
     from src.core.exceptions import AdCPSalesAgentError
@@ -1619,11 +1620,11 @@ def _assert_no_new_media_buy(ctx: dict) -> None:
     3. Fallback: verify the operation errored (no response = no creation).
     """
     env = ctx["env"]
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
 
     # Strategy 1: if we got a response with media_buy_id, it should not be in DB
     if resp is not None:
-        mb_id = getattr(resp, "media_buy_id", None)
+        mb_id = resp.get("media_buy_id")
         if mb_id is not None:
             mb = env.get_media_buy(mb_id) if hasattr(env, "get_media_buy") else None
             assert mb is None, f"Expected no media buy to be created but found {mb_id} in database"
@@ -1636,7 +1637,7 @@ def _assert_no_new_media_buy(ctx: dict) -> None:
         return
 
     # Strategy 3: check that response doesn't indicate creation
-    if resp is not None and not hasattr(resp, "media_buy_id"):
+    if resp is not None and "media_buy_id" not in resp:
         return
 
     raise AssertionError(

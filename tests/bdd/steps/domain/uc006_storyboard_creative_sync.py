@@ -43,9 +43,10 @@ from tests.bdd.steps._outcome_helpers import (
     assert_listed_on_canonical_kind,
     assert_sync_entry_refused_and_not_stored,
     is_e2e,
-    payload_or_none,
     stored_creative_column,
+    success_wire_or_none,
     wire_dict,
+    wire_entry_errors,
 )
 from tests.bdd.steps.domain.uc006_sync_creatives import (
     _action_str,
@@ -332,29 +333,8 @@ def when_sync_creative_with_captured_format_id(ctx: dict) -> None:
 
 
 def _require_response(ctx: dict, expectation: str) -> object:
-    """Return the dispatch's typed payload, or FAIL — a dispatch error is never a "known gap".
-
-    Reads the dispatch's own ``TransportResult`` through ``payload_or_none``, so
-    the value arrives WITH its provenance instead of as a detached payload copy
-    that cannot tell a wire fact from an in-process reconstruction (enforced by
-    ``tests/unit/test_architecture_bdd_wire_discipline.py`` Check D).
-    ``payload_or_none`` — not ``require_payload`` — because the expectation-aware
-    diagnostic below is the whole point of this helper: it names WHAT was
-    expected and forbids swallowing the failure.
-
-    This replaces a ``_response_or_xfail`` helper that turned ANY dispatch
-    failure into a green xfail. Its docstring argued that an operation-level
-    exception "is itself evidence production has not implemented the graded
-    behavior" — but an exception is evidence of SOMETHING, and the step cannot
-    tell which: a 401 auth regression, a 500, a timeout and a harness wiring gap
-    all arrived here and all came out green.
-
-    A genuine known gap is registered exactly ONE way in this repo — a
-    scenario/Examples-row tag in the ratcheted ledger — never as a per-assertion
-    escape hatch inside a step body. So this asserts, and a real gap is ledgered
-    by tag instead.
-    """
-    resp = payload_or_none(ctx)
+    """Require a captured success body and name the expectation on failure."""
+    resp = success_wire_or_none(ctx)
     err = ctx.get("error")
     assert resp is not None, (
         f"Expected {expectation}, but the dispatch produced no response "
@@ -373,7 +353,7 @@ def _first_creative_result(ctx: dict, expectation: str) -> object:
     failure of the obligation, not a known gap to be tolerated.
     """
     resp = _require_response(ctx, expectation)
-    results = resp.creatives
+    results = resp["creatives"]
     assert results, f"Expected at least one per-creative result for {expectation}, got: {resp}"
     return results[0]
 
@@ -429,10 +409,10 @@ def then_per_creative_result_reports_action(ctx: dict, action: str) -> None:
     action reads as what production actually answered.
     """
     first = _first_creative_result(ctx, f'a per-creative result with action="{action}"')
-    actual = _action_str(first.action)
+    actual = _action_str(first["action"])
     assert actual == action, (
         f"expected per-creative action={action!r}, production returned {actual!r} "
-        f"(errors={first.errors!r}, warnings={first.warnings!r})"
+        f"(errors={wire_entry_errors(ctx, 'creatives', index=0)!r}, warnings={first.get('warnings')!r})"
     )
 
 
@@ -445,9 +425,9 @@ def then_per_creative_result_created_or_updated(ctx: dict) -> None:
     seller already recorded is conformantly answered either way.
     """
     first = _first_creative_result(ctx, 'a per-creative result with action="created" or "updated"')
-    actual = _action_str(first.action)
+    actual = _action_str(first["action"])
     assert actual in ("created", "updated"), (
-        f"expected per-creative action 'created' or 'updated', production returned {actual!r} (errors={first.errors!r})"
+        f"expected per-creative action 'created' or 'updated', production returned {actual!r} (errors={wire_entry_errors(ctx, 'creatives', index=0)!r})"
     )
 
 
@@ -455,17 +435,19 @@ def then_per_creative_result_created_or_updated(ctx: dict) -> None:
 def then_per_creative_result_not_failed(ctx: dict) -> None:
     """Assert the first per-creative result's action is NOT 'failed'."""
     first = _first_creative_result(ctx, 'a per-creative result with action != "failed"')
-    actual = _action_str(first.action)
-    assert actual != "failed", f"Expected action != 'failed', got 'failed' (errors={first.errors!r})"
+    actual = _action_str(first["action"])
+    assert actual != "failed", (
+        f"Expected action != 'failed', got 'failed' (errors={wire_entry_errors(ctx, 'creatives', index=0)!r})"
+    )
 
 
 @then('the per-creative result should NOT report action "failed" due to format_id rejection')
 def then_per_creative_result_not_failed_due_to_format_id(ctx: dict) -> None:
     """Assert the seller accepted its own advertised format_id (action != failed)."""
     first = _first_creative_result(ctx, "a per-creative result accepting the seller's own format_id")
-    actual = _action_str(first.action)
+    actual = _action_str(first["action"])
     assert actual != "failed", (
-        f"Seller rejected its own advertised format_id: action=failed, errors={first.errors!r} "
+        f"Seller rejected its own advertised format_id: action=failed, errors={wire_entry_errors(ctx, 'creatives', index=0)!r} "
         "(AdCP format_id roundtrip: seller MUST accept its own format_ids on sync_creatives)"
     )
 
@@ -480,8 +462,8 @@ def then_creatives_array_one_result_per_submitted(ctx: dict) -> None:
     """Assert response.creatives has exactly one entry per submitted creative."""
     resp = _require_response(ctx, "one per-creative result per submitted creative")
     submitted = ctx.get("creatives", [])
-    assert len(resp.creatives) == len(submitted), (
-        f"Expected {len(submitted)} per-creative results (one per submitted creative), got {len(resp.creatives)}"
+    assert len(resp["creatives"]) == len(submitted), (
+        f"Expected {len(submitted)} per-creative results (one per submitted creative), got {len(resp['creatives'])}"
     )
 
 
@@ -497,9 +479,9 @@ def then_every_result_exposes_action(ctx: dict) -> None:
     ledgered on its own scenario.
     """
     resp = _require_response(ctx, "per-creative results exposing an action")
-    assert resp.creatives, "Expected at least one per-creative result"
-    for result in resp.creatives:
-        assert result.action is not None, f"per-creative result {result.creative_id!r} has no action"
+    assert resp["creatives"], "Expected at least one per-creative result"
+    for result in resp["creatives"]:
+        assert result["action"] is not None, f"per-creative result {result['creative_id']!r} has no action"
 
 
 @then("every per-creative result should expose a status field")
@@ -511,8 +493,8 @@ def then_every_result_exposes_status(ctx: dict) -> None:
     per-creative ``status`` that state's advisory mirror.
     """
     resp = _require_response(ctx, "per-creative results exposing a status")
-    assert resp.creatives, "Expected at least one per-creative result"
-    missing = [r.creative_id for r in resp.creatives if r.status is None]
+    assert resp["creatives"], "Expected at least one per-creative result"
+    missing = [r["creative_id"] for r in resp["creatives"] if r.get("status") is None]
     assert not missing, f"per-creative results {missing!r} carry no status"
 
 
@@ -526,11 +508,11 @@ def then_status_present_exactly_when_not_failed_or_deleted(ctx: dict) -> None:
     as one dropping it from a created entry.
     """
     resp = _require_response(ctx, "a status on exactly the entries that are neither failed nor deleted")
-    assert resp.creatives, "Expected at least one per-creative result"
+    assert resp["creatives"], "Expected at least one per-creative result"
     wrong = [
-        (r.creative_id, _action_str(r.action), r.status)
-        for r in resp.creatives
-        if (r.status is None) != (_action_str(r.action) in ("failed", "deleted"))
+        (r["creative_id"], _action_str(r["action"]), r.get("status"))
+        for r in resp["creatives"]
+        if (r.get("status") is None) != (_action_str(r["action"]) in ("failed", "deleted"))
     ]
     assert not wrong, f"(creative_id, action, status) entries violating the status rule: {wrong!r}"
 
@@ -540,7 +522,7 @@ def then_every_action_value_in_set(ctx: dict, a1: str, a2: str, a3: str) -> None
     """Assert every per-creative action is one of the three listed values."""
     resp = _require_response(ctx, f'every action in ("{a1}", "{a2}", "{a3}")')
     allowed = {a1, a2, a3}
-    actions = [_action_str(result.action) for result in resp.creatives]
+    actions = [_action_str(result["action"]) for result in resp["creatives"]]
     assert all(a in allowed for a in actions), f"Expected every action in {allowed}, got {actions}"
 
 
@@ -554,9 +536,9 @@ def then_every_status_in_creative_status_enum(ctx: dict) -> None:
     from adcp.types.domains.enums.creative_status import CreativeStatus
 
     resp = _require_response(ctx, "every status drawn from the creative-status enum")
-    statuses = [result.status for result in resp.creatives]
+    statuses = [result.get("status") for result in resp["creatives"]]
     members = {member.value for member in CreativeStatus}
-    outside = [s for s in statuses if (s.value if hasattr(s, "value") else s) not in members]
+    outside = [s for s in statuses if (s) not in members]
     assert not outside, f"per-creative statuses {outside!r} are not CreativeStatus members ({sorted(members)})"
     valid = {member.value for member in CreativeStatus}
     assert all(s in valid for s in statuses if s is not None), f"Expected every status in {valid}, got {statuses}"
@@ -627,7 +609,7 @@ def then_format_id_roundtrips_verbatim(ctx: dict) -> None:
     env = ctx["env"]
 
     # ── PRIMARY: read the creative back over the wire ──────────────────────
-    entry = _listed_back(ctx, first.creative_id)
+    entry = _listed_back(ctx, first["creative_id"])
     # Both halves of the v3.1 federation pair are asserted UNCONDITIONALLY. The
     # agent_url half used to be gated on `if wire_agent_url is not None`, so a wire
     # that dropped agent_url — or flattened format_id back to a bare string —
@@ -650,8 +632,8 @@ def then_format_id_roundtrips_verbatim(ctx: dict) -> None:
     # ── REDUNDANT in-process check (localizes a wire/DB disagreement) ──────
     session = env.get_session()
     repo = CreativeRepository(session, env._tenant_id)
-    db_creative = repo.get_by_id(first.creative_id, env._principal_id)
-    assert db_creative is not None, f"Creative {first.creative_id!r} not found in DB after sync"
+    db_creative = repo.get_by_id(first["creative_id"], env._principal_id)
+    assert db_creative is not None, f"Creative {first['creative_id']!r} not found in DB after sync"
     # The row keeps the buyer's reference VERBATIM in ``legacy_format_id``; ``assertion`` is
     # that reference, which is the half this step grades. The canonical comparison key beside
     # it would answer a different question.

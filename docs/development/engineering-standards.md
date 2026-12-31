@@ -346,7 +346,7 @@ claims a thoroughness that never executes.
   methods and factories; `dispatch_request` performs the dispatch and is
   the only writer of the context keys it stores. Reach what it produced
   through the accessors in `tests/bdd/steps/_outcome_helpers.py`:
-  `require_payload` and `wire_field` for values, `assert_wire_rejection`
+  `wire_dict` and `wire_field` for values, `assert_wire_rejection`
   for refusals. They fail loudly when the dispatch is missing or errored,
   so a step cannot quietly assert nothing, and they read as the behavior
   being graded rather than as plumbing.

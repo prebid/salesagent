@@ -59,7 +59,7 @@ from pytest_bdd import given, parsers, then, when
 from tests.bdd.steps._outcome_helpers import (
     _require,
     error_envelope_or_none,
-    payload_or_none,
+    success_wire_or_none,
     wire_entry,
     wire_entry_errors,
 )
@@ -131,7 +131,7 @@ def _wire_error_envelope(ctx: dict) -> dict:
     envelope = error_envelope_or_none(ctx)
     assert envelope is not None, (
         "Expected a wire error envelope — the request was supposed to be refused. "
-        f"Got none; recorded error={ctx.get('error')!r}, response={payload_or_none(ctx)!r}"
+        f"Got none; recorded error={ctx.get('error')!r}, response={success_wire_or_none(ctx)!r}"
     )
     return envelope
 
@@ -543,9 +543,9 @@ def then_creative_rejected_per_item(ctx: dict, field: str) -> None:
     the destination (L1 point 6), so it is the only channel that can tell a
     buyer WHICH of up to 100 creatives to fix.
     """
-    # wire_entry / wire_entry_errors, not require_payload: the buyer's own view of
+    # wire_entry / wire_entry_errors, not wire_dict: the buyer's own view of
     # the response, so the assertion is graded at the level it CLAIMS to grade.
-    # require_payload hands back a dict on some transports and a typed model on
+    # wire_dict hands back a dict on some transports and a typed model on
     # others, which is why every read below used to re-decide the shape for itself
     # -- six dict-vs-model ladders in one step, each a private opinion about what
     # the harness happened to return.

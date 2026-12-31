@@ -20,8 +20,6 @@ from __future__ import annotations
 
 import pytest
 
-from src.core.schemas import SyncCreativesResponse
-from src.core.schemas.creative import SyncCreativeResult
 from tests.bdd.steps.domain.uc006_sync_creatives import then_proceed_with_resolved_account
 from tests.factories import CreativeFactory, PrincipalFactory
 from tests.harness import CreativeSyncEnv
@@ -42,13 +40,12 @@ def test_step_fails_when_creative_scoped_to_wrong_principal(integration_db):
         wrong = PrincipalFactory(tenant=tenant)
         CreativeFactory(tenant=tenant, principal=wrong, creative_id="cr1")
 
-        resp = SyncCreativesResponse(creatives=[SyncCreativeResult(creative_id="cr1", action="created")])
         ctx = {
             "env": env,
             # The payload key for a value produced WITHOUT dispatching — which is
             # what this test does: it drives the step directly to exercise its
             # principal-scoping logic, not a transport.
-            "self_dispatched_response": resp,
+            "wire_response": {"creatives": [{"creative_id": "cr1", "action": "created"}]},
             "creatives": [{"creative_id": "cr1"}],
             "principal_id": expected.principal_id,
         }
@@ -66,13 +63,12 @@ def test_step_passes_when_creative_scoped_to_resolved_principal(integration_db):
         tenant, resolved = env.setup_default_data()
         CreativeFactory(tenant=tenant, principal=resolved, creative_id="cr1")
 
-        resp = SyncCreativesResponse(creatives=[SyncCreativeResult(creative_id="cr1", action="created")])
         ctx = {
             "env": env,
             # The payload key for a value produced WITHOUT dispatching — which is
             # what this test does: it drives the step directly to exercise its
             # principal-scoping logic, not a transport.
-            "self_dispatched_response": resp,
+            "wire_response": {"creatives": [{"creative_id": "cr1", "action": "created"}]},
             "creatives": [{"creative_id": "cr1"}],
             "principal_id": resolved.principal_id,
         }

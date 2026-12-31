@@ -15,7 +15,7 @@ key and surfacing the recorded outcome. For ``error`` reading by
 ``response`` is NO LONGER one of these keys. The dispatch seams stopped writing
 it: a copy of the payload cannot tell a Then whether it holds a wire fact or an
 in-process reconstruction. Steps read the dispatch's own TransportResult through
-``require_payload`` / ``payload_or_none``, and
+``wire_field`` / ``wire_dict``, and
 ``test_architecture_bdd_wire_discipline``'s Check D bans BOTH the subscript and
 the ``ctx.get`` form outright — so pointing anyone at ``_require_response`` here
 would send them to re-open the retired key.

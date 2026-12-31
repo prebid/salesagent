@@ -997,19 +997,10 @@ def test_the_harness_breaker_write_seam_does_not_grow() -> None:
 # with three meanings — dispatch, modules calling production directly, and one
 # step stashing a REQUEST under it — so a reader could not know what it had.
 #
-# Steps read the dispatch's own TransportResult via require_payload /
-# payload_or_none. Modules that still call production directly stash under the
-# explicitly-named ctx["self_dispatched_response"], which the shared accessors
-# know about by name.
-_CTX_RESPONSE_KEY = "response"
+# A captured response is the sole source for a success assertion. Check helpers
+# and inline steps too, including the ones in tests/bdd/test_*.py.
+_CTX_RESPONSE_KEYS = {"response", "self_dispatched_response"}
 
-# Shrink-only. Every entry is a module whose When calls production DIRECTLY
-# rather than dispatching, with the GitHub issue tracking its migration. When a
-# module migrates its entry goes; nothing may be added.
-# EMPTY, and it stays that way. Every module migrated; the two that still call
-# production directly (uc011's _list_accounts_impl, FIXME(#1880)) stash under the
-# explicitly-named ctx["self_dispatched_response"], which the shared accessors
-# know by name — so they need no exemption from this check at all.
 _CTX_RESPONSE_ALLOWLIST: set[str] = set()
 
 
@@ -1040,7 +1031,7 @@ def _ctx_response_hits(tree: ast.AST) -> dict[str, list[int]]:
                 and isinstance(child.value, ast.Name)
                 and child.value.id == "ctx"
                 and isinstance(child.slice, ast.Constant)
-                and child.slice.value == _CTX_RESPONSE_KEY
+                and child.slice.value in _CTX_RESPONSE_KEYS
             ):
                 lines.append(child.lineno)
             # _require(ctx, "response") / any _require*(ctx, "response") helper —
@@ -1054,14 +1045,14 @@ def _ctx_response_hits(tree: ast.AST) -> dict[str, list[int]]:
                 and isinstance(child.args[0], ast.Name)
                 and child.args[0].id == "ctx"
                 and isinstance(child.args[1], ast.Constant)
-                and child.args[1].value == _CTX_RESPONSE_KEY
+                and child.args[1].value in _CTX_RESPONSE_KEYS
             ):
                 lines.append(child.lineno)
             # "response" in ctx — a membership test is a read of the same key
             elif (
                 isinstance(child, ast.Compare)
                 and isinstance(child.left, ast.Constant)
-                and child.left.value == _CTX_RESPONSE_KEY
+                and child.left.value in _CTX_RESPONSE_KEYS
                 and any(isinstance(op, ast.In) for op in child.ops)
                 and any(isinstance(c, ast.Name) and c.id == "ctx" for c in child.comparators)
             ):
@@ -1076,7 +1067,7 @@ def _ctx_response_hits(tree: ast.AST) -> dict[str, list[int]]:
                 and child.func.value.id == "ctx"
                 and child.args
                 and isinstance(child.args[0], ast.Constant)
-                and child.args[0].value == _CTX_RESPONSE_KEY
+                and child.args[0].value in _CTX_RESPONSE_KEYS
             ):
                 lines.append(child.lineno)
             # ctx.get("response")
@@ -1088,7 +1079,7 @@ def _ctx_response_hits(tree: ast.AST) -> dict[str, list[int]]:
                 and child.func.value.id == "ctx"
                 and child.args
                 and isinstance(child.args[0], ast.Constant)
-                and child.args[0].value == _CTX_RESPONSE_KEY
+                and child.args[0].value in _CTX_RESPONSE_KEYS
             ):
                 lines.append(child.lineno)
         if lines:
@@ -1098,28 +1089,69 @@ def _ctx_response_hits(tree: ast.AST) -> dict[str, list[int]]:
 
 def _find_ctx_response_access() -> set[str]:
     found: set[str] = set()
-    steps_root = _STEPS_DIR
+    steps_root = _STEPS_DIR.parent
     for path in sorted(steps_root.rglob("*.py")):
         rel_path = rel(path, steps_root)
-        if rel_path == "_outcome_helpers.py":
-            continue  # the accessors themselves; they are the sanctioned readers
         if _ctx_response_hits(ast.parse(path.read_text(encoding="utf-8"))):
             found.add(rel_path)
     return found
 
 
+def _typed_response_lines(tree: ast.AST) -> set[int]:
+    """Catch parsed result reads even in helpers, including an inline model_dump.
+
+    Factory.payload(...) constructs requests. Calls to that method are distinct
+    from reading a TransportResult.payload attribute.
+    """
+    calls = {node.func for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    hits = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr == "payload" and node not in calls:
+            hits.add(node.lineno)
+        if isinstance(node, ast.Name) and node.id in {"require_payload", "payload_or_none"}:
+            hits.add(node.lineno)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "getattr"
+            and len(node.args) >= 2
+            and isinstance(node.args[1], ast.Constant)
+            and node.args[1].value == "payload"
+        ):
+            hits.add(node.lineno)
+    return hits
+
+
 class TestNoProvenanceStrippedResponseCopy:
+    def test_success_checks_read_wire_values(self):
+        violations = []
+        for path in sorted(_STEPS_DIR.parent.rglob("*.py")):
+            for line in sorted(_typed_response_lines(ast.parse(path.read_text(encoding="utf-8")))):
+                violations.append(f"{rel(path, _TESTS_ROOT)}:{line}")
+        assert not violations, f"Use wire_dict, wire_field or result.require_wire() at {violations}"
+
+    @pytest.mark.parametrize(
+        "source",
+        [
+            'return ctx["result"].payload.accounts',
+            'return result.payload.model_dump(mode="json")',
+            'return getattr(result, "payload", None)',
+            "return require_payload(ctx)",
+            "return payload_or_none(ctx)",
+        ],
+    )
+    def test_parsed_values_are_detected_inside_helpers(self, source):
+        assert _typed_response_lines(ast.parse(f"def read(ctx):\n    {source}")) == {2}
+        assert not _typed_response_lines(ast.parse("request = RequestFactory.payload()"))
+
     def test_steps_read_the_dispatch_result_not_a_payload_copy(self):
         """No step module reads ctx["response"] in any of its five access forms."""
         assert_violations_match_allowlist(
             {(module,) for module in _find_ctx_response_access()},
             {(module,) for module in _CTX_RESPONSE_ALLOWLIST},
             fix_hint=(
-                "A Then reading ctx['response'] cannot tell a wire fact from an in-process "
-                "reconstruction. Read the dispatch's TransportResult instead — require_payload(ctx) "
-                "when a payload is required, payload_or_none(ctx) when the step branches on which "
-                "path ran. Modules whose When calls production directly stash under "
-                "ctx['self_dispatched_response'], which those accessors know by name."
+                "Read the captured body through wire_dict or wire_field. "
+                "Use success_wire_or_none to select between success and rejection."
             ),
         )
 

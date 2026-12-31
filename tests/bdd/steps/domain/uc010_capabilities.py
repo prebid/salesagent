@@ -26,8 +26,7 @@ from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
     WIRE_MISSING,
-    payload_or_none,
-    require_payload,
+    success_wire_or_none,
     wire_absent,
     wire_absent_or_false,
     wire_dict,
@@ -670,15 +669,15 @@ def _call_capabilities(ctx: dict, **kwargs: Any) -> None:
     ``ctx["credential"]`` (the no-auth and no-tenant Givens) is honored by
     ``dispatch_request`` itself. This funnel appends each dispatch's typed payload to
     ctx["response_history"] for dual-call comparisons. The payload comes from
-    payload_or_none, which reads THIS dispatch's TransportResult: it is None exactly
+    success_wire_or_none, which reads THIS dispatch's TransportResult: it is None exactly
     when the dispatch errored (or never happened), which is the distinction the
     dual-call Then grades.
     """
     dispatch_request(ctx, **kwargs)
-    # payload_or_none: the history records BOTH outcomes, so a dispatch that
+    # success_wire_or_none: the history records BOTH outcomes, so a dispatch that
     # errored must contribute an (None, error) tuple rather than raise here —
     # then_dual_call_identity is the step that grades presence.
-    ctx.setdefault("response_history", []).append((payload_or_none(ctx), ctx.get("error")))
+    ctx.setdefault("response_history", []).append((success_wire_or_none(ctx), ctx.get("error")))
 
 
 @when("the Buyer Agent calls get_adcp_capabilities")
@@ -1262,10 +1261,10 @@ def then_media_buy_section_state(ctx: dict, section: str, state: str) -> None:
 
     Every row of @T-UC-010-degradation-sections REQUIRES a completed dispatch — the
     adapter/capability state under test changes which SECTIONS are emitted, never
-    whether a response is emitted — so require_payload takes the verdict on the
+    whether a response is emitted — so wire_dict takes the verdict on the
     errored path up front, naming the recorded error, instead of leaving the branch
     below to decide nothing."""
-    require_payload(ctx)
+    wire_dict(ctx)
     path = f"media_buy.{section}"
     if state == "absent":
         wire_absent(ctx, path)
@@ -1433,7 +1432,7 @@ def then_success_carries_sections(ctx: dict) -> None:
     silent return here would have reported "verified" for a dispatch that never
     produced a response at all.
     """
-    if payload_or_none(ctx) is None:
+    if success_wire_or_none(ctx) is None:
         ctx["result"].assert_wire_error("AUTH_INVALID", recovery="terminal")
     else:
         _assert_wire_paths_present(ctx, "adcp.major_versions", "adcp.idempotency", "supported_protocols", "media_buy")
@@ -1446,7 +1445,7 @@ def then_dual_call_identity(ctx: dict) -> None:
     dumps = []
     for response, error in history:
         assert response is not None, f"one of the dual calls errored: {error!r}"
-        data = response.model_dump(mode="json")
+        data = response.copy()
         for volatile in ("last_updated", "context", "context_id", "timestamp"):
             data.pop(volatile, None)
         dumps.append(data)

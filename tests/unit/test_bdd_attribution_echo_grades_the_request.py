@@ -12,7 +12,7 @@ THIS FILE EXISTS BECAUSE THE SCENARIO CANNOT GRADE THE REPAIR TODAY.
 @T-UC-004-attr-supported is red upstream on a production INTERNAL_ERROR from
 /api/v1/media-buys/delivery (salesagent-ioxoc), red identically before and after the
 repair, so execution never reaches this Then. These three cases drive the step directly
-through the ``self_dispatched_response`` seam ``require_payload`` already honours. When
+with a captured wire body. When
 ioxoc lands the scenario grades it end to end and this file is still the cheaper place
 to see WHICH discrimination is being made.
 
@@ -22,25 +22,20 @@ The middle case is the one that matters: a response echoing 7 days against a req
 
 from __future__ import annotations
 
-import types
-
 import pytest
 
 from tests.bdd.steps.domain.uc004_delivery import then_attribution_echo
 
 
-def _response(interval: int, unit: str) -> types.SimpleNamespace:
-    """The shape the step reads: deliveries present, attribution_window.post_click set."""
-    return types.SimpleNamespace(
-        media_buy_deliveries=[types.SimpleNamespace(media_buy_id="mb-001")],
-        attribution_window=types.SimpleNamespace(
-            post_click=types.SimpleNamespace(interval=interval, unit=unit),
-        ),
-    )
+def _response(interval: int, unit: str) -> dict:
+    return {
+        "media_buy_deliveries": [{"media_buy_id": "mb-001"}],
+        "attribution_window": {"post_click": {"interval": interval, "unit": unit}},
+    }
 
 
 def _ctx(*, response, request_attribution=...) -> dict:
-    ctx: dict = {"self_dispatched_response": response}
+    ctx: dict = {"wire_response": response}
     if request_attribution is not ...:
         ctx["request_attribution"] = request_attribution
     return ctx
