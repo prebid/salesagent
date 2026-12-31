@@ -461,27 +461,24 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             # generator that would repair it is never called.
             if getattr(product_obj, "is_dynamic_variant", False):
                 activation_key = getattr(product_obj, "activation_key", None)
-                if not activation_key or not activation_key_can_target(
-                    activation_key, targeting_key_ids, axe_include_key
-                ):
+                if not activation_key_can_target(activation_key, targeting_key_ids, axe_include_key):
                     logger.warning(
                         f"Dynamic variant {product_obj.product_id} has a missing or unapplicable activation key "
                         "for GAM targeting; omitting it from the catalogue"
                     )
                     continue
                 if product_obj.parent_product_id:
-                    if not product_obj.pricing_options or not product_obj.allowed_principal_ids or activation_key:
-                        template = templates_by_id.get(product_obj.parent_product_id)
-                        if template is None:
-                            template = uow.products.get_by_id_with_pricing(product_obj.parent_product_id)
-                        if template is not None:
-                            product_obj = repair_variant_from_template(
-                                product_obj,
-                                template,
-                                uow.products,
-                                targeting_key_ids=targeting_key_ids,
-                                axe_include_key=axe_include_key,
-                            )
+                    template = templates_by_id.get(product_obj.parent_product_id)
+                    if template is None:
+                        template = uow.products.get_by_id_with_pricing(product_obj.parent_product_id)
+                    if template is not None:
+                        product_obj = repair_variant_from_template(
+                            product_obj,
+                            template,
+                            uow.products,
+                            targeting_key_ids=targeting_key_ids,
+                            axe_include_key=axe_include_key,
+                        )
             try:
                 validated_product = convert_product_model_to_schema(
                     product_obj, adapter_type=tenant_adapter_type, publisher_properties=offered.publisher_properties
@@ -525,6 +522,12 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             if variant_ids:
                 with ProductUoW(tenant.tenant_id) as variant_uow:
                     for offered_variant in variant_uow.list_offered(variant_ids):
+                        # Generation and conversion read separate snapshots. Recheck
+                        # the stored key before a refreshed ID re-enters the catalogue.
+                        if not activation_key_can_target(
+                            offered_variant.product.activation_key, targeting_key_ids, axe_include_key
+                        ):
+                            continue
                         fresh_variants.append(
                             convert_product_model_to_schema(
                                 offered_variant.product,

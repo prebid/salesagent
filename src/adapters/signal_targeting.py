@@ -100,9 +100,9 @@ def activation_key_can_target(
     targeting_key_ids: dict | None = None,
     axe_include_key: str | None = None,
 ) -> bool:
-    """True when *activation_key* can be applied, or when there is no activation key."""
+    """A dynamic variant needs a stored key that GAM can turn into a criterion."""
     if not activation_key:
-        return True
+        return False
     return activation_criterion(activation_key, targeting_key_ids, axe_include_key) is not None
 
 

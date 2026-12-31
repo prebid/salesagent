@@ -512,9 +512,7 @@ class GoogleAdManager(AdServerAdapter):
                         # map its key.
                         adapter_config = AdapterConfigRepository(db_session, self.tenant_id).find_by_tenant()
                         targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
-                        if not activation_key or not activation_key_can_target(
-                            activation_key, targeting_key_ids, axe_include_key
-                        ):
+                        if not activation_key_can_target(activation_key, targeting_key_ids, axe_include_key):
                             logger.error(
                                 f"Dynamic variant {product.product_id} has no usable activation key "
                                 "with the tenant's GAM targeting settings; refusing booking"

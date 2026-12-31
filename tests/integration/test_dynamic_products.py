@@ -1099,26 +1099,25 @@ class TestDynamicVariantPricingAndResponse:
             properties=selector,
         )
         PricingOptionFactory(product=template)
-        variant_id = generate_variant_id(
-            template.product_id,
-            {"type": "key_value", "key": "11001", "value": "inv_2993_repair"},
-        )
-        ProductFactory(
-            tenant=tenant,
-            product_id=variant_id,
-            is_dynamic=False,
-            is_dynamic_variant=True,
-            parent_product_id=template.product_id,
-            implementation_config={"priority": 8},
-            allowed_principal_ids=None,
-        )
-        SignalsAgentFactory(tenant=tenant, agent_url="https://signals.example.com/mcp", enabled=True)
         signal = _make_signal(
             segment_id="seg_2993_profile_inventory_repair",
             name="Profile Inventory Repair",
             value="inv_2993_repair",
             agent_url=tenant.agent_url,
         )
+        activation_key = signal["deployments"][0]["activation_key"]
+        variant_id = generate_variant_id(template.product_id, activation_key)
+        ProductFactory(
+            tenant=tenant,
+            product_id=variant_id,
+            is_dynamic=False,
+            is_dynamic_variant=True,
+            parent_product_id=template.product_id,
+            activation_key=activation_key,
+            implementation_config={"priority": 8},
+            allowed_principal_ids=None,
+        )
+        SignalsAgentFactory(tenant=tenant, agent_url="https://signals.example.com/mcp", enabled=True)
         real_registry = SignalsAgentRegistry()
         with (
             patch.object(SignalsAgentRegistry, "_fetch_signals_operator", AsyncMock(return_value=[signal])),
@@ -1392,8 +1391,9 @@ class TestSignalActivationTargetingGuards:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("activation_key", "label"), [(None, "none"), ({}, "empty")])
+    @pytest.mark.parametrize("reload_variant", [False, True], ids=["initial", "reloaded"])
     async def test_stale_legacy_variant_with_missing_or_empty_key_is_not_offered(
-        self, integration_db, activation_key, label
+        self, integration_db, activation_key, label, reload_variant
     ):
         from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
         from tests.harness.product import ProductEnv
@@ -1425,7 +1425,8 @@ class TestSignalActivationTargetingGuards:
             )
             static_product = ProductFactory(tenant=tenant, product_id=static_id)
             PricingOptionFactory(product=static_product)
-            env.mock["dynamic_variants"].return_value = []
+            # A returned ID can outlive the key between generation and the fresh catalogue read.
+            env.mock["dynamic_variants"].return_value = [variant_id] if reload_variant else []
 
             response = await env.call_impl(brief="test brief")
 

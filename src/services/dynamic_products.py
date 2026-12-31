@@ -216,7 +216,10 @@ def generate_variants_from_signals(
             existing = products.get_by_id_with_pricing(variant_id)
 
             if existing:
-                # Update existing variant
+                # Booking reads the stored key. A live signal with the same ID cannot
+                # make a keyless row bookable or earn it a slot under max_variants.
+                if not activation_key_can_target(existing.activation_key, targeting_key_ids, axe_include_key):
+                    continue
                 existing.last_synced_at = datetime.now(UTC)
                 # Extend expiration if still active
                 ttl_days = template.variant_ttl_days or 30
@@ -380,8 +383,6 @@ def _variant_targeting_needs_repair(
 ) -> tuple[bool, dict | None]:
     """Whether *variant* needs its signal targeting merged, and the merged config."""
     activation_key = variant.activation_key
-    if not activation_key:
-        return False, None
     if not activation_key_can_target(activation_key, targeting_key_ids, axe_include_key):
         return False, None
     base_config = variant.implementation_config or template.effective_implementation_config

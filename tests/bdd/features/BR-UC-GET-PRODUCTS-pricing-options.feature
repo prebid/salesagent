@@ -43,6 +43,20 @@ Feature: Pricing options a seller stores are announced to buyers on the wire
     Then the buyer receives the dynamic variant "tmpl_dyn_1__variant_79bce2c0" with the pricing option "cpm_usd_fixed"
 
 
+  @T-UC-GET-PRODUCTS-dynamic-variant-refresh @pricing_option_announcement @requires_db
+  Scenario Outline: a dynamic refresh spends its one slot on a bookable variant
+    # The seller must be able to book a product it offers. The first live signal
+    # matches a stored variant, and the second would create a new one.
+    Given a single-slot template whose first variant has a <stored> activation key
+    When the buyer requests products
+    Then the buyer receives only the <choice> signal variant and still sees the static product
+
+    Examples:
+      | stored  | choice |
+      | missing | second |
+      | empty   | second |
+      | valid   | first  |
+
   @T-UC-GET-PRODUCTS-pricing-fixed @pricing_option_announcement @requires_db
   Scenario Outline: a stored fixed <pricing_model> option reaches the buyer intact
     Given the seller stores a fixed "<pricing_model>" pricing option at <rate> "USD" with parameters <parameters>
