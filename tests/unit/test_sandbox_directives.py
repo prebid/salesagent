@@ -16,6 +16,7 @@ import pytest
 from adcp.types import BuyingMode
 
 from src.compliance_testing.sandbox_directives import (
+    DIRECTIVE_TTL_SECONDS,
     GET_PRODUCTS,
     RejectedArm,
     SandboxDirectives,
@@ -26,6 +27,7 @@ from src.core.product_conversion import default_reporting_capabilities
 from src.core.resolved_identity import AccountIdentity, PublicIdentity
 from src.core.schemas import (
     Account,
+    Format,
     GetProductsRejected,
     GetProductsRequest,
     GetProductsResponse,
@@ -107,6 +109,7 @@ def test_the_read_for_a_non_sandbox_caller_touches_no_shared_state(caller: Any) 
     store._lock = _UntouchableLock()  # type: ignore[assignment]
     identity: PublicIdentity = caller()
     assert store.take_get_products(_brief(), identity) is None
+    assert store.seeded_creative_formats(identity) == []
 
 
 def test_a_directive_is_scoped_to_one_account_and_one_caller() -> None:
@@ -332,3 +335,71 @@ def test_a_bare_assertion_on_force_get_products_arm_still_writes_nothing(monkeyp
     result = asyncio.run(dispatch(SalesAgentControllerStore(None, caller=caller), req, sandbox=True))
     assert (result["success"], result["error"]) == (False, "FORBIDDEN")
     assert store._arms == {} and store._outages == {}
+
+
+def _seeded(format_id: str = "pagination_integrity_format_1", name: str = "Format A") -> Format:
+    fmt = Format.model_validate(
+        {"format_id": {"agent_url": "https://creative.adcontextprotocol.org", "id": format_id}, "name": name}
+    )
+    return fmt
+
+
+def test_a_format_under_a_live_accounts_key_is_never_listed() -> None:
+    """Same tenant, principal and account id; only the mode differs. The live caller lists nothing."""
+    store = SandboxDirectives()
+    store.seed_creative_format(_caller(sandbox=True), _seeded())
+    assert store.seeded_creative_formats(_caller(sandbox=False)) == []
+    assert [f.format_id.id for f in store.seeded_creative_formats(_caller(sandbox=True))] == [
+        "pagination_integrity_format_1"
+    ]
+
+
+def test_a_live_account_cannot_be_given_a_format() -> None:
+    with pytest.raises(ValueError, match="sandbox account"):
+        SandboxDirectives().seed_creative_format(_caller(sandbox=False), _seeded())
+
+
+def test_nothing_seeded_lists_nothing_for_a_sandbox_account() -> None:
+    assert SandboxDirectives().seeded_creative_formats(_caller(sandbox=True)) == []
+
+
+def test_a_format_is_scoped_to_one_account() -> None:
+    store = SandboxDirectives()
+    store.seed_creative_format(_caller(sandbox=True), _seeded())
+    assert store.seeded_creative_formats(_caller(sandbox=True, account_id="acct_other")) == []
+
+
+def test_a_read_does_not_consume_a_format() -> None:
+    store = SandboxDirectives()
+    store.seed_creative_format(_caller(sandbox=True), _seeded())
+    store.seeded_creative_formats(_caller(sandbox=True))
+    assert len(store.seeded_creative_formats(_caller(sandbox=True))) == 1
+
+
+def test_an_equivalent_reseed_is_kept_and_a_diverging_one_is_not_stored() -> None:
+    store = SandboxDirectives()
+    assert store.seed_creative_format(_caller(sandbox=True), _seeded()) is None
+    assert store.seed_creative_format(_caller(sandbox=True), _seeded()) == _seeded()
+    previous = store.seed_creative_format(_caller(sandbox=True), _seeded(name="Renamed"))
+    assert previous is not None and previous.name == "Format A"
+    assert [f.name for f in store.seeded_creative_formats(_caller(sandbox=True))] == ["Format A"]
+
+
+def test_a_seeded_format_expires() -> None:
+    clock = _Clock()
+    store = SandboxDirectives(clock=clock)
+    store.seed_creative_format(_caller(sandbox=True), _seeded())
+    clock.now += DIRECTIVE_TTL_SECONDS + 1
+    assert store.seeded_creative_formats(_caller(sandbox=True)) == []
+    assert store.seed_creative_format(_caller(sandbox=True), _seeded(name="Renamed")) is None
+
+
+def test_expired_formats_are_dropped_from_the_store() -> None:
+    """Expiry bounds what the store holds, not only what it lists."""
+    clock = _Clock()
+    store = SandboxDirectives(clock=clock)
+    for n in range(50):
+        store.seed_creative_format(_caller(sandbox=True), _seeded(format_id=f"f{n}"))
+    clock.now += DIRECTIVE_TTL_SECONDS + 1
+    assert store.seeded_creative_formats(_caller(sandbox=True)) == []
+    assert store._formats == {}

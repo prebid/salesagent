@@ -32,3 +32,6 @@ TOOL_NAME = "comply_test_controller"
 __all__ = ["SCENARIOS", "TOOL_NAME", "ComplyTestControllerRequest", "_comply_test_controller_impl"]
 
 from src.compliance_testing.sandbox_directives import wrap_get_products as wrap_get_products
+from src.compliance_testing.scenarios.creative_formats import (
+    controller_list_formats_impl as controller_list_formats_impl,
+)

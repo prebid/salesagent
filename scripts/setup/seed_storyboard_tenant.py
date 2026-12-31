@@ -148,7 +148,7 @@ def kit_property_domains() -> tuple[str, ...]:
     return domains
 
 
-def kit_account_references() -> tuple[tuple[str, str, bool], ...]:
+def _kit_accounts() -> tuple[tuple[tuple[str, str, bool], ...], tuple[str, ...]]:
     """The (brand_domain, operator, sandbox) accounts the storyboards will ASK FOR.
 
     Read from the bundle, for the same reason the inventory is: a hand-written copy is
@@ -190,7 +190,9 @@ def kit_account_references() -> tuple[tuple[str, str, bool], ...]:
             kit_domains.add(domain)
 
     references: set[tuple[str, str, bool]] = set()
-    for path in sorted((compliance / "domains").rglob("*.yaml")):
+    literal: set[str] = set()
+    created: set[str] = set()
+    for path in sorted(path for group in ("domains", "universal") for path in (compliance / group).rglob("*.yaml")):
         try:
             board = yaml.safe_load(path.read_text(encoding="utf-8"))
         except yaml.YAMLError:
@@ -199,7 +201,18 @@ def kit_account_references() -> tuple[tuple[str, str, bool], ...]:
             continue
         for phase in board.get("phases") or []:
             for step in phase.get("steps") or []:
-                account = (step.get("sample_request") or {}).get("account") or {}
+                request = step.get("sample_request") or {}
+                account = request.get("account") or {}
+                if not isinstance(account, dict):
+                    continue
+                key = account.get("account_id")
+                if isinstance(key, str) and key and "$" not in key and "{" not in key:
+                    if request.get("scenario") == "seed_account":
+                        created.add(key)
+                    elif account.get("sandbox") is True or (
+                        "sandbox" not in account and (board.get("prerequisites") or {}).get("controller_seeding")
+                    ):
+                        literal.add(key)
                 domain = (account.get("brand") or {}).get("domain")
                 operator = account.get("operator")
                 if domain in kit_domains and operator:
@@ -210,7 +223,17 @@ def kit_account_references() -> tuple[tuple[str, str, bool], ...]:
             "no storyboard step names an account whose brand a test kit declares; "
             "every account-bearing step would answer ACCOUNT_NOT_FOUND."
         )
-    return tuple(sorted(references))
+    return tuple(sorted(references)), tuple(sorted(literal - created))
+
+
+def kit_account_references() -> tuple[tuple[str, str, bool], ...]:
+    """Natural account keys required by the runner."""
+    return _kit_accounts()[0]
+
+
+def kit_literal_account_ids() -> tuple[str, ...]:
+    """Sandbox fixture IDs the runner references without creating."""
+    return _kit_accounts()[1]
 
 
 #: The live-mode principal ``universal/comply-controller-mode-gate.yaml`` authenticates as.
@@ -296,7 +319,8 @@ def seed_storyboard_tenant() -> str:
     if (failure := materialize_bundle()) is not None:
         raise FileNotFoundError(failure)
     domains = kit_property_domains()
-    accounts = sorted({*kit_account_references(), RUNNER_CONTROLLER_ACCOUNT})
+    references, literal_ids = _kit_accounts()
+    accounts = sorted({*references, RUNNER_CONTROLLER_ACCOUNT})
     account_sandbox = kit_declares_sandbox()
     passthrough_only = kit_runner_is_passthrough_only()
 
@@ -405,10 +429,28 @@ def seed_storyboard_tenant() -> str:
             existing_principal.billing_passthrough_only = passthrough_only
             print(f"  ✓ Principal already exists (ID: {principal_id})")
 
+        repo = AccountRepository(session, tenant_id)
+
+        def grant(holder: str, account_id: str) -> None:
+            if not repo.has_access(holder, account_id):
+                repo.grant_access(holder, account_id)
+
+        for literal_id in literal_ids:
+            existing_account = session.scalars(
+                select(Account).filter_by(tenant_id=tenant_id, account_id=literal_id)
+            ).first()
+            if existing_account is None:
+                session.add(
+                    Account(tenant_id=tenant_id, account_id=literal_id, name=literal_id, status="active", sandbox=True)
+                )
+                session.flush()
+            elif not existing_account.sandbox:
+                raise ValueError(f"Sandbox fixture {literal_id} collides with a live account")
+            grant(principal_id, literal_id)
+
         # THE ACCOUNTS THE RUNNER WILL ASK FOR, and a grant for each. Resolution is
         # access-scoped, so an account row alone answers AUTHORIZATION_ERROR — the grant is
         # what makes it resolvable.
-        repo = AccountRepository(session, tenant_id)
         account_ids = {}
         for brand_domain, operator, sandbox in accounts:
             # Reuse handles from previous runs even when the ID scheme has changed.
@@ -432,8 +474,7 @@ def seed_storyboard_tenant() -> str:
                 # order the INSERTs by, so the parent must be on the database first.
                 session.flush()
 
-            if not repo.has_access(principal_id, account_id):
-                repo.grant_access(principal_id, account_id)
+            grant(principal_id, account_id)
         print(f"  ✓ {len(accounts)} account(s) + grants: {', '.join(account_ids.values())}")
 
         # The LIVE-MODE principal (comply-controller-mode-gate.yaml), granted only the live
@@ -449,12 +490,8 @@ def seed_storyboard_tenant() -> str:
             )
             session.flush()
         for (brand_domain, _operator, sandbox), account_id in account_ids.items():
-            if (
-                not sandbox
-                and brand_domain == live_domain
-                and not repo.has_access(live_principal.principal_id, account_id)
-            ):
-                repo.grant_access(live_principal.principal_id, account_id)
+            if not sandbox and brand_domain == live_domain:
+                grant(live_principal.principal_id, account_id)
         print(f"  ✓ Live-mode principal for the controller's mode gate ({LIVE_MODE_TEST_KIT})")
 
         now = datetime.now(UTC)

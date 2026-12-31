@@ -1520,3 +1520,15 @@ Feature: BR-UC-005 Discover Creative Formats
     # declarations (@T-UC-005-local-product-projection), so a seller with no product lists
     # nothing and the non-empty precondition had no state to stand on.
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/core/format-id.json
+
+  @T-UC-005-controller-pagination
+  Scenario: Controller formats appear once each across two sandbox pages
+    Given the controller seeds two formats for the sandbox account
+    When the sandbox buyer lists the two controller formats one at a time
+    Then the second page completes the list without repeating the first format
+
+  @T-UC-005-controller-production
+  Scenario: Controller formats are absent from the production account
+    Given the controller seeds two formats for the sandbox account
+    When the production buyer lists the two controller formats
+    Then the production account receives neither controller format

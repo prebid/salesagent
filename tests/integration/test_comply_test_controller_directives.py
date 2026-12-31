@@ -19,21 +19,10 @@ import pytest
 
 from tests.harness.comply_test_controller import ComplyTestControllerEnv
 
-pytestmark = pytest.mark.requires_db
+pytestmark = [pytest.mark.requires_db, pytest.mark.usefixtures("_fresh_state")]
 
 _REASON = "The requested budget is below the minimum for this inventory."
 _TASK_ID = "task_async_products_acme_q3"
-
-
-@pytest.fixture(autouse=True)
-def _fresh_state(monkeypatch: pytest.MonkeyPatch):
-    from src.compliance_testing import sandbox_directives
-    from src.compliance_testing.scenarios import directives as directive_scenarios
-
-    store = sandbox_directives.SandboxDirectives()
-    for module in (sandbox_directives, directive_scenarios):
-        monkeypatch.setattr(module, "SANDBOX_DIRECTIVES", store)
-    return store
 
 
 def _account(env: ComplyTestControllerEnv, *, sandbox: bool = True):

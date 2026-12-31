@@ -395,6 +395,9 @@ def _install_compliance_testing() -> None:
     _TOOLS["get_products"] = replace(
         _TOOLS["get_products"], impl=compliance_testing.wrap_get_products(_get_products_impl)
     )
+    _TOOLS["list_creative_formats"] = replace(
+        _TOOLS["list_creative_formats"], impl=compliance_testing.controller_list_formats_impl
+    )
     _COMPLIANCE_TESTING_SCENARIOS = compliance_testing.SCENARIOS
 
 

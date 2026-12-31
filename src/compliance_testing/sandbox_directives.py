@@ -16,6 +16,7 @@ from src.core.errors.details import StaleResponseDetails
 from src.core.resolved_identity import PublicIdentity, ResolvedIdentity
 from src.core.schemas import (
     Error,
+    Format,
     GetProductsRejected,
     GetProductsRequest,
     GetProductsResponse,
@@ -118,6 +119,7 @@ class SandboxDirectives:
     """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._formats: dict[_AccountKey, dict[str, tuple[Format, float]]] = {}
         self._clock = clock
         self._lock = threading.Lock()
         self._arms: dict[_AccountKey, tuple[GetProductsArm, float]] = {}
@@ -152,6 +154,54 @@ class SandboxDirectives:
                 outage,
                 self._clock() + DIRECTIVE_TTL_SECONDS,
             )
+
+    def seed_creative_format(self, account: ResolvedIdentity, seeded: Format) -> Format | None:
+        """Hold *seeded* for *account*'s ``list_creative_formats``, unless a different fixture holds its id.
+
+        Returns the unexpired format already held under the same ``format_id``, or None. When
+        that one came from a different fixture it is kept and *seeded* is not stored, so the
+        caller can refuse the re-seed (comply-test-controller.mdx, "Seeding semantics and
+        ordering": an equivalent re-seed succeeds, a diverging one is ``INVALID_PARAMS``). A
+        seeded format is listed until it expires; a read does not consume it.
+        """
+        key = _sandbox_key(account)
+        format_id = seeded.format_id.id
+        now = self._clock()
+        with self._lock:
+            held = self._live_formats(key, now)
+            entry = held.get(format_id)
+            previous = entry[0] if entry is not None else None
+            if previous is None or previous == seeded:
+                held[format_id] = (seeded, now + DIRECTIVE_TTL_SECONDS)
+                self._formats[key] = held
+        return previous
+
+    def seeded_creative_formats(self, identity: PublicIdentity) -> list[Format]:
+        """THE SEAM ``list_creative_formats`` reads: the formats seeded for this caller's sandbox account.
+
+        Empty for every caller whose account is not sandbox, decided before anything else is
+        read, as :meth:`take_get_products` decides.
+        """
+        if not identity.in_sandbox:
+            return []
+        assert isinstance(identity, ResolvedIdentity)  # in_sandbox is True only on a resolved account
+        key = identity.replay_scope()
+        now = self._clock()
+        with self._lock:
+            return [seeded for seeded, _ in self._live_formats(key, now).values()]
+
+    def _live_formats(self, key: _AccountKey, now: float) -> dict[str, tuple[Format, float]]:
+        """*key*'s unexpired seeded formats, after dropping the expired ones (and an emptied account) from the store.
+
+        Called with the lock held. Pruning on every access is what bounds the store to what the
+        TTL lets live, however many distinct formats a long-running sandbox server is sent.
+        """
+        held = {format_id: entry for format_id, entry in self._formats.get(key, {}).items() if entry[1] >= now}
+        if held:
+            self._formats[key] = held
+        else:
+            self._formats.pop(key, None)
+        return held
 
     def take_get_products(self, req: GetProductsRequest, identity: PublicIdentity) -> GetProductsDirective | None:
         """THE SEAM ``get_products`` reads: the directive this call consumes, or ``None``.

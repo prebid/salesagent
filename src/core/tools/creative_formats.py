@@ -8,7 +8,8 @@ import asyncio
 import concurrent.futures
 import logging
 import time
-from typing import TYPE_CHECKING
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING, Any, Protocol
 
 from adcp.types import CreativeAgentCapability
 from adcp.types.legacy import LegacyFormat as AdcpFormat
@@ -73,6 +74,7 @@ from src.core.schemas import Error as AdCPResponseError
 if TYPE_CHECKING:
     from src.core.creative_agent_registry import FormatFetchResult
 from src.core.schemas import (
+    Format,
     ListCreativeFormatsRequest,
     ListCreativeFormatsResponse,
     canonical_agent_url,
@@ -80,383 +82,414 @@ from src.core.schemas import (
 )
 
 
-def _list_creative_formats_impl(
-    req: ListCreativeFormatsRequest | None, identity: PublicIdentity
-) -> ListCreativeFormatsResponse:
-    """The deprecated 3.x compatibility list: the named formats this seller's products declare.
+def catalogue_lists_format(registry: Any, declared: dict[str, set[str]], candidate: AdcpFormat) -> bool:
+    """Resolve declared agent aliases identically at registration and list time."""
+    key = candidate.format_id.id
+    return any(registry.lists_format(candidate, url, key) for url in declared.get(key, ()))
 
-    A PROJECTION OF THE PRODUCTS, never a catalogue of its own. media-buy/specification.mdx
-    § Canonical creative-format discovery: "Compatibility `list_creative_formats` responses
-    MAY be projected from canonical declarations for older 3.x peers, but MUST NOT be
-    independently authored", and creative/sales-agent-creative-capabilities.mdx §
-    Compatibility: "The projection must be derived; it must not become a second authored
-    catalog." So a format is listed when some product's served contract names it -- the
-    ``format_ids`` projection a canonical product's declarations assert through
-    ``v1_format_ref``, or the arm a legacy-only product authored (:func:`_declared_formats`)
-    -- and the entry is that format's definition as its creative agent (or the adapter that
-    serves it in process) publishes it. A format an agent publishes that no product declares
-    is not this seller's to list, and a declared reference no agent defines has no
-    definition to project, so it is omitted rather than invented.
 
-    Filters on what the request declares: format_ids, name_search, asset_types,
-    the dimension and responsive filters, wcag_level, disclosure_positions,
-    disclosure_persistence, output_format_ids and input_format_ids, each narrowing the same list in turn so
-    several filters AND together. `type` is not among them -- the media-buy
-    list-creative-formats request has not declared it since the 3.0 major, and
-    `standard_only` and `category` never existed on it.
-    """
-    start_time = time.time()
+class FormatListing(Protocol):
+    """The registry passes both arguments by name."""
 
-    # Use default request if none provided
-    # All ListCreativeFormatsRequest fields have defaults (None) per AdCP spec
-    if req is None:
-        req = ListCreativeFormatsRequest()
+    def __call__(
+        self, req: ListCreativeFormatsRequest | None, identity: PublicIdentity
+    ) -> ListCreativeFormatsResponse: ...
 
-    principal_id = identity.principal_id
-    # Always a tenant: a request naming no seller is refused CONFIGURATION_ERROR by the
-    # resolver, so there is no empty-format answer for one.
-    tenant = identity.tenant
 
-    # Get formats from all registered creative agents via registry
-    from src.core.creative_agent_registry import FormatFetchResult, get_creative_agent_registry
+def make_format_listing(
+    extra_formats: Callable[[PublicIdentity], Sequence[Format]] | None = None,
+) -> FormatListing:
+    """Bind the deployment's catalogue source once. Production uses only declared formats."""
 
-    try:
-        registry = get_creative_agent_registry()
-    except AdCPSalesAgentError:
-        raise
-    except Exception as e:
-        logger.error(f"Failed to create creative agent registry: {e}", exc_info=True)
-        raise AdCPServiceUnavailableError(internal_detail=e) from e
+    def _list_creative_formats_impl(
+        req: ListCreativeFormatsRequest | None, identity: PublicIdentity
+    ) -> ListCreativeFormatsResponse:
+        """The deprecated 3.x compatibility list: the named formats this seller's products declare.
 
-    # Use list_all_formats_with_errors() to get per-agent error reporting (FD-ERR-01, FD-ERR-02)
-    try:
-        loop = asyncio.get_running_loop()
-        with concurrent.futures.ThreadPoolExecutor() as executor:
-            future = executor.submit(
-                lambda: asyncio.run(registry.list_all_formats_with_errors(tenant_id=tenant.tenant_id))
-            )
-            fetch_result: FormatFetchResult = future.result()
-    except RuntimeError:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
+        A PROJECTION OF THE PRODUCTS, never a catalogue of its own, with one sandbox-only
+        exception: a sandbox account's formats seeded by ``comply_test_controller``
+        (:meth:`src.compliance_testing.sandbox_directives.SandboxDirectives.seeded_creative_formats`). media-buy/specification.mdx
+        § Canonical creative-format discovery: "Compatibility `list_creative_formats` responses
+        MAY be projected from canonical declarations for older 3.x peers, but MUST NOT be
+        independently authored", and creative/sales-agent-creative-capabilities.mdx §
+        Compatibility: "The projection must be derived; it must not become a second authored
+        catalog." So a format is listed when some product's served contract names it -- the
+        ``format_ids`` projection a canonical product's declarations assert through
+        ``v1_format_ref``, or the arm a legacy-only product authored (:func:`declared_formats`)
+        -- and the entry is that format's definition as its creative agent (or the adapter that
+        serves it in process) publishes it. A format an agent publishes that no product declares
+        is not this seller's to list, and a declared reference no agent defines has no
+        definition to project, so it is omitted rather than invented.
+
+        Filters on what the request declares: format_ids, name_search, asset_types,
+        the dimension and responsive filters, wcag_level, disclosure_positions,
+        disclosure_persistence, output_format_ids and input_format_ids, each narrowing the same list in turn so
+        several filters AND together. `type` is not among them -- the media-buy
+        list-creative-formats request has not declared it since the 3.0 major, and
+        `standard_only` and `category` never existed on it.
+        """
+        start_time = time.time()
+
+        # Use default request if none provided
+        # All ListCreativeFormatsRequest fields have defaults (None) per AdCP spec
+        if req is None:
+            req = ListCreativeFormatsRequest()
+
+        principal_id = identity.principal_id
+        # Always a tenant: a request naming no seller is refused CONFIGURATION_ERROR by the
+        # resolver, so there is no empty-format answer for one.
+        tenant = identity.tenant
+
+        # Get formats from all registered creative agents via registry
+        from src.core.creative_agent_registry import FormatFetchResult, get_creative_agent_registry
+
         try:
-            fetch_result = loop.run_until_complete(registry.list_all_formats_with_errors(tenant_id=tenant.tenant_id))
-        finally:
-            loop.close()
+            registry = get_creative_agent_registry()
+        except AdCPSalesAgentError:
+            raise
+        except Exception as e:
+            logger.error(f"Failed to create creative agent registry: {e}", exc_info=True)
+            raise AdCPServiceUnavailableError(internal_detail=e) from e
 
-    # The DEFINITIONS come from where every format reference this seller receives is
-    # resolved: the dialled agents' formats PLUS the ones its own ad-server adapter serves
-    # in process (Broadstreet acting as both sales and creative agent), read through
-    # ``adapter_served_creative_formats`` as ``seller_format_catalogue`` reads them. Which of
-    # them are LISTED is the products' answer alone (see the docstring), matched by the
-    # registry's own rule for whether an entry is the format a reference names, so a format
-    # ``get_format`` resolves for a declaration is the format this lists for it.
-    declared = _declared_formats(tenant.tenant_id)
-    formats = [
-        f
-        for f in [*fetch_result.formats, *adapter_served_creative_formats(tenant.tenant_id)]
-        if any(registry.lists_format(f, agent_url, f.format_id.id) for agent_url in declared.get(f.format_id.id, ()))
-    ]
-    agent_errors = _route_agent_failures(fetch_result, req)
+        # Use list_all_formats_with_errors() to get per-agent error reporting (FD-ERR-01, FD-ERR-02)
+        try:
+            loop = asyncio.get_running_loop()
+            with concurrent.futures.ThreadPoolExecutor() as executor:
+                future = executor.submit(
+                    lambda: asyncio.run(registry.list_all_formats_with_errors(tenant_id=tenant.tenant_id))
+                )
+                fetch_result: FormatFetchResult = future.result()
+        except RuntimeError:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            try:
+                fetch_result = loop.run_until_complete(
+                    registry.list_all_formats_with_errors(tenant_id=tenant.tenant_id)
+                )
+            finally:
+                loop.close()
 
-    # Apply filters from request
-    if req.format_ids:
-        # v3.1 federation contract: a format_id is identified by the (agent_url, id)
-        # PAIR, not id alone (core/format-id.json requires [agent_url, id]; the
-        # list_formats storyboard step matches references with
-        # match_keys: [agent_url, id]). Matching on id alone would mis-resolve a
-        # third-party reference (foreign agent_url) to a local format that merely
-        # shares an id — fabricating a local entry for a format this seller does
-        # not host. A foreign-agent reference simply matches nothing here and drops
-        # out as an observation, never a fabricated entry (storyboard
-        # scope.equals=$agent_url, on_out_of_scope=warn).
-        requested_identities = {format_id_identity(fid) for fid in req.format_ids}
-        formats = [f for f in formats if format_id_identity(f.format_id) in requested_identities]
-
-    # Helper functions to extract properties from Format structure per AdCP spec
-    def is_format_responsive(f) -> bool:
-        """Check if format is responsive by examining renders.dimensions.responsive."""
-        if not f.renders:
-            return False
-        for render in f.renders:
-            dims = getattr(render, "dimensions", None)
-            if dims and getattr(dims, "responsive", None):
-                responsive = dims.responsive
-                # Responsive if either width or height is fluid
-                if getattr(responsive, "width", False) or getattr(responsive, "height", False):
-                    return True
-        return False
-
-    def get_format_dimensions(f) -> list[tuple[int | None, int | None]]:
-        """Get all (width, height) pairs from format renders."""
-        dimensions: list[tuple[int | None, int | None]] = []
-        if not f.renders:
-            return dimensions
-        for render in f.renders:
-            dims = getattr(render, "dimensions", None)
-            if dims:
-                w = getattr(dims, "width", None)
-                h = getattr(dims, "height", None)
-                if w is not None or h is not None:
-                    dimensions.append((w, h))
-        return dimensions
-
-    def get_format_disclosure_positions(f) -> set[str]:
-        """The disclosure positions a format declares, by the pin's two-source order.
-
-        ``media-buy/list-creative-formats-request.json`` states the order on the
-        ``disclosure_positions`` filter itself: "Filter to formats that support all of
-        these disclosure positions. When a format has disclosure_capabilities, match
-        against those positions. Otherwise fall back to
-        supported_disclosure_positions." So ``disclosure_capabilities`` is not merged
-        with the flat list — it SUPERSEDES it, which ``core/format.json`` says in the
-        other direction ("When present, supersedes supported_disclosure_positions...
-        The flat supported_disclosure_positions field is retained for backward
-        compatibility").
-
-        A format declaring NEITHER yields the empty set, and that is the pinned answer
-        rather than a missing-data escape: ``core/format.json`` on
-        ``supported_disclosure_positions`` — "When omitted, the format makes no
-        disclosure rendering guarantees — creative agents SHOULD treat this as
-        incompatible with briefs that require specific disclosure positions." An empty
-        set is a subset of nothing the filter can request (the request's ``minItems: 1``
-        means a present filter always asks for at least one position), so such a format
-        drops out, which is what that SHOULD requires.
-
-        Normalized through ``enum_value`` on both sides for the same reason
-        ``get_format_asset_types`` is: the request carries ``DisclosurePosition``
-        members while a registry format may carry the plain strings it was built from,
-        and comparing a member to its own value silently matches nothing.
-        """
-        if f.disclosure_capabilities:
-            return {enum_value(c.position) for c in f.disclosure_capabilities if c.position is not None}
-        return {enum_value(p) for p in (f.supported_disclosure_positions or [])}
-
-    def get_format_disclosure_persistence(f) -> set[str]:
-        """Every persistence mode any of the format's disclosure positions supports.
-
-        ``media-buy/list-creative-formats-request.json`` on ``disclosure_persistence``:
-        "Filter to formats where each requested persistence mode is supported by at least
-        one position in disclosure_capabilities. Different positions may satisfy different
-        modes." So the modes are pooled across positions, and only
-        ``disclosure_capabilities`` declares them -- the flat
-        ``supported_disclosure_positions`` carries no persistence at all, so a format
-        declaring only that yields the empty set and drops out of any persistence filter.
-        """
-        return {enum_value(mode) for c in (f.disclosure_capabilities or []) for mode in c.persistence}
-
-    def get_format_asset_types(f) -> set[str]:
-        """Get all asset types from format's assets.
-
-        Uses adcp.utils.get_format_assets() which handles backward compatibility
-        with deprecated assets_required field automatically.
-        """
-        types: set[str] = set()
-        for asset_req in get_format_assets(f):
-            # Handle both individual assets and repeatable groups
-            asset_type = getattr(asset_req, "asset_type", None)
-            if asset_type:
-                types.add(str(asset_type))
-            # For repeatable groups, check nested assets
-            assets = getattr(asset_req, "assets", None)
-            if assets:
-                for asset in assets:
-                    at = getattr(asset, "asset_type", None)
-                    if at:
-                        types.add(str(at))
-        return types
-
-    # Filter by is_responsive (AdCP filter)
-    # Checks renders.dimensions.responsive per AdCP spec
-    if req.is_responsive is not None:
-        formats = [f for f in formats if is_format_responsive(f) == req.is_responsive]
-
-    # Filter by name_search (case-insensitive partial match)
-    if req.name_search:
-        search_term = req.name_search.lower()
-        formats = [f for f in formats if search_term in f.name.lower()]
-
-    # Filter by asset_types - formats must support at least one of the requested types
-    if req.asset_types:
-        # Normalize requested asset types to string values for comparison.
-        # the pinned SDK: req.asset_types contains AssetContentType enums; use .value to get string.
-        # Format assets now use plain string literals, so must compare using .value not str(enum).
-        requested_types = {enum_value(at) for at in req.asset_types}
-        formats = [f for f in formats if get_format_asset_types(f) & requested_types]
-
-    # Filter by dimension constraints
-    # Per AdCP spec, matches if ANY render has dimensions matching the constraints
-    # Formats without dimension info are excluded when dimension filters are applied
-    if req.min_width is not None:
-        formats = [f for f in formats if any(w and w >= req.min_width for w, h in get_format_dimensions(f))]
-    if req.max_width is not None:
-        formats = [f for f in formats if any(w and w <= req.max_width for w, h in get_format_dimensions(f))]
-    if req.min_height is not None:
-        formats = [f for f in formats if any(h and h >= req.min_height for w, h in get_format_dimensions(f))]
-    if req.max_height is not None:
-        formats = [f for f in formats if any(h and h <= req.max_height for w, h in get_format_dimensions(f))]
-
-    # Filter by wcag_level - hierarchical: A < AA < AAA
-    # Formats must meet at least the requested level; formats without accessibility are excluded
-    if req.wcag_level is not None:
-        from adcp.types import WcagLevel
-
-        _WCAG_ORDER = {WcagLevel.A: 1, WcagLevel.AA: 2, WcagLevel.AAA: 3}
-        min_level = _WCAG_ORDER.get(req.wcag_level, 0)
+        # The DEFINITIONS come from where every format reference this seller receives is
+        # resolved: the dialled agents' formats PLUS the ones its own ad-server adapter serves
+        # in process (Broadstreet acting as both sales and creative agent), read through
+        # ``adapter_served_creative_formats`` as ``seller_format_catalogue`` reads them. Which of
+        # them are LISTED is the products' answer alone (see the docstring), matched by the
+        # registry's own rule for whether an entry is the format a reference names, so a format
+        # ``get_format`` resolves for a declaration is the format this lists for it.
+        declared = declared_formats(tenant.tenant_id)
         formats = [
             f
-            for f in formats
-            if f.accessibility is not None and _WCAG_ORDER.get(f.accessibility.wcag_level, 0) >= min_level
+            for f in [*fetch_result.formats, *adapter_served_creative_formats(tenant.tenant_id)]
+            if catalogue_lists_format(registry, declared, f)
         ]
+        # A catalogue declaration may have appeared since registration.
+        if extra_formats is not None:
+            formats.extend(f for f in extra_formats(identity) if not catalogue_lists_format(registry, declared, f))
+        agent_errors = _route_agent_failures(fetch_result, req)
 
-    # Filter by disclosure_positions and disclosure_persistence — AND semantics, unlike
-    # every filter around them. media-buy/list-creative-formats-request.json: "Filter to
-    # formats that support all of these disclosure positions", and for persistence "each
-    # requested persistence mode is supported" -- every requested member, not any, so the
-    # requested set must be a SUBSET of what the format declares. asset_types and the two
-    # format-id filters intersect (OR); these two contain (AND), and getting that
-    # backwards would hand a buyer a format missing a position or a mode they asked for.
-    # The two readers own where each declaration lives (see their docstrings).
-    for requested_members, declared_members in (
-        (req.disclosure_positions, get_format_disclosure_positions),
-        (req.disclosure_persistence, get_format_disclosure_persistence),
-    ):
-        if requested_members:
-            requested = {enum_value(m) for m in requested_members}
-            formats = [f for f in formats if requested <= declared_members(f)]
+        # Apply filters from request
+        if req.format_ids:
+            # v3.1 federation contract: a format_id is identified by the (agent_url, id)
+            # PAIR, not id alone (core/format-id.json requires [agent_url, id]; the
+            # list_formats storyboard step matches references with
+            # match_keys: [agent_url, id]). Matching on id alone would mis-resolve a
+            # third-party reference (foreign agent_url) to a local format that merely
+            # shares an id — fabricating a local entry for a format this seller does
+            # not host. A foreign-agent reference simply matches nothing here and drops
+            # out as an observation, never a fabricated entry (storyboard
+            # scope.equals=$agent_url, on_out_of_scope=warn).
+            requested_identities = {format_id_identity(fid) for fid in req.format_ids}
+            formats = [f for f in formats if format_id_identity(f.format_id) in requested_identities]
 
-    # Filter by output_format_ids / input_format_ids (OR semantics each).
-    # These $ref the same core/format-id.json schema as format_ids, so they carry
-    # the same (agent_url, id) federation identity — match on the pair via
-    # format_id_identity, never id alone, for the same reason as the format_ids
-    # filter above (id-only would mis-resolve a foreign reference to a local format
-    # sharing an id). The storyboard grades refs_resolve on the top-level format_id
-    # only, but the contract is symmetric across every FormatId reference.
-    for req_ids, attr in (
-        (req.output_format_ids, "output_format_ids"),
-        (req.input_format_ids, "input_format_ids"),
-    ):
-        if req_ids:
-            requested = {format_id_identity(fid) for fid in req_ids}
+        # Helper functions to extract properties from Format structure per AdCP spec
+        def is_format_responsive(f) -> bool:
+            """Check if format is responsive by examining renders.dimensions.responsive."""
+            if not f.renders:
+                return False
+            for render in f.renders:
+                dims = getattr(render, "dimensions", None)
+                if dims and getattr(dims, "responsive", None):
+                    responsive = dims.responsive
+                    # Responsive if either width or height is fluid
+                    if getattr(responsive, "width", False) or getattr(responsive, "height", False):
+                        return True
+            return False
+
+        def get_format_dimensions(f) -> list[tuple[int | None, int | None]]:
+            """Get all (width, height) pairs from format renders."""
+            dimensions: list[tuple[int | None, int | None]] = []
+            if not f.renders:
+                return dimensions
+            for render in f.renders:
+                dims = getattr(render, "dimensions", None)
+                if dims:
+                    w = getattr(dims, "width", None)
+                    h = getattr(dims, "height", None)
+                    if w is not None or h is not None:
+                        dimensions.append((w, h))
+            return dimensions
+
+        def get_format_disclosure_positions(f) -> set[str]:
+            """The disclosure positions a format declares, by the pin's two-source order.
+
+            ``media-buy/list-creative-formats-request.json`` states the order on the
+            ``disclosure_positions`` filter itself: "Filter to formats that support all of
+            these disclosure positions. When a format has disclosure_capabilities, match
+            against those positions. Otherwise fall back to
+            supported_disclosure_positions." So ``disclosure_capabilities`` is not merged
+            with the flat list — it SUPERSEDES it, which ``core/format.json`` says in the
+            other direction ("When present, supersedes supported_disclosure_positions...
+            The flat supported_disclosure_positions field is retained for backward
+            compatibility").
+
+            A format declaring NEITHER yields the empty set, and that is the pinned answer
+            rather than a missing-data escape: ``core/format.json`` on
+            ``supported_disclosure_positions`` — "When omitted, the format makes no
+            disclosure rendering guarantees — creative agents SHOULD treat this as
+            incompatible with briefs that require specific disclosure positions." An empty
+            set is a subset of nothing the filter can request (the request's ``minItems: 1``
+            means a present filter always asks for at least one position), so such a format
+            drops out, which is what that SHOULD requires.
+
+            Normalized through ``enum_value`` on both sides for the same reason
+            ``get_format_asset_types`` is: the request carries ``DisclosurePosition``
+            members while a registry format may carry the plain strings it was built from,
+            and comparing a member to its own value silently matches nothing.
+            """
+            if f.disclosure_capabilities:
+                return {enum_value(c.position) for c in f.disclosure_capabilities if c.position is not None}
+            return {enum_value(p) for p in (f.supported_disclosure_positions or [])}
+
+        def get_format_disclosure_persistence(f) -> set[str]:
+            """Every persistence mode any of the format's disclosure positions supports.
+
+            ``media-buy/list-creative-formats-request.json`` on ``disclosure_persistence``:
+            "Filter to formats where each requested persistence mode is supported by at least
+            one position in disclosure_capabilities. Different positions may satisfy different
+            modes." So the modes are pooled across positions, and only
+            ``disclosure_capabilities`` declares them -- the flat
+            ``supported_disclosure_positions`` carries no persistence at all, so a format
+            declaring only that yields the empty set and drops out of any persistence filter.
+            """
+            return {enum_value(mode) for c in (f.disclosure_capabilities or []) for mode in c.persistence}
+
+        def get_format_asset_types(f) -> set[str]:
+            """Get all asset types from format's assets.
+
+            Uses adcp.utils.get_format_assets() which handles backward compatibility
+            with deprecated assets_required field automatically.
+            """
+            types: set[str] = set()
+            for asset_req in get_format_assets(f):
+                # Handle both individual assets and repeatable groups
+                asset_type = getattr(asset_req, "asset_type", None)
+                if asset_type:
+                    types.add(str(asset_type))
+                # For repeatable groups, check nested assets
+                assets = getattr(asset_req, "assets", None)
+                if assets:
+                    for asset in assets:
+                        at = getattr(asset, "asset_type", None)
+                        if at:
+                            types.add(str(at))
+            return types
+
+        # Filter by is_responsive (AdCP filter)
+        # Checks renders.dimensions.responsive per AdCP spec
+        if req.is_responsive is not None:
+            formats = [f for f in formats if is_format_responsive(f) == req.is_responsive]
+
+        # Filter by name_search (case-insensitive partial match)
+        if req.name_search:
+            search_term = req.name_search.lower()
+            formats = [f for f in formats if search_term in f.name.lower()]
+
+        # Filter by asset_types - formats must support at least one of the requested types
+        if req.asset_types:
+            # Normalize requested asset types to string values for comparison.
+            # the pinned SDK: req.asset_types contains AssetContentType enums; use .value to get string.
+            # Format assets now use plain string literals, so must compare using .value not str(enum).
+            requested_types = {enum_value(at) for at in req.asset_types}
+            formats = [f for f in formats if get_format_asset_types(f) & requested_types]
+
+        # Filter by dimension constraints
+        # Per AdCP spec, matches if ANY render has dimensions matching the constraints
+        # Formats without dimension info are excluded when dimension filters are applied
+        if req.min_width is not None:
+            formats = [f for f in formats if any(w and w >= req.min_width for w, h in get_format_dimensions(f))]
+        if req.max_width is not None:
+            formats = [f for f in formats if any(w and w <= req.max_width for w, h in get_format_dimensions(f))]
+        if req.min_height is not None:
+            formats = [f for f in formats if any(h and h >= req.min_height for w, h in get_format_dimensions(f))]
+        if req.max_height is not None:
+            formats = [f for f in formats if any(h and h <= req.max_height for w, h in get_format_dimensions(f))]
+
+        # Filter by wcag_level - hierarchical: A < AA < AAA
+        # Formats must meet at least the requested level; formats without accessibility are excluded
+        if req.wcag_level is not None:
+            from adcp.types import WcagLevel
+
+            _WCAG_ORDER = {WcagLevel.A: 1, WcagLevel.AA: 2, WcagLevel.AAA: 3}
+            min_level = _WCAG_ORDER.get(req.wcag_level, 0)
             formats = [
                 f
                 for f in formats
-                if getattr(f, attr) and {format_id_identity(fid) for fid in getattr(f, attr)} & requested
+                if f.accessibility is not None and _WCAG_ORDER.get(f.accessibility.wcag_level, 0) >= min_level
             ]
 
-    # Sort formats by name for consistent ordering
-    # (type field removed in the pinned SDK)
-    formats.sort(key=lambda f: f.name or "")
+        # Filter by disclosure_positions and disclosure_persistence — AND semantics, unlike
+        # every filter around them. media-buy/list-creative-formats-request.json: "Filter to
+        # formats that support all of these disclosure positions", and for persistence "each
+        # requested persistence mode is supported" -- every requested member, not any, so the
+        # requested set must be a SUBSET of what the format declares. asset_types and the two
+        # format-id filters intersect (OR); these two contain (AND), and getting that
+        # backwards would hand a buyer a format missing a position or a mode they asked for.
+        # The two readers own where each declaration lives (see their docstrings).
+        for requested_members, declared_members in (
+            (req.disclosure_positions, get_format_disclosure_positions),
+            (req.disclosure_persistence, get_format_disclosure_persistence),
+        ):
+            if requested_members:
+                requested = {enum_value(m) for m in requested_members}
+                formats = [f for f in formats if requested <= declared_members(f)]
 
-    # A no-op today: the helper returns each format unchanged, because the pinned Format
-    # carries required/optional on the asset itself. Nothing is populated here.
-    formats = [_ensure_backward_compatible_format(f) for f in formats]
+        # Filter by output_format_ids / input_format_ids (OR semantics each).
+        # These $ref the same core/format-id.json schema as format_ids, so they carry
+        # the same (agent_url, id) federation identity — match on the pair via
+        # format_id_identity, never id alone, for the same reason as the format_ids
+        # filter above (id-only would mis-resolve a foreign reference to a local format
+        # sharing an id). The storyboard grades refs_resolve on the top-level format_id
+        # only, but the contract is symmetric across every FormatId reference.
+        for req_ids, attr in (
+            (req.output_format_ids, "output_format_ids"),
+            (req.input_format_ids, "input_format_ids"),
+        ):
+            if req_ids:
+                requested = {format_id_identity(fid) for fid in req_ids}
+                formats = [
+                    f
+                    for f in formats
+                    if getattr(f, attr) and {format_id_identity(fid) for fid in getattr(f, attr)} & requested
+                ]
 
-    # Apply cursor-based pagination (AdCP PaginationRequest spec)
-    total_count = len(formats)
-    max_results = 50  # AdCP default
-    start_index = 0
+        # Sort formats by name for consistent ordering
+        # (type field removed in the pinned SDK)
+        formats.sort(key=lambda f: f.name or "")
 
-    if req.pagination is not None:
-        if req.pagination.max_results is not None:
-            max_results = req.pagination.max_results
-        if req.pagination.cursor is not None:
+        # A no-op today: the helper returns each format unchanged, because the pinned Format
+        # carries required/optional on the asset itself. Nothing is populated here.
+        formats = [_ensure_backward_compatible_format(f) for f in formats]
+
+        # Apply cursor-based pagination (AdCP PaginationRequest spec)
+        total_count = len(formats)
+        max_results = 50  # AdCP default
+        start_index = 0
+
+        if req.pagination is not None:
+            if req.pagination.max_results is not None:
+                max_results = req.pagination.max_results
+            if req.pagination.cursor is not None:
+                import base64
+
+                try:
+                    start_index = int(base64.b64decode(req.pagination.cursor).decode("utf-8"))
+                except ValueError:
+                    start_index = 0
+
+        end_index = start_index + max_results
+        has_more = end_index < total_count
+        page_formats = formats[start_index:end_index]
+
+        # Build pagination response
+        from adcp.types import PaginationResponse
+
+        next_cursor = None
+        if has_more:
             import base64
 
-            try:
-                start_index = int(base64.b64decode(req.pagination.cursor).decode("utf-8"))
-            except ValueError:
-                start_index = 0
+            next_cursor = base64.b64encode(str(end_index).encode("utf-8")).decode("utf-8")
 
-    end_index = start_index + max_results
-    has_more = end_index < total_count
-    page_formats = formats[start_index:end_index]
+        pagination_response = PaginationResponse(
+            has_more=has_more,
+            cursor=next_cursor,
+            total_count=total_count,
+        )
 
-    # Build pagination response
-    from adcp.types import PaginationResponse
+        # Build creative_agents referrals from registry (POST-S4)
+        from adcp.types.domains.media_buy.list_creative_formats_response import (
+            CreativeAgent as AdcpCreativeAgent,
+        )
 
-    next_cursor = None
-    if has_more:
-        import base64
-
-        next_cursor = base64.b64encode(str(end_index).encode("utf-8")).decode("utf-8")
-
-    pagination_response = PaginationResponse(
-        has_more=has_more,
-        cursor=next_cursor,
-        total_count=total_count,
-    )
-
-    # Build creative_agents referrals from registry (POST-S4)
-    from adcp.types.domains.media_buy.list_creative_formats_response import (
-        CreativeAgent as AdcpCreativeAgent,
-    )
-
-    creative_agents_list: list[AdcpCreativeAgent] | None = None
-    try:
-        agents = registry._get_tenant_agents(tenant.tenant_id)
-        if agents:
-            creative_agents_list = []
-            for agent in agents:
-                creative_agents_list.append(
-                    AdcpCreativeAgent(
-                        agent_url=agent.agent_url,
-                        agent_name=agent.name,
-                        capabilities=list(ADVERTISED_CREATIVE_AGENT_CAPABILITIES),
+        creative_agents_list: list[AdcpCreativeAgent] | None = None
+        try:
+            agents = registry._get_tenant_agents(tenant.tenant_id)
+            if agents:
+                creative_agents_list = []
+                for agent in agents:
+                    creative_agents_list.append(
+                        AdcpCreativeAgent(
+                            agent_url=agent.agent_url,
+                            agent_name=agent.name,
+                            capabilities=list(ADVERTISED_CREATIVE_AGENT_CAPABILITIES),
+                        )
                     )
-                )
-    except Exception:
-        # FIXME(#1566): silent degradation — creative_agents referrals are dropped
-        # from the response with no errors[] entry, so the buyer reads a referral
-        # lookup failure as "this seller federates to no creative agents".
-        # Allowlisted in test_architecture_no_silent_loop_failures.py.
-        logger.warning("Failed to build agent referrals for tenant %s", tenant.tenant_id, exc_info=True)
+        except Exception:
+            # FIXME(#1566): silent degradation — creative_agents referrals are dropped
+            # from the response with no errors[] entry, so the buyer reads a referral
+            # lookup failure as "this seller federates to no creative agents".
+            # Allowlisted in test_architecture_no_silent_loop_failures.py.
+            logger.warning("Failed to build agent referrals for tenant %s", tenant.tenant_id, exc_info=True)
 
-    # Log the operation
-    audit_logger = get_audit_logger("AdCP", tenant.tenant_id)
-    audit_logger.log_operation(
-        operation="list_creative_formats",
-        principal_name=principal_id or "anonymous",
-        principal_id=principal_id or "anonymous",
-        adapter_id="N/A",
-        success=True,
-        details={
-            "format_count": len(page_formats),
-            "total_count": total_count,
-            "standard_formats": len([f for f in page_formats if f.is_standard]),
-            "custom_formats": len([f for f in page_formats if not f.is_standard]),
-            "format_count_standard": len([f for f in page_formats if f.is_standard]),
-        },
-    )
+        # Log the operation
+        audit_logger = get_audit_logger("AdCP", tenant.tenant_id)
+        audit_logger.log_operation(
+            operation="list_creative_formats",
+            principal_name=principal_id or "anonymous",
+            principal_id=principal_id or "anonymous",
+            adapter_id="N/A",
+            success=True,
+            details={
+                "format_count": len(page_formats),
+                "total_count": total_count,
+                "standard_formats": len([f for f in page_formats if f.is_standard]),
+                "custom_formats": len([f for f in page_formats if not f.is_standard]),
+                "format_count_standard": len([f for f in page_formats if f.is_standard]),
+            },
+        )
 
-    # Create response (no message/specification_version - not in adapter schema)
-    # The sandbox flag follows the account the request named (BR-RULE-209 INV-4/INV-5).
-    # media-buy/advanced-topics/sandbox.mdx: "Sandbox is account-level, not per-request.
-    # Once a request references a sandbox account, the entire request is treated as
-    # sandbox", and the seller "SHOULD include `sandbox: true` in success responses". A
-    # request naming an account needs a credential even on this public tool, so the
-    # resolver hands over a ResolvedIdentity with that account inside; a request naming
-    # none is a production request and carries no flag.
-    sandbox_flag = identity.sandbox_echo
+        # Create response (no message/specification_version - not in adapter schema)
+        # The sandbox flag follows the account the request named (BR-RULE-209 INV-4/INV-5).
+        # media-buy/advanced-topics/sandbox.mdx: "Sandbox is account-level, not per-request.
+        # Once a request references a sandbox account, the entire request is treated as
+        # sandbox", and the seller "SHOULD include `sandbox: true` in success responses". A
+        # request naming an account needs a credential even on this public tool, so the
+        # resolver hands over a ResolvedIdentity with that account inside; a request naming
+        # none is a production request and carries no flag.
+        sandbox_flag = identity.sandbox_echo
 
-    # Format list from registry is compatible with library Format type
-    response = ListCreativeFormatsResponse(
-        message=f"Found {len(page_formats)} creative format{'s' if len(page_formats) != 1 else ''}."
-        if page_formats
-        else "No creative formats are currently supported.",
-        formats=page_formats,
-        creative_agents=creative_agents_list,
-        errors=agent_errors if agent_errors else None,
-        pagination=pagination_response,
-        sandbox=sandbox_flag,
-    )
+        # Format list from registry is compatible with library Format type
+        response = ListCreativeFormatsResponse(
+            message=f"Found {len(page_formats)} creative format{'s' if len(page_formats) != 1 else ''}."
+            if page_formats
+            else "No creative formats are currently supported.",
+            formats=page_formats,
+            creative_agents=creative_agents_list,
+            errors=agent_errors if agent_errors else None,
+            pagination=pagination_response,
+            sandbox=sandbox_flag,
+        )
 
-    # Always return Pydantic model - MCP wrapper will handle serialization
-    # Schema enhancement (if needed) should happen in the MCP wrapper, not here
-    return response
+        # Always return Pydantic model - MCP wrapper will handle serialization
+        # Schema enhancement (if needed) should happen in the MCP wrapper, not here
+        return response
+
+    return _list_creative_formats_impl
 
 
-def _declared_formats(tenant_id: str) -> dict[str, set[str]]:
+_list_creative_formats_impl = make_format_listing()
+
+
+def declared_formats(tenant_id: str) -> dict[str, set[str]]:
     """The named formats the tenant's products declare: each id, to the canonical agent URLs declaring it.
 
     Each product's served contract (``Product.format_contract``), so the set is exactly the

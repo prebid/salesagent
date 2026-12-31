@@ -1249,3 +1249,15 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
                     strict=True,
                 )
             )
+
+
+@pytest.fixture
+def _fresh_state(monkeypatch: pytest.MonkeyPatch):
+    from src.compliance_testing import sandbox_directives
+    from src.compliance_testing.scenarios import creative_formats
+    from src.compliance_testing.scenarios import directives as directive_scenarios
+
+    store = sandbox_directives.SandboxDirectives()
+    for module in (sandbox_directives, directive_scenarios, creative_formats):
+        monkeypatch.setattr(module, "SANDBOX_DIRECTIVES", store)
+    return store

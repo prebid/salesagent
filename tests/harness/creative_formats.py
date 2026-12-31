@@ -37,11 +37,12 @@ from unittest.mock import MagicMock
 
 from src.core.schemas import ListCreativeFormatsResponse
 from tests.harness._base import IntegrationEnv
+from tests.harness.comply_test_controller import ControllerCallerMixin
 from tests.harness.peer_agent import PeerCreativeAgentMixin
 from tests.helpers.peer_creative_agent import new_peer_key
 
 
-class CreativeFormatsEnv(PeerCreativeAgentMixin, IntegrationEnv):
+class CreativeFormatsEnv(ControllerCallerMixin, PeerCreativeAgentMixin, IntegrationEnv):
     """Integration test environment for _list_creative_formats_impl.
 
     Runs production's testing-mode registry against real ``creative_agents`` rows and a
@@ -79,6 +80,21 @@ class CreativeFormatsEnv(PeerCreativeAgentMixin, IntegrationEnv):
 
         self.mock["registry"].return_value = ReferenceFormatsRegistry()
         self.mock["audit_logger"].return_value = MagicMock()
+
+    def seed_controller_format(self, client: Any, format_id: str, name: str) -> None:
+        """Write to the process that will serve the buyer's format listing."""
+        from tests.harness.transport import Transport
+
+        result = client.call(
+            "comply_test_controller",
+            {
+                "scenario": "seed_creative_format",
+                "account": {"account_id": self.caller_account_id(True), "sandbox": True},
+                "params": {"format_id": format_id, "fixture": {"name": name, "type": "display"}},
+            },
+            Transport.E2E_MCP if self.is_e2e else Transport.MCP,
+        )
+        assert result.wire_response and result.wire_response["success"], result
 
     def set_registry_formats(self, formats: list[Any]) -> None:
         """The seller's compatibility list is exactly *formats*, on every transport.

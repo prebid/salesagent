@@ -12,20 +12,7 @@ from typing import Any
 from tests.harness._base import IntegrationEnv
 
 
-class ComplyTestControllerEnv(IntegrationEnv):
-    """A mock-adapter tenant that declares sandbox accounts, and its principal."""
-
-    MCP_TOOL = A2A_SKILL = "comply_test_controller"
-    RESPONSE_MODEL = dict
-    EXTERNAL_PATCHES: dict[str, str] = {}
-
-    def __init__(self, **kwargs: Any) -> None:
-        kwargs.setdefault("tenant_id", "ctc_tenant")
-        kwargs.setdefault("principal_id", "ctc_runner")
-        kwargs.setdefault("ad_server", "mock")
-        kwargs.setdefault("account_sandbox", True)
-        super().__init__(**kwargs)
-
+class ControllerCallerMixin:
     #: The natural key of the account :meth:`setup_caller` grants, which :meth:`call_impl` targets.
     CALLER_BRAND = "caller.example"
     CALLER_OPERATOR = "caller-agency.example"
@@ -54,7 +41,7 @@ class ComplyTestControllerEnv(IntegrationEnv):
     def caller_account_id(sandbox: bool) -> str:
         return f"acct_caller_{'sandbox' if sandbox else 'live'}"
 
-    def call_impl(
+    def call_controller(
         self,
         scenario: str,
         params: dict[str, Any] | None = None,
@@ -79,6 +66,23 @@ class ComplyTestControllerEnv(IntegrationEnv):
                 req=ComplyTestControllerRequest.model_validate(payload), identity=self.identity
             )
         )
+
+
+class ComplyTestControllerEnv(ControllerCallerMixin, IntegrationEnv):
+    """A mock-adapter tenant that declares sandbox accounts, and its principal."""
+
+    MCP_TOOL = A2A_SKILL = "comply_test_controller"
+    RESPONSE_MODEL = dict
+    EXTERNAL_PATCHES: dict[str, str] = {}
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("tenant_id", "ctc_tenant")
+        kwargs.setdefault("principal_id", "ctc_runner")
+        kwargs.setdefault("ad_server", "mock")
+        kwargs.setdefault("account_sandbox", True)
+        super().__init__(**kwargs)
+
+    call_impl = ControllerCallerMixin.call_controller
 
     def assert_no_seed(self, account_id: str, product_id: str, pricing_option_id: str) -> None:
         """Unpriced products are invisible to discovery. Check storage directly."""
