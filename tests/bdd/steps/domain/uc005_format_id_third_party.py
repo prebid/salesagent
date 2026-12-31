@@ -25,7 +25,7 @@ from __future__ import annotations
 from pytest_bdd import given, then, when
 
 from src.core.schemas import FormatId, ListCreativeFormatsRequest, format_id_identity
-from tests.bdd.steps._outcome_helpers import require_payload
+from tests.bdd.steps._outcome_helpers import wire_dict
 from tests.bdd.steps.generic.when_request import _call
 from tests.factories import FormatFactory
 
@@ -68,8 +68,12 @@ def when_send_list_with_third_party_format_id(ctx: dict) -> None:
 @then("the seller should NOT fabricate a local format entry to satisfy the third-party reference")
 def then_no_fabricated_local_entry(ctx: dict) -> None:
     """No returned format is the third-party reference, nor a substituted local same-id format."""
-    response = require_payload(ctx)
-    returned = {format_id_identity(f.format_id) for f in response.formats}
+    response = wire_dict(ctx)
+    returned = set()
+    for fmt in response["formats"]:
+        ref = fmt["format_id"]
+        assert isinstance(ref, dict) and isinstance(ref.get("agent_url"), str) and isinstance(ref.get("id"), str), ref
+        returned.add(format_id_identity(FormatId(agent_url=ref["agent_url"], id=ref["id"])))
 
     third_party = format_id_identity(ctx["third_party_format_id"])
     assert third_party not in returned, (

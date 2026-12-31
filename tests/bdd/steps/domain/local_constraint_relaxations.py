@@ -149,7 +149,7 @@ def then_refused_on_wire(ctx: dict, code: str, recovery: str, field: str) -> Non
     """
     result = ctx.get("result")
     assert result is not None, f"no dispatch recorded; ctx error: {ctx.get('error')!r}"
-    assert result.is_error, f"the request was ACCEPTED — expected a {code} refusal. Payload: {result.payload!r}"
+    assert result.is_error, f"the request was ACCEPTED — expected a {code} refusal. Response: {result.require_wire()!r}"
 
     # ``field`` is passed through the sanctioned surface rather than read off the
     # envelope here: the refusal must name the offending field — the buyer's

@@ -34,7 +34,7 @@ from __future__ import annotations
 import adcp
 from pytest_bdd import parsers, then, when
 
-from tests.bdd.steps._outcome_helpers import require_payload
+from tests.bdd.steps._outcome_helpers import wire_dict
 from tests.bdd.steps.domain.uc_get_products_inventory import _call_get_products
 
 _CODE = "VERSION_UNSUPPORTED"
@@ -124,8 +124,8 @@ def then_products_returned(ctx: dict) -> None:
     Asserting only "no error" would pass for a response that never reached the tool, which
     is the shape an over-eager negotiator produces.
     """
-    payload = require_payload(ctx)
-    products = getattr(payload, "products", None)
+    payload = wire_dict(ctx)
+    products = payload.get("products")
     assert products, f"expected the seller's products, got {products!r} on payload {payload!r}"
 
 

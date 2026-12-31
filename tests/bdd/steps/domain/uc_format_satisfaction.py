@@ -3106,14 +3106,8 @@ def then_refused_and_nothing_stored(ctx: dict) -> None:
     ``creative_id`` rather than by position, so the obligation does not quietly become "and
     it was first".
 
-    READ OFF THE TYPED PAYLOAD, not the wire dict. Indexing ``wire["creatives"][...]
-    ["errors"]`` is a step re-deriving where the spec puts a field, which
-    ``test_architecture_bdd_wire_discipline`` refuses by name -- and it refused this step
-    when it was written that way. ``assert_wire_error`` is not the remedy here either: that
-    asserts the ENVELOPE, and this is a batch tool whose request COMPLETES while one entry
-    fails. ``payload_or_none`` is the sanctioned reader that keeps the value's provenance,
-    and the typed model exposes ``action`` and ``errors`` as attributes, so no position is
-    restated. Same primitive the UC-006 per-creative steps use.
+    The batch completes even when one entry fails. Read the matched entry and its
+    errors with wire_entry and wire_entry_errors, then verify persistence separately.
     """
     _assert_entry_failed_and_nothing_stored(ctx, "UNSUPPORTED_FEATURE")
 
@@ -3897,9 +3891,8 @@ def then_buy_is_parked(ctx: dict) -> None:
     ``parked_media_buy`` asserts there is exactly one buy for the tenant, which is also
     what the later approval steps address.
     """
-    payload = ctx["result"].payload
-    status = str(getattr(payload, "status", None) or "")
-    assert status.endswith("submitted"), f"expected the submitted task envelope for a parked buy, got status={status!r}"
+    status = wire_field(ctx, "status")
+    assert status == "submitted", f"expected the submitted task envelope for a parked buy, got status={status!r}"
     buy = parked_media_buy(ctx)
     assert str(buy.status).endswith("pending_approval"), (
         f"the buy was reported submitted but persisted status={buy.status!r}, "

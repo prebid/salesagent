@@ -51,15 +51,8 @@ class WireCtx(TypedDict, total=False):
     ``total=False`` because a dispatch publishes the success keys or the error key,
     never both.
 
-    There is deliberately NO ``response`` key. A provenance-stripped copy of the
-    payload cannot tell a Then whether it is reading a wire fact or an in-process
-    reconstruction — which is how a self-grading transport stayed green — and the
-    key had three writers with three meanings. Steps read the dispatch's own
-    ``TransportResult`` through ``tests/bdd/steps/_outcome_helpers.py``'s
-    ``require_payload`` / ``payload_or_none``; modules whose When calls production
-    directly stash under the explicitly-named ``ctx["self_dispatched_response"]``,
-    which those accessors know by name. Enforced by
-    ``test_architecture_bdd_wire_discipline``'s Check D (empty allowlist).
+    BDD assertions read the captured body through wire_field or wire_dict.
+    A separate response key would let a step grade a parsed model instead.
     """
 
     result: TransportResult

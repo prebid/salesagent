@@ -38,6 +38,7 @@ from __future__ import annotations
 
 from pytest_bdd import given, parsers, then, when
 
+from tests.bdd.steps._outcome_helpers import wire_product_ids
 from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.credentials import credential_headers
@@ -156,9 +157,7 @@ def when_request_products_with_rejected_token(ctx: dict, target: str) -> None:
 def _returned_product_ids(ctx: dict) -> list[str]:
     result = ctx["result"]
     assert result.is_success, f"expected a successful response, got {result.error or result.envelope}"
-    products = result.payload.products
-    assert products is not None, "response carried no products field at all"
-    return [p.product_id for p in products]
+    return wire_product_ids(ctx)
 
 
 @then(parsers.parse('the response contains tenant "{tenant}" products'))

@@ -20,8 +20,7 @@ from tests.bdd.steps._harness_db import db_session
 from tests.bdd.steps._outcome_helpers import (
     WIRE_MISSING,
     assert_wire_rejection,
-    payload_or_none,
-    require_payload,
+    success_wire_or_none,
     wire_absent,
     wire_dict,
     wire_entry,
@@ -1163,8 +1162,8 @@ def then_stored_start_is_applied_instant(ctx: dict) -> None:
 @then("the response should contain media_buy_id")
 def then_response_has_media_buy_id(ctx: dict) -> None:
     """Assert response contains media_buy_id matching the existing media buy."""
-    resp = require_payload(ctx)
-    actual = getattr(resp, "media_buy_id", None)
+    resp = wire_dict(ctx)
+    actual = resp.get("media_buy_id")
     assert actual is not None, f"Expected media_buy_id in response, got {actual!r}"
     mb = ctx.get("existing_media_buy")
     if mb is not None:
@@ -1205,9 +1204,9 @@ def then_package_budget_persisted(ctx: dict, budget: int) -> None:
 @then("the response should contain implementation_date that is null")
 def then_implementation_date_null(ctx: dict) -> None:
     """Assert response has a null implementation_date (pending approval)."""
-    resp = require_payload(ctx)
-    assert resp.implementation_date is None, (
-        f"Expected implementation_date to be None (pending approval), got {resp.implementation_date!r}"
+    resp = wire_dict(ctx)
+    assert resp.get("implementation_date") is None, (
+        f"Expected implementation_date to be None (pending approval), got {resp.get('implementation_date')!r}"
     )
 
 
@@ -1221,10 +1220,10 @@ def then_implementation_date_not_null(ctx: dict) -> None:
     """
     from datetime import datetime
 
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     # Guard: this step only makes sense on a success response, not an error
     assert "error" not in ctx, f"Response is an error ({ctx.get('error')}) — cannot check implementation_date on error"
-    impl_date = resp.implementation_date
+    impl_date = resp.get("implementation_date")
     # Step text claims "not null" unconditionally — hard assert.
     # If production doesn't populate this, the SCENARIO should be xfailed in conftest.py,
     # not the step body.
@@ -1251,11 +1250,9 @@ def then_affected_packages_include(ctx: dict, package_id: str) -> None:
     `package_id` is a Gherkin label — resolve it to the real package_id
     produced by the factory before comparing against the production response.
     """
-    resp = require_payload(ctx)
-    affected = getattr(resp, "affected_packages", None) or []
-    pkg_ids = [
-        getattr(p, "package_id", None) or (p.get("package_id") if isinstance(p, dict) else None) for p in affected
-    ]
+    resp = wire_dict(ctx)
+    affected = resp.get("affected_packages") or []
+    pkg_ids = [p.get("package_id") for p in affected]
     resolved = _resolve_package_id(ctx, package_id)
     assert resolved in pkg_ids, f"Expected '{resolved}' (label '{package_id}') in affected_packages, got {pkg_ids}"
 
@@ -1284,9 +1281,9 @@ def then_affected_packages_present(ctx: dict) -> None:
     package on the media buy being updated. Presence alone (len > 0) is not
     enough — the specific package_id from ctx["existing_package"] must appear.
     """
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     assert "error" not in ctx, f"Update errored ({ctx.get('error')}) — cannot check affected_packages on error"
-    affected = getattr(resp, "affected_packages", None)
+    affected = resp.get("affected_packages")
     assert affected is not None, (
         f"affected_packages is None on response (type: {type(resp).__name__}) — "
         "step text claims response should contain affected_packages"
@@ -1301,9 +1298,7 @@ def then_affected_packages_present(ctx: dict) -> None:
     )
     expected_pkg_id = getattr(existing_pkg, "package_id", None)
     assert expected_pkg_id is not None, f"existing_package has no package_id (type: {type(existing_pkg).__name__})"
-    actual_pkg_ids = {
-        getattr(p, "package_id", None) or (p.get("package_id") if isinstance(p, dict) else None) for p in affected
-    }
+    actual_pkg_ids = {p.get("package_id") for p in affected}
     assert expected_pkg_id in actual_pkg_ids, (
         f"Expected package '{expected_pkg_id}' in affected_packages, got {actual_pkg_ids}"
     )
@@ -1318,10 +1313,10 @@ def then_affected_package_budget(ctx: dict, budget: int) -> None:
     MUST echo the requested budget. If production doesn't echo budget, that's
     a SPEC-PRODUCTION GAP (xfail the scenario).
     """
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     # Guard: this step only makes sense on a success response
     assert "error" not in ctx, f"Response is an error ({ctx.get('error')}) — cannot check budget on error"
-    affected = getattr(resp, "affected_packages", None) or []
+    affected = resp.get("affected_packages") or []
     existing_pkg = ctx.get("existing_package")
     assert existing_pkg is not None, (
         "Test harness did not register ctx['existing_package'] — cannot identify which affected package to check"
@@ -1330,21 +1325,13 @@ def then_affected_package_budget(ctx: dict, budget: int) -> None:
     assert expected_pkg_id is not None, f"existing_package has no package_id (type: {type(existing_pkg).__name__})"
     # Locate the specific package we updated — not just "the first one".
     pkg = next(
-        (
-            p
-            for p in affected
-            if (getattr(p, "package_id", None) or (p.get("package_id") if isinstance(p, dict) else None))
-            == expected_pkg_id
-        ),
+        (p for p in affected if p.get("package_id") == expected_pkg_id),
         None,
     )
     assert pkg is not None, (
-        f"Expected package '{expected_pkg_id}' in affected_packages, got "
-        f"{[getattr(p, 'package_id', None) or (p.get('package_id') if isinstance(p, dict) else None) for p in affected]}"
+        f"Expected package '{expected_pkg_id}' in affected_packages, got {[p.get('package_id') for p in affected]}"
     )
-    actual_budget = getattr(pkg, "budget", None)
-    if actual_budget is None and isinstance(pkg, dict):
-        actual_budget = pkg.get("budget")
+    actual_budget = pkg.get("budget")
     # Step text claims "updated budget of {budget}" unconditionally — hard assert.
     # If production doesn't echo budget, the SCENARIO should be xfailed in conftest.py.
     #
@@ -1353,7 +1340,7 @@ def then_affected_package_budget(ctx: dict, budget: int) -> None:
         f"'updated budget of {budget}' unconditionally"
     )
     # actual_budget is not None — validate type and value
-    assert isinstance(actual_budget, (int, float)), (
+    assert type(actual_budget) in (int, float), (
         f"Expected budget to be numeric, got {type(actual_budget).__name__}: {actual_budget!r}"
     )
     assert float(actual_budget) == float(budget), (
@@ -1363,37 +1350,10 @@ def then_affected_package_budget(ctx: dict, budget: int) -> None:
 
 @then("the response envelope should include a sandbox flag")
 def then_response_has_sandbox(ctx: dict) -> None:
-    """Assert response includes sandbox information.
-
-    Step text: "the response envelope should include a sandbox flag"
-    Contract: sandbox MUST be present as a boolean on the response envelope.
-    If production doesn't include it, that's a SPEC-PRODUCTION GAP (xfail).
-    """
-    from pydantic import BaseModel
-
-    resp = require_payload(ctx)
-    # Guard: this step only makes sense on a success response, not an error
+    """The update envelope must include a boolean sandbox flag."""
     assert "error" not in ctx, f"Update errored ({ctx.get('error')}) — cannot check sandbox flag on an error response"
-    # Guard: response must be a Pydantic model (not a raw dict/string) — the
-    # transport dispatch always yields a typed response on success.
-    assert isinstance(resp, BaseModel), (
-        f"Response is not a Pydantic model (type: {type(resp).__name__}) — cannot inspect for sandbox flag"
-    )
-    # sandbox may live on the response directly or on a wrapper envelope
-    sandbox = getattr(resp, "sandbox", None)
-    if sandbox is None:
-        dumped = resp.model_dump()
-        sandbox = dumped.get("sandbox")
-    # Step text claims "should include a sandbox flag" unconditionally — hard assert.
-    # If production doesn't include sandbox, the SCENARIO should be xfailed in conftest.py.
-    #
-    assert sandbox is not None, (
-        f"sandbox flag not present on response (type: {type(resp).__name__}) — "
-        "step text claims envelope 'should include' it unconditionally"
-    )
-    # sandbox is not None — verify it's a boolean (not just any truthy/falsy value)
-    # Step text claims "should include a sandbox flag" — presence + type, not a specific value.
-    assert isinstance(sandbox, bool), f"Expected sandbox to be bool, got {type(sandbox).__name__}: {sandbox!r}"
+    sandbox = wire_field(ctx, "sandbox")
+    assert isinstance(sandbox, bool), f"Expected sandbox to be boolean, got {sandbox!r}"
 
 
 # Step 'the response should contain an "errors" array' is owned by
@@ -1446,7 +1406,7 @@ def then_response_field_absent(ctx: dict, field_name: str | None, path: str | No
     """
     member = field_name or path
     assert member is not None
-    if payload_or_none(ctx) is not None:
+    if success_wire_or_none(ctx) is not None:
         wire_absent(ctx, member)
         return
     # Error-path response (BR-RULE-018 INV-2) — the envelope the buyer received.

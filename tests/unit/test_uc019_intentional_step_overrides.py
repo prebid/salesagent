@@ -50,8 +50,8 @@ INTENTIONAL_OVERRIDES = frozenset(
         "the error should be a real validation error, not simulated",
         'the error should include a "suggestion" field',
         "the error should include a suggestion for how to fix the issue",
+        # Only the positive sandbox check is local. The shared omission check rejects even JSON null.
         "the response should include sandbox equals true",
-        "the response should not include a sandbox field",
     }
 )
 

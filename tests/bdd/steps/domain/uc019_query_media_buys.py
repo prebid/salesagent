@@ -19,8 +19,6 @@ from src.core.schemas._base import GetMediaBuysRequest
 from tests.bdd.steps._outcome_helpers import (
     capture_created_media_buy,
     parked_media_buy,
-    payload_or_none,
-    require_payload,
     wire_advisory,
     wire_advisory_errors,
     wire_dict,
@@ -31,6 +29,7 @@ from tests.bdd.steps.generic._dispatch import dispatch_request
 from tests.bdd.steps.generic._table import bracket_list
 from tests.bdd.steps.generic.then_error import _wire_code, _wire_error_object, _wire_suggestion
 from tests.bdd.steps.generic.then_media_buy_readback import (
+    _is_wire_integer,
     _resolve_media_buy_id,
     _wire_media_buy,
     _wire_media_buy_entry,
@@ -1299,15 +1298,10 @@ def _assert_flight_dates_present(pkg: Any) -> None:
 
 
 def _get_media_buys(ctx: dict) -> list:
-    """Extract media_buys list from response."""
-    resp = payload_or_none(ctx)
-    if resp is None and "error" in ctx:
-        raise AssertionError(f"Expected a response but got error: {ctx['error']}")
-    assert resp is not None, "Expected a response"
-    buys = getattr(resp, "media_buys", None)
-    if buys is None and hasattr(resp, "model_dump"):
-        buys = resp.model_dump().get("media_buys", [])
-    return buys or []
+    """Return the actual response array, distinguishing an omitted field from an empty result."""
+    buys = wire_field(ctx, "media_buys")
+    assert isinstance(buys, list), f"Expected media_buys list, got {buys!r}"
+    return buys
 
 
 @then(parsers.parse('the response should include media buy "{mb_id}" with status "{status}"'))
@@ -1329,40 +1323,38 @@ def then_package_details(ctx: dict) -> None:
     total_packages_checked = 0
     paused_gaps: list[str] = []
     for buy in buys:
-        mb_id = buy.media_buy_id
-        packages = buy.packages or []
+        mb_id = buy["media_buy_id"]
+        packages = buy["packages"] or []
         assert packages, (
             f"Media buy '{mb_id}' has no packages — step text claims "
             "'each media buy should include package-level details' but packages list is empty"
         )
         for pkg in packages:
             total_packages_checked += 1
-            assert isinstance(pkg.package_id, str) and pkg.package_id, (
-                f"Package missing or empty package_id, got {pkg.package_id!r}"
+            assert isinstance(pkg["package_id"], str) and pkg["package_id"], (
+                f"Package missing or empty package_id, got {pkg['package_id']!r}"
             )
             # Step text claims: budget, bid_price, product_id, flight dates, paused
-            assert pkg.product_id is not None, f"Package {pkg.package_id} missing product_id"
-            assert pkg.budget is not None, f"Package {pkg.package_id} missing budget"
+            assert pkg["product_id"] is not None, f"Package {pkg['package_id']} missing product_id"
+            assert pkg["budget"] is not None, f"Package {pkg['package_id']} missing budget"
             # Verify budget is numeric
-            assert isinstance(pkg.budget, int | float), (
-                f"Expected budget to be numeric, got {type(pkg.budget).__name__}: {pkg.budget!r}"
+            assert type(pkg["budget"]) in (int, float), (
+                f"Expected budget to be numeric, got {type(pkg['budget']).__name__}: {pkg['budget']!r}"
             )
             # bid_price may be None for fixed-price options — verify the field value type when present
-            if pkg.bid_price is not None:
-                assert isinstance(pkg.bid_price, int | float), (
-                    f"Expected bid_price to be numeric, got {type(pkg.bid_price).__name__}: {pkg.bid_price!r}"
+            if pkg.get("bid_price") is not None:
+                assert type(pkg.get("bid_price")) in (int, float), (
+                    f"Expected bid_price to be numeric, got {type(pkg.get('bid_price')).__name__}: {pkg.get('bid_price')!r}"
                 )
             # Flight dates: step text explicitly claims these are present
             _assert_flight_dates_present(pkg)
-            # ``paused`` is declared in the pinned 3.1 core/package.json as
-            # {"type": "boolean", "default": false}. A DEFAULT means a parsed package can
-            # never legitimately carry None: absence resolves to False. So None is not a
-            # "field not present" gap to be excused, it is the local model failing to apply
-            # the pin's default, and that is worth failing on.
-            if pkg.paused is None:
-                paused_gaps.append(f"package {pkg.package_id} in {mb_id}")
+            # The default applies only to an omitted key. Explicit null is invalid.
+            if "paused" not in pkg:
+                continue  # core/package.json defaults an omitted paused to false.
+            if pkg.get("paused") is None:
+                paused_gaps.append(f"package {pkg['package_id']} in {mb_id}")
             else:
-                assert isinstance(pkg.paused, bool), f"Expected paused to be bool, got {type(pkg.paused)}"
+                assert isinstance(pkg.get("paused"), bool), f"Expected paused to be bool, got {type(pkg.get('paused'))}"
     assert total_packages_checked > 0, "No packages checked despite media buys being present"
     assert not paused_gaps, (
         f"paused is None on {len(paused_gaps)} of {total_packages_checked} package(s): "
@@ -1388,26 +1380,22 @@ def then_creative_approval_state(ctx: dict) -> None:
     packages_checked = 0
     packages_with_approvals = 0
     for buy in buys:
-        for pkg in buy.packages or []:
+        for pkg in buy["packages"] or []:
             packages_checked += 1
-            approvals = pkg.creative_approvals
+            approvals = pkg.get("creative_approvals")
             if approvals:
                 packages_with_approvals += 1
                 for approval in approvals:
-                    assert isinstance(approval.creative_id, str) and approval.creative_id, (
+                    assert isinstance(approval["creative_id"], str) and approval["creative_id"], (
                         "CreativeApproval entry missing creative_id"
                     )
-                    assert approval.approval_status is not None, (
-                        f"CreativeApproval for '{approval.creative_id}' has no approval_status"
+                    assert approval["approval_status"] is not None, (
+                        f"CreativeApproval for '{approval['creative_id']}' has no approval_status"
                     )
-                    status_str = (
-                        approval.approval_status.value
-                        if hasattr(approval.approval_status, "value")
-                        else str(approval.approval_status)
-                    )
+                    status_str = _approval_status(approval)
                     assert status_str in valid_statuses, (
                         f"Unexpected approval_status '{status_str}' for creative "
-                        f"'{approval.creative_id}', expected one of {valid_statuses}"
+                        f"'{approval['creative_id']}', expected one of {valid_statuses}"
                     )
     assert packages_checked > 0, "No packages found to check creative approvals on"
     # Step text says "when creatives are assigned" — verify at least one package
@@ -1429,7 +1417,7 @@ def then_buyer_campaign_ref_for_correlation(ctx: dict) -> None:
     seeded = ctx.get("seeded_media_buys", {})
     checked = 0
     for buy in buys:
-        buy_id = buy.media_buy_id
+        buy_id = buy["media_buy_id"]
 
         # buyer_campaign_ref is the surviving correlation identifier.
         # Match it against the value seeded via factory raw_request.
@@ -1443,7 +1431,7 @@ def then_buyer_campaign_ref_for_correlation(ctx: dict) -> None:
             f"known IDs: {[m.media_buy_id for m in seeded.values()]}"
         )
         expected_ref = (seeded_mb.raw_request or {}).get("buyer_campaign_ref")
-        actual_ref = buy.buyer_campaign_ref
+        actual_ref = buy.get("buyer_campaign_ref")
         assert actual_ref == expected_ref, (
             f"Media buy '{buy_id}' buyer_campaign_ref mismatch: "
             f"expected {expected_ref!r} (from factory raw_request), got {actual_ref!r}"
@@ -1460,7 +1448,7 @@ def then_response_includes_two(ctx: dict, mb1: str, mb2: str) -> None:
     real_id1 = _resolve_media_buy_id(ctx, mb1)
     real_id2 = _resolve_media_buy_id(ctx, mb2)
     buys = _get_media_buys(ctx)
-    ids = {getattr(b, "media_buy_id", None) for b in buys}
+    ids = {b.get("media_buy_id") for b in buys}
     assert real_id1 in ids, f"Expected '{mb1}' (real_id={real_id1}) in response, got {ids}"
     assert real_id2 in ids, f"Expected '{mb2}' (real_id={real_id2}) in response, got {ids}"
 
@@ -1470,7 +1458,7 @@ def then_response_excludes(ctx: dict, mb_id: str) -> None:
     """Assert response does not include the specified media buy."""
     real_id = _resolve_media_buy_id(ctx, mb_id)
     buys = _get_media_buys(ctx)
-    ids = {getattr(b, "media_buy_id", None) for b in buys}
+    ids = {b.get("media_buy_id") for b in buys}
     assert real_id not in ids, f"Expected '{mb_id}' (real_id={real_id}) NOT in response, but it was present"
 
 
@@ -1479,7 +1467,7 @@ def then_response_includes_one(ctx: dict, mb_id: str) -> None:
     """Assert response includes the specified media buy."""
     real_id = _resolve_media_buy_id(ctx, mb_id)
     buys = _get_media_buys(ctx)
-    ids = {getattr(b, "media_buy_id", None) for b in buys}
+    ids = {b.get("media_buy_id") for b in buys}
     assert real_id in ids, f"Expected '{mb_id}' (real_id={real_id}) in response, got {ids}"
 
 
@@ -1493,16 +1481,14 @@ def then_snapshot_fields(ctx: dict) -> None:
     buys = _get_media_buys(ctx)
     checked_any = False
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            snapshot = getattr(pkg, "snapshot", None)
+        for pkg in buy.get("packages", []) or []:
+            snapshot = pkg.get("snapshot")
             if snapshot is not None:
                 checked_any = True
                 for field in required_fields:
-                    val = getattr(snapshot, field, None)
-                    if val is None and isinstance(snapshot, dict):
-                        val = snapshot.get(field)
+                    val = snapshot.get(field)
                     assert val is not None, (
-                        f"Snapshot on package '{getattr(pkg, 'package_id', '?')}' missing required field '{field}'"
+                        f"Snapshot on package '{pkg.get('package_id', '?')}' missing required field '{field}'"
                     )
     assert checked_any, "No snapshots found — this step requires at least one snapshot to verify"
 
@@ -1516,12 +1502,9 @@ def then_empty_media_buys(ctx: dict) -> None:
 
 @then("no error should be present in the response")
 def then_no_error_in_response(ctx: dict) -> None:
-    """Assert no error in the response."""
+    """Require a successful response without reported errors."""
     assert "error" not in ctx, f"Unexpected error: {ctx.get('error')}"
-    resp = payload_or_none(ctx)
-    if resp is not None:
-        errors = getattr(resp, "errors", None)
-        assert not errors, f"Unexpected errors in response: {errors}"
+    assert not wire_advisory_errors(ctx), "Unexpected errors on the response"
 
 
 @then(parsers.parse('the operation should fail with error code "{code}"'))
@@ -1773,15 +1756,16 @@ def _response_approvals(ctx: dict) -> list[Any]:
     return [
         approval
         for buy in _get_media_buys(ctx)
-        for pkg in getattr(buy, "packages", []) or []
-        for approval in getattr(pkg, "creative_approvals", None) or []
+        for pkg in buy.get("packages", []) or []
+        for approval in pkg.get("creative_approvals") or []
     ]
 
 
-def _approval_status(approval: Any) -> str:
-    """The approval_status as a plain string, whether the payload parsed it to an enum."""
-    value = getattr(approval, "approval_status", None)
-    return value.value if hasattr(value, "value") else str(value)
+def _approval_status(approval: dict) -> str:
+    """Check the serialized status before comparing it to the expected value."""
+    value = approval.get("approval_status")
+    assert isinstance(value, str), f"Expected a string approval_status, got {value!r}"
+    return value
 
 
 def _assert_some_approval_has_status(ctx: dict, status: str) -> Any:
@@ -1792,7 +1776,7 @@ def _assert_some_approval_has_status(ctx: dict, status: str) -> Any:
             return approval
     raise AssertionError(
         f"No creative approval with approval_status={status!r} in the response; "
-        f"found {[(getattr(a, 'creative_id', None), _approval_status(a)) for a in approvals]}"
+        f"found {[(a.get('creative_id'), _approval_status(a)) for a in approvals]}"
     )
 
 
@@ -1801,13 +1785,13 @@ def then_creative_approval_status(ctx: dict, creative_id: str, status: str) -> N
     """Assert a NAMED creative's approval status in the response."""
     approvals = _response_approvals(ctx)
     for approval in approvals:
-        if getattr(approval, "creative_id", None) == creative_id:
+        if approval.get("creative_id") == creative_id:
             actual = _approval_status(approval)
             assert actual == status, f"Expected approval_status '{status}' for creative '{creative_id}', got '{actual}'"
             return
     raise AssertionError(
         f"No approval entry found for creative '{creative_id}'; "
-        f"the response carried {[getattr(a, 'creative_id', None) for a in approvals]}"
+        f"the response carried {[a.get('creative_id') for a in approvals]}"
     )
 
 
@@ -1834,10 +1818,9 @@ def then_boundary_approval_status_with_reason(ctx: dict, status: str) -> None:
     while failing the obligation (BR-RULE-152: the reason belongs to the rejection).
     """
     approval = _assert_some_approval_has_status(ctx, status)
-    reason = getattr(approval, "rejection_reason", None)
+    reason = approval.get("rejection_reason")
     assert reason, (
-        f"Expected a rejection_reason on the {status!r} approval for "
-        f"{getattr(approval, 'creative_id', None)!r}, got {reason!r}"
+        f"Expected a rejection_reason on the {status!r} approval for {approval.get('creative_id')!r}, got {reason!r}"
     )
 
 
@@ -1850,10 +1833,10 @@ def then_boundary_approval_status_null_reason(ctx: dict, status: str) -> None:
     empty string -- ``""`` would pass a truthiness check written the other way round.
     """
     approval = _assert_some_approval_has_status(ctx, status)
-    reason = getattr(approval, "rejection_reason", None)
+    reason = approval.get("rejection_reason")
     assert reason is None, (
         f"Expected rejection_reason to be absent on the {status!r} approval for "
-        f"{getattr(approval, 'creative_id', None)!r}, got {reason!r}"
+        f"{approval.get('creative_id')!r}, got {reason!r}"
     )
 
 
@@ -1869,7 +1852,7 @@ def then_rejection_reason(ctx: dict, reason: str) -> None:
     """
     approvals = _response_approvals(ctx)
     for approval in approvals:
-        actual_reason = getattr(approval, "rejection_reason", None)
+        actual_reason = approval.get("rejection_reason")
         if actual_reason is not None:
             assert str(actual_reason) == reason, f"Expected rejection_reason '{reason}', got '{actual_reason}'"
             return
@@ -1881,7 +1864,7 @@ def then_rejection_reason_absent(ctx: dict) -> None:
     """Assert rejection_reason is absent on ALL approvals when not rejected."""
     approvals = _response_approvals(ctx)
     for approval in approvals:
-        actual_reason = getattr(approval, "rejection_reason", None)
+        actual_reason = approval.get("rejection_reason")
         assert actual_reason is None, f"Expected rejection_reason to be absent, got '{actual_reason}'"
     assert approvals, "No approval entries found in response — cannot verify rejection_reason absence"
 
@@ -1896,9 +1879,9 @@ def then_package_no_snapshot(ctx: dict, pkg_id: str) -> None:
 
     buys = _get_media_buys(ctx)
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            if getattr(pkg, "package_id", None) == pkg_id:
-                snapshot = getattr(pkg, "snapshot", None)
+        for pkg in buy.get("packages", []) or []:
+            if pkg.get("package_id") == pkg_id:
+                snapshot = pkg.get("snapshot")
                 # Violation path: snapshot IS present when it should NOT be
                 assert snapshot is None, f"Package '{pkg_id}' has snapshot={snapshot!r} — should be absent"
                 return
@@ -1914,9 +1897,9 @@ def then_package_no_unavailable_reason(ctx: dict, pkg_id: str) -> None:
 
     buys = _get_media_buys(ctx)
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            if getattr(pkg, "package_id", None) == pkg_id:
-                reason = getattr(pkg, "snapshot_unavailable_reason", None)
+        for pkg in buy.get("packages", []) or []:
+            if pkg.get("package_id") == pkg_id:
+                reason = pkg.get("snapshot_unavailable_reason")
                 # Violation path: reason IS present when it should NOT be
                 assert reason is None, (
                     f"Package '{pkg_id}' has snapshot_unavailable_reason='{reason}' — should be absent"
@@ -1931,13 +1914,13 @@ def then_package_unavailable_reason(ctx: dict, pkg_id: str, reason: str) -> None
 
     buys = _get_media_buys(ctx)
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            if getattr(pkg, "package_id", None) == pkg_id:
-                actual = getattr(pkg, "snapshot_unavailable_reason", None)
+        for pkg in buy.get("packages", []) or []:
+            if pkg.get("package_id") == pkg_id:
+                actual = pkg.get("snapshot_unavailable_reason")
                 assert actual is not None, (
                     f"Package '{pkg_id}' missing snapshot_unavailable_reason, expected '{reason}'"
                 )
-                actual_str = actual.value if hasattr(actual, "value") else str(actual)
+                actual_str = actual
                 assert actual_str == reason, f"Expected snapshot_unavailable_reason '{reason}', got '{actual_str}'"
                 return
     raise AssertionError(f"Package '{pkg_id}' not found in response")
@@ -1950,13 +1933,11 @@ def then_snapshot_field_timestamp(ctx: dict, pkg_id: str, field: str) -> None:
 
     buys = _get_media_buys(ctx)
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            if getattr(pkg, "package_id", None) == pkg_id:
-                snapshot = getattr(pkg, "snapshot", None)
+        for pkg in buy.get("packages", []) or []:
+            if pkg.get("package_id") == pkg_id:
+                snapshot = pkg.get("snapshot")
                 assert snapshot is not None, f"Package '{pkg_id}' has no snapshot — cannot verify '{field}' timestamp"
-                val = getattr(snapshot, field, None)
-                if val is None and isinstance(snapshot, dict):
-                    val = snapshot.get(field)
+                val = snapshot.get(field)
                 assert val is not None, f"Snapshot field '{field}' not present on package '{pkg_id}'"
                 # Accept both datetime objects and ISO 8601 strings
                 if isinstance(val, datetime):
@@ -1984,14 +1965,12 @@ def then_snapshot_field_integer(ctx: dict, field: str) -> None:
     """
     buys = _get_media_buys(ctx)
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            snapshot = getattr(pkg, "snapshot", None)
+        for pkg in buy.get("packages", []) or []:
+            snapshot = pkg.get("snapshot")
             if snapshot is not None:
-                val = getattr(snapshot, field, None)
-                if val is None and isinstance(snapshot, dict):
-                    val = snapshot.get(field)
+                val = snapshot.get(field)
                 assert val is not None, f"Snapshot field '{field}' not present — snapshot data propagation incomplete"
-                assert isinstance(val, int), f"Expected '{field}' to be an integer, got {type(val).__name__}: {val!r}"
+                assert _is_wire_integer(val), f"Expected '{field}' to be an integer, got {type(val).__name__}: {val!r}"
                 assert val >= 0, f"Expected '{field}' to be non-negative, got {val}"
                 return
     raise AssertionError(f"No snapshots found — cannot verify '{field}' integer")
@@ -2008,14 +1987,12 @@ def then_snapshot_field_count(ctx: dict, field: str) -> None:
     """
     buys = _get_media_buys(ctx)
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            snapshot = getattr(pkg, "snapshot", None)
+        for pkg in buy.get("packages", []) or []:
+            snapshot = pkg.get("snapshot")
             if snapshot is not None:
-                val = getattr(snapshot, field, None)
-                if val is None and isinstance(snapshot, dict):
-                    val = snapshot.get(field)
+                val = snapshot.get(field)
                 assert val is not None, f"Snapshot field '{field}' count not present on package"
-                assert isinstance(val, (int, float)), (
+                assert type(val) in (int, float), (
                     f"Expected '{field}' to be a numeric count, got {type(val).__name__}: {val!r}"
                 )
                 assert val > 0, (
@@ -2023,7 +2000,7 @@ def then_snapshot_field_count(ctx: dict, field: str) -> None:
                     f"snapshot data was not propagated from adapter. Got {val}"
                 )
                 # Verify against seeded snapshot data if available
-                pkg_id = getattr(pkg, "package_id", None)
+                pkg_id = pkg.get("package_id")
                 expected = ctx.get("expected_snapshots", {}).get(pkg_id)
                 if expected is not None:
                     expected_val = getattr(expected, field, None)
@@ -2051,20 +2028,21 @@ def then_snapshot_field_amount(ctx: dict, field: str) -> None:
     buys = _get_media_buys(ctx)
     snapshots_checked = 0
     for buy in buys:
-        for pkg in buy.packages or []:
-            if pkg.snapshot is None:
+        for pkg in buy["packages"] or []:
+            if pkg.get("snapshot") is None:
                 continue
             snapshots_checked += 1
-            actual_val = getattr(pkg.snapshot, field, None)
-            assert actual_val is not None, f"Snapshot field '{field}' not present on package '{pkg.package_id}'"
-            expected_snapshot = expected_snapshots.get(pkg.package_id)
+            actual_val = pkg["snapshot"].get(field)
+            assert actual_val is not None, f"Snapshot field '{field}' not present on package '{pkg['package_id']}'"
+            assert type(actual_val) in (int, float), f"Expected numeric {field}, got {actual_val!r}"
+            expected_snapshot = expected_snapshots.get(pkg["package_id"])
             assert expected_snapshot is not None, (
-                f"Package '{pkg.package_id}' has a snapshot but no expected_snapshot was seeded. "
+                f"Package '{pkg['package_id']}' has a snapshot but no expected_snapshot was seeded. "
                 f"Known seeded packages: {list(expected_snapshots)}"
             )
             expected_val = getattr(expected_snapshot, field)
             assert actual_val == expected_val, (
-                f"Snapshot '{field}' on package '{pkg.package_id}': "
+                f"Snapshot '{field}' on package '{pkg['package_id']}': "
                 f"expected {expected_val!r} (from seeded snapshot), got {actual_val!r}"
             )
     assert snapshots_checked > 0, f"No packages with snapshots found — cannot verify '{field}' amount"
@@ -2090,7 +2068,7 @@ def then_response_count_scoped(ctx: dict, count: int, principal_id: str) -> None
     seeded = ctx.get("seeded_media_buys", {})
     # Build reverse map: real_id → ORM object
     real_id_to_mb = {mb_obj.media_buy_id: mb_obj for mb_obj in seeded.values()}
-    returned_ids = {getattr(b, "media_buy_id", None) for b in buys}
+    returned_ids = {b.get("media_buy_id") for b in buys}
     resolved = _resolve_principal_id(ctx, principal_id)
     scoping_checked = 0
     for real_id in returned_ids:
@@ -2114,8 +2092,8 @@ def then_response_count_scoped(ctx: dict, count: int, principal_id: str) -> None
 @then(parsers.parse('the response should contain "media_buys" array'))
 def then_response_has_media_buys_array(ctx: dict) -> None:
     """Assert response has a media_buys field that is a list (array)."""
-    resp = require_payload(ctx)
-    buys = getattr(resp, "media_buys", None)
+    resp = wire_dict(ctx)
+    buys = resp.get("media_buys")
     assert buys is not None, "Response missing media_buys field"
     assert isinstance(buys, list), f"Expected media_buys to be a list (array), got {type(buys).__name__}"
 
@@ -2127,25 +2105,9 @@ def then_sandbox_true(ctx: dict) -> None:
     Scenario-level xfail (T-UC-019-sandbox-happy) handles the expected failure
     when sandbox mode is not yet implemented in production.
     """
-    resp = require_payload(ctx)
-    sandbox = getattr(resp, "sandbox", None)
+    resp = wire_dict(ctx)
+    sandbox = resp.get("sandbox")
     assert sandbox is True, f"Expected sandbox=true, got {sandbox!r}"
-
-
-@then("the response should not include a sandbox field")
-def then_no_sandbox_field(ctx: dict) -> None:
-    """Assert response does not include sandbox field for production accounts.
-
-    Step text: 'should not include a sandbox field'. If production includes
-    it anyway, this is a spec-production gap.
-    """
-
-    resp = require_payload(ctx)
-    sandbox = getattr(resp, "sandbox", None)
-    # Violation path: sandbox IS present when it should NOT be
-    assert sandbox is None, (
-        f"Production response includes sandbox={sandbox!r} for production account — should be absent"
-    )
 
 
 @then("the error should be a real validation error, not simulated")
@@ -2205,8 +2167,8 @@ def then_only_status(ctx: dict, status: str) -> None:
     buys = _get_media_buys(ctx)
     assert buys, f"Filter '{status}' returned no media buys — expected at least the seeded matching buy."
     for buy in buys:
-        actual = getattr(buy, "status", None)
-        actual_str = actual.value if hasattr(actual, "value") else str(actual)
+        actual = buy.get("status")
+        actual_str = actual
         assert actual_str == status, f"Expected only '{status}' buys, got '{actual_str}'"
 
 
@@ -2216,7 +2178,7 @@ def then_either_status_returned(ctx: dict) -> None:
     buys = _get_media_buys(ctx)
     assert buys, "Expected media buys returned with multi-status filter"
     # "either status" implies at least 2 different statuses are represented
-    statuses = {buy.status.value if hasattr(buy.status, "value") else str(buy.status) for buy in buys}
+    statuses = {buy["status"] for buy in buys}
     assert len(statuses) >= 2, (
         f"Step claims 'either status are returned' but only found status(es): {statuses}. "
         f"Expected at least 2 different statuses."
@@ -2233,7 +2195,7 @@ def then_every_matching_buy_regardless_of_status(ctx: dict) -> None:
     """
     buys = _get_media_buys(ctx)
     assert buys, "Expected media buys returned for an explicit-IDs query"
-    statuses = {b.status.value if hasattr(b.status, "value") else str(b.status) for b in buys}
+    statuses = {b["status"] for b in buys}
     assert len(statuses) >= 2, (
         f"Step claims buys are returned 'regardless of status' but the result holds a "
         f"single status {statuses}; the by-ID skip-filter behavior isn't exercised."
@@ -2254,7 +2216,7 @@ def then_any_status_returned(ctx: dict) -> None:
         "Step claims 'media buys in any status are returned' but no media buys "
         "were seeded — cannot verify completeness without seeded data"
     )
-    returned_ids = {b.media_buy_id for b in buys}
+    returned_ids = {b["media_buy_id"] for b in buys}
     for label, mb_obj in seeded.items():
         real_id = mb_obj.media_buy_id
         assert real_id in returned_ids, (
@@ -2318,10 +2280,10 @@ def then_no_snapshot_fields(ctx: dict) -> None:
     buys = _get_media_buys(ctx)
     snapshot_violations: list[str] = []
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            pkg_id = getattr(pkg, "package_id", "?")
-            snapshot = getattr(pkg, "snapshot", None)
-            reason = getattr(pkg, "snapshot_unavailable_reason", None)
+        for pkg in buy.get("packages", []) or []:
+            pkg_id = pkg.get("package_id", "?")
+            snapshot = pkg.get("snapshot")
+            reason = pkg.get("snapshot_unavailable_reason")
             if snapshot is not None:
                 snapshot_violations.append(f"{pkg_id}: has snapshot={snapshot!r}")
             if reason is not None:
@@ -2343,19 +2305,19 @@ def then_package_snapshot_with_fields(ctx: dict, pkg_id: str) -> None:
 
     buys = _get_media_buys(ctx)
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            if getattr(pkg, "package_id", None) == pkg_id:
-                snapshot = getattr(pkg, "snapshot", None)
+        for pkg in buy.get("packages", []) or []:
+            if pkg.get("package_id") == pkg_id:
+                snapshot = pkg.get("snapshot")
                 assert snapshot is not None, (
                     f"Package '{pkg_id}' has no snapshot — cannot verify as_of/impressions fields"
                 )
                 # Verify as_of
-                as_of = getattr(snapshot, "as_of", None)
+                as_of = snapshot.get("as_of")
                 if as_of is None and isinstance(snapshot, dict):
                     as_of = snapshot.get("as_of")
                 assert as_of is not None, f"Snapshot on '{pkg_id}' missing 'as_of' field"
                 # Verify impressions
-                impressions = getattr(snapshot, "impressions", None)
+                impressions = snapshot.get("impressions")
                 if impressions is None and isinstance(snapshot, dict):
                     impressions = snapshot.get("impressions")
                 assert impressions is not None, f"Snapshot on '{pkg_id}' missing 'impressions' field"
@@ -2375,9 +2337,9 @@ def then_package_includes_snapshot(ctx: dict, pkg_id: str) -> None:
 
     buys = _get_media_buys(ctx)
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            if getattr(pkg, "package_id", None) == pkg_id:
-                snapshot = getattr(pkg, "snapshot", None)
+        for pkg in buy.get("packages", []) or []:
+            if pkg.get("package_id") == pkg_id:
+                snapshot = pkg.get("snapshot")
                 assert snapshot is not None, f"Package '{pkg_id}' missing snapshot — expected snapshot to be present"
                 return
     raise AssertionError(f"Package '{pkg_id}' not found in response")
@@ -2394,10 +2356,10 @@ def then_all_packages_have_snapshots(ctx: dict) -> None:
     packages_checked = 0
     missing_snapshot: list[str] = []
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            pkg_id = getattr(pkg, "package_id", "?")
+        for pkg in buy.get("packages", []) or []:
+            pkg_id = pkg.get("package_id", "?")
             packages_checked += 1
-            snapshot = getattr(pkg, "snapshot", None)
+            snapshot = pkg.get("snapshot")
             if snapshot is None:
                 missing_snapshot.append(pkg_id)
     assert packages_checked > 0, "No packages found to check snapshots on"
@@ -2418,22 +2380,21 @@ def then_mixed_snapshot(ctx: dict, pkg1: str, pkg2: str) -> None:
     pkg1_found = False
     pkg2_found = False
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            pid = getattr(pkg, "package_id", None)
+        for pkg in buy.get("packages", []) or []:
+            pid = pkg.get("package_id")
             if pid == pkg1:
                 pkg1_found = True
-                snapshot = getattr(pkg, "snapshot", None)
+                snapshot = pkg.get("snapshot")
                 assert snapshot is not None, f"Package '{pkg1}' expected to have snapshot but snapshot is None"
             elif pid == pkg2:
                 pkg2_found = True
-                reason = getattr(pkg, "snapshot_unavailable_reason", None)
+                reason = pkg.get("snapshot_unavailable_reason")
                 assert reason is not None, (
                     f"Package '{pkg2}' expected to have SNAPSHOT_TEMPORARILY_UNAVAILABLE "
                     f"but snapshot_unavailable_reason is None"
                 )
-                reason_str = reason.value if hasattr(reason, "value") else str(reason)
-                assert reason_str == "SNAPSHOT_TEMPORARILY_UNAVAILABLE", (
-                    f"Expected SNAPSHOT_TEMPORARILY_UNAVAILABLE for '{pkg2}', got '{reason_str}'"
+                assert reason == "SNAPSHOT_TEMPORARILY_UNAVAILABLE", (
+                    f"Expected SNAPSHOT_TEMPORARILY_UNAVAILABLE for '{pkg2}', got '{reason}'"
                 )
     if not pkg1_found or not pkg2_found:
         missing = []
@@ -2454,10 +2415,10 @@ def then_unavailable_reason_shorthand(ctx: dict, reason: str) -> None:
 
     buys = _get_media_buys(ctx)
     for buy in buys:
-        for pkg in getattr(buy, "packages", []) or []:
-            actual = getattr(pkg, "snapshot_unavailable_reason", None)
+        for pkg in buy.get("packages", []) or []:
+            actual = pkg.get("snapshot_unavailable_reason")
             if actual is not None:
-                actual_str = actual.value if hasattr(actual, "value") else str(actual)
+                actual_str = actual
                 assert actual_str == reason, f"Expected snapshot_unavailable_reason '{reason}', got '{actual_str}'"
                 return
     raise AssertionError(

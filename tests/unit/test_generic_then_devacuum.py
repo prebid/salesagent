@@ -39,7 +39,7 @@ from tests.bdd.steps.generic.then_success import then_response_status
 # unit tests do: they drive a Then directly to exercise its assertion logic.
 def _valid_uc005_ctx() -> dict:
     """A genuinely valid UC-005 response context (control: must still pass)."""
-    return {"self_dispatched_response": ListCreativeFormatsResponse(formats=[]), "registry_formats": [{"name": "stub"}]}
+    return {"wire_response": {"status": "completed", "formats": []}, "registry_formats": [{"name": "stub"}]}
 
 
 # ── Control cases: legitimate outcomes must still pass ───────────────────
@@ -116,7 +116,7 @@ def test_invalid_partition_rejects_wrong_code_on_the_wire() -> None:
 
 def test_valid_outcome_rejects_junk_response_object() -> None:
     """A non-response junk object with no error used to pass (only hasattr check)."""
-    ctx = {"self_dispatched_response": object(), "registry_formats": []}
+    ctx = {"wire_response": {"formats": "wrong type"}, "registry_formats": []}
     with pytest.raises((AssertionError, AttributeError)):
         then_partition_filtering_result(ctx, field="format_ids", expected="valid")
 
@@ -164,7 +164,7 @@ def test_response_status_completed_with_error_in_ctx() -> None:
     3.1 — the "status-less response" path only applies to non-spec test doubles.
     """
     ctx = {
-        "self_dispatched_response": ListCreativeFormatsResponse(formats=[]),
+        "wire_response": {"status": "completed", "formats": []},
         "error": RuntimeError("operation actually failed"),
     }
     # No longer raises — response has status="completed" via protocol envelope
@@ -172,12 +172,8 @@ def test_response_status_completed_with_error_in_ctx() -> None:
 
 
 def test_response_status_completed_rejects_missing_success_payload() -> None:
-    """status-less response lacking its schema-required success collection."""
-
-    class _Shell:
-        """Status-less object with no formats — used to pass vacuously."""
-
-    ctx = {"self_dispatched_response": _Shell()}
+    """A model default cannot supply a missing wire status."""
+    ctx = {"wire_response": {"formats": []}}
     with pytest.raises(AssertionError):
         then_response_status(ctx, status="completed")
 

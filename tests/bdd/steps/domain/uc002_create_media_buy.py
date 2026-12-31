@@ -22,8 +22,8 @@ from pytest_bdd import given, parsers, then, when
 from tests.bdd.steps._harness_db import db_session as _db_session
 from tests.bdd.steps._outcome_helpers import (
     _get_response_field,
-    payload_or_none,
-    require_payload,
+    success_wire_or_none,
+    wire_dict,
     wire_entry,
     wire_field,
 )
@@ -962,7 +962,9 @@ def then_result_should_be(ctx: dict, outcome: str) -> None:
         # Bare success outcome (e.g. UC-003 targeting-overlay "Valid partitions"):
         # the operation proceeded without error and produced a response.
         assert "error" not in ctx, f"Expected success but got error: {ctx.get('error')}"
-        assert payload_or_none(ctx) is not None, "Expected a response for success outcome but ctx['response'] is None"
+        assert success_wire_or_none(ctx) is not None, (
+            "Expected a response for success outcome but ctx['response'] is None"
+        )
     elif outcome.startswith("account resolution succeeds"):
         _assert_account_resolution_succeeds(ctx)
     elif is_sandbox_outcome(outcome):
@@ -1004,7 +1006,7 @@ def then_resolved_account_is_accessible(ctx: dict) -> None:
     accessible = ctx.get("accessible_account_ids")
     assert accessible, "given_natural_key_partial_access must record ctx['accessible_account_ids']"
 
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     media_buy_id = _get_response_field(resp, "media_buy_id")
     assert media_buy_id, f"Expected a media_buy_id in the create response, got: {resp!r}"
 
@@ -1030,7 +1032,7 @@ def _assert_account_resolution_succeeds(ctx: dict) -> None:
     no longer exists on this path).
     """
     assert "error" not in ctx, f"Expected account resolution to succeed but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     from tests.bdd.steps._outcome_helpers import _get_response_field
 
@@ -1137,7 +1139,7 @@ def _assert_validation_pass(ctx: dict, outcome: str) -> None:
         f"Expected '{domain}' validation to pass but got error: {ctx.get('error')}\n"
         f"wire envelope: {ctx.get('wire_error_envelope')}"
     )
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     if isinstance(resp, str):
         assert len(resp) > 0, f"Expected non-empty account_id for '{domain}' validation pass, got empty string"
         # Verify the resolved account_id matches the Given step's account_ref
@@ -1259,7 +1261,7 @@ def _assert_pipeline_routing(ctx: dict, outcome: str) -> None:
     assert "error" not in ctx, (
         f"Expected request to route to '{expected_pipeline}' pipeline but got error: {ctx.get('error')}"
     )
-    require_payload(ctx)
+    wire_dict(ctx)
     # UNCONDITIONAL xfail, because the guard it replaces always fired: this read
     # ctx["dispatched_pipeline"], xfailed when it was None, and no step in
     # tests/bdd has ever written it -- so the equality assert below it, and the
@@ -1590,7 +1592,7 @@ def given_media_buy_already_created_same_key(ctx: dict) -> None:
     assert "error" not in first_ctx, f"First create_media_buy (idempotency seed) failed: {first_ctx.get('error')!r}"
     # first_ctx is a SEPARATE dispatch context (the idempotency seed), so its
     # payload is read from that ctx, not the scenario's.
-    first_resp = require_payload(first_ctx)
+    first_resp = wire_dict(first_ctx)
     media_buy_id = _get_response_field(first_resp, "media_buy_id")
     assert media_buy_id, f"First create produced no media_buy_id; response={first_resp!r}"
 
@@ -1793,30 +1795,22 @@ def given_idempotency_key_set(ctx: dict, value: str) -> None:
 def then_response_should_succeed(ctx: dict) -> None:
     """Assert the response indicates success (no error)."""
     assert "error" not in ctx, f"Expected success but got error: {ctx.get('error')}"
-    require_payload(ctx)  # raises with a diagnostic if the dispatch produced none
+    wire_dict(ctx)  # raises with a diagnostic if the dispatch produced none
 
 
 @then("the budget validation should pass")
 def then_budget_validation_passes(ctx: dict) -> None:
     """Assert budget validation passed -- no error, response has media_buy_id."""
     assert "error" not in ctx, f"Expected budget validation to pass but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     media_buy_id = _get_response_field(resp, "media_buy_id")
     assert media_buy_id, "Expected media_buy_id in response -- budget validation passed but no media buy created"
 
 
 @then(parsers.parse('the response should include a "{field}"'))
 def then_response_includes_field(ctx: dict, field: str) -> None:
-    """Assert the response includes the specified field."""
-    response = require_payload(ctx)
-    if hasattr(response, field):
-        assert getattr(response, field) is not None, f"Response field '{field}' is None"
-    elif isinstance(response, dict):
-        assert field in response, f"Response missing field '{field}': {response}"
-    else:
-        # Try model_dump if it's a Pydantic model
-        dumped = response.model_dump() if hasattr(response, "model_dump") else {}
-        assert field in dumped, f"Response missing field '{field}'"
+    """Require the field itself on the wire, including fields unknown to the model."""
+    wire_field(ctx, field)
 
 
 @then("the response carries the domain media_buy_status and the protocol status separately")
@@ -1882,7 +1876,7 @@ def then_response_includes_previously_created(ctx: dict, field: str) -> None:
        this is what production injects on a verbatim cache hit, surfaced on
        every transport by the harness response reconstruction.
     """
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     original = ctx.get("first_media_buy_id")
     assert original is not None, (
         "No first_media_buy_id recorded — the 'already created' Given step must run before this assertion"
@@ -1999,7 +1993,7 @@ def then_webhook_notification(ctx: dict) -> None:
     from src.core.database.repositories.workflow import WorkflowRepository
 
     # --- Extract media_buy_id and tenant ---
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     existing_mb = ctx.get("existing_media_buy")
     assert resp is not None or existing_mb is not None, (
         "No response or existing media buy in ctx — nothing to notify the Buyer about"
@@ -2191,7 +2185,7 @@ def then_slack_notification_sent(ctx: dict) -> None:
         # A SUBMITTED (pending-approval) response carries no media_buy_id on the
         # wire (spec 3.1.1 CreateMediaBuySubmitted) — locate the persisted row
         # via the workflow mapping's tenant instead of the response body.
-        resp = payload_or_none(ctx)
+        resp = success_wire_or_none(ctx)
         if resp is not None and _get_response_field(resp, "media_buy_id") is None:
             from src.core.database.models import MediaBuy as DBMediaBuy
 
@@ -2226,7 +2220,7 @@ def then_slack_notification_sent(ctx: dict) -> None:
     # Buyer-facing events (rejected, approved, status_changed) must never be
     # sent to the Seller's Slack channel.
     seller_event_types = ("approval_required", "created", "config_approval_required")
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     expected_mb_id = _get_response_field(resp, "media_buy_id") if resp is not None else None
     tenant = ctx.get("tenant")
     expected_tenant_name = getattr(tenant, "name", None) if tenant is not None else None

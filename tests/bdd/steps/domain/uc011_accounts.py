@@ -6,10 +6,7 @@ Then steps: verify account results, actions, status, errors
 
 All steps operate on ctx dict (shared across Given/When/Then).
 ctx["env"] is the harness environment (AccountSyncEnv or AccountListEnv).
-ctx["result"] is the dispatch's TransportResult after When; read its typed
-payload through require_payload()/payload_or_none() and its wire through the
-wire_* accessors in _outcome_helpers — never a detached ctx["response"] copy
-(#1802 removed it). ctx["error"] is any exception raised.
+The When stores a TransportResult. Read the buyer's response through the wire helpers.
 """
 
 from __future__ import annotations
@@ -21,9 +18,9 @@ from pytest_bdd import given, parsers, then, when
 
 from src.core.billing_policy import BILLING_PARTY_VALUES
 from tests.bdd.steps._outcome_helpers import (
-    payload_or_none,
-    require_payload,
+    success_wire_or_none,
     wire_absent,
+    wire_advisory_errors,
     wire_dict,
     wire_entry,
     wire_entry_errors,
@@ -222,37 +219,17 @@ def _status_str(status: Any) -> str:
     return status.value if hasattr(status, "value") else str(status)
 
 
-def _action_str(action: Any) -> str:
-    """Extract string value from Action enum or return as-is."""
-    return action.value if hasattr(action, "value") else str(action)
-
-
-def _brand_id_str(bid: Any) -> str | None:
-    """Extract the string value of a brand id, whatever shape it arrives in.
-
-    ``BrandId`` is a ``ScalarStr`` -- a plain ``str`` subclass -- from adcp 9 on,
-    so the ``isinstance(bid, str)`` branch is what answers today. It was a
-    ``RootModel[str]`` before; the ``.root`` read below stays only for a caller
-    still handing one over, and must not be copied into new code.
-    """
-    if bid is None:
-        return None
-    if isinstance(bid, str):
-        return bid
-    return str(bid.root)
-
-
-def _find_account_by_brand(resp: Any, domain: str, brand_id: str | None = None) -> Any:
+def _find_account_by_brand(resp: dict, domain: str, brand_id: str | None = None) -> dict:
     """Find an account in sync response by brand domain (and optional brand_id)."""
-    for acct in resp.accounts:
-        if acct.brand.domain != domain:
+    for acct in resp["accounts"]:
+        if acct["brand"]["domain"] != domain:
             continue
         if brand_id is not None:
-            acct_bid = _brand_id_str(getattr(acct.brand, "brand_id", None))
+            acct_bid = acct["brand"].get("brand_id")
             if acct_bid != brand_id:
                 continue
         return acct
-    domains = [a.brand.domain for a in resp.accounts]
+    domains = [a["brand"]["domain"] for a in resp["accounts"]]
     suffix = f" and brand_id '{brand_id}'" if brand_id else ""
     raise AssertionError(f"No account found for domain '{domain}'{suffix}. Available: {domains}")
 
@@ -307,19 +284,19 @@ def _sync_pre_create(
     error = ctx.get("error")
     assert error is None, f"Given: pre-create sync for {brand_domain!r} failed: {error!r}"
     # Capture original field values for "unchanged from the original" assertions
-    resp = require_payload(ctx)
-    if resp.accounts:
-        acct = resp.accounts[0]
+    resp = wire_dict(ctx)
+    if resp["accounts"]:
+        acct = resp["accounts"][0]
         originals = ctx.setdefault("original_field_values", {})
         originals["billing"] = billing
         originals["operator"] = operator
         if "payment_terms" in extra:
             originals["payment_terms"] = extra["payment_terms"]
         # Capture DB-assigned fields from the response
-        if hasattr(acct, "account_id"):
-            _capture_server_account_id(ctx, acct.account_id)
-        if hasattr(acct, "status"):
-            originals["status"] = _status_str(acct.status)
+        if "account_id" in acct:
+            _capture_server_account_id(ctx, acct["account_id"])
+        if "status" in acct:
+            originals["status"] = acct["status"]
     # Clear response so the next When step's response is fresh
     # Clear every source the payload accessors read: a When that raises BEFORE
     # dispatching leaves the previous step's TransportResult in ctx, and the
@@ -327,7 +304,6 @@ def _sync_pre_create(
     # ctx["response"] is not popped — nothing writes it, so there is nothing to
     # clear, and pretending otherwise reads as live state management.)
     ctx.pop("result", None)
-    ctx.pop("self_dispatched_response", None)
     ctx.pop("error", None)
 
 
@@ -482,7 +458,10 @@ def given_n_accounts_with_3_statuses(ctx: dict, count: int, s1: str, s2: str, s3
     """Create N accounts with the given statuses (3 statuses for N=3)."""
     statuses = [s1, s2, s3]
     for status in statuses[:count]:
-        _create_accessible_account(ctx, status=status)
+        # POST-S3 can only be checked on an account whose optional terms are populated.
+        terms = {"advertiser": f"{status} advertiser", "rate_card": f"{status} card", "payment_terms": "net_30"}
+        account = _create_accessible_account(ctx, status=status, **terms)
+        ctx.setdefault("account_terms", {})[account.account_id] = {**terms, "status": status, "name": account.name}
 
 
 @given(parsers.parse('the agent has accounts with statuses "{s1}", "{s2}", "{s3}", "{s4}"'))
@@ -685,8 +664,8 @@ def when_list_accounts_with_cursor(ctx: dict) -> None:
 
     from src.core.schemas.account import ListAccountsRequest
 
-    prev_response = require_payload(ctx)
-    cursor = prev_response.pagination.cursor
+    prev_response = wire_dict(ctx)
+    cursor = prev_response["pagination"]["cursor"]
     # Production's default page size. This read ctx["last_max_results"] "or default"
     # and no step has ever written that key, so the default was the only value it
     # could ever take -- a configurable-looking read that was not configurable.
@@ -725,8 +704,8 @@ def when_list_sandbox_filter(ctx: dict, value: str) -> None:
 @then(parsers.parse("the response contains an accounts array with {count:d} items"))
 def then_accounts_array_count(ctx: dict, count: int) -> None:
     """Assert the response accounts array has the expected count."""
-    resp = require_payload(ctx)
-    accounts = resp.accounts  # AttributeError if field missing
+    resp = wire_dict(ctx)
+    accounts = resp["accounts"]
     assert len(accounts) == count, f"Expected {count} accounts, got {len(accounts)}"
 
 
@@ -736,27 +715,26 @@ def then_accounts_have_fields(ctx: dict) -> None:
 
     Required fields (account_id, name, status) must match the factory-seeded
     values tracked in ctx. Optional fields (advertiser, rate_card, payment_terms)
-    must be present in the schema so callers can read them.
+    must match the values seeded for the same account.
     """
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     expected_ids = ctx.get("expected_account_ids", set())
     assert expected_ids, "Test setup error: no expected_account_ids tracked by Given steps"
-    returned_ids = {acct.account_id for acct in resp.accounts}
+    returned_ids = {acct["account_id"] for acct in resp["accounts"]}
     assert returned_ids == expected_ids, f"Returned account_ids {returned_ids} != expected {expected_ids}"
-    for acct in resp.accounts:
+    for acct in resp["accounts"]:
         # Required fields — verify values match factory defaults
-        assert acct.account_id in expected_ids, f"Unexpected account_id: {acct.account_id}"
-        assert isinstance(acct.name, str) and acct.name, f"Account {acct.account_id} has empty name"
-        actual_status = _status_str(acct.status)
+        assert acct["account_id"] in expected_ids, f"Unexpected account_id: {acct['account_id']}"
+        assert isinstance(acct["name"], str) and acct["name"], f"Account {acct['account_id']} has empty name"
+        actual_status = acct["status"]
         assert actual_status in ctx.get("created_statuses", set()), (
-            f"Account {acct.account_id} status '{actual_status}' not in seeded statuses {ctx.get('created_statuses')}"
+            f"Account {acct['account_id']} status '{actual_status}' not in seeded statuses {ctx.get('created_statuses')}"
         )
-        # Optional fields — schema must expose them (POST-S3 compliance).
-        # These fields are None when not set, but the schema must declare them
-        # so callers can read the field even when the value is None.
-        fields = type(acct).model_fields
-        for field_name in ("advertiser", "rate_card", "payment_terms"):
-            assert field_name in fields, f"Account {acct.account_id} schema missing optional field '{field_name}'"
+        expected = ctx["account_terms"][acct["account_id"]]
+        for field_name, value in expected.items():
+            assert acct.get(field_name) == value, (
+                f"Account {acct['account_id']} expected {field_name}={value!r}, got {acct.get(field_name)!r}"
+            )
 
 
 @then("the accounts are only those accessible to the authenticated agent")
@@ -766,10 +744,10 @@ def then_accounts_are_agent_scoped(ctx: dict) -> None:
     Compares returned account_ids against the set created by Given steps
     (tracked in ctx["expected_account_ids"]).
     """
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     expected_ids = ctx.get("expected_account_ids", set())
     assert expected_ids, "Test setup error: no expected_account_ids tracked by Given steps"
-    returned_ids = {acct.account_id for acct in resp.accounts}
+    returned_ids = {acct["account_id"] for acct in resp["accounts"]}
     assert returned_ids == expected_ids, (
         f"Scoping mismatch: returned {returned_ids}, expected {expected_ids}. "
         f"Extra: {returned_ids - expected_ids}, Missing: {expected_ids - returned_ids}"
@@ -779,9 +757,9 @@ def then_accounts_are_agent_scoped(ctx: dict) -> None:
 @then(parsers.parse('the response contains only accounts with status "{status}"'))
 def then_only_status(ctx: dict, status: str) -> None:
     """Assert all returned accounts have the expected status (vacuously true if empty)."""
-    resp = require_payload(ctx)
-    for acct in resp.accounts:
-        actual = _status_str(acct.status)
+    resp = wire_dict(ctx)
+    for acct in resp["accounts"]:
+        actual = acct["status"]
         assert actual == status, f"Expected status '{status}', got '{actual}'"
 
 
@@ -793,9 +771,9 @@ def then_other_statuses_excluded(ctx: dict) -> None:
     to verify that non-matching statuses were actually excluded, not just
     that matching ones are present.
     """
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     created_statuses = ctx.get("created_statuses", set())
-    returned_statuses = {_status_str(acct.status) for acct in resp.accounts}
+    returned_statuses = {acct["status"] for acct in resp["accounts"]}
     # The previous only_status step already verified all returned have the target.
     # This step verifies the exclusion is real: created statuses that aren't in
     # the response were actually filtered out (not just absent by coincidence).
@@ -810,8 +788,8 @@ def then_other_statuses_excluded(ctx: dict) -> None:
 @then("the response contains an empty accounts array")
 def then_empty_accounts(ctx: dict) -> None:
     """Assert the response has an empty accounts array."""
-    resp = require_payload(ctx)
-    accounts = resp.accounts  # AttributeError if field missing
+    resp = wire_dict(ctx)
+    accounts = resp["accounts"]
     assert accounts == [], f"Expected empty accounts array, got {len(accounts)} items"
 
 
@@ -820,7 +798,7 @@ def then_not_an_error(ctx: dict) -> None:
     """Assert the response is a success (no error)."""
     error = ctx.get("error")
     assert error is None, f"Expected no error but got: {error}"
-    resp = require_payload(ctx)
+    wire_dict(ctx)
 
 
 @then(parsers.parse("the response contains {count:d} accounts"))
@@ -829,23 +807,23 @@ def then_n_accounts(ctx: dict, count: int) -> None:
 
     Also tracks account IDs for later disjointness checks in pagination.
     """
-    resp = require_payload(ctx)
-    actual = len(resp.accounts)
+    resp = wire_dict(ctx)
+    actual = len(resp["accounts"])
     assert actual == count, f"Expected {count} accounts, got {actual}"
     # Track IDs for disjointness assertion in subsequent pages
-    ctx["previous_page_ids"] = {a.account_id for a in resp.accounts}
+    ctx["previous_page_ids"] = {a["account_id"] for a in resp["accounts"]}
 
 
 @then(parsers.parse("the response contains {count:d} more accounts"))
 def then_n_more_accounts(ctx: dict, count: int) -> None:
     """Assert the response has exactly N accounts and they are disjoint from previous page."""
-    resp = require_payload(ctx)
-    actual = len(resp.accounts)
+    resp = wire_dict(ctx)
+    actual = len(resp["accounts"])
     assert actual == count, f"Expected {count} more accounts, got {actual}"
     # Verify disjointness with previous page
     prev_ids = ctx.get("previous_page_ids")
     if prev_ids:
-        current_ids = {a.account_id for a in resp.accounts}
+        current_ids = {a["account_id"] for a in resp["accounts"]}
         overlap = prev_ids & current_ids
         assert not overlap, f"Page 2 shares {len(overlap)} account(s) with page 1: {overlap}"
         # Track cumulative IDs for further pages
@@ -855,21 +833,25 @@ def then_n_more_accounts(ctx: dict, count: int) -> None:
 @then(parsers.parse("the response includes pagination metadata with has_more {has_more} and a cursor"))
 def then_pagination_has_more_with_cursor(ctx: dict, has_more: str) -> None:
     """Assert pagination metadata with has_more and cursor."""
-    resp = require_payload(ctx)
-    assert resp.pagination is not None, "Expected pagination metadata"
+    resp = wire_dict(ctx)
+    assert resp.get("pagination") is not None, "Expected pagination metadata"
     expected = as_bool(has_more)
-    assert resp.pagination.has_more == expected, f"Expected has_more={expected}, got {resp.pagination.has_more}"
+    assert resp["pagination"]["has_more"] is expected, (
+        f"Expected has_more={expected}, got {resp['pagination']['has_more']}"
+    )
     if expected:
-        assert resp.pagination.cursor is not None, "Expected cursor when has_more is true"
+        assert resp["pagination"].get("cursor") is not None, "Expected cursor when has_more is true"
 
 
 @then(parsers.parse("the response includes pagination metadata with has_more {has_more}"))
 def then_pagination_has_more(ctx: dict, has_more: str) -> None:
     """Assert pagination metadata with has_more."""
-    resp = require_payload(ctx)
-    assert resp.pagination is not None, "Expected pagination metadata"
+    resp = wire_dict(ctx)
+    assert resp.get("pagination") is not None, "Expected pagination metadata"
     expected = as_bool(has_more)
-    assert resp.pagination.has_more == expected, f"Expected has_more={expected}, got {resp.pagination.has_more}"
+    assert resp["pagination"]["has_more"] is expected, (
+        f"Expected has_more={expected}, got {resp['pagination']['has_more']}"
+    )
 
 
 @then("the response returns accounts starting from the first page")
@@ -880,15 +862,15 @@ def then_accounts_from_first_page(ctx: dict) -> None:
     checking that the returned accounts match the first-page slice of the
     full sorted expected set (offset 0 through page_size).
     """
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     error = ctx.get("error")
     assert error is None, f"Expected success but got error: {error}"
     assert resp is not None, "Expected a response"
-    accounts = resp.accounts  # AttributeError if field missing
+    accounts = resp["accounts"]
     expected_ids = sorted(ctx.get("expected_account_ids", set()))
     assert expected_ids, "Test setup error: no expected_account_ids tracked by Given steps"
     # Verify accounts are sorted by account_id (first-page ordering from offset 0)
-    account_ids = [a.account_id for a in accounts]
+    account_ids = [a["account_id"] for a in accounts]
     assert account_ids == sorted(account_ids), (
         f"Accounts not sorted by account_id — cannot confirm first-page ordering: {account_ids}"
     )
@@ -951,8 +933,8 @@ def then_error_invalid_status(ctx: dict) -> None:
 @then("the response contains accounts with all statuses")
 def then_all_statuses_present(ctx: dict) -> None:
     """Assert the response includes accounts covering all seeded statuses."""
-    resp = require_payload(ctx)
-    statuses = {_status_str(a.status) for a in resp.accounts}
+    resp = wire_dict(ctx)
+    statuses = {a["status"] for a in resp["accounts"]}
     expected = ctx.get("created_statuses")
     assert expected, "Test setup error: created_statuses not tracked by Given step"
     missing = expected - statuses
@@ -969,10 +951,10 @@ def then_result_set_identical(ctx: dict) -> None:
     check is mandatory (not optional) — if Given steps did not track IDs,
     the test setup is broken.
     """
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     expected_ids = ctx.get("expected_account_ids")
     assert expected_ids, "Test setup error: no expected_account_ids tracked by Given steps"
-    returned_ids = {acct.account_id for acct in resp.accounts}
+    returned_ids = {acct["account_id"] for acct in resp["accounts"]}
     assert len(returned_ids) == len(expected_ids), (
         f"Expected exactly {len(expected_ids)} accounts, got {len(returned_ids)}"
     )
@@ -1000,29 +982,29 @@ def then_response_outcome(ctx: dict, outcome: str) -> None:
     elif outcome.startswith("success with"):
         error = ctx.get("error")
         assert error is None, f"Expected success for outcome '{outcome}', but got error: {error}"
-        resp = require_payload(ctx)
+        resp = wire_dict(ctx)
 
         if "per-account results" in outcome:
             # Sync BVA: verify per-account result count matches submitted count
             submitted = ctx.get("submitted_account_count")
             assert submitted is not None, "Test setup error: submitted_account_count not stored in ctx by When step"
-            actual_count = len(resp.accounts)
+            actual_count = len(resp["accounts"])
             assert actual_count == submitted, f"Expected {submitted} per-account results, got {actual_count}"
             # Each per-account result must have an identifier and status
-            for acct in resp.accounts:
-                assert acct.account_id is not None, f"Per-account result missing account_id: {acct}"
-                assert _status_str(acct.status) in {
+            for acct in resp["accounts"]:
+                assert acct["account_id"] is not None, f"Per-account result missing account_id: {acct}"
+                assert acct["status"] in {
                     "active",
                     "pending_approval",
                     "suspended",
                     "closed",
-                }, f"Unexpected account status: {_status_str(acct.status)}"
+                }, f"Unexpected account status: {acct['status']}"
         else:
             # Parse expected count from outcome like "success with 50 accounts"
             match = re.search(r"(\d+)\s+account", outcome)
             assert match, f"Outcome {outcome!r} names no account count this step can grade"
             expected_count = int(match.group(1))
-            actual = len(resp.accounts)
+            actual = len(resp["accounts"])
             assert actual == expected_count, f"Expected {expected_count} accounts for outcome '{outcome}', got {actual}"
     else:
         # An outcome this step does not recognise must FAIL, not pass silently.
@@ -1653,9 +1635,9 @@ def then_per_account_error_details_scope(ctx: dict, scope: str) -> None:
     emits scope="capability" for a seller-wide unsupported-billing rejection.
     """
     errors = _last_account_errors(ctx)
-    err = next((e for e in errors if e.code == "BILLING_NOT_SUPPORTED"), None)
-    assert err is not None, f"No BILLING_NOT_SUPPORTED error present, got codes {[e.code for e in errors]}"
-    details = getattr(err, "details", None) or {}
+    err = next((e for e in errors if e["code"] == "BILLING_NOT_SUPPORTED"), None)
+    assert err is not None, f"No BILLING_NOT_SUPPORTED error present, got codes {[e['code'] for e in errors]}"
+    details = err.get("details") or {}
     actual = details.get("scope")
     assert actual == scope, f"Expected per-account error details.scope '{scope}', got {actual!r}"
 
@@ -1806,27 +1788,23 @@ def when_retry_sync_with_suggested_billing(ctx: dict) -> None:
     _retry_sync_with_billing(ctx, suggested)
 
 
-def _last_account_errors(ctx: dict) -> list[Any]:
-    """Resolve the referenced per-account result's errors[] array.
-
-    Prefers ``ctx['last_account']`` (set by a prior action/error Then); falls
-    back to the first response account so an error-code Then placed first in a
-    scenario grades the real response instead of erroring on step ordering.
-    """
+def _last_account_errors(ctx: dict, *, verify_messages: bool = False) -> list[Any]:
+    """Read errors from the selected row, retaining its position in a mixed batch."""
+    entries = wire_field(ctx, "accounts")
     acct = ctx.get("last_account")
-    if acct is None:
-        acct = require_payload(ctx).accounts[0]
-        ctx["last_account"] = acct
-    assert acct.errors, f"Expected a non-empty per-account errors array, got {acct.errors!r}"
-    return list(acct.errors)
+    index = entries.index(acct) if acct is not None else 0
+    ctx["last_account"] = entries[index]
+    errors = wire_entry_errors(ctx, "accounts", index=index, verify_messages=verify_messages)
+    assert errors, f"Expected a non-empty per-account errors array, got {errors!r}"
+    return errors
 
 
 def _agent_gate_error_details(ctx: dict) -> dict[str, Any]:
     """Return the details dict of the per-account BILLING_NOT_PERMITTED_FOR_AGENT error."""
     errors = _last_account_errors(ctx)
-    err = next((e for e in errors if e.code == "BILLING_NOT_PERMITTED_FOR_AGENT"), None)
-    assert err is not None, f"No BILLING_NOT_PERMITTED_FOR_AGENT error present, got codes {[e.code for e in errors]}"
-    details = getattr(err, "details", None) or {}
+    err = next((e for e in errors if e["code"] == "BILLING_NOT_PERMITTED_FOR_AGENT"), None)
+    assert err is not None, f"No BILLING_NOT_PERMITTED_FOR_AGENT error present, got codes {[e['code'] for e in errors]}"
+    details = err.get("details") or {}
     return dict(details)
 
 
@@ -1887,9 +1865,9 @@ def then_success_with_accounts(ctx: dict) -> None:
     """Assert the response is a success variant (optionally with accounts array)."""
     error = ctx.get("error")
     assert error is None, f"Expected success but got error: {error}"
-    resp = require_payload(ctx)
-    assert resp.accounts is not None, f"Response 'accounts' field is None: {type(resp)}"
-    assert isinstance(resp.accounts, list), f"accounts is not a list: {type(resp.accounts)}"
+    resp = wire_dict(ctx)
+    assert resp["accounts"] is not None, f"Response 'accounts' field is None: {type(resp)}"
+    assert isinstance(resp["accounts"], list), f"accounts is not a list: {type(resp['accounts'])}"
 
 
 @then(
@@ -1899,9 +1877,9 @@ def then_success_with_accounts(ctx: dict) -> None:
 )
 def then_account_action_with_brand_id(ctx: dict, domain: str, bid: str, action: str) -> None:
     """Assert a specific account (by domain + brand_id) has the expected action."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     acct = _find_account_by_brand(resp, domain, brand_id=bid)
-    actual = _action_str(acct.action)
+    actual = acct["action"]
     assert actual == action, f"Expected action '{action}' for {domain}:{bid}, got '{actual}'"
     ctx["last_account"] = acct
 
@@ -1909,9 +1887,9 @@ def then_account_action_with_brand_id(ctx: dict, domain: str, bid: str, action: 
 @then(parsers.re(r'the account for brand domain "(?P<domain>[^"]+)" has action "(?P<action>[^"]+)"'))
 def then_account_action(ctx: dict, domain: str, action: str) -> None:
     """Assert a specific account has the expected action."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     acct = _find_account_by_brand(resp, domain)
-    actual = _action_str(acct.action)
+    actual = acct["action"]
     assert actual == action, f"Expected action '{action}' for {domain}, got '{actual}'"
     ctx["last_account"] = acct
 
@@ -1925,8 +1903,8 @@ def then_account_has_id(ctx: dict) -> None:
     invariant graded by ``the echoed account_id equals the account_id from the
     first response`` — that Then compares the second call's handle to this one.
     """
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    account_id = getattr(acct, "account_id", None)
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    account_id = acct.get("account_id")
     assert account_id is not None and isinstance(account_id, str) and len(account_id) > 0, (
         f"Account missing non-empty seller-assigned account_id: {acct}"
     )
@@ -1936,8 +1914,8 @@ def then_account_has_id(ctx: dict) -> None:
 @then(parsers.parse('the account has status "{status}"'))
 def then_account_status(ctx: dict, status: str) -> None:
     """Assert the last referenced account has the expected status."""
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    actual = _status_str(acct.status)
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    actual = acct["status"]
     assert actual == status, f"Expected status '{status}', got '{actual}'"
 
 
@@ -1957,37 +1935,37 @@ def then_account_action_generic(ctx: dict, action: str) -> None:
     took it. A scenario that genuinely wants a wholesale rejection asks for the
     error envelope, which the error Thens grade.
     """
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    actual = _action_str(acct.action)
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    actual = acct["action"]
     assert actual == action, f"Expected action '{action}', got '{actual}'"
 
 
 @then(parsers.parse('the response includes brand domain "{domain}" echoed from request'))
 def then_brand_echoed(ctx: dict, domain: str) -> None:
     """Assert the response echoes the brand domain from the request."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     acct = _find_account_by_brand(resp, domain)
-    assert acct.brand.domain == domain, f"Expected brand domain '{domain}', got '{acct.brand.domain}'"
+    assert acct["brand"]["domain"] == domain, f"Expected brand domain '{domain}', got '{acct['brand']['domain']}'"
 
 
 @then(parsers.parse("the response contains {count:d} account results"))
 def then_n_account_results(ctx: dict, count: int) -> None:
     """Assert the sync response has exactly N account results."""
-    resp = require_payload(ctx)
-    actual = len(resp.accounts)
+    resp = wire_dict(ctx)
+    actual = len(resp["accounts"])
     assert actual == count, f"Expected {count} account results, got {actual}"
 
 
 @then("each account echoes brand domain and brand_id from the request")
 def then_all_accounts_echo_brand(ctx: dict) -> None:
     """Assert each response account's brand domain+brand_id matches a submitted pair."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     submitted = ctx.get("sync_request_brand_pairs")
     assert submitted, "Test setup error: sync_request_brand_pairs not tracked by When step"
-    for acct in resp.accounts:
-        brand = acct.brand
-        domain = brand.domain
-        bid = _brand_id_str(getattr(brand, "brand_id", None))
+    for acct in resp["accounts"]:
+        brand = acct.get("brand")
+        domain = brand["domain"]
+        bid = brand.get("brand_id")
         pair = (domain, bid)
         assert pair in submitted, f"Response brand pair {pair} not in submitted pairs {submitted}"
 
@@ -1995,8 +1973,8 @@ def then_all_accounts_echo_brand(ctx: dict) -> None:
 @then(parsers.parse('the account operator is "{operator}"'))
 def then_account_operator(ctx: dict, operator: str) -> None:
     """Assert the last referenced account has the expected operator."""
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    actual = acct.operator
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    actual = acct["operator"]
     assert actual == operator, f"Expected operator '{operator}', got '{actual}'"
 
 
@@ -2005,9 +1983,7 @@ def then_account_billing(ctx: dict, billing: str) -> None:
     """Assert the referenced account has the expected billing model, ON THE WIRE.
 
     #1521's acceptance oracle: the obligation is what the BUYER receives, so this
-    reads the wire entry rather than the typed payload. Locating by wire dict does
-    not disturb ``_find_account_by_brand`` or the typed ``last_account`` stash that
-    the pre-existing Thens still share (#1880).
+    reads the billing value returned on the selected account.
     """
     actual = _wire_account(ctx).get("billing")
     assert actual == billing, f"Expected billing '{billing}', got '{actual}'"
@@ -2016,10 +1992,10 @@ def then_account_billing(ctx: dict, billing: str) -> None:
 @then(parsers.parse('the per-account result echoes brand domain "{domain}" and brand_id "{bid}"'))
 def then_per_account_brand_echo(ctx: dict, domain: str, bid: str) -> None:
     """Assert a per-account result echoes the exact brand domain and brand_id."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     acct = _find_account_by_brand(resp, domain, brand_id=bid)
-    acct_bid = _brand_id_str(getattr(acct.brand, "brand_id", None))
-    assert acct.brand.domain == domain, f"Expected brand domain '{domain}', got '{acct.brand.domain}'"
+    acct_bid = acct["brand"].get("brand_id")
+    assert acct["brand"]["domain"] == domain, f"Expected brand domain '{domain}', got '{acct['brand']['domain']}'"
     assert acct_bid == bid, f"Expected brand_id '{bid}', got '{acct_bid}'"
 
 
@@ -2052,7 +2028,7 @@ def _assert_error_has_code(err: Any, index: int) -> None:
 def then_error_variant_no_accounts(ctx: dict) -> None:
     """Assert the response is an error variant (exception raised, no accounts)."""
     _get_error(ctx)
-    assert payload_or_none(ctx) is None, "Expected no response (error variant), but got a response"
+    assert success_wire_or_none(ctx) is None, "Expected no response (error variant), but got a response"
 
 
 @then(parsers.re(r"the response is an error variant"))
@@ -2196,8 +2172,8 @@ def then_error_has_suggestion(ctx: dict) -> None:
     every error carries a recovery.
     """
     acct = ctx.get("last_account")
-    if acct is not None and acct.errors:
-        if any(getattr(e, "suggestion", None) for e in acct.errors):
+    if acct is not None:
+        if any(e.get("suggestion") for e in _last_account_errors(ctx)):
             return
 
     result = ctx.get("result")
@@ -2242,7 +2218,9 @@ def then_errors_array(ctx: dict, count: int) -> None:
         actual = 1  # single exception = 1 error
     assert actual >= count, f"Expected at least {count} error(s), got {actual}: {error}"
     # Verify no success response leaked through
-    assert payload_or_none(ctx) is None, "Expected error variant (no success response) when errors array is present"
+    assert success_wire_or_none(ctx) is None, (
+        "Expected error variant (no success response) when errors array is present"
+    )
 
 
 @then("the response does not contain an accounts array")
@@ -2255,7 +2233,7 @@ def then_no_accounts_in_response(ctx: dict) -> None:
     """
     error = _get_error(ctx)
     # Assert no success response leaked through
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     assert resp is None, f"Expected no success response in error variant, got: {resp}"
     # Inspect the error payload itself for absence of accounts
     error_payload = None
@@ -2280,7 +2258,7 @@ def then_no_dry_run_field(ctx: dict) -> None:
     error = ctx.get("error")
     assert error is not None, "Expected error variant — no error found"
     # Error variant: no success response should exist
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     assert resp is None, f"Expected no success response in error variant, got: {resp}"
     # Verify the error doesn't carry a dry_run attribute
     dry_run = getattr(error, "dry_run", None)
@@ -2290,8 +2268,8 @@ def then_no_dry_run_field(ctx: dict) -> None:
 @then("the response contains an accounts array")
 def then_has_accounts_array(ctx: dict) -> None:
     """Assert the response has a non-empty accounts array."""
-    resp = require_payload(ctx)
-    accounts = resp.accounts  # AttributeError if field missing
+    resp = wire_dict(ctx)
+    accounts = resp["accounts"]
     assert isinstance(accounts, list), f"accounts is not a list: {type(accounts)}"
     assert accounts, "Expected non-empty accounts array in success variant"
 
@@ -2299,8 +2277,7 @@ def then_has_accounts_array(ctx: dict) -> None:
 @then("the response does not contain an operation-level errors array")
 def then_no_operation_errors(ctx: dict) -> None:
     """Assert the success response has no operation-level errors field."""
-    resp = require_payload(ctx)
-    errors = getattr(resp, "errors", None)
+    errors = wire_advisory_errors(ctx)
     assert errors is None or len(errors) == 0, f"Unexpected errors: {errors}"
 
 
@@ -2308,8 +2285,8 @@ def then_no_operation_errors(ctx: dict) -> None:
 def then_response_is_success_variant(ctx: dict) -> None:
     """Assert the response is the success variant (has accounts, no exception)."""
     assert ctx.get("error") is None, f"Expected success variant, got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
-    accounts = resp.accounts  # AttributeError if field missing on non-success variant
+    resp = wire_dict(ctx)
+    accounts = resp["accounts"]
     assert isinstance(accounts, list), f"Success variant accounts must be a list: {type(accounts)}"
 
 
@@ -2340,9 +2317,9 @@ def then_each_error_has_code_message(ctx: dict) -> None:
 @then(parsers.parse('all accounts have action "{action}"'))
 def then_all_accounts_action(ctx: dict, action: str) -> None:
     """Assert all accounts in the response have the given action."""
-    resp = require_payload(ctx)
-    accounts = resp.accounts
-    actions = {_action_str(acct.action) for acct in accounts}
+    resp = wire_dict(ctx)
+    accounts = resp["accounts"]
+    actions = {acct["action"] for acct in accounts}
     assert actions == {action}, (
         f"Expected all accounts to have action '{action}', got actions {actions} across {len(accounts)} accounts"
     )
@@ -2355,15 +2332,10 @@ def then_all_accounts_action(ctx: dict, action: str) -> None:
 
 @then("the failed account includes a per-account errors array")
 def then_failed_has_errors(ctx: dict) -> None:
-    """Assert the last referenced (failed) account has a non-empty errors array."""
-    acct = ctx.get("last_account")
-    assert acct is not None, "No account referenced — need a prior 'account for brand domain' step"
-    errors = acct.errors
-    assert errors is not None, "Expected errors array on failed account, got None"
-    # Verify each error has required fields (code + message)
-    for err in errors:
-        assert err.code, f"Per-account error missing code: {err}"
-        assert err.message, f"Per-account error missing message: {err}"
+    """Require the selected failed account's errors to carry both code and message."""
+    assert ctx.get("last_account") is not None, "No account referenced — need a prior account action step"
+    for err in _last_account_errors(ctx, verify_messages=True):
+        assert err.get("code"), f"Per-account error missing code: {err}"
 
 
 @then(parsers.re(r'the per-account errors array contains an error with code "(?P<code>[^"]+)"$'))
@@ -2384,20 +2356,16 @@ def then_per_account_error_code(ctx: dict, code: str) -> None:
     failing against a correct production response. A capture that cannot cross a
     quote makes the single-code step bind only single-code sentences.
     """
-    codes = [e.code for e in _last_account_errors(ctx)]
+    codes = [e["code"] for e in _last_account_errors(ctx)]
     assert code in codes, f"Expected error code '{code}' in {codes}"
 
 
 @then("the error message explains the billing model is not available")
 def then_billing_error_message(ctx: dict) -> None:
-    """Assert the billing error has an explanatory message."""
-    acct = ctx.get("last_account")
-    assert acct is not None and acct.errors, "No account errors"
-    billing_err = next((e for e in acct.errors if e.code == "BILLING_NOT_SUPPORTED"), None)
-    assert billing_err is not None, "No BILLING_NOT_SUPPORTED error found"
-    assert "billing" in billing_err.message.lower() or "supported" in billing_err.message.lower(), (
-        f"Expected billing-related message, got: {billing_err.message}"
-    )
+    """Check the billing explanation on the single rejected account."""
+    _wire_account(ctx)
+    errors = wire_entry_errors(ctx, "accounts", index=0, verify_messages=True)
+    assert any(e.get("code") == "BILLING_NOT_SUPPORTED" for e in errors), "No BILLING_NOT_SUPPORTED error found"
 
 
 @then(parsers.parse('the failed account has status "{status}" with {code} error'))
@@ -2405,10 +2373,9 @@ def then_failed_status_with_error(ctx: dict, status: str, code: str) -> None:
     """Assert the last failed account has given status and error code."""
     acct = ctx.get("last_account")
     assert acct is not None, "No account referenced"
-    actual_status = _status_str(acct.status)
+    actual_status = acct["status"]
     assert actual_status == status, f"Expected status '{status}', got '{actual_status}'"
-    assert acct.errors is not None, "Expected errors on failed account"
-    codes = [e.code for e in acct.errors]
+    codes = [e.get("code") for e in _last_account_errors(ctx)]
     assert code in codes, f"Expected error code '{code}' in {codes}"
 
 
@@ -2431,55 +2398,55 @@ def then_field_validation_error(ctx: dict, field: str) -> None:
 @then("the account includes a setup object")
 def then_has_setup(ctx: dict) -> None:
     """Assert the account has a non-null setup object."""
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    assert acct.setup is not None, "Expected setup object, got None"
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    assert acct.get("setup") is not None, "Expected setup object, got None"
 
 
 @then("the setup object includes a message describing the required action")
 def then_setup_has_message(ctx: dict) -> None:
     """Assert the setup object has a descriptive message."""
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    assert acct.setup is not None, "No setup object"
-    assert acct.setup.message, f"Expected message in setup, got: {acct.setup.message}"
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    assert acct.get("setup") is not None, "No setup object"
+    assert acct["setup"].get("message"), f"Expected message in setup, got: {acct['setup'].get('message')}"
 
 
 @then("the setup object includes a message")
 def then_setup_message_present(ctx: dict) -> None:
     """Assert the setup object has a message (any content)."""
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    assert acct.setup is not None, "No setup object"
-    assert acct.setup.message, "Setup message is empty"
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    assert acct.get("setup") is not None, "No setup object"
+    assert acct["setup"].get("message"), "Setup message is empty"
 
 
 @then("the setup object includes a URL for the human buyer")
 def then_setup_has_url(ctx: dict) -> None:
     """Assert the setup object has a URL."""
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    assert acct.setup is not None, "No setup object"
-    assert acct.setup.url is not None, "Expected URL in setup, got None"
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    assert acct.get("setup") is not None, "No setup object"
+    assert acct["setup"].get("url") is not None, "Expected URL in setup, got None"
 
 
 @then("the setup object includes an expires_at timestamp")
 def then_setup_has_expires(ctx: dict) -> None:
     """Assert the setup object has an expires_at timestamp."""
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    assert acct.setup is not None, "No setup object"
-    assert acct.setup.expires_at is not None, "Expected expires_at in setup"
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    assert acct.get("setup") is not None, "No setup object"
+    assert acct["setup"].get("expires_at") is not None, "Expected expires_at in setup"
 
 
 @then("the setup object does not include a URL")
 def then_setup_no_url(ctx: dict) -> None:
     """Assert the setup object has no URL."""
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    assert acct.setup is not None, "No setup object"
-    assert acct.setup.url is None, f"Expected no URL in setup, got {acct.setup.url}"
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    assert acct.get("setup") is not None, "No setup object"
+    assert acct["setup"].get("url") is None, f"Expected no URL in setup, got {acct['setup'].get('url')}"
 
 
 @then("the account does not include a setup object")
 def then_no_setup(ctx: dict) -> None:
     """Assert the account has no setup object."""
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    assert acct.setup is None, f"Expected no setup, got {acct.setup}"
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    assert acct.get("setup") is None, f"Expected no setup, got {acct.get('setup')}"
 
 
 # ── Push notification steps (registration only) ──────────────────────
@@ -2500,19 +2467,19 @@ def then_webhook_registered(ctx: dict) -> None:
     assert ctx.get("error") is None, (
         f"Sync request failed — webhook registration requires successful sync, got error: {ctx.get('error')}"
     )
-    resp = require_payload(ctx)
-    assert isinstance(resp.accounts, list), f"Expected accounts list, got {type(resp.accounts)}"
+    resp = wire_dict(ctx)
+    assert isinstance(resp["accounts"], list), f"Expected accounts list, got {type(resp['accounts'])}"
     # Verify the sync produced accounts with seller-assigned IDs
-    first_acct = resp.accounts[0] if resp.accounts else None
-    assert first_acct is not None and isinstance(first_acct.account_id, str), (
+    first_acct = resp["accounts"][0] if resp["accounts"] else None
+    assert first_acct is not None and isinstance(first_acct["account_id"], str), (
         "Expected sync to produce at least one account with a seller-assigned account_id"
     )
-    for acct in resp.accounts:
-        assert acct.account_id is not None and isinstance(acct.account_id, str), (
+    for acct in resp["accounts"]:
+        assert acct["account_id"] is not None and isinstance(acct["account_id"], str), (
             f"Account missing seller-assigned account_id: {acct}"
         )
-        assert _action_str(acct.action) in ("created", "updated", "unchanged"), (
-            f"Account has unexpected action '{_action_str(acct.action)}' — "
+        assert acct["action"] in ("created", "updated", "unchanged"), (
+            f"Account has unexpected action '{acct['action']}' — "
             f"webhook registration requires successful account processing"
         )
     # Verify the request actually carried push_notification_config (distinguishes
@@ -2546,27 +2513,27 @@ def then_account_transitions(ctx: dict, from_status: str, to_status: str) -> Non
     """
     import pytest
 
-    resp = require_payload(ctx)
-    assert isinstance(resp.accounts, list), f"Expected accounts list, got {type(resp.accounts)}"
+    resp = wire_dict(ctx)
+    assert isinstance(resp["accounts"], list), f"Expected accounts list, got {type(resp['accounts'])}"
     # The account's current status must match the expected from_status
-    acct = ctx.get("last_account") or (resp.accounts[0] if resp.accounts else None)
+    acct = ctx.get("last_account") or (resp["accounts"][0] if resp["accounts"] else None)
     assert acct is not None, "Expected at least one account in sync response"
-    actual_status = _status_str(acct.status)
+    actual_status = acct["status"]
     assert actual_status == from_status, (
         f"Expected account status '{from_status}' as transition source, got '{actual_status}'"
     )
     # Verify the account has an account_id assigned by the seller
-    assert acct.account_id is not None and isinstance(acct.account_id, str), (
+    assert acct["account_id"] is not None and isinstance(acct["account_id"], str), (
         f"Account missing seller-assigned account_id: {acct}"
     )
     # Record the transition expectation for the downstream push notification step
     ctx["expected_transition"] = (from_status, to_status)
-    ctx["transition_account_id"] = acct.account_id
+    ctx["transition_account_id"] = acct["account_id"]
     # xfail: production does not yet implement the actual status transition
     # (the account remains in from_status; the to_status is never applied)
     pytest.xfail(
         "SPEC-PRODUCTION GAP: async account status transition not yet implemented — "
-        f"account {acct.account_id} remains in '{from_status}', expected '{to_status}'"
+        f"account {acct['account_id']} remains in '{from_status}', expected '{to_status}'"
     )
 
 
@@ -2583,11 +2550,11 @@ def then_push_sent(ctx: dict, url: str) -> None:
     import pytest
 
     # Assert the sync produced accounts that could trigger a push
-    resp = require_payload(ctx)
-    assert isinstance(resp.accounts, list), f"Expected accounts list, got {type(resp.accounts)}"
+    resp = wire_dict(ctx)
+    assert isinstance(resp["accounts"], list), f"Expected accounts list, got {type(resp['accounts'])}"
     # Verify at least one account was produced with a seller-assigned ID
-    first_acct = resp.accounts[0] if resp.accounts else None
-    assert first_acct is not None and isinstance(first_acct.account_id, str), (
+    first_acct = resp["accounts"][0] if resp["accounts"] else None
+    assert first_acct is not None and isinstance(first_acct["account_id"], str), (
         "Expected at least one account with a seller-assigned account_id before push"
     )
     # Assert the transition was recorded by the preceding transition step
@@ -2694,7 +2661,6 @@ def _given_agent_synced(ctx: dict, agent_name: str, domain: str) -> None:
     # ctx["response"] is not popped — nothing writes it, so there is nothing to
     # clear, and pretending otherwise reads as live state management.)
     ctx.pop("result", None)
-    ctx.pop("self_dispatched_response", None)
     ctx.pop("error", None)
 
 
@@ -2795,8 +2761,8 @@ def when_agent_a_sync_delete_missing(ctx: dict, datatable: Any) -> None:
 @then("the response includes dry_run true")
 def then_dry_run_true(ctx: dict) -> None:
     """Assert the response has dry_run=True."""
-    resp = require_payload(ctx)
-    assert resp.dry_run is True, f"Expected dry_run=True, got {resp.dry_run}"
+    resp = wire_dict(ctx)
+    assert resp.get("dry_run") is True, f"Expected dry_run=True, got {resp.get('dry_run')}"
 
 
 @then("the response does not include a dry_run field")
@@ -2887,8 +2853,8 @@ def then_no_db_writes(ctx: dict) -> None:
 def then_account_in_db(ctx: dict) -> None:
     """Assert the sync actually wrote to DB — verify the response account_id is persisted."""
     # The response should have the account that was just created
-    resp = require_payload(ctx)
-    expected_id = resp.accounts[0].account_id
+    resp = wire_dict(ctx)
+    expected_id = resp["accounts"][0]["account_id"]
     db_ids = {a["account_id"] for a in _persisted_accounts(ctx)}
     assert expected_id in db_ids, f"Expected account '{expected_id}' in DB, found: {db_ids}"
 
@@ -2916,9 +2882,9 @@ def then_deactivation_result(ctx: dict, domain: str) -> None:
 @then(parsers.parse('the account for brand domain "{domain}" has action "unchanged" or "updated"'))
 def then_account_unchanged_or_updated(ctx: dict, domain: str) -> None:
     """Assert account has action 'unchanged' or 'updated' (either is acceptable)."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     acct = _find_account_by_brand(resp, domain)
-    actual = _action_str(acct.action)
+    actual = acct["action"]
     assert actual in ("unchanged", "updated"), f"Expected 'unchanged' or 'updated' for {domain}, got '{actual}'"
     ctx["last_account"] = acct
 
@@ -2996,10 +2962,10 @@ def then_persisted_payment_terms_unset(ctx: dict, domain: str) -> None:
 @then("only the included accounts are processed")
 def then_only_included_processed(ctx: dict) -> None:
     """Assert the response only contains accounts that were in the sync request."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     request_domains = ctx.get("sync_request_domains")
     assert request_domains, "Test setup error: sync_request_domains not tracked by When step"
-    response_domains = {a.brand.domain for a in resp.accounts if a.brand}
+    response_domains = {a["brand"]["domain"] for a in resp["accounts"] if a.get("brand")}
     extra = response_domains - request_domains
     assert not extra, f"Response included accounts not in the sync request: {extra}. Request domains: {request_domains}"
 
@@ -3024,9 +2990,9 @@ def then_no_deactivations(ctx: dict) -> None:
 @then(parsers.parse('the account for brand domain "{domain}" is processed normally'))
 def then_account_processed_normally(ctx: dict, domain: str) -> None:
     """Assert the account was processed (action is created/updated/unchanged, not failed)."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     acct = _find_account_by_brand(resp, domain)
-    actual = _action_str(acct.action)
+    actual = acct["action"]
     assert actual in ("created", "updated", "unchanged"), (
         f"Expected normal processing for {domain}, got action '{actual}'"
     )
@@ -3229,17 +3195,9 @@ def then_response_includes_context(ctx: dict, ctx_json: str) -> None:
     expected = json.loads(ctx_json)
 
     # Check success response first
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     if resp is not None:
-        resp_context = getattr(resp, "context", None)
-        assert resp_context is not None, "Response has no context field"
-        # ContextObject may be a Pydantic model — convert to dict for comparison
-        if hasattr(resp_context, "model_dump"):
-            actual = resp_context.model_dump(mode="json", exclude_none=True)
-        elif isinstance(resp_context, dict):
-            actual = resp_context
-        else:
-            actual = dict(resp_context)
+        actual = wire_dict(ctx, "context")
         assert actual == expected, f"Context mismatch: expected {expected}, got {actual}"
         return
 
@@ -3293,23 +3251,15 @@ def then_context_identical(ctx: dict) -> None:
     sent = ctx.get("sent_context")
     assert sent is not None, "No sent_context to compare"
 
-    resp = require_payload(ctx)
-    resp_context = getattr(resp, "context", None)
-    assert resp_context is not None, "Response has no context"
-    if hasattr(resp_context, "model_dump"):
-        actual = resp_context.model_dump(mode="json", exclude_none=True)
-    elif isinstance(resp_context, dict):
-        actual = resp_context
-    else:
-        actual = dict(resp_context)
+    actual = wire_dict(ctx, "context")
     assert actual == sent, f"Context not identical: sent {sent}, got {actual}"
 
 
 @then("the response does not include a context field")
 def then_no_context(ctx: dict) -> None:
     """Assert the response has no context field (or it's None)."""
-    resp = require_payload(ctx)
-    context = getattr(resp, "context", None)
+    resp = wire_dict(ctx)
+    context = resp.get("context")
     assert context is None, f"Expected no context, got {context}"
 
 
@@ -3346,9 +3296,9 @@ def then_empty_accounts_error(ctx: dict) -> None:
 @then("the provisioned account should have sandbox equals true")
 def then_account_sandbox_true(ctx: dict) -> None:
     """Assert the provisioned account has sandbox=True."""
-    resp = require_payload(ctx)
-    acct = resp.accounts[0]
-    assert acct.sandbox is True, f"Expected sandbox=True, got {acct.sandbox}"
+    resp = wire_dict(ctx)
+    acct = resp["accounts"][0]
+    assert acct.get("sandbox") is True, f"Expected sandbox=True, got {acct.get('sandbox')}"
     ctx["last_account"] = acct
 
 
@@ -3360,8 +3310,8 @@ def then_sandbox_account_has_id(ctx: dict) -> None:
     is not a seller assignment): the account_id must be a non-empty string.
     Spec: account/sync-accounts-response.json#/oneOf/0/properties/accounts/items/properties/account_id.
     """
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    account_id = getattr(acct, "account_id", None)
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    account_id = acct.get("account_id")
     assert isinstance(account_id, str) and len(account_id) > 0, (
         f"Account missing non-empty seller-assigned account_id: {acct}"
     )
@@ -3378,8 +3328,8 @@ def then_no_real_platform_account(ctx: dict) -> None:
     from src.core.database.database_session import get_db_session
     from src.core.database.repositories.account import AccountRepository
 
-    acct = ctx.get("last_account") or require_payload(ctx).accounts[0]
-    account_id = acct.account_id
+    acct = ctx.get("last_account") or _wire_account(ctx, index=0)
+    account_id = acct["account_id"]
     assert account_id is not None, "Account missing account_id"
 
     tenant = ctx["tenant"]
@@ -3400,23 +3350,25 @@ def then_all_accounts_sandbox_true(ctx: dict) -> None:
     """Assert the sandbox filter returned the seeded sandbox account and only it.
 
     Non-vacuous: an empty response is a filter defect, not a pass (the prior
-    ``for acct in resp.accounts`` loop passed on ``[]``). The Given seeded exactly
+    ``for acct in resp["accounts"]`` loop passed on ``[]``). The Given seeded exactly
     one sandbox account; that id MUST be present, and every returned account MUST
     carry sandbox=True.
 
     Spec: account/list-accounts-request.json#/properties/sandbox — "true returns
     only sandbox accounts"; core/account.json#/properties/sandbox (boolean).
     """
-    resp = require_payload(ctx)
-    returned_ids = {acct.account_id for acct in resp.accounts}
+    resp = wire_dict(ctx)
+    returned_ids = {acct["account_id"] for acct in resp["accounts"]}
     expected_sandbox_ids = ctx.get("sandbox_account_ids", set())
     assert expected_sandbox_ids, "Given did not record sandbox_account_ids — fixture wiring bug"
     assert expected_sandbox_ids <= returned_ids, (
         f"Sandbox filter dropped the seeded sandbox account(s): expected {expected_sandbox_ids} "
         f"present, got returned ids {returned_ids}"
     )
-    for acct in resp.accounts:
-        assert acct.sandbox is True, f"Expected sandbox=True, got sandbox={acct.sandbox} for {acct.name}"
+    for acct in resp["accounts"]:
+        assert acct.get("sandbox") is True, (
+            f"Expected sandbox=True, got sandbox={acct.get('sandbox')} for {acct['name']}"
+        )
 
 
 @then("the response should not include production accounts")
@@ -3432,14 +3384,16 @@ def then_no_production_accounts(ctx: dict) -> None:
     only production accounts. Omit to return all accounts."; core/account.json
     #/properties/sandbox (absence means production).
     """
-    resp = require_payload(ctx)
-    returned_ids = {acct.account_id for acct in resp.accounts}
+    resp = wire_dict(ctx)
+    returned_ids = {acct["account_id"] for acct in resp["accounts"]}
     prod_ids = ctx.get("production_account_ids", set())
     assert prod_ids, "Given did not record production_account_ids — fixture wiring bug"
     leaked = prod_ids & returned_ids
     assert not leaked, f"Production account(s) {sorted(leaked)} leaked past the sandbox=true filter"
-    for acct in resp.accounts:
-        assert acct.sandbox is True, f"Non-sandbox account found: {acct.account_id} (sandbox={acct.sandbox})"
+    for acct in resp["accounts"]:
+        assert acct.get("sandbox") is True, (
+            f"Non-sandbox account found: {acct['account_id']} (sandbox={acct.get('sandbox')})"
+        )
 
 
 # ── Given: sandbox capability not declared ─────────────────────────────
@@ -3546,10 +3500,8 @@ def then_per_account_sandbox_field(ctx: dict, expected: str) -> None:
 def _last_account_error_matching(ctx: dict, code: str) -> Any:
     """Return the per-account error object carrying ``code`` on the referenced account."""
     errors = _last_account_errors(ctx)
-    err = next((e for e in errors if getattr(e, "code", None) == code), None)
-    assert err is not None, (
-        f"No per-account error with code {code!r}; got codes {[getattr(e, 'code', None) for e in errors]}"
-    )
+    err = next((e for e in errors if e.get("code") == code), None)
+    assert err is not None, f"No per-account error with code {code!r}; got codes {[e.get('code') for e in errors]}"
     return err
 
 
@@ -3583,7 +3535,7 @@ def then_per_account_error_suggestion_mentions(ctx: dict, needle: str) -> None:
     "check get_adcp_capabilities and remove unsupported fields".
     """
     errors = _last_account_errors(ctx)
-    suggestions = [getattr(e, "suggestion", None) or "" for e in errors]
+    suggestions = [e.get("suggestion") or "" for e in errors]
     assert any(needle in s for s in suggestions), (
         f"Expected a per-account error suggestion mentioning {needle!r}, got {suggestions!r}"
     )
@@ -3684,18 +3636,18 @@ def _sub_attr(sub: Any, name: str) -> Any:
 def _echoed_subscribers(ctx: dict, domain: str | None = None) -> list[Any]:
     """Return the referenced account's echoed notification_configs (or [] when absent).
 
-    Reads the typed response's per-account notification_configs, which SyncResponseAccount
+    Reads the wire response's per-account notification_configs, which SyncResponseAccount
     now persists and echoes (graduated, T2 increment F4a).
     """
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     if domain is not None:
-        acct = next((a for a in resp.accounts if a.brand.domain == domain), None)
+        acct = next((a for a in resp["accounts"] if a["brand"]["domain"] == domain), None)
         assert acct is not None, (
-            f"No account for domain {domain!r} in response; domains={[a.brand.domain for a in resp.accounts]}"
+            f"No account for domain {domain!r} in response; domains={[a['brand']['domain'] for a in resp['accounts']]}"
         )
     else:
-        acct = ctx.get("last_account") or resp.accounts[0]
-    configs = getattr(acct, "notification_configs", None)
+        acct = ctx.get("last_account") or resp["accounts"][0]
+    configs = acct.get("notification_configs")
     return list(configs) if configs else []
 
 
@@ -3725,16 +3677,16 @@ def _persisted_subscribers(ctx: dict, domain: str | None = None) -> list[Any]:
     gate_and_record(read_back_kwargs)
     read_back = env.call_via(ctx["transport"], **read_back_kwargs)
     assert read_back.is_success, f"list_accounts read-back failed: {read_back.error!r}"
-    listed = read_back.payload
+    listed = read_back.require_wire()
     if domain is not None:
-        acct = next((a for a in listed.accounts if a.brand and a.brand.domain == domain), None)
+        acct = next((a for a in listed["accounts"] if a.get("brand") and a["brand"]["domain"] == domain), None)
         assert acct is not None, (
             f"No persisted account for domain {domain!r}; "
-            f"domains={[a.brand.domain for a in listed.accounts if a.brand]}"
+            f"domains={[a['brand']['domain'] for a in listed['accounts'] if a.get('brand')]}"
         )
     else:
-        acct = listed.accounts[0]
-    configs = getattr(acct, "notification_configs", None)
+        acct = listed["accounts"][0]
+    configs = acct.get("notification_configs")
     return list(configs) if configs else []
 
 
@@ -4218,10 +4170,10 @@ def when_sync_no_principal(ctx: dict, datatable: Any) -> None:
 @then(parsers.parse('none of the returned accounts belong to agent "{name}"'))
 def then_none_belong_to_agent(ctx: dict, name: str) -> None:
     """Assert no returned accounts are in the other agent's set."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     other_ids = ctx.get("agent_account_ids", {}).get(name, set())
     assert other_ids, f"Test setup error: no account IDs tracked for agent '{name}'"
-    returned_ids = {acct.account_id for acct in resp.accounts}
+    returned_ids = {acct["account_id"] for acct in resp["accounts"]}
     leaked = returned_ids & other_ids
     assert not leaked, f"Cross-agent leak: accounts {leaked} belong to agent '{name}' but appeared in response"
 
@@ -4318,12 +4270,12 @@ def when_resync_identical_all_fields(ctx: dict, domain: str) -> None:
 @then(parsers.parse('none of the returned accounts have brand domain "{domain}"'))
 def then_none_have_brand_domain(ctx: dict, domain: str) -> None:
     """Assert no returned account has the specified brand domain."""
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
     leaked = [
-        a for a in resp.accounts if hasattr(a, "brand") and a.brand and getattr(a.brand, "domain", None) == domain
+        a for a in resp["accounts"] if ("brand" in a) and a.get("brand") and a.get("brand").get("domain") == domain
     ]
     assert not leaked, (
-        f"Cross-agent leak: account(s) {[a.account_id for a in leaked]} carry brand domain "
+        f"Cross-agent leak: account(s) {[a['account_id'] for a in leaked]} carry brand domain "
         f"'{domain}' but should not be visible to this agent"
     )
 
@@ -4409,7 +4361,7 @@ def then_db_field_unchanged(ctx: dict, field: str) -> None:
     with get_db_session() as session:
         repo = AccountRepository(session, tenant.tenant_id)
         # Find by brand domain from the last_account
-        domain = acct.brand.domain if hasattr(acct.brand, "domain") else str(acct.brand)
+        domain = acct["brand"]["domain"]
         db_acct = repo.get_by_natural_key(NaturalKey.from_parts(domain, None, domain, None))
         assert db_acct is not None, f"Account for {domain} not found in DB"
         db_val = getattr(db_acct, field, None)
@@ -4472,23 +4424,23 @@ def given_db_failure(ctx: dict) -> None:
 @then(parsers.parse('the list includes an account with brand domain "{domain}"'))
 def then_list_includes_domain(ctx: dict, domain: str) -> None:
     """Assert the list_accounts response contains an account with the given brand domain."""
-    resp = require_payload(ctx)
-    for acct in resp.accounts:
-        if hasattr(acct, "brand") and acct.brand and getattr(acct.brand, "domain", None) == domain:
+    resp = wire_dict(ctx)
+    for acct in resp["accounts"]:
+        if ("brand" in acct) and acct.get("brand") and acct["brand"].get("domain") == domain:
             return
-    domains = [getattr(a.brand, "domain", "?") for a in resp.accounts if hasattr(a, "brand") and a.brand]
+    domains = [a.get("brand").get("domain", "?") for a in resp["accounts"] if ("brand" in a) and a.get("brand")]
     raise AssertionError(f"Expected account with domain '{domain}' in list, got: {domains}")
 
 
 @then(parsers.parse('the response does not include a result for brand domain "{domain}"'))
 def then_no_result_for_domain(ctx: dict, domain: str) -> None:
     """Assert the sync response has no account entry for the given domain."""
-    resp = require_payload(ctx)
-    for acct in resp.accounts:
-        acct_domain = acct.brand.domain if hasattr(acct, "brand") and acct.brand else None
+    resp = wire_dict(ctx)
+    for acct in resp["accounts"]:
+        acct_domain = acct["brand"]["domain"] if ("brand" in acct) and acct.get("brand") else None
         assert acct_domain != domain, (
             f"Expected no result for domain '{domain}' but found account "
-            f"{acct.account_id} with action={getattr(acct, 'action', '?')}"
+            f"{acct['account_id']} with action={acct.get('action', '?')}"
         )
 
 
@@ -4530,8 +4482,8 @@ def then_brandless_rejected_validation_error(ctx: dict) -> None:
       so the FastMCP TypeAdapter rejects the brandless entry at the schema
       boundary before _impl, naming the missing 'brand' field.
     """
-    assert payload_or_none(ctx) is None, (
-        f"brandless entry must be rejected, but a response was returned: {payload_or_none(ctx)!r}"
+    assert success_wire_or_none(ctx) is None, (
+        f"brandless entry must be rejected, but a response was returned: {success_wire_or_none(ctx)!r}"
     )
     error = ctx.get("error")
     assert error is not None, "expected the brandless entry to be rejected with an error"
@@ -4631,23 +4583,8 @@ def _dispatch_entry(ctx: dict, entry: dict[str, Any]) -> None:
 
 
 def _listed_account(ctx: dict, domain: str) -> Any:
-    """The account with ``domain`` from the CURRENT list_accounts response.
-
-    Read-back legs still assert on the typed list response: this is one of the
-    pre-existing typed-payload reads tracked by #1880, not a wiring constraint.
-    The bypass that used to justify it is gone — AccountSyncEnv dispatches the
-    list verb over the wire now — so the wire IS stashed, and this helper is
-    convertible to ``wire_entry(ctx, "accounts", ...)`` whenever #1880 retires
-    the typed cluster it belongs to. The sync legs assert on ``wire_dict``.
-    """
-    resp = require_payload(ctx)
-    accounts = getattr(resp, "accounts", None) or []
-    acct = next((a for a in accounts if getattr(a, "brand", None) and a.brand.domain == domain), None)
-    assert acct is not None, (
-        f"No listed account for brand domain {domain!r}; "
-        f"domains={[a.brand.domain for a in accounts if getattr(a, 'brand', None)]}"
-    )
-    return acct
+    """Find a listed account by the brand returned on the wire."""
+    return _wire_account(ctx, domain=domain)
 
 
 def _sole_account_errors(ctx: dict) -> list[Any]:
@@ -4752,12 +4689,12 @@ def when_sync_provision_with_billing_entity(ctx: dict, domain: str, legal_name: 
             "billing_entity": BusinessEntityFactory.build_payload(legal_name=legal_name),
         },
     )
-    # payload_or_none, not ctx.get("response"): #1802 stopped the dispatch seams
+    # success_wire_or_none, not ctx.get("response"): #1802 stopped the dispatch seams
     # writing ctx["response"], so the old spelling silently read None forever and
     # this capture (the baseline for the "account_id is unchanged" Then) never ran.
-    resp = payload_or_none(ctx)
-    if resp is not None and getattr(resp, "accounts", None):
-        _capture_server_account_id(ctx, resp.accounts[0].account_id)
+    resp = success_wire_or_none(ctx)
+    if resp is not None and resp.get("accounts"):
+        _capture_server_account_id(ctx, resp["accounts"][0]["account_id"])
 
 
 @when(
@@ -4830,8 +4767,8 @@ def then_listed_account_binds_governance_agent(ctx: dict, domain: str, url: str)
     field whose omission semantics the spec DOES define.
     """
     acct = _listed_account(ctx, domain)
-    agents = getattr(acct, "governance_agents", None) or []
-    urls = [str(a.get("url")) if isinstance(a, dict) else str(getattr(a, "url", None)) for a in agents]
+    agents = acct.get("governance_agents") or []
+    urls = [agent.get("url") for agent in agents]
     assert urls == [url], (
         f"governance binding for {domain!r} must survive a re-sync that omitted governance_agents; "
         f"expected exactly ['{url}'], got {urls} (an omission-wipe is a governance BYPASS: "
@@ -4849,7 +4786,7 @@ def then_listed_account_sandbox(ctx: dict, domain: str, flag: str) -> None:
     """
     acct = _listed_account(ctx, domain)
     expected = flag == "true"
-    actual = bool(getattr(acct, "sandbox", None))
+    actual = acct.get("sandbox", False)
     assert actual is expected, f"Expected persisted sandbox {expected} for {domain!r}, got {actual}"
 
 
@@ -4861,7 +4798,7 @@ def then_listed_account_billing(ctx: dict, domain: str, billing: str) -> None:
     ("billing is fixed at provisioning time and cannot be changed via settings-update").
     """
     acct = _listed_account(ctx, domain)
-    actual = _status_str(getattr(acct, "billing", None))
+    actual = acct.get("billing")
     assert actual == billing, f"Expected persisted billing '{billing}' for {domain!r}, got '{actual}'"
 
 
@@ -4910,7 +4847,7 @@ def then_listed_billing_entity_legal_name(ctx: dict, domain: str, legal_name: st
     Spec: core/account.json#/properties/billing_entity.
     """
     acct = _listed_account(ctx, domain)
-    entity = getattr(acct, "billing_entity", None)
+    entity = acct.get("billing_entity")
     assert entity is not None, (
         f"listed account {domain!r} carries no billing_entity -- the field was accepted on the wire and never persisted"
     )

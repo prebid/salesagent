@@ -3,7 +3,7 @@
 Every step calls production code directly. No stub mode.
 
 Steps store results in ctx:
-    ctx["result"] — the TransportResult; read its payload via require_payload
+    ctx["result"] — the TransportResult; read its wire body via wire_dict
     ctx["error"] — Exception on failure
 """
 

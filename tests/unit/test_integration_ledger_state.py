@@ -1,6 +1,6 @@
 """Lock test for the integration known-failures ledger.
 
-``tests/integration/known_failures.txt`` is a SHRINKING work-list: 41 integration tests
+``tests/integration/known_failures.txt`` is a SHRINKING work-list: 38 integration tests
 xfailed pending rewrite under epic salesagent-e30o7, one child issue per cluster. This
 test pins that state so the ledger cannot drift silently:
 
@@ -43,7 +43,7 @@ LEDGER = Path(__file__).parent.parent / "integration" / "known_failures.txt"
 #: module scans the one app ``create_app()`` composes in every environment. How a first
 #: admin reaches a fresh deployment is answered outside the serving app: the operator's
 #: setup command and SUPER_ADMIN_EMAILS over the deployment's OAuth (GH #2260).
-CEILING = 39
+CEILING = 38
 
 EXPECTED_LEDGER: frozenset[str] = frozenset(
     {
@@ -59,7 +59,6 @@ EXPECTED_LEDGER: frozenset[str] = frozenset(
         "tests/integration/test_create_media_buy_behavioral.py::TestPostconditionObligations::test_system_state_unchanged_on_failure",
         "tests/integration/test_idempotency_race.py::TestRaceLoserPayloadRules::test_different_payload_under_a_stored_key_conflicts",
         # Cluster C (salesagent-e30o7.3) — the test holds a stale API
-        "tests/integration/test_account_mcp_context_bypass.py::TestBDDTransportBypass::test_list_accounts_context_through_dispatch",
         "tests/integration/test_account_mcp_context_bypass.py::TestMCPContextThroughRealPipeline::test_mcp_pipeline_forwards_context_to_the_response",
         "tests/integration/test_creative_formats_validation_b.py::TestMultiFieldValidationErrors::test_multi_field_errors_formatted_with_per_field_messages",
         "tests/integration/test_creative_formats_validation_b.py::TestNonIntegerDimensionValues::test_formatted_error_identifies_dimension_field",

@@ -14,9 +14,8 @@ from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import (
     assert_wire_rejection,
-    payload_or_none,
-    require_payload,
     stored_package_config,
+    success_wire_or_none,
     wire_dict,
     wire_entry,
     wire_field,
@@ -240,20 +239,11 @@ def _get_overlay_field(pkg: Any, field: str) -> Any:
 
 
 def _get_packages(ctx: dict) -> list:
-    """Extract packages from create or update media_buy response."""
-    resp = require_payload(ctx)
-    # CreateMediaBuyResult wraps .response which has .packages
-    inner = getattr(resp, "response", resp)
-    packages = getattr(inner, "packages", None)
-    if packages is None:
-        packages = getattr(resp, "packages", None)
-    # UpdateMediaBuySuccess uses affected_packages instead of packages
-    if packages is None:
-        packages = getattr(inner, "affected_packages", None)
-    if packages is None:
-        packages = getattr(resp, "affected_packages", None)
-    assert packages is not None, "No packages in response"
-    return list(packages)
+    """A create returns packages and an update returns affected_packages."""
+    response = wire_dict(ctx)
+    packages = response.get("packages", response.get("affected_packages"))
+    assert isinstance(packages, list), f"No packages array in response: {response!r}"
+    return packages
 
 
 def _build_default_package(ctx: dict) -> dict[str, Any]:
@@ -290,9 +280,9 @@ def _assert_has_packages(ctx: dict) -> list:
 
 def _created_media_buy_id(ctx: dict) -> str:
     """The media_buy_id the create response reported, for reading the buy back."""
-    resp = require_payload(ctx)
-    inner = getattr(resp, "response", resp)
-    media_buy_id = getattr(inner, "media_buy_id", None)
+    resp = wire_dict(ctx)
+    inner = resp.get("response", resp)
+    media_buy_id = inner.get("media_buy_id")
     assert media_buy_id, "create response carries no media_buy_id — nothing to read back"
     return str(media_buy_id)
 
@@ -339,14 +329,14 @@ def _create_media_buy_for_update(ctx: dict, **pkg_overrides: Any) -> None:
     req = CreateMediaBuyRequest(**kwargs)
     dispatch_request(ctx, req=req)
 
-    resp = require_payload(ctx)
-    inner = getattr(resp, "response", resp)
-    mb_id = getattr(inner, "media_buy_id", None)
+    resp = wire_dict(ctx)
+    inner = resp.get("response", resp)
+    mb_id = inner.get("media_buy_id")
     assert mb_id, "Created media buy has no media_buy_id"
     ctx["existing_media_buy_id"] = mb_id
     # The revision the buy was created at, so an update's Then can show it moved.
-    ctx["existing_revision"] = getattr(inner, "revision", None)
-    packages = getattr(inner, "packages", None) or []
+    ctx["existing_revision"] = inner.get("revision")
+    packages = inner.get("packages") or []
     if packages:
         pkg_obj = packages[0]
         ctx["existing_package_id"] = _pkg_field(pkg_obj, "package_id")
@@ -354,10 +344,9 @@ def _create_media_buy_for_update(ctx: dict, **pkg_overrides: Any) -> None:
     # Clear response so When step gets clean state
     # Clear every source the payload accessors read, not just the retired
     # ctx["response"]: a When that raises BEFORE dispatching leaves the previous
-    # step's TransportResult in ctx, and require_payload/payload_or_none would
+    # step's TransportResult in ctx, and wire_dict/success_wire_or_none would
     # serve it as though this step had produced it.
     ctx.pop("result", None)
-    ctx.pop("self_dispatched_response", None)
     ctx.pop("error", None)
     # Reset request_kwargs for the update
     ctx.pop("request_kwargs", None)
@@ -2071,15 +2060,15 @@ def then_operation_succeeds(ctx: dict) -> None:
     dedicated follow-on Then steps already present in each scenario.
     """
     assert "error" not in ctx, f"Expected success but got error: {ctx.get('error')}"
-    resp = require_payload(ctx)
+    resp = wire_dict(ctx)
 
     # Check status on the response itself or on an inner .response wrapper
     # (CreateMediaBuyResult wraps .response which may carry status).
-    status = getattr(resp, "status", None)
+    status = resp.get("status")
     if status is None:
-        inner = getattr(resp, "response", None)
+        inner = resp.get("response")
         if inner is not None:
-            status = getattr(inner, "status", None)
+            status = inner.get("status")
 
     if status is not None:
         status_str = str(status).lower()
@@ -2789,10 +2778,10 @@ def then_new_pkg_in_mb(ctx: dict, mb_id: str) -> None:
     )
     # Verify the response media_buy_id matches the target (different from original)
     original_mb_id = ctx.get("existing_media_buy_id")
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     if resp is not None:
-        inner = getattr(resp, "response", resp)
-        resp_mb_id = getattr(inner, "media_buy_id", None)
+        inner = resp.get("response", resp)
+        resp_mb_id = inner.get("media_buy_id")
         if resp_mb_id and original_mb_id:
             assert resp_mb_id != original_mb_id, (
                 f"Expected package in NEW media buy '{mb_id}' but response media_buy_id "

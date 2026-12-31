@@ -65,9 +65,8 @@ def then_no_media_buy_persisted(ctx: dict) -> None:
 @then(parsers.parse('the response should include "{field}" matching "{value}"'))
 def then_response_field_matches(ctx: dict, field: str, value: str) -> None:
     """Assert response field matches the expected value."""
-    resp = require_payload(ctx)
-    actual = _get_response_field(resp, field)
-    assert str(actual) == value, f"Expected {field}='{value}', got '{actual}'"
+    actual = wire_field(ctx, field)
+    assert actual == value, f"Expected {field}='{value}', got '{actual}'"
 
 
 # "the response should include packages with allocations" and "each package should include
@@ -103,11 +102,8 @@ def then_response_field_matches(ctx: dict, field: str, value: str) -> None:
 @then(parsers.parse('the response should include "rejection_reason" containing "{text}"'))
 def then_rejection_reason_contains(ctx: dict, text: str) -> None:
     """Assert rejection_reason field contains expected text."""
-    resp = payload_or_none(ctx)
-    if resp is None:
-        resp = ctx.get("existing_media_buy")
-    assert resp is not None, "No response or media buy to check"
-    reason = _get_response_field(resp, "rejection_reason") or ""
+    reason = wire_field(ctx, "rejection_reason")
+    assert isinstance(reason, str), f"Expected a rejection_reason string, got {reason!r}"
     assert text.lower() in reason.lower(), f"Expected '{text}' in rejection_reason: {reason}"
 
 
@@ -269,4 +265,4 @@ def then_error_has_retry_after(ctx: dict) -> None:
 
 # Single source of truth lives in _outcome_helpers; re-exported for backward compat.
 from tests.bdd.steps._outcome_helpers import _get_response_field as _get_response_field  # noqa: F811, PLC0414
-from tests.bdd.steps._outcome_helpers import payload_or_none, require_payload
+from tests.bdd.steps._outcome_helpers import wire_field

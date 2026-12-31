@@ -7,13 +7,7 @@ string" strictness is the **schema** contract (``core/format-id.json``: required
 [agent_url, id]); the storyboard's discover_formats step only grades ``field_present``
 on ``formats[0]``, so this scenario is intentionally stricter than the graded step.
 
-Wired to real production across all 4 transports (auto-parametrized; UC-005 →
-CreativeFormatsEnv). REST/A2A/MCP assert the actual serialized wire dict surfaced
-by the harness (``ctx["wire_response"]``); IMPL has no wire, so it asserts the
-production serializer output (``model_dump(mode="json")`` — exercises
-``NestedModelSerializerMixin``). The wire/serializer path is the only place the
-contract is falsifiable: the typed payload is a required structured type and can
-never be a bare string by construction.
+Each transport exposes the captured formats array through wire_field.
 """
 
 from __future__ import annotations
@@ -22,17 +16,12 @@ from typing import Any
 
 from pytest_bdd import then, when
 
-from tests.bdd.steps._outcome_helpers import require_payload, wire_field
+from tests.bdd.steps._outcome_helpers import wire_field
 from tests.helpers.format_assertions import assert_wire_format_id_is_object
 
 
 def _serialized_formats(ctx: dict) -> list[dict[str, Any]]:
-    """Return the formats array as the buyer sees it on the serialized wire.
-
-    Thin alias over the shared :func:`wire_field` reader (single source of truth)
-    — REST/A2A/MCP read the real success-path wire dict; IMPL serializes the typed
-    payload through the production serializer.
-    """
+    """Return the formats array the buyer received."""
     return wire_field(ctx, "formats")
 
 
@@ -40,7 +29,7 @@ def _serialized_formats(ctx: dict) -> list[dict[str, Any]]:
 def when_response_returns_non_empty_formats(ctx: dict) -> None:
     # Precondition guard (phrased as a When by the storyboard): the Given's
     # dispatch must have returned a non-empty formats array before shape checks.
-    assert len(require_payload(ctx).formats) >= 1
+    assert len(_serialized_formats(ctx)) >= 1
 
 
 @then("every entry's format_id should be an object carrying both agent_url and id")

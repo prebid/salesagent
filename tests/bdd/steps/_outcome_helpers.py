@@ -14,8 +14,6 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
-from tests.harness.transport import TransportResult
-
 if TYPE_CHECKING:
     from src.core.database.models import AuditLog
 
@@ -309,7 +307,14 @@ def _errors_array(errors: Any, what: str) -> list:
     ]
 
 
-def wire_entry_errors(ctx: dict, collection: str, *, index: int | None = None, **match: Any) -> list:
+def wire_entry_errors(
+    ctx: dict,
+    collection: str,
+    *,
+    index: int | None = None,
+    verify_messages: bool = False,
+    **match: Any,
+) -> list:
     """The per-entry ``errors[]`` array of one entry, located on the wire.
 
     Per-entry errors are the partial-failure channel: a rejected row inside an
@@ -325,7 +330,19 @@ def wire_entry_errors(ctx: dict, collection: str, *, index: int | None = None, *
     CODE_TABLE, so nothing is lost: assert ``code``, ``recovery``, ``field`` or ``details``.
     """
     entry = _locate_entry(wire_field(ctx, collection), collection, index, match)
-    return _errors_array(entry.get("errors") or [], f"{collection} entry errors")
+    raw = entry.get("errors", [])
+    errors = _errors_array(raw, f"{collection} entry errors")
+    if verify_messages:
+        # Verify the canonical explanation here without exposing prose to steps.
+        from src.core.errors.codes import CODE_BY_VALUE, CODE_TABLE
+
+        for error in raw:
+            message = error.get("message")
+            assert isinstance(message, str) and message, f"Missing error message on {collection} entry: {error!r}"
+            code = error.get("code")
+            assert code in CODE_BY_VALUE, f"Missing or unknown error code on {collection} entry: {error!r}"
+            assert message == CODE_TABLE[CODE_BY_VALUE[code]].message, f"Wrong explanation for {code}: {message!r}"
+    return errors
 
 
 def wire_envelope_errors(ctx: dict) -> list:
@@ -490,7 +507,7 @@ def assert_sync_entry_refused_and_not_stored(
 
     sync_creatives is a batch tool: one refused creative is an entry with ``action: failed``
     and its own ``errors``, while the request completes. So the refusal is read off the
-    typed payload by ``creative_id`` (``payload_or_none`` keeps the value's provenance), and
+    wire by ``creative_id``, and
     the absence is read back through ``CreativeUoW`` -- the wire alone cannot tell a seller
     that refused BEFORE writing from one that wrote the row and then answered an error.
 
@@ -498,19 +515,17 @@ def assert_sync_entry_refused_and_not_stored(
     """
     from src.core.database.repositories.uow import CreativeUoW
 
-    resp = payload_or_none(ctx)
+    resp = success_wire_or_none(ctx)
     assert resp is not None, (
         f"the dispatch produced no payload, so the batch never answered about {creative_id!r} ({ctx.get('error')!r})"
     )
-    entries = {entry.creative_id: entry for entry in resp.creatives}
-    assert creative_id in entries, f"the batch answered about {sorted(entries)}, not {creative_id!r}"
-    entry = entries[creative_id]
-    action = entry.action.value if hasattr(entry.action, "value") else str(entry.action)
+    entry = wire_entry(ctx, "creatives", creative_id=creative_id)
+    action = entry["action"]
     assert action == "failed", f"the creative was reported {action!r}; any action but failed means it was admitted"
-    errors = entry.errors or []
-    assert [error.code for error in errors] == [code], f"expected exactly {code} on the entry, got {errors!r}"
+    errors = wire_entry_errors(ctx, "creatives", creative_id=creative_id)
+    assert [error.get("code") for error in errors] == [code], f"expected exactly {code} on the entry, got {errors!r}"
     if field is not None:
-        assert errors[0].field == field, f"the refusal names {errors[0].field!r}, expected {field!r}"
+        assert errors[0].get("field") == field, f"the refusal names {errors[0].get('field')!r}, expected {field!r}"
     # Values, not rows: a ``Creative`` read past the UoW is detached and raises on attribute
     # access, which would surface as a DetachedInstanceError instead of this assertion.
     with CreativeUoW(ctx["tenant"].tenant_id) as uow:
@@ -698,60 +713,12 @@ def _require(ctx: dict, key: str, *, hint: str | None = None) -> object:
     return val
 
 
-def payload_or_none(ctx: dict) -> object | None:
-    """The dispatch's typed payload, or ``None`` when it produced an error.
-
-    For steps that BRANCH on which path ran ("success response must not contain
-    X; error response must not contain Y") rather than reading a value. Those
-    steps used ``ctx.get("response")`` as the selector, and they need a selector
-    that still works now the dispatch seams stop writing that copy.
-
-    Returns None both when no dispatch happened and when the dispatch errored —
-    a branch selector does not care which, and the error branch it falls into
-    reports the difference. A step that genuinely REQUIRES a payload calls
-    :func:`require_payload`, which raises instead.
-    """
+def success_wire_or_none(ctx: dict) -> dict | None:
+    """Select the success branch, retaining the missing-wire guard on every success."""
     result = ctx.get("result")
-    if not isinstance(result, TransportResult):
-        return ctx.get("self_dispatched_response")
-    return result.payload
-
-
-def require_payload(ctx: dict) -> object:
-    """Return the typed payload of the dispatch that just ran.
-
-    Reads the ``TransportResult`` the dispatch seams stash under
-    ``ctx["result"]``, so the value arrives WITH its provenance rather than as a
-    detached copy. Fails loudly when no dispatch happened, and separately when
-    the dispatch recorded an error — a Then that asks for a payload after an
-    error path is asking the wrong question, and a bare ``KeyError`` would not
-    say so.
-    """
-    result = ctx.get("result")
-    if not isinstance(result, TransportResult):
-        # Second NAMED source: modules whose When still calls production directly
-        # (uc011's _list_accounts_impl) stash under ctx["self_dispatched_response"],
-        # and the GENERIC Then steps are shared with them. Both sources are explicit
-        # keys, which is the point — the removed ctx["response"] was written by
-        # dispatch AND by self-dispatching modules AND (in one case) held a REQUEST,
-        # so a reader could not tell what it had. These two can always be told apart,
-        # and when the pinned modules migrate the branch simply disappears.
-        self_dispatched = ctx.get("self_dispatched_response")
-        if self_dispatched is not None:
-            return self_dispatched
-        failure = ctx.get("error")
-        if failure is not None:
-            raise AssertionError(
-                f"no TransportResult in ctx because the dispatch RAISED: {failure!r} — "
-                "there is no payload; assert on the error instead"
-            )
-        raise AssertionError(
-            "no TransportResult in ctx — the When step did not dispatch through "
-            "dispatch_request/_call_via, so there is no payload to read"
-        )
-    if result.payload is None:
-        raise AssertionError(f"the dispatch produced no payload — it errored instead. Recorded error: {result.error!r}")
-    return result.payload
+    if result is not None:
+        return wire_dict(ctx) if result.is_success else None
+    return wire_dict(ctx) if ctx.get("wire_response") is not None else None
 
 
 def _require_error(ctx: dict) -> object:
@@ -773,13 +740,13 @@ def _require_error(ctx: dict) -> object:
 
 def _get_response_field(resp: object, field: str) -> object:
     """Extract a field from a response, handling wrapper types."""
+    if isinstance(resp, dict):
+        return resp.get(field)
     if hasattr(resp, field):
         return getattr(resp, field)
     inner = getattr(resp, "response", None)
     if inner is not None and hasattr(inner, field):
         return getattr(inner, field)
-    if isinstance(resp, dict):
-        return resp.get(field)
     return None
 
 
@@ -801,7 +768,7 @@ def assert_media_buy_created(ctx: dict, media_buy_id: str | None = None) -> obje
     env = ctx["env"]
 
     if media_buy_id is None:
-        resp = payload_or_none(ctx)
+        resp = success_wire_or_none(ctx)
         if resp is not None:
             media_buy_id = _get_response_field(resp, "media_buy_id")
 

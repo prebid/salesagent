@@ -1,15 +1,10 @@
-"""Then steps for success assertions (response status, fields, sandbox).
-
-These steps assert on the dispatch payload (``require_payload``), which is a real response
-object from production code (any use case).
-"""
+"""Check status, fields and sandbox flags on the captured success response."""
 
 from __future__ import annotations
 
 from pytest_bdd import parsers, then
 
-from src.core.helpers import enum_value
-from tests.bdd.steps._outcome_helpers import require_payload, wire_absent_or_false, wire_field
+from tests.bdd.steps._outcome_helpers import wire_absent, wire_absent_or_false, wire_dict, wire_field
 from tests.bdd.steps.generic.then_media_buy import then_no_media_buy_persisted as _then_no_media_buy_persisted
 
 
@@ -29,69 +24,11 @@ def then_no_media_buy_record_persisted(ctx: dict) -> None:
 # ── Response status ──────────────────────────────────────────────────
 
 
-# Success collections that prove a status-less response is genuinely
-# "completed" — at least one must be present and a list, not None.
-_STATUSLESS_SUCCESS_ATTRS: tuple[str, ...] = (
-    "formats",  # ListCreativeFormatsResponse
-    "media_buy_deliveries",  # GetMediaBuyDeliveryResponse
-    "aggregated_totals",  # GetMediaBuyDeliveryResponse
-)
-
-
 @then(parsers.parse('the response status should be "{status}"'))
 def then_response_status(ctx: dict, status: str) -> None:
-    """Assert the operation completed with expected status.
-
-    Works across use cases:
-    - UC-004 (GetMediaBuyDeliveryResponse): has explicit ``status`` field —
-      assert it equals the expected value directly.
-    - UC-005 (ListCreativeFormatsResponse): no ``status`` field. Such
-      response types can only represent the *completed* state, so
-      "completed" is proven by (a) no error recorded for the operation and
-      (b) the schema-required success payload being present. Any requested
-      status other than "completed" against a status-less response fails.
-    """
-    resp = require_payload(ctx)
-
-    # Determine if response type declares a ``status`` field via Pydantic metadata.
-    # Uses getattr on the class (not instance) to handle non-Pydantic test doubles.
-    resp_fields = getattr(type(resp), "model_fields", {})
-    if "status" in resp_fields:
-        # SDK 5.7: status may be a non-StrEnum; enum_value normalizes to str.
-        actual_str = enum_value(resp.status)
-        assert actual_str == status, f"Expected status '{status}', got '{actual_str}'"
-        return
-
-    # Status-less response: only the completed/success state is representable.
-    if status != "completed":
-        raise AssertionError(
-            f"Status '{status}' requested but response {type(resp).__name__} "
-            f"has no status field — status-less responses can only be 'completed'"
-        )
-
-    # "completed" must be proven, not assumed from a non-None object.
-    error = ctx.get("error")
-    assert error is None, f"Status 'completed' claimed but the operation recorded an error: {error!r}"
-
-    # Verify at least one schema-required success collection is present and populated.
-    found_count = 0
-    for attr in _STATUSLESS_SUCCESS_ATTRS:
-        if attr not in resp_fields:
-            continue
-        found_count += 1
-        value = getattr(resp, attr)
-        assert value is not None, (
-            f"Status 'completed' claimed but response.{attr} is None — the schema-required success payload is missing"
-        )
-        if attr in ("formats", "media_buy_deliveries"):
-            assert isinstance(value, list), (
-                f"Status 'completed' claimed but response.{attr} is {type(value).__name__}, expected a list"
-            )
-    assert found_count >= 1, (
-        f"Status-less response {type(resp).__name__} exposes none of the "
-        f"expected success collections {_STATUSLESS_SUCCESS_ATTRS} — cannot "
-        f"prove the operation completed successfully"
-    )
+    """The protocol envelope requires an explicit status even for synchronous results."""
+    actual = wire_field(ctx, "status")
+    assert actual == status, f"Expected status '{status}', got '{actual}'"
 
 
 # ── Response contains field ──────────────────────────────────────────
@@ -99,10 +36,8 @@ def then_response_status(ctx: dict, status: str) -> None:
 
 @then(parsers.parse('the response should contain "{field}" array'))
 def then_response_contains_array(ctx: dict, field: str) -> None:
-    """Assert response contains a field that is an array (list)."""
-    resp = require_payload(ctx)
-    value = getattr(resp, field, None)
-    assert value is not None, f"Expected '{field}' in response, got attrs: {dir(resp)}"
+    """Require an array on the wire."""
+    value = wire_field(ctx, field)
     assert isinstance(value, list), f"Expected '{field}' to be a list, got {type(value)}"
 
 
@@ -124,17 +59,8 @@ def then_sandbox_true(ctx: dict) -> None:
 
 @then("the response should not include a sandbox field")
 def then_no_sandbox_field(ctx: dict) -> None:
-    """Assert serialized response does not contain a sandbox field.
-
-    Checks model_dump() (what API consumers see), not the Python attribute.
-    A field present with value None still serializes as ``{"sandbox": null}``
-    which counts as "including a sandbox field".
-    """
-    resp = require_payload(ctx)
-    dumped = resp.model_dump()
-    assert "sandbox" not in dumped, (
-        f"Expected no sandbox field in serialized response, got sandbox={dumped.get('sandbox')}"
-    )
+    """An explicit JSON null also violates the absence requirement."""
+    wire_absent(ctx, "sandbox")
 
 
 # ── Natural-key sandbox resolution (UC-002 sandbox-natural-key) ───────
@@ -152,8 +78,8 @@ def then_natural_key_resolves_to_sandbox(ctx: dict) -> None:
         f"Expected the natural-key reference to resolve to a sandbox account, but the create failed: "
         f"{ctx.get('error')!r}"
     )
-    resp = require_payload(ctx)
-    media_buy_id = getattr(resp, "media_buy_id", None)
+    resp = wire_dict(ctx)
+    media_buy_id = resp.get("media_buy_id")
     assert media_buy_id, f"Expected a media_buy_id from the sandbox-account create, got {media_buy_id!r}"
 
 
@@ -161,8 +87,8 @@ def then_natural_key_resolves_to_sandbox(ctx: dict) -> None:
 # BR-UC-002-create-media-buy.feature are collapsed onto "the response should include
 # sandbox equals true", which both scenarios already carried on the line above.
 #
-# It was a character-for-character duplicate of then_sandbox_true: require_payload(ctx)
-# followed by ``assert getattr(resp, "sandbox", None) is True``, differing only in its
+# It was a character-for-character duplicate of then_sandbox_true: wire_dict(ctx)
+# followed by ``assert resp.get("sandbox") is True``, differing only in its
 # Gherkin sentence and its error message. The duplicate-step guard
 # (tests/unit/test_architecture_bdd_no_duplicate_steps.py) did not catch it because it
 # fires at THREE identical bodies, so a pair is invisible to it.

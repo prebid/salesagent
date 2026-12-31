@@ -22,10 +22,7 @@ because it bypassed the FastMCP pipeline.
 import pytest
 from adcp.types import ContextObject
 
-from src.core.schemas.account import (
-    ListAccountsRequest,
-)
-from tests.bdd.steps._outcome_helpers import require_payload
+from tests.bdd.steps._outcome_helpers import wire_dict
 from tests.harness.account_list import AccountListEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -76,20 +73,13 @@ class TestMCPContextThroughRealPipeline:
         assert response.context.channel == "merge-test"
 
 
-class TestBDDTransportBypass:
-    """Demonstrate that BDD step when_request_with_context bypasses transport for list_accounts."""
+class TestBDDContextEcho:
+    """Exercise the UC-011 When step and inspect the captured response."""
 
-    def test_list_accounts_context_through_dispatch(self, integration_db):
-        """list_accounts with context should go through dispatch_request, not _impl directly.
-
-        The BDD step when_request_with_context calls _list_accounts_impl
-        directly for list_accounts, bypassing transport dispatch. This means
-        the MCP/A2A/REST transports are never tested for list_accounts context echo.
-
-        This test verifies that dispatch_request works correctly for list_accounts
-        with context, proving the BDD step SHOULD use it.
-        """
-        from tests.bdd.steps.generic._dispatch import dispatch_request
+    @pytest.mark.parametrize("transport", ["mcp", "a2a", "rest"])
+    def test_list_accounts_context_through_dispatch(self, integration_db, transport):
+        """The seller echoes the complete opaque context across the transport boundary."""
+        from tests.bdd.steps.domain.uc011_accounts import when_request_with_context
         from tests.factories import (
             AccountFactory,
             AgentAccountAccessFactory,
@@ -103,18 +93,6 @@ class TestBDDTransportBypass:
             acc = AccountFactory(tenant=tenant, account_id="acc_disp_1")
             AgentAccountAccessFactory(tenant_id=tenant.tenant_id, principal=principal, account=acc)
 
-            context_obj = ContextObject.model_validate({"channel": "dispatch-test"})
-            req = ListAccountsRequest(context=context_obj)
-
-            # Simulate what the BDD step SHOULD do (but doesn't for list_accounts):
-            # dispatch through a wire transport. IMPL was dropped from BDD dispatch
-            # (#1417), so this exercises the MCP wire path for context echo.
-            bdd_ctx = {"env": env, "transport": "mcp"}
-            dispatch_request(bdd_ctx, req=req)
-
-            # The dispatch result, not a copy of it: dispatch_request stashes the
-            # TransportResult and the payload is read through the shared accessor.
-            response = require_payload(bdd_ctx)
-
-        assert response.context is not None
-        assert response.context.channel == "dispatch-test"
+            bdd_ctx = {"env": env, "transport": transport}
+            when_request_with_context(bdd_ctx, "list_accounts", '{"channel":"dispatch-test","opaque":{"flag":false}}')
+            assert wire_dict(bdd_ctx, "context") == {"channel": "dispatch-test", "opaque": {"flag": False}}

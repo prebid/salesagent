@@ -1,11 +1,4 @@
-"""Then steps for payload and field assertions.
-
-Every assertion operates on real production response objects:
-    the dispatch payload (require_payload) -- ListCreativeFormatsResponse on success
-    ctx["error"] -- Exception on failure
-
-No stub mode. No dict intermediaries -- assertions access Format attributes directly.
-"""
+"""Assert on the format catalog returned to the buyer."""
 
 from __future__ import annotations
 
@@ -13,37 +6,35 @@ import json
 import re
 from collections.abc import Sequence
 from enum import Enum
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pytest_bdd import parsers, then
 
-from tests.bdd.steps._outcome_helpers import payload_or_none, require_payload, wire_field
+from tests.bdd.steps._outcome_helpers import wire_dict, wire_field
 from tests.bdd.steps.generic._table import rows as table_rows
+from tests.bdd.steps.generic.then_media_buy_readback import _is_wire_integer
 from tests.factories.format import asset_types_of
+
+if TYPE_CHECKING:
+    from src.core.schemas import Format
 
 # -- Helpers -------------------------------------------------------------------
 
 
-def _get_formats(ctx: dict) -> list[Any]:
-    """Extract formats list from response as real Format objects."""
-    resp = payload_or_none(ctx)
-    if resp is None:
-        return []
-    if hasattr(resp, "formats"):
-        return list(resp.formats or [])
-    return []
+def _get_formats(ctx: dict) -> list[dict]:
+    """Return the seller's formats, including a legitimately empty list."""
+    formats = wire_field(ctx, "formats")
+    assert isinstance(formats, list), f"Expected a formats array, got {formats!r}"
+    return formats
 
 
-def _fmt_type_str(f: Any) -> str | None:
-    """Get format type as a string value (enum .value or str)."""
-    if f.type is None:
-        return None
-    return f.type.value if hasattr(f.type, "value") else str(f.type)
+def _fmt_type_str(f: dict) -> str | None:
+    return f.get("type")
 
 
 def _fmt_name(f: Any) -> str | None:
     """Get format name."""
-    return f.name if hasattr(f, "name") else None
+    return f.get("name") if isinstance(f, dict) else f.name
 
 
 # -- Format catalog assertions ------------------------------------------------
@@ -65,15 +56,17 @@ def then_all_formats(ctx: dict) -> None:
     off ``type``, which ``core/format.json`` has not declared since the 3.0 major, so it
     raised AttributeError on every format instead of grading anything.
     """
-    resp = require_payload(ctx)
+    pagination = wire_dict(ctx, "pagination")
+    assert _is_wire_integer(pagination["total_count"]), f"Non-integer total_count: {pagination!r}"
+    assert isinstance(pagination["has_more"], bool), f"Non-boolean has_more: {pagination!r}"
     registered_names = sorted(n for r in ctx["env"].served_registry_formats() if (n := _fmt_name(r)))
-    returned_names = sorted(n for f in resp.formats if (n := _fmt_name(f)))
-    assert resp.pagination.total_count == len(registered_names), (
-        f"total_count {resp.pagination.total_count} != {len(registered_names)} registered formats"
+    returned_names = sorted(n for f in _get_formats(ctx) if (n := _fmt_name(f)))
+    assert pagination["total_count"] == len(registered_names), (
+        f"total_count {pagination['total_count']} != {len(registered_names)} registered formats"
     )
     unexpected = set(returned_names) - set(registered_names)
     assert not unexpected, f"returned formats the registry does not serve: {sorted(unexpected)}"
-    if not resp.pagination.has_more:
+    if not pagination["has_more"]:
         assert returned_names == registered_names, (
             f"Format identity mismatch: returned={returned_names}, registered={registered_names}"
         )
@@ -176,10 +169,10 @@ def then_referral_fields(ctx: dict) -> None:
 @then("each format should include a format_id with agent_url and id")
 def then_format_id_fields(ctx: dict) -> None:
     for f in _get_formats(ctx):
-        fid = f.format_id if hasattr(f, "format_id") else None
+        fid = f.get("format_id")
         assert fid is not None, f"Format '{_fmt_name(f)}' missing format_id"
-        assert getattr(fid, "agent_url", None), f"Format '{_fmt_name(f)}' format_id missing agent_url"
-        assert getattr(fid, "id", None), f"Format '{_fmt_name(f)}' format_id missing id"
+        assert fid.get("agent_url"), f"Format '{_fmt_name(f)}' format_id missing agent_url"
+        assert fid.get("id"), f"Format '{_fmt_name(f)}' format_id missing id"
 
 
 @then("each format should include a name")
@@ -216,8 +209,8 @@ def then_format_assets(ctx: dict) -> None:
     assert formats, "No formats in response -- cannot verify asset requirements"
 
     for f in formats:
-        assets = f.assets
-        renders = f.renders
+        assets = f.get("assets")
+        renders = f.get("renders")
         assert assets or renders, (
             f"Format '{_fmt_name(f)}' has neither assets nor renders -- "
             f"step requires 'each format' to include asset requirements"
@@ -225,14 +218,14 @@ def then_format_assets(ctx: dict) -> None:
 
         if assets:
             for a in assets:
-                asset_keys = set(a.model_dump(exclude_none=True).keys())
+                asset_keys = {k for k, v in a.items() if v is not None}
                 missing = required_asset_keys - asset_keys
                 assert not missing, (
                     f"Asset in format '{_fmt_name(f)}' missing required keys {missing} "
                     f"(has: {asset_keys & required_asset_keys or 'none of the required keys'}). "
                     f"Spec requires each asset requirement to carry asset_type + asset_id."
                 )
-                asset_type = a.asset_type
+                asset_type = a["asset_type"]
                 asset_type_str = asset_type.value if isinstance(asset_type, Enum) else asset_type
                 assert asset_type_str, (
                     f"Asset in format '{_fmt_name(f)}' has empty asset_type -- buyers cannot know what media to upload"
@@ -240,9 +233,9 @@ def then_format_assets(ctx: dict) -> None:
 
         if renders:
             for r in renders:
-                dims = r.dimensions
+                dims = r.get("dimensions")
                 assert dims is not None, f"Render in format '{_fmt_name(f)}' missing dimensions"
-                dim_keys = set(dims.model_dump(exclude_none=True).keys())
+                dim_keys = {k for k, v in dims.items() if v is not None}
                 width_keys = {"width", "min_width", "responsive"}
                 assert dim_keys & width_keys, (
                     f"Render dimensions in format '{_fmt_name(f)}' missing width "
@@ -282,23 +275,9 @@ def then_results_ordered(ctx: dict, datatable: Sequence[Sequence[object]]) -> No
 # -- Specific format inclusion/exclusion ---------------------------------------
 
 
-def _listed_formats(ctx: dict) -> list[Any]:
-    """The formats of a SUCCESSFUL listing; a refusal fails here instead of listing nothing.
-
-    The exclusion Thens below need this and the inclusion ones do not. ``_get_formats``
-    answers ``[]`` for a refused request, and ``the response is compliant with the
-    list_creative_formats spec`` grades a refusal against the error contract, so a
-    scenario ending in "no formats" or "X should not be returned" held on a seller that
-    refused the filter outright. Every such scenario sends a request the pin admits and
-    expects the format filtered out of a successful response.
-    """
-    resp = require_payload(ctx)
-    return list(resp.formats or [])
-
-
 @then("no formats should be returned")
 def then_no_formats(ctx: dict) -> None:
-    formats = _listed_formats(ctx)
+    formats = _get_formats(ctx)
     assert len(formats) == 0, f"Expected 0 formats, got {len(formats)}"
 
 
@@ -318,7 +297,7 @@ def then_named_returned(ctx: dict, name: str) -> None:
 
 @then(parsers.parse('"{name}" should not be returned'))
 def then_named_not_returned(ctx: dict, name: str) -> None:
-    names = [_fmt_name(f) for f in _listed_formats(ctx)]
+    names = [_fmt_name(f) for f in _get_formats(ctx)]
     assert name not in names, f"Did not expect '{name}' in results, got {names}"
 
 
@@ -480,11 +459,10 @@ def _assert_partition_outcome(ctx: dict, field: str, expected: str) -> None:
     )
     if expected == "valid":
         assert "error" not in ctx, f"Expected valid filter result for '{field}' but got error: {ctx.get('error')}"
-        resp = require_payload(ctx)
         # Access .formats directly -- AttributeError means the response is not
         # a ListCreativeFormatsResponse (stronger than hasattr which is always
         # True on Pydantic models).
-        formats_attr = resp.formats
+        formats_attr = _get_formats(ctx)
         assert isinstance(formats_attr, list), (
             f"Expected 'formats' to be a list for '{field}' filter, got {type(formats_attr).__name__}"
         )
@@ -563,33 +541,33 @@ def _assert_returned_formats_subset_of_registry(ctx: dict, field: str, label: st
 
 def _get_format_id_str(f: Any) -> str | None:
     """Extract the format_id.id string from a Format object."""
-    fid = getattr(f, "format_id", None)
+    fid = f.get("format_id")
     if fid is None:
         return None
-    return getattr(fid, "id", None)
+    return fid.get("id")
 
 
 def _is_format_responsive(f: Any) -> bool:
     """Check if a format is responsive by examining renders.dimensions.responsive."""
-    renders = getattr(f, "renders", None) or []
+    renders = f.get("renders") or []
     for r in renders:
-        dims = getattr(r, "dimensions", None)
+        dims = r.get("dimensions")
         if dims:
-            responsive = getattr(dims, "responsive", None)
+            responsive = dims.get("responsive")
             if responsive:
-                if getattr(responsive, "width", False) or getattr(responsive, "height", False):
+                if responsive.get("width") is True or responsive.get("height") is True:
                     return True
     return False
 
 
 def _has_render_dimensions(f: Any) -> bool:
     """Check if a format has at least one render with width or height."""
-    renders = getattr(f, "renders", None) or []
+    renders = f.get("renders") or []
     for r in renders:
-        dims = getattr(r, "dimensions", None)
+        dims = r.get("dimensions")
         if dims:
-            w = getattr(dims, "width", None)
-            h = getattr(dims, "height", None)
+            w = dims.get("width")
+            h = dims.get("height")
             if w is not None or h is not None:
                 return True
     return False
@@ -597,23 +575,23 @@ def _has_render_dimensions(f: Any) -> bool:
 
 def _get_disclosure_positions(f: Any) -> set[str]:
     """Extract supported disclosure position strings from a Format."""
-    positions = getattr(f, "supported_disclosure_positions", None) or []
+    positions = f.get("supported_disclosure_positions") or []
     return {p.value if isinstance(p, Enum) else str(p) for p in positions}
 
 
-def _get_disclosure_persistence(f: Any) -> set[str]:
-    """Every persistence mode any position in a Format's ``disclosure_capabilities`` declares."""
+def _registry_persistence(fmt: Format) -> set[str]:
+    """Collect modes across all positions in the seeded registry model."""
     return {
         m.value if isinstance(m, Enum) else str(m)
-        for c in (getattr(f, "disclosure_capabilities", None) or [])
-        for m in c.persistence
+        for capability in (fmt.disclosure_capabilities or [])
+        for m in capability.persistence
     }
 
 
 def _get_linked_format_ids(f: Any, attr: str) -> set[str]:
     """Extract linked format ID strings from output_format_ids or input_format_ids."""
-    linked = getattr(f, attr, None) or []
-    return {fid.id for fid in linked if getattr(fid, "id", None)}
+    linked = f.get(attr) or []
+    return {fid["id"] for fid in linked if fid.get("id")}
 
 
 def _assert_filter_content(ctx: dict, field: str, label: str) -> None:
@@ -691,13 +669,13 @@ def _assert_filter_content(ctx: dict, field: str, label: str) -> None:
     elif field == "wcag":
         if was_narrowed:
             for f in formats:
-                acc = getattr(f, "accessibility", None)
+                acc = f.get("accessibility")
                 assert acc is not None, (
                     f"{label} 'wcag': format '{_fmt_name(f)}' survived wcag "
                     f"filtering but has no accessibility info -- the filter "
                     f"should have excluded formats without WCAG levels"
                 )
-                wcag_val = getattr(acc, "wcag_level", None)
+                wcag_val = acc.get("wcag_level")
                 assert wcag_val is not None, (
                     f"{label} 'wcag': format '{_fmt_name(f)}' has accessibility info but wcag_level is None"
                 )
@@ -721,7 +699,7 @@ def _assert_filter_content(ctx: dict, field: str, label: str) -> None:
         expected_names = (
             registry_names
             if requested is None
-            else {_fmt_name(r) for r in registry if set(requested) <= _get_disclosure_persistence(r)}
+            else {_fmt_name(r) for r in registry if set(requested) <= _registry_persistence(r)}
         )
         assert returned_names == expected_names, (
             f"{label} '{field}' {requested}: returned {sorted(n for n in returned_names if n)}, "

@@ -380,6 +380,11 @@ class TestHasWireIsDeclaredAtEveryConstructionSite:
             "pytest.raises(TypeError), a site that exists TO NOT go through a helper; and this is the guard "
             "module for the contract, so constructing through the helper it guards would be grading itself"
         ),
+        "tests/unit/test_bdd_success_wire.py": (
+            "grades then_sandbox_true against a SUCCESS result whose parsed payload coerced a wire value, "
+            "then against one that carries no wire body at all. Both sites are deliberate payload/wire "
+            "pairs for the step under test; wire_error_result() fabricates error envelopes only"
+        ),
         "tests/harness/wire_fixtures.py": (
             "THE fabricator. Six modules used to hand-roll the same construction and each held a row here; "
             "they now call wire_error_result() and this is the single site. has_wire is derived from whether "

@@ -95,7 +95,6 @@
 # what a ledger is for, and excluding them left CI red for a reason no reader could find.
 # They come out when #2189 lands, and its author does not need to touch this file --
 # strict xfail means they fail here the moment they start passing.
-tests/integration/test_account_mcp_context_bypass.py::TestBDDTransportBypass::test_list_accounts_context_through_dispatch
 tests/integration/test_account_mcp_context_bypass.py::TestMCPContextThroughRealPipeline::test_mcp_pipeline_forwards_context_to_the_response
 tests/integration/test_admin_media_buy_reject_webhook.py::TestAdminMediaBuyRejectWebhook::test_approve_webhook_echoes_buyer_request_context
 tests/integration/test_create_media_buy_behavioral.py::TestCreativeUploadFailure::test_creative_upload_failure_raises_tool_error

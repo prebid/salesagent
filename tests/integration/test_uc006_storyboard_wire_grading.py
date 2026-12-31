@@ -76,7 +76,6 @@ from typing import Any
 
 import pytest
 
-from tests.bdd.steps._outcome_helpers import payload_or_none
 from tests.bdd.steps.domain import uc006_storyboard_creative_sync as steps
 from tests.bdd.steps.generic._dispatch import _populate_ctx_from_result
 from tests.harness.transport import (
@@ -103,14 +102,7 @@ LIVE_SCENARIO_TAG = "T-UC-006-storyboard-format-id-roundtrip-on-sync"
 class _NeverSerialized:
     """Stand-in for the dispatch's typed payload whose re-serialization is a loud failure.
 
-    The payload guard (``_require_response`` -> ``payload_or_none``) only checks
-    that a payload is not None, so this object satisfies the CB1-mandated guard
-    while making any *use* of the in-memory object as an assertion SOURCE
-    observable: ``model_dump`` records the call and returns a payload that is not
-    schema-valid, so a Then that still re-serializes both trips the recorder and
-    fails validation. ``wire_dict``'s no-wire fallback is exactly
-    ``require_payload(ctx).model_dump(mode="json")``, so installing this as
-    ``TransportResult.payload`` is what makes that fallback observable.
+    Any use of the parsed model to reconstruct a missing response trips this recorder.
     """
 
     def __init__(self) -> None:
@@ -130,7 +122,7 @@ def _live_scenario_ctx(env: Any, transport: Transport) -> dict[str, Any]:
 
     Returns a ctx guaranteed to hold the dispatch's ``TransportResult`` carrying
     a typed payload — the two things every mutation below acts on. The payload is
-    read through ``payload_or_none``, the same accessor the step definitions use,
+    checked directly on the result,
     so this grader cannot go on measuring a ctx key the dispatch seams have
     stopped writing (which is precisely how a detached ``ctx["response"]`` copy
     could look green while grading nothing).
@@ -146,7 +138,7 @@ def _live_scenario_ctx(env: Any, transport: Transport) -> dict[str, Any]:
         f"{transport.value}: the When step stashed no TransportResult, so there is no "
         f"dispatch provenance to grade (ctx keys: {sorted(ctx)})"
     )
-    assert payload_or_none(ctx) is not None, f"{transport.value}: dispatch produced neither response nor error"
+    assert ctx["result"].payload is not None, f"{transport.value}: dispatch produced neither response nor error"
     return ctx
 
 
@@ -261,7 +253,7 @@ def test_reverting_the_a2a_wire_capture_makes_the_envelope_schema_then_fail_loud
         # no conflict, and only this test failed.)
         ctx["wire_response"] = None
         ctx["result"] = dataclasses.replace(ctx["result"], wire_response=None)
-        assert payload_or_none(ctx) is not None, "reversion must leave the typed response intact"
+        assert ctx["result"].payload is not None, "reversion must leave the typed response intact"
 
         with pytest.raises(AssertionError) as excinfo:
             steps.then_response_envelope_schema_valid(ctx)
