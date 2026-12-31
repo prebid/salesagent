@@ -23,7 +23,8 @@ THE THREE FACTS, and why ``status`` is an override rather than either of the oth
 * **seller state** -- ``tenant_id``, ``principal_id``, ``group_id``, ``strategy_id``, the five
   timestamps and ``approved_by``: the caller supplies them and the domain model never carries
   them. ``archived_at`` is written by the repository's archive and unarchive alone; a new row
-  is never archived, so :meth:`CreativeMapper.to_row` takes no value for it.
+  is never archived, so :meth:`CreativeMapper.to_row` writes it as ``None`` and takes no value
+  for it.
 * **both, under one name** -- ``status``. The pin declares ``status`` on ``CreativeAsset`` and
   the row's column is SELLER workflow state (``pending_review`` -> ``approved``), written by
   the seller and never by the buyer. So the column is repository-owned on the way in and the
@@ -213,6 +214,8 @@ class CreativeMapper(RowMapper[CreativeAssetRequest, CreativeRow]):
             strategy_id=strategy_id,
             approved_at=approved_at,
             approved_by=approved_by,
+            # Archive is the repository's archive and unarchive alone; a new row is never archived.
+            archived_at=None,
         )
 
     def to_domain(self, row: CreativeRow, /) -> CreativeAssetRequest:

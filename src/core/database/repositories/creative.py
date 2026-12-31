@@ -222,11 +222,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         # (``Creative.wire_status``): ``archived`` is ``archived_at`` set, and every other
         # status is the review state of a creative that is not archived.
         if statuses:
-            review_states = [status for status in statuses if status != ARCHIVED_STATUS]
-            named = [Creative.archived_at.is_(None) & Creative.status.in_(review_states)] if review_states else []
-            if ARCHIVED_STATUS in statuses:
-                named.append(Creative.archived_at.is_not(None))
-            stmt = stmt.where(or_(*named))
+            stmt = stmt.where(Creative.wire_status.in_(statuses))
         else:
             stmt = stmt.where(Creative.archived_at.is_(None))
 

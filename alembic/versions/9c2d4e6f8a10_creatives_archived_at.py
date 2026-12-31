@@ -32,12 +32,9 @@ down_revision: str | Sequence[str] | None = "7a3e5c1d9b20"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
-_TABLE = "creatives"
-_CHECK = "ck_creatives_status_not_archived"
-
 
 def upgrade() -> None:
-    op.add_column(_TABLE, sa.Column("archived_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column("creatives", sa.Column("archived_at", sa.DateTime(timezone=True), nullable=True))
     op.execute(
         sa.text(
             "UPDATE creatives SET archived_at = COALESCE(updated_at, now()), "
@@ -45,10 +42,10 @@ def upgrade() -> None:
             "WHERE status = 'archived'"
         )
     )
-    op.create_check_constraint(_CHECK, _TABLE, "status <> 'archived'")
+    op.create_check_constraint("ck_creatives_status_not_archived", "creatives", "status <> 'archived'")
 
 
 def downgrade() -> None:
-    op.drop_constraint(_CHECK, _TABLE, type_="check")
+    op.drop_constraint("ck_creatives_status_not_archived", "creatives", type_="check")
     op.execute(sa.text("UPDATE creatives SET status = 'archived' WHERE archived_at IS NOT NULL"))
-    op.drop_column(_TABLE, "archived_at")
+    op.drop_column("creatives", "archived_at")
