@@ -14,8 +14,16 @@ from collections.abc import Mapping
 from typing import Any
 
 from adcp.server import TestControllerError
+from adcp.types.domains.core.account import Account as LibraryAccount
 
-from src.compliance_testing.seeding import SeedOutcome, diverging, refuse_divergence
+from src.compliance_testing.seeding import (
+    SeedOutcome,
+    diverging,
+    fixture_changes,
+    refuse_divergence,
+    validate_fields,
+    validate_id,
+)
 from src.core.database.models import Account
 from src.core.database.repositories.account import AccountRepository, NaturalKey
 from src.core.database.repositories.uow import AccountUoW
@@ -68,6 +76,10 @@ def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[st
     so does a diverging fixture ("Production account referenced from a sandbox connection").
     A live account the fixture creates is new, so the caller that seeds it is its only holder.
     """
+    validate_id(account_id, "account_id")
+    validate_fields(LibraryAccount, fixture, ("brand", "operator", "sandbox", "status", "billing", "payment_terms"))
+    if "sandbox" in fixture and not isinstance(fixture["sandbox"], bool):
+        raise TestControllerError("INVALID_PARAMS", "sandbox must be a boolean")
     wanted = _wanted_account_shape(fixture)
     if not wanted["brand_domain"] or not wanted["operator"]:
         raise TestControllerError("INVALID_PARAMS", "seed_account fixture requires brand.domain and operator")
@@ -75,6 +87,7 @@ def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[st
     with AccountUoW(identity.tenant_id) as uow:
         assert uow.accounts is not None
         repo = uow.accounts
+        repo.lock_seed("account", "")
         existing = repo.get_by_id(account_id) or repo.get_by_natural_key(
             NaturalKey.from_parts(
                 wanted["brand_domain"],
@@ -84,29 +97,31 @@ def seed_account(identity: AccountIdentity, account_id: str, fixture: Mapping[st
             )
         )
         if existing is not None:
+            if not repo.has_access(principal_id, existing.account_id):
+                if existing.sandbox:
+                    raise TestControllerError("NOT_FOUND", "Account not found")
+                raise TestControllerError("FORBIDDEN", "Cannot seed a live account")
             stored = _account_shape(existing)
-            # A pre-provisioned row with no billing recorded holds no opinion to diverge from.
             fields = [f for f in diverging(stored, wanted) if not (f == "billing" and stored["billing"] is None)]
-            held = repo.has_access(principal_id, existing.account_id)
-            if not existing.sandbox and (fields or not held):
-                raise TestControllerError(
-                    "FORBIDDEN",
-                    f"account {existing.account_id!r} is not a sandbox account; the controller will not change it",
-                )
-            refuse_divergence("account", account_id, fields)
-            if not held:
-                repo.grant_access(principal_id, existing.account_id)
+            if existing.seed_fixture is not None:
+                fields.extend(fixture_changes(existing.seed_fixture, fixture))
+            if not existing.sandbox and fields:
+                raise TestControllerError("FORBIDDEN", "Cannot change a live account")
+            refuse_divergence("account", account_id, sorted(set(fields)))
             alias = "" if existing.account_id == account_id else f" (held by {existing.account_id!r}, same natural key)"
             return SeedOutcome(created=False, message=f"account {account_id!r} already seeded{alias}")
 
-        created_fields: dict[str, object] = {"sandbox": wanted["sandbox"]}
+        name = f"{wanted['brand_domain']} via {wanted['operator']} (seeded)"
+        if len(name) > 255:
+            raise TestControllerError("INVALID_PARAMS", "brand.domain and operator exceed the stored name length")
+        created_fields: dict[str, object] = {"sandbox": wanted["sandbox"], "seed_fixture": dict(fixture)}
         if "billing" in wanted:
             created_fields["billing"] = wanted["billing"]
         repo.create(
             AccountRepository.build_row(
                 tenant_id=identity.tenant_id,
                 account_id=account_id,
-                name=f"{wanted['brand_domain']} via {wanted['operator']} (seeded)",
+                name=name,
                 status=wanted["status"],
                 brand_domain=wanted["brand_domain"],
                 brand_id=wanted["brand_id"],

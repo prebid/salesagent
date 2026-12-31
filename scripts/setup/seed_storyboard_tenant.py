@@ -25,6 +25,7 @@ assertions depend on a conformance fixture.
 """
 
 import sys
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
@@ -257,10 +258,11 @@ def kit_live_mode_principal() -> tuple[str, str]:
 RUNNER_CONTROLLER_ACCOUNT = ("test.example", "test.example", True)
 
 
-def account_id_for(brand_domain: str, sandbox: bool) -> str:
-    """A stable id for a derived account. The natural key is what resolves it; this is the
-    handle the grant and the row need, so it only has to be deterministic."""
-    return f"{brand_domain.replace('.', '-')}-{'sandbox' if sandbox else 'live'}"
+def account_id_for(brand_domain: str, operator: str, sandbox: bool) -> str:
+    """Give each kit operator a distinct, bounded ID, retaining the direct brand's handle."""
+    if operator == brand_domain:
+        return f"{brand_domain.replace('.', '-')}-{'sandbox' if sandbox else 'live'}"
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, f"{brand_domain}/{operator}/{sandbox}"))
 
 
 def seed_storyboard_tenant() -> str:
@@ -276,7 +278,6 @@ def seed_storyboard_tenant() -> str:
         "seed the storyboard tenant", "it would create a principal whose bearer token is published in this repository"
     )
 
-    import uuid
     from datetime import UTC, datetime
 
     from adcp.types import BrandReference
@@ -290,18 +291,20 @@ def seed_storyboard_tenant() -> str:
     from src.core.database.database_session import get_db_session
     from src.core.database.models import (
         Account,
-        AgentAccountAccess,
+        AdapterConfig,
         CurrencyLimit,
         Product,
         PropertyTag,
         Tenant,
     )
+    from src.core.database.repositories.account import AccountRepository, NaturalKey
     from src.core.database.repositories.principal import PrincipalRepository
     from src.core.database.repositories.principal_lookup import find_principal_by_token_hash
     from src.services.tenant_provisioning import (
         CurrencyLimitSetup,
         ProductSpec,
         TenantSetup,
+        build_adapter_config,
         build_currency_limits,
         build_tenant,
     )
@@ -317,7 +320,7 @@ def seed_storyboard_tenant() -> str:
         raise FileNotFoundError(failure)
     domains = kit_property_domains()
     references, literal_ids = _kit_accounts()
-    accounts = (*references, RUNNER_CONTROLLER_ACCOUNT)
+    accounts = sorted({*references, RUNNER_CONTROLLER_ACCOUNT})
     account_sandbox = kit_declares_sandbox()
     passthrough_only = kit_runner_is_passthrough_only()
 
@@ -349,31 +352,29 @@ def seed_storyboard_tenant() -> str:
         else:
             tenant_id = str(uuid.uuid4())
             now = datetime.now(UTC)
-            session.add(
-                build_tenant(
-                    TenantSetup(
-                        tenant_id=tenant_id,
-                        name="Storyboard Conformance Tenant",
-                        subdomain=STORYBOARD_SUBDOMAIN,
-                        virtual_host=STORYBOARD_VIRTUAL_HOST,
-                        account_sandbox=account_sandbox,
-                        billing_plan="test",
-                        enable_axe_signals=False,
-                        is_active=True,
-                        authorized_emails=["storyboard@example.com"],
-                        authorized_domains=None,
-                        advertising_policy=unchecked_advertising_policy(),
-                        auto_approve_format_ids=["display_300x250_image", "display_728x90_image", "video_standard_30s"],
-                        human_review_required=False,
-                        auth_setup_mode=False,
-                        adapter="mock",
-                        principal_token=STORYBOARD_TOKEN,
-                        currency_limits=currency_limits,
-                    ),
-                    now=now,
-                )
+            setup = TenantSetup(
+                tenant_id=tenant_id,
+                name="Storyboard Conformance Tenant",
+                subdomain=STORYBOARD_SUBDOMAIN,
+                virtual_host=STORYBOARD_VIRTUAL_HOST,
+                account_sandbox=account_sandbox,
+                billing_plan="test",
+                enable_axe_signals=False,
+                is_active=True,
+                authorized_emails=["storyboard@example.com"],
+                authorized_domains=None,
+                advertising_policy=unchecked_advertising_policy(),
+                auto_approve_format_ids=["display_300x250_image", "display_728x90_image", "video_standard_30s"],
+                human_review_required=False,
+                auth_setup_mode=False,
+                adapter="mock",
+                principal_token=STORYBOARD_TOKEN,
+                currency_limits=currency_limits,
             )
+            session.add(build_tenant(setup, now=now))
             try:
+                session.flush()
+                session.add(build_adapter_config(setup, now=now))
                 session.commit()
                 print(f"  ✓ Created tenant (ID: {tenant_id})")
             except Exception as e:
@@ -383,6 +384,27 @@ def seed_storyboard_tenant() -> str:
                 if not existing:
                     raise ValueError("Failed to create or find the storyboard tenant") from e
                 tenant_id = existing.tenant_id
+
+        adapter = session.scalars(select(AdapterConfig).filter_by(tenant_id=tenant_id)).one_or_none()
+        if adapter is None:
+            adapter = build_adapter_config(
+                TenantSetup(
+                    name="Storyboard Conformance Tenant",
+                    virtual_host=STORYBOARD_VIRTUAL_HOST,
+                    tenant_id=tenant_id,
+                    adapter="mock",
+                )
+            )
+            session.add(adapter)
+        if adapter.adapter_type != "mock":
+            raise ValueError("Storyboard tenant requires the mock adapter")
+        config = adapter.config_json or {}
+        # total_budget_redistribution exercises 40 million impressions in one package.
+        adapter.config_json = {
+            **config,
+            "test_behavior": {**config.get("test_behavior", {}), "max_impressions": 100_000_000},
+        }
+        session.commit()
 
         # Its own principal: a token resolves only INSIDE its tenant.
         existing_principal = find_principal_by_token_hash(session, hash_token(STORYBOARD_TOKEN))
@@ -407,11 +429,11 @@ def seed_storyboard_tenant() -> str:
             existing_principal.billing_passthrough_only = passthrough_only
             print(f"  ✓ Principal already exists (ID: {principal_id})")
 
+        repo = AccountRepository(session, tenant_id)
+
         def grant(holder: str, account_id: str) -> None:
-            if not session.scalars(
-                select(AgentAccountAccess).filter_by(tenant_id=tenant_id, principal_id=holder, account_id=account_id)
-            ).first():
-                session.add(AgentAccountAccess(tenant_id=tenant_id, principal_id=holder, account_id=account_id))
+            if not repo.has_access(holder, account_id):
+                repo.grant_access(holder, account_id)
 
         for literal_id in literal_ids:
             existing_account = session.scalars(
@@ -429,9 +451,14 @@ def seed_storyboard_tenant() -> str:
         # THE ACCOUNTS THE RUNNER WILL ASK FOR, and a grant for each. Resolution is
         # access-scoped, so an account row alone answers AUTHORIZATION_ERROR — the grant is
         # what makes it resolvable.
+        account_ids = {}
         for brand_domain, operator, sandbox in accounts:
-            account_id = account_id_for(brand_domain, sandbox)
-            if not session.scalars(select(Account).filter_by(tenant_id=tenant_id, account_id=account_id)).first():
+            # Reuse handles from previous runs even when the ID scheme has changed.
+            key = NaturalKey.from_parts(brand_domain, None, operator, sandbox)
+            account = repo.get_by_natural_key(key)
+            account_id = account.account_id if account else account_id_for(brand_domain, operator, sandbox)
+            account_ids[brand_domain, operator, sandbox] = account_id
+            if account is None:
                 session.add(
                     Account(
                         tenant_id=tenant_id,
@@ -448,7 +475,7 @@ def seed_storyboard_tenant() -> str:
                 session.flush()
 
             grant(principal_id, account_id)
-        print(f"  ✓ {len(accounts)} account(s) + grants: {', '.join(account_id_for(b, s) for b, _, s in accounts)}")
+        print(f"  ✓ {len(accounts)} account(s) + grants: {', '.join(account_ids.values())}")
 
         # The LIVE-MODE principal (comply-controller-mode-gate.yaml), granted only the live
         # accounts of its kit's brand: the controller must refuse it before any scenario runs.
@@ -462,11 +489,9 @@ def seed_storyboard_tenant() -> str:
                 platform_mappings={"mock": {"advertiser_id": "storyboard-live-advertiser"}},
             )
             session.flush()
-        for brand_domain, _operator, sandbox in accounts:
-            if sandbox or brand_domain != live_domain:
-                continue
-            account_id = account_id_for(brand_domain, sandbox)
-            grant(live_principal.principal_id, account_id)
+        for (brand_domain, _operator, sandbox), account_id in account_ids.items():
+            if not sandbox and brand_domain == live_domain:
+                grant(live_principal.principal_id, account_id)
         print(f"  ✓ Live-mode principal for the controller's mode gate ({LIVE_MODE_TEST_KIT})")
 
         now = datetime.now(UTC)

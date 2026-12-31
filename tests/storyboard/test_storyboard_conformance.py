@@ -40,8 +40,11 @@ import pytest
 
 from scripts.audit import ledger, storyboard_run_diff, storyboard_runner_score, storyboard_spec
 from scripts.setup.seed_storyboard_tenant import STORYBOARD_TOKEN, STORYBOARD_VIRTUAL_HOST
-from tests.storyboard import catalog, collected, corrected_storyboards, corrected_vectors
+from tests.storyboard import collected, corrected_vectors
 from tests.storyboard.bundle import materialize_bundle as _materialize_bundle
+from tests.storyboard.catalog import catalog_boundaries, storyboard_reset
+from tests.storyboard.sandbox_accounts import correct_sandbox_accounts
+from tests.storyboard.security_checks import require_security_checks
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RUNNER_DIR = Path(__file__).parent / "runner"
@@ -354,33 +357,10 @@ def _bundle_path(env_name: str) -> str:
 
 
 def _graded_compliance_dir() -> str:
-    """The compliance tree the runner is pointed at: the pinned one, fixtures corrected.
-
-    THE PINNED TREE IS NOT EDITED. This writes a sibling (``adcp-<version>-corrected/``,
-    covered by the runner directory's existing ``adcp-*/`` ignore) and hands the runner
-    that. Only setup data is corrected:
-
-    * request-signing vector BODIES (``corrected_vectors``, adcp#7567). A seller
-      validates the payload before it authenticates the caller, so the corpus's stub
-      bodies (``{"plan_id":"plan_001"}``) are answered ``INVALID_REQUEST`` and the RFC
-      9421 checklist never runs — measured here as all 27 graded signed-requests checks
-      failing with ``got 200 (error="(none)")``.
-    * a product for ``webhook_emission`` to buy (``corrected_storyboards``, adcp#7609).
-      That storyboard discovers no product, so its four ``create_media_buy`` triggers
-      ship the SDK's ``"test-product"`` placeholder and are answered
-      ``PRODUCT_NOT_FOUND`` — measured as 4 of the 7 webhook_emission failures in run
-      innet_200926_0635.
-
-    * the sandbox account for measurement discovery (see correct_measurement_account).
-
-    Everything else is copied through byte-for-byte. These are local stand-ins until the
-    fixes land upstream.
-    """
+    """Grade a copy so the two plan-only signing probes can reach verification."""
     source = Path(_bundle_path(_COMPLIANCE_DIR_ENV))
     dest = source.parent.parent / f"{source.parent.name}-corrected" / source.name
     tree = corrected_vectors.corrected_compliance_tree(source, dest)
-    corrected_storyboards.correct_webhook_emission(tree)
-    corrected_storyboards.correct_measurement_account(tree)
     return str(tree)
 
 
@@ -447,6 +427,8 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
     auth_token = os.environ.get(_AUTH_TOKEN_ENV, STORYBOARD_TOKEN)
     summary_path = _summary_path(protocol)
     tenant_id = _storyboard_tenant_id()
+    compliance_dir = _graded_compliance_dir()
+    correct_sandbox_accounts(Path(compliance_dir))
     cmd = [
         str(_ADCP_BIN),
         "storyboard",
@@ -462,7 +444,7 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
         "--compliance-version",
         version,
         "--compliance-dir",
-        _graded_compliance_dir(),
+        compliance_dir,
         "--schema-root",
         _bundle_path(_SCHEMA_ROOT_ENV),
         "--timeout",
@@ -486,7 +468,7 @@ def _run_storyboard_runner(protocol: str) -> dict[str, Any]:
     summary_path.unlink(missing_ok=True)
     # Only a live run needs the bundle's signing keys and shared replay store.
     _drain_grading_replay_rows()
-    with catalog.catalog_boundaries(catalog.storyboard_reset(tenant_id, auth_token)) as boundary:
+    with catalog_boundaries(storyboard_reset(tenant_id, auth_token)) as boundary:
         fd = boundary.fileno()
         result = subprocess.run(  # noqa: S603
             cmd,
@@ -771,6 +753,7 @@ def _collect_checks(protocol: str) -> list[dict[str, Any]]:
     # Both pass ratchets apply only to measured runs. A missing real report must fail.
     if str(summary.get("agent_url", "")).startswith("stub://"):
         return checks
+    require_security_checks(protocol, summary, checks)
     if (breach := _below_pass_floor(protocol, summary)) is not None:
         checks.append(breach)
     required = json.loads((_REPO_ROOT / "tests/storyboard/passing_steps.json").read_text())[protocol]
