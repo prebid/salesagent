@@ -11,6 +11,7 @@ import pytest
 from adcp.types.domains.protocol.list_tasks_request import Filters as ListTasksFilters
 
 from src.core.database.models import WorkflowStep
+from src.core.database.repositories.workflow import StepSearch
 from src.core.exceptions import AdCPTaskNotFoundError
 from tests.factories.principal import PrincipalFactory
 
@@ -144,6 +145,7 @@ class TestListTasksTool:
 
         assert result.tasks is not None
         mock_workflow_repo.count_by_tenant.assert_called_once_with(
+            search=StepSearch(),
             statuses=["requires_approval"],
             tool_names=None,
             step_ids=None,

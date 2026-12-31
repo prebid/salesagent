@@ -16,8 +16,8 @@ from src.core.audit_logger import get_audit_logger
 from src.core.database.models import CreativeAssignment as DBCreativeAssignment
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.errors.codes import AppErrorCode
-from src.core.errors.details import CapabilityRefusalDetails, EntityRefDetails, ValidationDetails
-from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPInvalidRequestError
+from src.core.errors.details import CapabilityRefusalDetails, EntityRefDetails
+from src.core.exceptions import AdCPCapabilityNotSupportedError
 from src.core.format_resolver import equivalent_formats
 from src.core.helpers import enum_value, log_tool_activity
 from src.core.logging_config import log_safe
@@ -29,6 +29,7 @@ from src.core.schemas import (
     ListCreativesRequest,
     ListCreativesResponse,
 )
+from src.core.tools._pagination import DEFAULT_MAX_RESULTS, cursor_for_offset, offset_from_cursor
 from src.core.tools.creatives._assets import ASSET_MAP
 
 logger = logging.getLogger(__name__)
@@ -37,40 +38,6 @@ logger = logging.getLogger(__name__)
 #: the untyped data blob, so it is checked here on the row-to-model read — the same
 #: treatment ``ASSET_MAP`` gives the asset map.
 VARIABLE_LIST: TypeAdapter[list[CreativeVariable]] = TypeAdapter(list[CreativeVariable])
-
-#: core/pagination-request.json's own default for ``max_results``, applied when the buyer
-#: sends no pagination object at all.
-_DEFAULT_MAX_RESULTS = 50
-
-#: What this seller's opaque pagination cursor carries, and nothing else. The buyer never
-#: parses a cursor — core/pagination-request.json calls it "Opaque" — so the encoding is
-#: the seller's business; prefixing it means a value from somewhere else is recognisably
-#: not ours instead of being read as an offset by coincidence.
-_CURSOR_PREFIX = "off:"
-
-
-def _cursor_for_offset(offset: int) -> str:
-    """The opaque cursor naming where the next page starts."""
-    return f"{_CURSOR_PREFIX}{offset}"
-
-
-def _offset_from_cursor(cursor: str | None) -> int:
-    """Where the requested page starts: 0 for no cursor, otherwise the cursor's offset.
-
-    A cursor this seller did not mint is REFUSED rather than treated as the first page.
-    Silently restarting would answer a paging request with page one, which a buyer walking
-    pages cannot distinguish from a genuine page and would read as a duplicate of results
-    it already has. INVALID_REQUEST is the pinned code for a malformed request value.
-    """
-    if cursor is None:
-        return 0
-    remainder = cursor.removeprefix(_CURSOR_PREFIX) if cursor.startswith(_CURSOR_PREFIX) else None
-    if remainder is None or not remainder.isdigit():
-        raise AdCPInvalidRequestError(
-            field="pagination.cursor",
-            details=ValidationDetails(rejected_value=cursor),
-        )
-    return int(remainder)
 
 
 def _log_blob_drop(shape: str, field_label: str, log_context: str, *, value_type: str | None = None) -> None:
@@ -374,7 +341,7 @@ def _list_creatives_impl(
     # true" -- so a cursor is the seller's own bookmark handed back, and this seller's
     # bookmark is the offset the next page starts at. Opaque to the buyer, who never parses
     # it; a cursor that is not one this seller minted is refused rather than guessed at.
-    offset = _offset_from_cursor(req.pagination.cursor if req.pagination else None)
+    offset = offset_from_cursor(req.pagination.cursor if req.pagination else None)
     # This status string is matched against the RAW persisted `creatives.status` column
     # (CreativeRepository.get_by_principal), while the value rendered on the wire is
     # derived from it below — and for a row whose stored status is not a CreativeStatus
@@ -441,7 +408,7 @@ def _list_creatives_impl(
     # core/pagination-request.json defaults max_results to 50 and caps it at 100, and the
     # DTO refuses anything outside 1..100 before this runs, so the value needs no clamping
     # here -- only the default when the buyer sent no pagination object at all.
-    limit = req.pagination.max_results if req.pagination and req.pagination.max_results else _DEFAULT_MAX_RESULTS
+    limit = req.pagination.max_results if req.pagination and req.pagination.max_results else DEFAULT_MAX_RESULTS
 
     start_time = time.time()
 
@@ -739,7 +706,7 @@ def _list_creatives_impl(
             has_more=has_more,
             # "Only present when has_more is true" (core/pagination-response.json): a
             # cursor to nowhere would invite a request for a page that does not exist.
-            cursor=_cursor_for_offset(next_offset) if has_more else None,
+            cursor=cursor_for_offset(next_offset) if has_more else None,
             total_count=total_count,
         ),
         creatives=creatives,

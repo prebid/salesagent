@@ -78,6 +78,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc002_create_media_buy",
     "tests.bdd.steps.domain.uc002_nfr",
     "tests.bdd.steps.domain.uc002_task_query",
+    "tests.bdd.steps.domain.uc027_tasks",
     "tests.bdd.steps.domain.uc002_v31_request",
     "tests.bdd.steps.domain.uc002_v31_proposal_targeting",
     "tests.bdd.steps.domain.uc002_invariants",
@@ -6351,7 +6352,7 @@ _UC_BUCKET_ROUTES: dict[str, EnvRoute] = {
         env_builder=_build_uc003_storyboard_generic_client_env,
         seed=_seed_uc003_storyboard_generic_client,
     ),
-    # The seven rows below are keyed by the coarse `uc` bucket (from
+    # The rows below are keyed by the coarse `uc` bucket (from
     # storyboard_spec.detect_uc), not a per-scenario tag: they are what a scenario in these
     # UCs falls back to when no predicate row above claims it. COMPAT, UC-001,
     # UC-GET-PRODUCTS and UC-005 have no predicate rows at all — one env + one
@@ -6369,6 +6370,11 @@ _UC_BUCKET_ROUTES: dict[str, EnvRoute] = {
     # `scenarios()` call binds it whole, so the only collected UC-001 scenarios
     # are the ones test_uc001_discover_available_inventory.py binds by name.
     "UC-001": EnvRoute(tag="UC-001", env_builder=_build_product_env),
+    "UC-027": EnvRoute(
+        tag="UC-027",
+        env_builder=_env("tests.harness.task_management.TaskManagementEnv"),
+        seed=_seed_tenant_and_principal,
+    ),
     "UC-GET-PRODUCTS": EnvRoute(tag="UC-GET-PRODUCTS", env_builder=_build_product_env),
     # UC-005 seeds the tenant on EVERY transport, not e2e only. The e2e-only row said
     # "in-process the registry is mocked and the DB is per-test, so the in-process status

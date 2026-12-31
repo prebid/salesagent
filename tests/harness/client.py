@@ -564,6 +564,11 @@ class AdCPTestClient:
         return tool, payload
 
     def response_parser(self, tool: str) -> Any | None:
+        if tool == "complete_task":
+            # This seller extension has no SDK response schema. Read its served envelope.
+            from src.core.schemas import CompleteTaskResponse
+
+            return CompleteTaskResponse
         return spec_response_model(tool)
 
     def call(

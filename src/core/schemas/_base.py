@@ -4549,6 +4549,16 @@ class ListTasksResponse(NestedModelSerializerMixin, LibraryListTasksResponse, Sa
     #: invariance error for no gain. ``TaskSummary`` now declares nothing the parent does
     #: not, so there is nothing for a declared-type serialization to drop either.
 
+    @model_validator(mode="after")
+    def _check_page_counts(self) -> "ListTasksResponse":
+        """A buyer must be able to reconcile the page with its summary."""
+        summary = self.query_summary
+        if summary.returned is not None and summary.returned != len(self.tasks):
+            raise ValueError("query_summary.returned must match the number of tasks")
+        if summary.total_matching is not None and summary.total_matching < len(self.tasks):
+            raise ValueError("query_summary.total_matching cannot be smaller than the page")
+        return self
+
 
 class GetTaskStatusResponse(LibraryGetTaskStatusResponse, SalesAgentAdcpResponse):
     """Extends the pinned GetTaskStatusResponse (the spec names the task ``get-task-status-status``).

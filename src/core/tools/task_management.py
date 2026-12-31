@@ -8,6 +8,7 @@ This module follows the MCP/A2A shared implementation pattern from CLAUDE.md.
 """
 
 import logging
+from collections import Counter
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -15,12 +16,12 @@ from typing import Any
 from adcp.types.domains.core.async_response_data import AdcpAsyncResponseData
 from adcp.types.domains.core.pagination_response import PaginationResponse
 from adcp.types.domains.protocol.get_task_status_response import HistoryItem
-from adcp.types.domains.protocol.list_tasks_response import QuerySummary
-from pydantic import TypeAdapter
+from adcp.types.domains.protocol.list_tasks_response import Direction, DomainBreakdown, QuerySummary, SortApplied
+from pydantic import ConfigDict, TypeAdapter
 
 from src.core.audit_logger import get_audit_logger
 from src.core.database.repositories.uow import WorkflowUoW
-from src.core.database.repositories.workflow import StepOrder
+from src.core.database.repositories.workflow import StepOrder, StepSearch
 from src.core.errors.details import ConflictDetails, ValidationDetails
 from src.core.exceptions import (
     AdCPConflictError,
@@ -37,6 +38,7 @@ from src.core.schemas import (
     TaskSummary,
     enum_value,
 )
+from src.core.tools._pagination import DEFAULT_MAX_RESULTS, cursor_for_offset, offset_from_cursor
 from src.core.webhooks.write_only import scrub_webhook_secrets
 
 logger = logging.getLogger(__name__)
@@ -198,26 +200,32 @@ def _task_timestamps(step: Any) -> tuple[Any, Any, Any]:
     return created_at, completed_at or created_at, completed_at
 
 
-def _list_tasks_response(tasks: list[TaskSummary], *, total: int | None, limit: int, offset: int) -> ListTasksResponse:
-    """Wrap a page in the pinned envelope.
+class _TaskDomainBreakdown(DomainBreakdown):
+    """Keep the pinned media-buy alias in nested wire dumps."""
 
-    The three envelope fields the response used to omit entirely, in one place so both exits
-    (the no-such-status short circuit and the normal page) build the same shape:
-      * ``query_summary`` -- total_matching/returned, which the storyboard grades directly
-        (get_products_async.yaml, list_products_task: total_matching 1, returned 1);
-      * ``pagination`` -- has_more is the pinned-required member; total_count carries what
-        the old ``total`` did;
-      * ``status`` -- composed onto every response by core/protocol-envelope.json. A
-        synchronous read is "completed".
-    ``offset``/``limit``/``has_more`` used to be top-level non-spec fields; they live inside
-    pagination now, where the pin puts them.
-    """
+    model_config = ConfigDict(serialize_by_alias=True)
+
+
+def _list_tasks_response(
+    tasks: list[TaskSummary], *, total: int, offset: int, filters: list[str], sort: SortApplied
+) -> ListTasksResponse:
+    """Break down the returned page. Only total_matching and total_count span pages."""
+    next_offset = offset + len(tasks)
+    more = bool(tasks) and next_offset < total
     return ListTasksResponse(
         status="completed",
         tasks=tasks,
-        query_summary=QuerySummary(total_matching=total, returned=len(tasks)),
+        query_summary=QuerySummary(
+            total_matching=total,
+            returned=len(tasks),
+            domain_breakdown=_TaskDomainBreakdown.model_validate(Counter(t.domain.value for t in tasks)),
+            status_breakdown=dict(Counter(t.status.value for t in tasks)),
+            filters_applied=filters,
+            sort_applied=sort,
+        ),
         pagination=PaginationResponse(
-            has_more=(offset + limit < total) if total is not None else False,
+            has_more=more,
+            cursor=cursor_for_offset(next_offset) if more else None,
             total_count=total,
         ),
     )
@@ -243,6 +251,8 @@ async def _list_tasks_impl(
     statuses: list[str] | None = None
     tool_names: list[str] | None = None
     step_ids: list[str] | None = None
+    search = None
+    applied: list[str] = []
     if req.filters is not None:
         filters = req.filters
         statuses = _stored_matching(_WORKFLOW_STATUS_TO_SPEC_STATUS, _requested(filters.status, filters.statuses))
@@ -250,8 +260,15 @@ async def _list_tasks_impl(
         by_protocol = _stored_matching(_DOMAIN_BY_TOOL, _requested(filters.protocol, filters.protocols))
         tool_names = by_type if by_protocol is None else [t for t in by_protocol if by_type is None or t in by_type]
         step_ids = filters.task_ids
-    # created_after/created_before/updated_after/updated_before, context_contains and
-    # has_webhook are not applied yet: a buyer naming one gets the listing unnarrowed by it.
+        search = StepSearch(
+            created_after=filters.created_after,
+            created_before=filters.created_before,
+            updated_after=filters.updated_after,
+            updated_before=filters.updated_before,
+            context_contains=filters.context_contains,
+        )
+        # has_webhook is not implemented. Never claim it or an extension was applied.
+        applied = sorted(filters.model_fields_set.intersection(type(filters).model_fields) - {"has_webhook"})
 
     # sort.field defaults to created_at and sort.direction to desc in the pin.
     sort = req.sort
@@ -260,8 +277,8 @@ async def _list_tasks_impl(
     order = replace(_STEP_ORDER_BY_SORT_FIELD[sort_field], descending=descending)
     object_type = None
     object_id = None
-    limit = req.pagination.max_results if req.pagination and req.pagination.max_results else 20
-    offset = 0
+    limit = (req.pagination.max_results if req.pagination else None) or DEFAULT_MAX_RESULTS
+    offset = offset_from_cursor(req.pagination.cursor if req.pagination else None)
 
     tenant = identity.tenant
     principal_id = identity.principal.principal_id  # F-03: the boundary refused an anonymous caller
@@ -282,6 +299,7 @@ async def _list_tasks_impl(
             statuses=statuses,
             tool_names=tool_names,
             step_ids=step_ids,
+            search=search,
             object_type=object_type,
             object_id=object_id,
             principal_id=principal_id,
@@ -291,6 +309,7 @@ async def _list_tasks_impl(
             statuses=statuses,
             tool_names=tool_names,
             step_ids=step_ids,
+            search=search,
             object_type=object_type,
             object_id=object_id,
             offset=offset,
@@ -321,7 +340,13 @@ async def _list_tasks_impl(
                 )
             )
 
-        return _list_tasks_response(formatted_tasks, total=total, limit=limit, offset=offset)
+        return _list_tasks_response(
+            formatted_tasks,
+            total=total,
+            offset=offset,
+            filters=applied,
+            sort=SortApplied(field=sort_field, direction=Direction.desc if descending else Direction.asc),
+        )
 
 
 async def _get_task_status_impl(
@@ -478,6 +503,7 @@ async def _complete_task_impl(
             # conflict as expected_version vs current_version, not a status string.
             raise AdCPConflictError(details=ConflictDetails(resource_id=task_id, status=task.status))
 
+        original_status = task.status
         completed_time = datetime.now(UTC)
 
         if status == "completed":
@@ -506,7 +532,7 @@ async def _complete_task_impl(
             details={
                 "task_id": task_id,
                 "new_status": status,
-                "original_status": "pending",
+                "original_status": original_status,
                 "task_type": task.step_type,
             },
         )
