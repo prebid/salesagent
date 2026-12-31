@@ -5,7 +5,7 @@ to TIMESTAMPTZ on upgrade, and reverts cleanly on downgrade, against a real
 PostgreSQL instance.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 from sqlalchemy import text
@@ -15,6 +15,9 @@ from tests.integration.migration_helpers import run_alembic_downgrade, run_alemb
 # The migration under test
 MIGRATION_REV = "3a16c5fc27ce"
 PRE_MIGRATION_REV = "b0bde1dcb049"
+
+# The legacy column stores a UTC wall time without an offset.
+LEGACY_TIME = datetime(2025, 6, 15, 12, 30)
 
 # Representative tables/columns to verify (subset of the full 73)
 SPOT_CHECK_COLUMNS = [
@@ -89,8 +92,7 @@ class TestTimestamptzMigration:
             )
 
         # Step 2: Insert test data with a naive timestamp
-        test_time = datetime(2025, 6, 15, 12, 30, 0)
-        _insert_test_tenant(engine, test_time)
+        _insert_test_tenant(engine, LEGACY_TIME)
 
         # Step 3: Run our migration (upgrade)
         run_alembic_upgrade(db_url, MIGRATION_REV)
@@ -102,19 +104,14 @@ class TestTimestamptzMigration:
                 f"{table}.{column} should be TIMESTAMPTZ after upgrade, got: {col_type}"
             )
 
-        # Step 5: Verify data is preserved and correctly converted
+        # Exercise a non-UTC read even on UTC CI runners. Aware datetime equality
+        # compares the instant regardless of the offset PostgreSQL returns.
         with engine.connect() as conn:
-            result = conn.execute(text("SELECT created_at FROM tenants WHERE tenant_id = 'test_tz_tenant'"))
-            row = result.fetchone()
-            assert row is not None, "Test data should survive migration"
-            # The naive 2025-06-15 12:30:00 was cast via AT TIME ZONE 'UTC'
-            # so it becomes 2025-06-15 12:30:00+00
-            created_at = row[0]
-            assert created_at.year == 2025
-            assert created_at.month == 6
-            assert created_at.day == 15
-            assert created_at.hour == 12
-            assert created_at.minute == 30
+            conn.execute(text("SET LOCAL TIME ZONE 'America/New_York'"))
+            created_at = conn.execute(
+                text("SELECT created_at FROM tenants WHERE tenant_id = 'test_tz_tenant'")
+            ).scalar_one()
+            assert created_at == LEGACY_TIME.replace(tzinfo=UTC)
 
     def test_downgrade_reverts_timestamptz_to_timestamp(self, migration_db):
         """Downgrade should revert TIMESTAMPTZ columns back to TIMESTAMP."""
@@ -130,7 +127,7 @@ class TestTimestamptzMigration:
         col_type = _get_column_type(engine, "tenants", "created_at")
         if col_type is None:
             run_alembic_upgrade(db_url, PRE_MIGRATION_REV)
-            _insert_test_tenant(engine, datetime(2025, 6, 15, 12, 30, 0))
+            _insert_test_tenant(engine, LEGACY_TIME)
             run_alembic_upgrade(db_url, MIGRATION_REV)
             col_type = _get_column_type(engine, "tenants", "created_at")
         assert col_type == "timestamp with time zone", f"Expected TIMESTAMPTZ before downgrade, got: {col_type}"
@@ -139,10 +136,13 @@ class TestTimestamptzMigration:
         with engine.connect() as conn:
             existing = conn.execute(text("SELECT 1 FROM tenants WHERE tenant_id = 'test_tz_tenant'")).fetchone()
         if existing is None:
-            _insert_test_tenant(engine, datetime(2025, 6, 15, 12, 30, 0))
+            _insert_test_tenant(engine, LEGACY_TIME.replace(tzinfo=UTC))
 
-        # Step 1: Downgrade
-        run_alembic_downgrade(db_url, PRE_MIGRATION_REV)
+        # The downgrade casts to TIMESTAMP in the session time zone. Alembic
+        # opens its own connection, so use UTC there to restore the legacy value.
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("PGTZ", "UTC")
+            run_alembic_downgrade(db_url, PRE_MIGRATION_REV)
 
         # Step 2: Verify columns are back to TIMESTAMP
         for table, column in SPOT_CHECK_COLUMNS:
@@ -153,12 +153,7 @@ class TestTimestamptzMigration:
 
         # Step 3: Verify data survives the roundtrip
         with engine.connect() as conn:
-            result = conn.execute(text("SELECT created_at FROM tenants WHERE tenant_id = 'test_tz_tenant'"))
-            row = result.fetchone()
-            assert row is not None, "Test data should survive downgrade"
-            created_at = row[0]
-            assert created_at.year == 2025
-            assert created_at.month == 6
-            assert created_at.day == 15
-            assert created_at.hour == 12
-            assert created_at.minute == 30
+            created_at = conn.execute(
+                text("SELECT created_at FROM tenants WHERE tenant_id = 'test_tz_tenant'")
+            ).scalar_one()
+            assert created_at == LEGACY_TIME
