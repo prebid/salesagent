@@ -1,26 +1,13 @@
-"""Stand-in ORM rows for the update_media_buy unit tests.
+"""Unsaved media packages for update_media_buy tests with a mocked unit of work.
 
-These tests mock the Unit of Work, so every repository read answers with whatever the
-mock was told to answer with — and a bare ``MagicMock()`` answers EVERY attribute with
-another ``MagicMock``. That is fine until production reads a column the test did not
-think to set, at which point the response model refuses the MagicMock and the test fails
-somewhere unrelated to what it was grading. It has now happened twice: once when the
-post-update ``affected_packages`` projection started reading ``package_config``
-(``_stub_package_reads``' docstring in ``test_media_buy.py`` records that round), and
-again when it started reading the ``pacing`` and ``bid_price`` COLUMNS.
+Use the model so computed properties such as ``catalog_product_id`` read the current
+``package_config``. A bare MagicMock invents a product ID even for an unlinked package,
+which sends creative validation looking for a format contract that was never booked.
 
-:func:`stub_package_row` closes that loop by DERIVING the attribute set from
-``MediaPackage.__table__.columns``: every column starts as a real ``None``, so a column
-added to the model later reads as absent rather than as a MagicMock, and a typo in an
-override is refused instead of silently creating an attribute production will never read.
-
-This is a stub for the MOCKED level only. A test that exercises the repository, the
-session or the SQL itself belongs in ``tests/integration`` against real PostgreSQL with
-``MediaPackageFactory`` (CLAUDE.md § "Database: repository pattern + ORM-first").
+For tests of persistence, use ``MediaPackageFactory`` in ``tests/integration``.
 """
 
 from typing import Any
-from unittest.mock import MagicMock
 
 from src.core.database.models import MediaPackage
 
@@ -28,31 +15,20 @@ from src.core.database.models import MediaPackage
 _PACKAGE_COLUMNS: tuple[str, ...] = tuple(column.name for column in MediaPackage.__table__.columns)
 
 
-def stub_package_row(**overrides: Any) -> MagicMock:
-    """A stand-in for one ``MediaPackage`` row, with every column a real value.
+def stub_package_row(**overrides: Any) -> MediaPackage:
+    """Build an unsaved package and reject overrides outside the mapped columns.
 
-    ``package_config`` defaults to ``{}`` rather than ``None`` because production reads
-    keys off it; everything else defaults to ``None``. Pass overrides by column name — a
-    name that is not a column raises, which is the point: a stub that quietly accepts
-    ``packge_config`` would hand production a MagicMock again.
-
-    A ``package_config`` naming a product, with neither ``formats_to_provide`` nor
-    ``booked_format_contract``, is given the contract a product with no format restriction
-    is booked with (``{"format_ids": []}``): create records one on every package it stores,
-    and ``format_resolver.booked_format_contract`` refuses a stored row without it. Pass
-    ``booked_format_contract`` in ``package_config`` to state another.
+    The configuration defaults to an empty dictionary. Other unset columns read as
+    ``None``. For a product with no explicit format selection or booked contract,
+    record the unrestricted contract that booking would have stored.
     """
     from src.core.format_resolver import BOOKED_FORMAT_CONTRACT
 
     unknown = set(overrides) - set(_PACKAGE_COLUMNS)
     if unknown:
         raise AttributeError(f"MediaPackage has no column(s): {', '.join(sorted(unknown))}")
-    row = MagicMock()
-    for column in _PACKAGE_COLUMNS:
-        setattr(row, column, None)
-    row.package_config = {}
-    for name, value in overrides.items():
-        setattr(row, name, value)
+    overrides.setdefault("package_config", {})
+    row = MediaPackage(**overrides)
     config = row.package_config
     if (
         config

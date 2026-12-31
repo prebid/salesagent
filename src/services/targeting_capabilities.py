@@ -513,7 +513,9 @@ _APPLIED_OVERLAY_DIMENSIONS: frozenset[str] = frozenset(
 UNAPPLIED_OVERLAY_DIMENSIONS: tuple[str, ...] = unapplied_fields(Targeting, _APPLIED_OVERLAY_DIMENSIONS)
 
 
-def raise_if_undeclared_overlay_dimension(targeting: AnyTargeting, package_index: int) -> None:
+def raise_if_undeclared_overlay_dimension(
+    targeting: AnyTargeting, package_index: int, *, configured: frozenset[str] = frozenset()
+) -> None:
     """Refuse an overlay carrying a dimension this seller cannot apply (UNSUPPORTED_FEATURE).
 
     The one refusal for both tools that accept an overlay, so create and update cannot answer
@@ -530,7 +532,7 @@ def raise_if_undeclared_overlay_dimension(targeting: AnyTargeting, package_index
     refused = [
         (dimension, dimension)
         for dimension in UNAPPLIED_OVERLAY_DIMENSIONS
-        if getattr(targeting, dimension) is not None
+        if dimension not in configured and getattr(targeting, dimension) is not None
     ]
     if targeting.store_catchments and not CATALOG_MANAGEMENT_SUPPORTED:
         refused.append(("store_catchments", "catalog_management"))
@@ -539,7 +541,9 @@ def raise_if_undeclared_overlay_dimension(targeting: AnyTargeting, package_index
         raise _unsupported_package_member(f"targeting_overlay.{dimension}", capability, package_index)
 
 
-def refuse_invalid_package_overlays(overlays: Sequence[AnyTargeting | None]) -> None:
+def refuse_invalid_package_overlays(
+    overlays: Sequence[AnyTargeting | None], *, configured_packages: frozenset[int] = frozenset()
+) -> None:
     """Refuse the packages' overlays, in package order: request faults first, then capability gaps.
 
     THE one overlay check for create_media_buy and update_media_buy, so the two tools answer
@@ -557,7 +561,10 @@ def refuse_invalid_package_overlays(overlays: Sequence[AnyTargeting | None]) -> 
             raise AdCPInvalidRequestError(details=ValidationDetails(**violations), field="targeting_overlay")
     raise_if_campaign_frequency_cap_invalid(overlays)
     for index, overlay in sent:
-        raise_if_undeclared_overlay_dimension(overlay, index)
+        if index in configured_packages:
+            raise_if_undeclared_overlay_dimension(overlay, index, configured=frozenset({"demographics"}))
+        else:
+            raise_if_undeclared_overlay_dimension(overlay, index)
 
 
 def geo_overlap_conflicts(targeting: AnyTargeting) -> list[dict[str, object]]:

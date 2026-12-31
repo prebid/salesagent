@@ -6953,6 +6953,11 @@ ENV_ROUTES: list[EnvRoute] = [
     # storyboard_spec.detect_uc returns None and no coarse bucket can claim them.
     # They are UNSCOPED `when` rows naming the harness each one needs.
     EnvRoute(
+        tag="get-products-configured",
+        when=lambda m: "configured_discovery" in m,
+        env_builder=_build_product_env,
+    ),
+    EnvRoute(
         tag="get-products-pricing-options",
         # BR-UC-GET-PRODUCTS pricing announcement: stores real PricingOption rows and
         # reads them back off get_products, so it takes the UC-GET-PRODUCTS branch. It

@@ -959,6 +959,10 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
             # log_safe: a provider exception carries the remote response body verbatim.
             logger.warning(f"Failed to apply AI product ranking: {log_safe(e)}. Returning unranked products.")
 
+    from src.core.configured_products import configure_products
+
+    eligible_products, resolution = configure_products(req, identity, eligible_products)
+
     # Anonymous discovery exposes no price values (get_products.mdx, Authentication
     # Behavior), while core/product.json still requires at least one pricing option.
     if principal_id is None:
@@ -1014,6 +1018,7 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     # but mypy still needs cast() due to list invariance in static typing
     resp = GetProductsResponse(
         products=cast(list[LibraryProduct], eligible_products),
+        targeting_resolution=resolution,
         errors=format_declaration_advisories or None,
         message=_products_message(len(eligible_products), anonymous=principal_id is None),
     )
