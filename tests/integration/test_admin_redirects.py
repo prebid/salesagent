@@ -83,6 +83,33 @@ def test_anonymous_save_cannot_write(admin_env):
 
 @pytest.mark.requires_db
 @pytest.mark.parametrize("script_root", ["", "/admin"])
+def test_deactivation_message_is_shown_when_google_sign_in_is_configured(admin_env, monkeypatch, script_root):
+    from src.core.config import get_settings
+
+    env, client, tenant = admin_env
+    auth = get_settings().auth
+    monkeypatch.setattr(auth, "google_client_id", "deployment-client.apps.googleusercontent.com")
+    monkeypatch.setattr(auth, "google_client_secret", "deployment-client-secret")
+
+    response = client.post(
+        f"/tenant/{tenant.tenant_id}/deactivate",
+        data={"confirm_name": tenant.name},
+        headers=BROWSER_PAGE_HEADERS,
+        environ_overrides={"SCRIPT_NAME": script_root},
+    )
+    assert response.status_code == 302
+    page = client.get(
+        response.headers["Location"].removeprefix(script_root), environ_overrides={"SCRIPT_NAME": script_root}
+    )
+
+    env.get_session().refresh(tenant)
+    assert not tenant.is_active
+    assert page.status_code == 200, page.headers.get("Location")
+    assert "has been deactivated" in page.get_data(as_text=True)
+
+
+@pytest.mark.requires_db
+@pytest.mark.parametrize("script_root", ["", "/admin"])
 def test_platform_settings_redirect(admin_env, script_root):
     _, client, _ = admin_env
     response = client.post("/settings/update", environ_overrides={"SCRIPT_NAME": script_root})

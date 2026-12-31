@@ -1,23 +1,12 @@
 name: Download the pinned AdCP compliance bundle
 description: >
-  Resolve the pinned AdCP spec version from the INSTALLED SDK, download that
-  release bundle from adcontextprotocol/adcp, verify its sha256, and extract it
-  into tests/storyboard/runner/ where storyboard_spec.adcp_home() looks for it.
-
-  One source for the version, used by every job that needs the tree. Before this
-  action the unit job regex-parsed the version out of the PROSE of
-  docs/adcp-spec-version.md and the storyboard job hardcoded it, so the two could
-  disagree with each other and both could disagree with the wheel actually
-  installed. storyboard_spec.pinned_version() reads adcp.get_adcp_spec_version(),
-  which is the version the installed wheel reports for itself and therefore
-  cannot disagree with the code under audit.
-
-  Requires ./.github/actions/_setup-env to have run first: the version comes from
-  the SDK in the project venv, not from a file.
+  Resolve .storyboard-version with storyboard_spec.pinned_version(), download the
+  published AdCP release, verify its sha256 and extract it under tests/storyboard/runner/.
+  Run ./.github/actions/_setup-env first for the shared Python tooling.
 
 outputs:
   version:
-    description: The pinned AdCP spec version, as reported by the installed SDK.
+    description: The storyboard grading release from .storyboard-version.
     value: ${{ steps.resolve.outputs.version }}
   bundle-dir:
     description: Repo-relative path of the extracted bundle (adcp_home()'s second candidate).
@@ -33,12 +22,12 @@ runs:
         version="$(uv run python -c \
           'import pathlib; from scripts.audit import storyboard_spec; print(storyboard_spec.pinned_version(pathlib.Path(".")))')"
         if [ -z "$version" ]; then
-          echo "::error::could not resolve the pinned AdCP version from the installed SDK"
+          echo "::error::could not resolve the pinned AdCP version from .storyboard-version"
           exit 1
         fi
         echo "version=${version}" >> "$GITHUB_OUTPUT"
         echo "bundle-dir=tests/storyboard/runner/adcp-${version}" >> "$GITHUB_OUTPUT"
-        echo "pinned AdCP version (from the installed SDK): ${version}"
+        echo "pinned AdCP version (from .storyboard-version): ${version}"
 
     - shell: bash
       working-directory: tests/storyboard/runner

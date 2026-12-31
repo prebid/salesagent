@@ -36,7 +36,7 @@ plus the aggregate `CI / BDD Tests` status proxy (replacing PR3's single BDD job
 | `CI / Quickstart` | docker compose health |
 | `CI / Smoke Tests` | import smoke + skip-decorator guard |
 | `CI / Unit Tests` | unit + harness with coverage artifact |
-| `CI / Unit Tests (Windows)` | the same unit + harness run on windows-latest (a row of the `unit-tests` matrix; no coverage) |
+| `CI / Unit Tests (Windows)` | the same unit + harness run on windows-latest, no coverage. Runs on pushes, `workflow_dispatch` and release-please pull requests (head branch `release-please--*`); skipped on other pull requests, where it reports as skipped and branch protection accepts that |
 | `CI / Integration (creative)` | integration shard |
 | `CI / Integration (product)` | integration shard |
 | `CI / Integration (media-buy)` | integration shard |
@@ -214,6 +214,23 @@ creative-net:
   adcp-postgres (Postgres 16, user=adcp, db=adcp_registry)
   creative-agent (port 9999 → 8080)
 ```
+
+## Fail fast on pull requests
+
+On a pull request, the first failure in the heavy suites stops the run:
+
+- The BDD shard and Integration matrices set `fail-fast` on pull requests, so
+  one failed row cancels its siblings. Pushes keep `fail-fast: false` and report
+  every row.
+- The `cancel-run-on-*` jobs, one each for the BDD shards, the Integration
+  matrix and Admin UI Tests, run only when that suite failed. They cancel the
+  rest of the run with `gh run cancel`, and only they hold `actions: write`.
+  They never act on a push, so runs on `main`, release commits and manual
+  dispatches always finish. They are skipped for pull requests from forks,
+  because a fork's token is read-only; there only the matrix fail-fast applies.
+
+A cancelled run shows the first failure. Fix it and push; the next run reports
+the rest.
 
 ## Security Audit
 

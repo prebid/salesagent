@@ -141,6 +141,12 @@ def _record() -> dict[str, Any]:
         "bundle_results": [
             {"kind": "universal", "id": "security", "storyboard_ids": ["security_baseline"], "status": "passing"},
             {
+                "kind": "universal",
+                "id": "controller_mode",
+                "storyboard_ids": ["comply_controller_mode_gate"],
+                "status": "passing",
+            },
+            {
                 "kind": "protocol",
                 "id": "index",
                 "storyboard_ids": ["indexed_member", "media_buy_seller"],
@@ -178,7 +184,7 @@ def _row(
 LIVE = storyboard_coverage_map.COVERAGE_LIVE
 
 ROADMAP = {
-    "pinned_version": "3.2.7",
+    "pinned_version": "3.2.14",
     "totals": {"on_path": 11, "failing": 1},
     "rows": [
         _row("universal/untracked.yaml"),
@@ -207,6 +213,9 @@ ROADMAP = {
 def _bundle(root: Path) -> None:
     contract = root / "compliance" / storyboard_spec.RUNNER_OUTPUT_CONTRACT
     contract.parent.mkdir(parents=True, exist_ok=True)
+    (root / "compliance" / "index.json").write_text(
+        json.dumps({"adcp_version": ROADMAP["pinned_version"]}), encoding="utf-8"
+    )
     contract.write_text(CONTRACT, encoding="utf-8")
 
 
@@ -269,7 +278,7 @@ def test_stamp_matches_the_bdd_scoreboard(repo: Path) -> None:
     assert board["run_url"] == "https://github.com/prebid/salesagent/actions/runs/42"
     assert board["commit_url"] == "https://github.com/prebid/salesagent/commit/abc123"
     assert board["generated_at"] == "2026-01-02T03:04:05Z"
-    assert (board["adcp_version"], board["measured"], board["protocols"]) == ("3.2.7", True, ["a2a", "mcp"])
+    assert (board["adcp_version"], board["measured"], board["protocols"]) == ("3.2.14", True, ["a2a", "mcp"])
 
 
 def test_skip_reasons_are_described_by_the_pinned_contract(repo: Path) -> None:
@@ -380,7 +389,8 @@ def test_status_comes_from_the_run_and_the_ledger_is_published_beside_it(repo: P
     ) == (board_mod.STATUS_NOT_RUN, None, {"missing_test_controller": 1}, None)
     assert items["universal/untracked.yaml"]["run_failed"] is None  # not run
     graded = items["media-buy/invalid-transitions.yaml"]
-    assert graded["measured_by"] == "summary"
+    assert (graded["measured_by"], graded["run_failed"]) == ("steps", 1)
+    assert "comply_controller_mode_gate" not in {item["storyboard_id"] for item in board["roadmap"]["items"]}
     # No step in the record, but the runner's one-storyboard bundle says passing.
     security = items["universal/security.yaml"]
     assert (security["status"], security["measured_by"], security["run_failed"], security["ledger_disagrees"]) == (
@@ -560,8 +570,8 @@ def test_the_board_ranks_the_runs_outcomes_over_the_real_roadmap(
                     ),
                     # On the path, no BDD scenario claims it, and it passes.
                     _scenario(
-                        "notification_config_rejections/reject",
-                        {"step": "Reject", "step_id": "reject", "passed": True},
+                        "pagination_integrity/page",
+                        {"step": "Page", "step_id": "page", "passed": True},
                     ),
                 ],
             }
@@ -573,21 +583,23 @@ def test_the_board_ranks_the_runs_outcomes_over_the_real_roadmap(
         return board_mod.build(tmp_path, ADCP_HOME, liveness=liveness, now=NOW)
 
     unmeasured = board(None)
-    assert "universal/oauth-setup.yaml" in {g["storyboard"] for g in roadmaps[-1]["gated"]}
+    assert {"universal/oauth-setup.yaml", "universal/reporting-core-declaration.yaml"} <= {
+        g["storyboard"] for g in roadmaps[-1]["gated"]
+    }
     assert [(i["storyboard_id"], i["reason"], i["message"]) for i in unmeasured["build_next"]] == [
         ("oauth_setup", storyboard_roadmap.STATUS_FAILING, "got 404"),
         ("reporting_core_declaration", board_mod.SKIP_CAPABILITY_UNSUPPORTED, unsupported),
     ]
     items = {i["storyboard_id"]: i for i in unmeasured["roadmap"]["items"]}
-    assert (items["oauth_setup"]["on_path"], items["reporting_core_declaration"]["on_path"]) == (False, True)
+    assert (items["oauth_setup"]["on_path"], items["reporting_core_declaration"]["on_path"]) == (False, False)
     assert unmeasured["roadmap"]["totals"]["failing"] == 1
-    passing = items["notification_config_rejections"]
+    passing = items["pagination_integrity"]
     assert (passing["status"], passing["coverage"]) == (
         storyboard_roadmap.STATUS_NO_FAILURES,
         storyboard_coverage_map.COVERAGE_NONE,
     )
     gaps = {g["storyboard_id"]: g["gap"] for g in unmeasured["bdd_gaps"]}
-    assert gaps["notification_config_rejections"] == storyboard_roadmap.GAP_TRACKED
+    assert gaps["pagination_integrity"] == storyboard_roadmap.GAP_TRACKED
 
     # The run's BDD liveness reaches the roadmap: a claimed storyboard goes from
     # NOT-MEASURED to LIVE and leaves the BDD gaps.
@@ -625,5 +637,8 @@ def test_summary_failure_without_track_steps_ranks_first(repo: Path) -> None:
     first = board["build_next"][0]
     assert first["storyboard_id"] == "security_baseline"
     assert first["message"] == "security assertion failed"
-    assert first["run_failed"] == 1
+    assert (first["measured_by"], first["run_failed"]) == ("steps", 1)
+    area = next(area for area in board["areas"] if area["track"] == "security")
+    assert area["protocols"]["mcp"]["failed"] == 1
+    assert area["storyboards"][0]["protocols"]["mcp"]["failed"] == 1
     assert board["roadmap"]["totals"]["failing"] == 3

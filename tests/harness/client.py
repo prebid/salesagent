@@ -11,6 +11,7 @@ the shared response reader. They are not migrated into this core.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from tests.harness.a2a_wire import (
@@ -24,12 +25,16 @@ from tests.harness.transport import (
     DeliverResult,
     Transport,
     TransportResult,
+    WireError,
+    WireRefusal,
     _wire_envelope_from_exception,
     derive_error_status,
     parse_response_result,
 )
 
 if TYPE_CHECKING:
+    from httpx2 import Response
+
     from tests.harness._base import BaseTestEnv
 
 # NoAddressForTransport re-exported here for callers that only import
@@ -179,6 +184,27 @@ def _deliver_e2e_rest(env: BaseTestEnv, address: ToolAddress, wrapped: dict[str,
     return _deliver_rest(env, address, wrapped, credential)
 
 
+def _mcp_http_client(*, refusals: list[Response] | None = None, **kwargs: Any):
+    """Retain failed tools/call POSTs; discovery and session traffic are separate."""
+    import json
+
+    from mcp.shared._httpx_utils import create_mcp_http_client
+
+    async def _read_error_body(response):
+        request = response.request
+        if response.is_error and request.method == "POST":
+            frame = json.loads(request.content)
+            if isinstance(frame, dict) and frame.get("method") == "tools/call":
+                await response.aread()
+                if refusals is not None:
+                    refusals.append(response)
+
+    kwargs.pop("follow_redirects", None)
+    client = create_mcp_http_client(**kwargs)
+    client.event_hooks["response"].append(_read_error_body)
+    return client
+
+
 def _deliver_e2e_mcp(
     env: BaseTestEnv, address: ToolAddress, wrapped: dict[str, Any], credential: Any
 ) -> dict[str, Any]:
@@ -203,7 +229,7 @@ def _deliver_e2e_mcp(
     from fastmcp import Client
     from fastmcp.client.transports import StreamableHttpTransport
 
-    from tests.harness._base import WireError, _mcp_wire_envelope
+    from tests.harness._base import _call_mcp_tool, _mcp_wire_error
 
     if not env.e2e_config:
         raise RuntimeError("E2E dispatch requires env.e2e_config (pass e2e_config= to env)")
@@ -216,23 +242,32 @@ def _deliver_e2e_mcp(
     headers = _presented(env, credential)
     url = f"{env.e2e_config.base_url}/mcp/"
 
+    from functools import partial
+
+    refusals: list[Response] = []
+
     async def _call() -> DeliverResult:
-        mcp_transport = StreamableHttpTransport(url=url, headers=headers)
+        mcp_transport = StreamableHttpTransport(
+            url=url, headers=headers, httpx_client_factory=partial(_mcp_http_client, refusals=refusals)
+        )
         async with Client(transport=mcp_transport) as mcp_client:
-            result = await mcp_client.call_tool(address.name, wrapped)
+            result = await _call_mcp_tool(mcp_client, address.name, wrapped)
             return DeliverResult(payload=result.structured_content, wire_response=result.structured_content)
 
     try:
         return asyncio.run(_call())
     except Exception as exc:
-        # Byte-for-byte the in-process rule (``_run_mcp_client``): the JSON payload
-        # inside the ``ToolError`` IS the envelope the buyer received, so it is
-        # re-raised VERBATIM on a ``WireError``. No code -> class reconstruction —
-        # that map is deleted from the harness — and a ``ToolError`` carrying no
-        # envelope propagates untouched rather than being re-typed into one.
-        envelope = _mcp_wire_envelope(exc)
-        if envelope is not None:
-            raise WireError(envelope) from exc
+        # Preserve the received envelope and HTTP challenge through one reader.
+        # Unrecognized bodies remain transport failures with no invented code.
+        from tests.harness._base import _mcp_jsonrpc_result
+
+        if refusals:
+            response = refusals[-1]
+            _mcp_jsonrpc_result(response)
+            raise WireRefusal(f"MCP HTTP {response.status_code} without an AdCP error envelope", response) from exc
+        wire_error = _mcp_wire_error(exc)
+        if wire_error is not exc:
+            raise wire_error from exc
         raise
 
 
@@ -496,7 +531,9 @@ def _dispatch_core(
     except NotImplementedError:
         raise
     except Exception as exc:
-        return UNWRAP_ERROR[transport](exc, transport)
+        # The HTTP response rides the carrier (WireError or WireRefusal), and
+        # unwrap_error re-attaches it for every transport family.
+        return unwrap_error(exc, transport)
     # Selection is lazy: a refusal never asks for a success parser, and a parser
     # error stays attached to the already captured response.
     return UNWRAP_SUCCESS[transport](
@@ -587,6 +624,8 @@ def unwrap_mcp_error(exc: Exception, transport: Transport = Transport.MCP) -> Tr
         # rather than a fault that produced no envelope at all.
         envelope={"transport": transport.value, "status": derive_error_status(wire)},
         wire_error_envelope=wire,
+        # The refusal's HTTP response is re-attached by unwrap_error on the
+        # shared dispatch error path. This unwrap does not duck-type exc.response.
         # NO synthesized envelope. MCP HAS a wire, so a rebuilt copy here is
         # either redundant or — when the capture above came back None — a mask
         # that would let error_envelope() hand a downstream test a value
@@ -635,3 +674,11 @@ UNWRAP_ERROR: dict[Transport, Callable[[Exception, Transport], TransportResult]]
     Transport.REST: unwrap_rest_error,
     Transport.E2E_REST: unwrap_rest_error,
 }
+
+
+def unwrap_error(exc: Exception, transport: Transport) -> TransportResult:
+    """Unwrap one transport failure and retain its observed HTTP response."""
+    result = UNWRAP_ERROR[transport](exc, transport)
+    if isinstance(exc, WireError | WireRefusal) and exc.response is not None:
+        return replace(result, raw_response=exc.response)
+    return result

@@ -112,7 +112,6 @@ class StoryboardOutcome:
     """Evidence for one storyboard across all protocols in the run."""
 
     counts: StepCounts = field(default_factory=StepCounts)
-    failures: list[str] = field(default_factory=list)
     bundle_status: dict[str, str] = field(default_factory=dict)
     message: str | None = None
 

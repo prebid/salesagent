@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 from adcp.types import BuyingMode, PropertyListReference
+from adcp.types.domains.core.product_filters import RequiredVendorMetric
 from adcp.types.legacy import LegacyProduct as LibraryProduct
 
 # The #1388-FIXME import of FormatReferenceStructuredObject that stood here is gone with
@@ -41,6 +42,7 @@ from src.core.format_resolver import (
 )
 from src.core.format_satisfaction import accepts_legacy_reference
 from src.core.helpers import enum_value
+from src.core.helpers.brand_key import brand_key_parts
 from src.core.helpers.channel_helpers import effective_channel_names
 from src.core.logging_config import log_safe
 from src.core.resolved_identity import PublicIdentity
@@ -176,6 +178,29 @@ def filter_products_by_property_list(
     return [p for p in products if should_include_product_for_property_list(p, allowed_properties)]
 
 
+def _covers_vendor_metrics(product: Product, required: list[RequiredVendorMetric]) -> bool:
+    """Whether *product* declares a vendor metric for every ``required_vendor_metrics`` entry.
+
+    core/product-filters.json: each entry pins a ``vendor``, a ``metric_id`` or both, pins
+    within an entry are conjunctive, and entries are ANDed. A vendor pin without a
+    ``brand_id`` matches any brand on that domain; with one, the declared brand must equal it.
+    """
+    declared = [
+        (*brand_key_parts(metric.vendor), metric.metric_id)
+        for metric in product.reporting_capabilities.vendor_metrics or ()
+    ]
+    for entry in required:
+        domain, brand_id = brand_key_parts(entry.vendor)
+        if not any(
+            (domain is None or domain == declared_domain)
+            and (brand_id is None or brand_id == declared_brand_id)
+            and (entry.metric_id is None or entry.metric_id == declared_metric_id)
+            for declared_domain, declared_brand_id, declared_metric_id in declared
+        ):
+            return False
+    return True
+
+
 def _products_message(count: int, *, anonymous: bool) -> str:
     """The envelope's human-readable summary of this catalogue answer.
 
@@ -274,10 +299,11 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
         # is keyword-only and has no ``message`` parameter — buyer-facing text
         # comes from CODE_TABLE[PERMISSION_DENIED].
         raise AdCPAuthorizationError()
-    # "require_auth" is enforced by the RESOLVER, not here: ToolSpec.requires_credential(tenant)
-    # answers True for this tool on such a seller, so the boundary refused an anonymous caller
-    # (AUTH_MISSING, BR-UC-001 INV-1) and ``identity`` is a ResolvedIdentity by the time this
-    # runs. "public" allows all requests (no brand_manifest or auth required).
+    # The RESOLVER enforces the credential half of the policy, not this function.
+    # ToolSpec.requires_credential(tenant) answers True for this tool on a seller whose policy
+    # is not "public". The boundary refuses an anonymous caller there (AUTH_MISSING,
+    # BR-RULE-001), so ``identity`` is a ResolvedIdentity whenever the preceding brand check
+    # refuses. "public" serves every caller, with or without a brand.
 
     # For non-public policies, we need offering for policy checks and product matching
     # Use a generic offering if not provided
@@ -737,6 +763,13 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                 # channels therefore excludes nothing.
                 if product_channels and not product_channels.intersection(request_channels):
                     continue
+
+            # Filter by required_vendor_metrics: non-matching products are excluded
+            # silently, never refused (core/product-filters.json).
+            if req.filters.required_vendor_metrics and not _covers_vendor_metrics(
+                product, req.filters.required_vendor_metrics
+            ):
+                continue
 
             # Product passed all filters
             filtered_products.append(product)
