@@ -234,21 +234,26 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
     return SeedOutcome(created=True, message=f"media buy {media_buy_id!r} seeded")
 
 
-def purge_media_buy(identity: ResolvedIdentity, media_buy_id: str) -> dict[str, str]:
+def purge_media_buy(identity: ResolvedIdentity, media_buy_id: str, *, account_id: str | None = None) -> dict[str, str]:
     """Physically delete *media_buy_id*, leaving the idempotency ledger as it is.
 
     comply-test-controller.mdx § force_media_buy_purge: "MUST NOT delete, shorten, or rewrite
     an idempotency entry". The ledger is ``idempotency_attempts``, keyed by request, which
     :meth:`MediaBuyRepository.delete_by_ids` does not touch. "Repeating the controller call is
     naturally idempotent": a buy already gone answers ``purged`` again. Only a buy the caller
-    holds under the targeted sandbox account may be purged; any other is ``NOT_FOUND``.
+    holds under the targeted sandbox account may be purged; any other is ``NOT_FOUND``. When the
+    request names an account (*account_id*), a buy under any other account is ``NOT_FOUND`` too.
     """
     with MediaBuyUoW(identity.tenant_id) as uow:
         assert uow.media_buys is not None
         buy = uow.media_buys.get_by_id(media_buy_id)
         if buy is None:
             return {"previous_state": "purged", "current_state": "purged"}
-        if buy.principal_id != identity.principal.principal_id or not buy.account_id:
+        if (
+            buy.principal_id != identity.principal.principal_id
+            or not buy.account_id
+            or (account_id is not None and buy.account_id != account_id)
+        ):
             raise TestControllerError("NOT_FOUND", f"media buy {media_buy_id!r} not found")
         owner = buy.account_id
     # Account resolution owns a separate unit. Recheck the locked row before deleting it.
