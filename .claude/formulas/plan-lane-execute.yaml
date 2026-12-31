@@ -264,9 +264,10 @@ iterate:
         - `tests/CLAUDE.md` §"BDD authoring discipline (the five rules)" +
           §"Error Verification Policy" — normative.
         - `tests/bdd/CLAUDE.md` — the helper quick-reference table.
-        - The generated `tests/bdd/features/BR-UC-*.feature` (mirroring pinned
-          schema + storyboard) is the scenario authority; spec-cite via
-          `git -C ~/projects/adcp show v3.1.1:dist/schemas/3.1.1/...` before coding.
+        - The generated `tests/bdd/features/BR-UC-*.feature` is the scenario authority.
+          Resolve the seller and storyboard tags as described in `docs/adcp-spec-version.md`.
+          Cite seller schemas at `v$SPEC:dist/schemas/$SPEC/...` and storyboard checks
+          at `v$GRADING:dist/compliance/$GRADING/...` before coding.
         **Do NOT use the generic `qa-bdd:step-development` plugin skill** — its
         When-template hand-stashes `except Exception as exc: ctx["error"]=exc`,
         the exact antipattern the five rules forbid.

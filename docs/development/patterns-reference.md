@@ -531,7 +531,7 @@ if budget_amount <= 0:
     raise AdCPBudgetTooLowError(field=package_field_path("budget", pkg_index))
 ```
 
-Same check, two implementations. When the rule changes, someone updates one and misses the other — and that has happened here. The update path's positivity check lived on a campaign-level branch that AdCP 3.1.1 does not define. Deleting that branch took the only positivity guard with it, and the surrounding `if pkg_update.budget:` skipped `0.0` as falsy, so a zero budget surfaced later as `INVALID_STATE`. The comment in `_validated_package_budget` (`media_buy_update.py`) records it.
+Same check, two implementations. When the rule changes, someone updates one and misses the other — and that has happened here. The update path's positivity check lived on a campaign-level branch absent from the update schema. Deleting that branch took the only positivity guard with it, and the surrounding `if pkg_update.budget:` skipped `0.0` as falsy, so a zero budget surfaced later as `INVALID_STATE`. The comment in `_validated_package_budget` (`media_buy_update.py`) records it.
 
 **Canonical file:** [`src/core/tools/financial_validation.py`](../../src/core/tools/financial_validation.py) holds the financial rules both paths apply, and both paths call it:
 

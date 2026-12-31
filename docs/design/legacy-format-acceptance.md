@@ -3,16 +3,11 @@
 Why a product restricting itself to 300x250 accepts a 728x90 creative, and the smallest change
 that fixes it.
 
-**The version, derived rather than assumed.** `adcp.get_adcp_spec_version()` returns **3.2.3**
-on this tree, from distribution `9.0.0b3+sa.8qela.bf0228b68`, read with
-this worktree's own `.venv/bin/python` — so every clause below is quoted from
-`adcp/_schemas/3.2`. Both halves are stated because both are traps. The venv carries
-`_schemas/{3.0,3.1,3.1.15,3.2}`, so the wrong bundle is readable and answers differently
-without erroring; and `get_adcp_spec_version()` reads a file packaged with the WHEEL, so it
-moves with the SDK — `adcp 6.6.0`, which the shared checkout pins and which a leaked
-`$VIRTUAL_ENV` resolves to, reports 3.1.1 instead. CLAUDE.md's "targets 3.1.1 via
-adcp==6.6.0" describes main, not this branch. A sibling lane built a design on the 3.1.1 read
-twice in one day, on a sentence that exists at 3.1.1 and was deliberately removed at 3.2.3.
+**Which spec applies?** This analysis used AdCP 3.2.3. A clause present in
+3.1.1 had been removed by then. A single SDK wheel can contain several schema
+bundles, and a shared `$VIRTUAL_ENV` can point to another checkout's wheel.
+To reproduce the analysis, [resolve the seller spec](../adcp-spec-version.md)
+in this worktree and read the corresponding release tag.
 
 Beads: salesagent-4764o (the acceptance defect), salesagent-59z0a (the broad-claim half).
 

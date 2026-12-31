@@ -108,7 +108,7 @@ changes. `ghcr.io/prebid/salesagent:latest` can lag `main`.
 ```bash
 cd /opt/salesagent
 REPO=https://github.com/prebid/salesagent.git
-REF=main                                    # or a release tag, for example v3.1.0
+REF=main                                    # or the release tag you want to deploy
 git clone "$REPO" src
 git -C src checkout "$REF"
 T=$(git -C src rev-parse --short=12 HEAD)
@@ -119,9 +119,15 @@ docker tag "salesagent:$T" salesagent:current
 Compose runs `salesagent:current`. Keeping the commit-named tag is what makes a rollback one
 `docker tag` (see [Upgrades and rollback](#upgrades-and-rollback)).
 
-To skip the build, pull a release image instead. Image tags have no `v`, for example `3.1.0`:
-`docker pull ghcr.io/prebid/salesagent:<version> && docker tag ghcr.io/prebid/salesagent:<version> salesagent:current`.
-You still need the clone for the example files and the creative agent script.
+To use a published image, check out a release tag in `src` for the matching
+example files and creative agent script. The image tag omits the leading `v`.
+
+```bash
+RELEASE=$(git -C src describe --tags --exact-match --match 'v[0-9]*') &&
+  IMAGE="ghcr.io/prebid/salesagent:${RELEASE#v}" &&
+  docker pull "$IMAGE" &&
+  docker tag "$IMAGE" salesagent:current
+```
 
 ## Step 5: Configure
 
@@ -309,11 +315,19 @@ routing, the tenant, the token and the creative agent. The app log names the age
 
 A buyer trusts that this agent may sell a publisher's inventory only when the publisher says so at
 `https://<publisher-domain>/.well-known/adagents.json`. The entry names the tenant's agent URL,
-which is its origin (`https://sales.acme.com`), and the properties it sells:
+which is its origin (`https://sales.acme.com`), and the properties it sells.
+
+The example omits the optional `$schema`. To include it, use the URL printed by
+the deployed app so the schema matches the seller's SDK.
+
+```bash
+docker compose exec -T app python -c 'import adcp; print(f"https://adcontextprotocol.org/schemas/{adcp.get_adcp_spec_version()}/adagents.json")'
+```
+
+Adapt the agent URL and property details to your deployment.
 
 ```json
 {
-  "$schema": "https://adcontextprotocol.org/schemas/3.1.1/adagents.json",
   "authorized_agents": [
     {
       "url": "https://sales.acme.com",

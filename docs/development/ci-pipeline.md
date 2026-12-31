@@ -107,7 +107,7 @@ markers was 14 duplicate file assignments across shards 1–4.
 | infra | `(transport or auth or … or agent) and not creative and not product and not media_buy and not delivery` |
 | other | negation of all 15 markers above |
 
-Each shard runs against a GitHub Actions service container (Postgres 15).
+Each shard uses the Postgres service image declared in [the CI workflow](../../.github/workflows/ci.yml).
 
 **Admin UI** and **BDD** jobs also require the Postgres service container plus
 `_postgres` (wait + migrate) — admin blueprint tests use the `integration_db` fixture.
@@ -205,15 +205,11 @@ image is a sensible follow-up if needed.
 
 ### Creative agent infrastructure
 
-The agent runs in its own Docker network (`creative-net`) with a separate
-Postgres 16 instance (`adcp-postgres`). It is not connected to the test
-database used by our integration tests.
-
-```
-creative-net:
-  adcp-postgres (Postgres 16, user=adcp, db=adcp_registry)
-  creative-agent (port 9999 → 8080)
-```
+The creative agent uses a separate `adcp_registry` database. The
+[standalone stack](../../scripts/creative-agent-stack.sh) runs it in
+`adcp-postgres` on `creative-net`. In the [E2E stack](../../docker-compose.e2e.yml),
+`creative-agent` connects to `creative-pg`. Check the corresponding service
+definition for the Postgres image used by each stack.
 
 ## Fail fast on pull requests
 
@@ -287,7 +283,7 @@ required (or stay blocked on stale `Test Suite / …` names).
 
 Local `tox -e integration` and `make test-int` reuse a **persistent** Postgres
 instance (agent-db or Docker stack on the host). CI integration/admin/BDD jobs
-start a **fresh** `postgres:17-alpine` service container per job run.
+start a **fresh** Postgres service container per job run.
 
 Cross-test isolation bugs that depend on process-wide factory binding (see
 `tests/admin/conftest.py`) can reproduce locally but not in CI, or vice versa.

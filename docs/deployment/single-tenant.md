@@ -57,14 +57,16 @@ docker pull ghcr.io/prebid/salesagent:latest
 
 ### Version tags
 
-Each release publishes a full version tag plus rolling major and major.minor tags:
+Choose a release from [Sales Agent releases](https://github.com/prebid/salesagent/releases)
+and omit the leading `v` from the image tag. The [release workflow](../../.github/workflows/release-please.yml)
+publishes these tag formats.
 
 | Tag | Use case |
 |-----|----------|
 | `latest` | Quick evaluation |
-| `2` | Auto-update within a major version |
-| `2.0` | Auto-update within a minor version |
-| `2.0.0` | Production (pin a specific version) |
+| `<major>` | Follow releases within a major version |
+| `<major>.<minor>` | Follow patch releases within a minor version |
+| `<major>.<minor>.<patch>` | Pin a specific release for production |
 
 ### Cloud provider notes
 

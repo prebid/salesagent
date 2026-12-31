@@ -305,19 +305,19 @@ a feature built inverse to the spec. Pure internal refactors are exempt.
   and the graded storyboard step (or note "ungraded") in the pull
   request description or planning note — the spec-grounding gate in
   [CLAUDE.md](../../CLAUDE.md).
-- **The pinned version is the authority.** Confirm it in
-  [docs/adcp-spec-version.md](../adcp-spec-version.md) and the `adcp`
-  pin in `pyproject.toml`; when a version bump is in flight, the target
-  version is the pin.
+- **Resolve both releases.** Use the seller SDK's spec tag for the written
+  contract and schemas. Use the release in `.storyboard-version` for graded
+  steps and test kits. For a migration, check the intended target for each.
+  [AdCP spec versions](../adcp-spec-version.md) shows how to read both.
 - **The SDK is a cross-check, never the authority.** The spec is the
   contract; everything else — including the installed `adcp` SDK — is
   derived and can diverge.
 - **Wire values must be on-wire values.** Every status, error code, and
   enum value in code and tests must exist in the pinned spec's enum
   definitions.
-- **Keep the pin guarded.** A change to the `adcp` pin must update
-  [docs/adcp-spec-version.md](../adcp-spec-version.md) and
-  `tests/unit/test_adcp_spec_version.py` together.
+- **Check the fixtures.** Follow the [upgrade procedure](../adcp-spec-version.md)
+  for the pin you changed. Refresh affected snapshots and run the corresponding
+  checks. Keep release numbers out of general guidance.
 
 ## Prove behavior with live BDD scenarios
 

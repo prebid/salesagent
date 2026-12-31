@@ -334,8 +334,8 @@ It reads the headers once and does the following, in order:
 
 **1. Token extraction** (`_extract_auth_token`, `:155-171`): the Bearer value of
 `Authorization`, or nothing. This is the only header the resolver reads a
-credential from. The resolver does not recognize the `x-adcp-auth` alias: pinned
-3.1.1 `L2/authentication.mdx` says the credential MUST ride `Authorization` and
+credential from. The resolver does not recognize the `x-adcp-auth` alias. The seller spec
+(`L2/authentication.mdx`) says the credential MUST ride `Authorization` and
 that sellers MUST NOT require non-canonical aliases. A caller sending only the
 alias therefore presents nothing, and a protected tool answers `AUTH_MISSING`
 rather than `AUTH_INVALID`.
@@ -592,10 +592,10 @@ There is nothing to validate or derive. `context` is `additionalProperties: true
 with zero declared properties, so its members — `buyer_ref` among them, which is
 not a declared field anywhere in AdCP — are carried or they are lost.
 
-AdCP 3.1.1 grades this at
-`media_buy_seller/inline_creatives_without_sync::create_buy_with_legacy_inline_creative`,
-which sends `packages[0].context.buyer_ref` and asserts it back at
-`/packages/0/context/buyer_ref`. Locally,
+The [storyboard grading release](../../.storyboard-version) checks this in
+`protocols/media-buy/scenarios/inline_creatives_without_sync.yaml`.
+The `create_buy_with_legacy_inline_creative` step sends
+`packages[0].context.buyer_ref` and checks the same path in the response. Locally,
 `tests/bdd/test_local_context_echo.py`'s `@T-CTXECHO-package-elements` sends a
 distinct random bag per package and asserts each returns on its own package,
 positionally, on every transport.

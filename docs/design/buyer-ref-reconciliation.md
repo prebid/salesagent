@@ -9,19 +9,18 @@ source (`adcp-req/tests/features/`) matches.
 
 ## The pinned shape
 
-At the pinned AdCP version (3.1.1, `adcp==6.6.0`), `buyer_ref` and `buyer_refs`
-are **not a declared field on any media-buy message** — not on the create or
-update request or response, not on `core/package.json`, `package-request`,
-`package-update`, or the delivery request. Do not add one to a DTO, a scenario,
-or a data table. Identity is `media_buy_id`, `package_id`, or `product_id`;
+The [seller schemas](../adcp-spec-version.md) do not declare `buyer_ref` or
+`buyer_refs` as top-level fields on create or update requests or responses,
+packages, package requests, package updates or delivery requests. Do not add
+one to a DTO, a scenario or a data table. Use `media_buy_id`, `package_id` or
+`product_id` for identity.
 `buyer_campaign_ref` is a real field and is unrelated.
 
 Correlation travels on `context`, the opaque freeform object the pin puts on
 every message. The pinned schemas *recommend* a per-package correlation value
 there, naming `context.buyer_ref` as the common spelling
-(`_schemas/3.1/core/package.json`, `media-buy/package-request.json`), while
-calling the top-level field deprecated. Nothing declares a `buyer_ref` property
-inside `context`, because nothing declares any property inside it.
+(`core/package.json`, `media-buy/package-request.json`). Sellers must preserve
+this object unchanged and must not interpret its contents for business logic.
 
 ## What deliberately remains, and must not be "cleaned up"
 

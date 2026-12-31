@@ -104,11 +104,9 @@ in
 An invocation is one DataPart carrying `{"skill": <name>, "input": {...}}`.
 `on_message_send` (`src/a2a_server/adcp_a2a_server.py:198`) enforces two rules:
 
-- **One skill per message.** The handler refuses a second skill DataPart whole
-  as `InvalidRequestError` before anything runs, rather than treating it as a
-  batch. The reason recorded there: the pinned 3.1.1 text describes an A2A
-  invocation as one DataPart naming one skill and says nothing about batching,
-  so a message naming two is malformed.
+- **One skill per message.** The handler rejects a second skill DataPart
+  with `InvalidRequestError` before it runs either skill. Send each invocation
+  in a separate message.
 - **A text-only message names no skill, so the handler refuses it.** The
   handler records text parts on the Task's metadata, and they route nothing.
   Guessing a tool from text is a translation concern that belongs in front of

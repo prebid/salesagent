@@ -63,7 +63,7 @@ it is never trafficked as an image.
 
 ## Creative Concept Enrichment (seller-side fallback)
 
-AdCP 3.1 exposes `concept_id` / `concept_name` on `list_creatives` responses —
+`list_creatives` responses expose `concept_id` and `concept_name` —
 concepts group related creatives across sizes and formats. Per the spec these are
 a **buyer-side** grouping (Flashtalking concepts, Celtra campaign folders, CM360
 creative groups), but AdCP `sync_creatives` carries **no** concept field, so there

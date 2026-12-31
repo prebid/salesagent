@@ -1,15 +1,15 @@
 # The RFC 9421 subset this seller implements
 
-AdCP's `request_signing` surface is over-specified for one deployment. This seller is
-COMPATIBLE with it and is not an exhaustive implementation of it. TWO narrowings were decided;
-this document states what each one means in code and what it deletes. A third was decided
-under the 3.1.1 pin and is void under 3.2 — §3 keeps it, because the coverage it was protecting
-is still being paid for while the storyboard runner is 3.1-only.
+This seller limits key discovery and the enforcement modes it supports.
+When request signing is supported, the seller requires signatures to cover
+`content-digest`. Section 3 records the earlier policy and how the runner
+selects vectors for the advertised signing profile.
 
-Spec grounding throughout: AdCP 3.1.1 via `adcp==6.6.0`,
-`v3.1.1:docs/building/by-layer/L1/security.mdx` (there is no `dist/docs/3.1.1/`), the pinned
-`get-adcp-capabilities-response.json`, and the graded corpus
-`dist/compliance/3.1.1/universal/signed-requests.yaml` (12 positive / 28 negative vectors).
+Use the [seller and grading pins](../adcp-spec-version.md) to check the
+current contract. Read `docs/building/by-layer/L1/security.mdx` and the
+capabilities response schema at the seller tag. Read
+`dist/compliance/<grading-release>/universal/signed-requests.yaml` at the
+grading tag. The original measurements below used the AdCP 3.1.1 corpus.
 
 ## 1. Key resolution is a pure function of the agent URL — LANDED
 
@@ -40,11 +40,11 @@ verifier.
 
 **Why that is safe, measured rather than assumed.**
 
-* The graded corpus never exercises it: `signed-requests.yaml` at 3.1.1 contains ZERO
-  occurrences of `jwks_uri` and ZERO of `key_origins` across all 40 vectors. The two codes
-  are mandated by the prose and graded by nothing. (Re-measure with
-  `grep -c key_origins tests/storyboard/runner/adcp-3.1.1/compliance/universal/signed-requests.yaml`;
-  `grep -c signature` on the same file is the positive control that the pattern can match.)
+* In the original run, none of the 40 vectors in `signed-requests.yaml`
+  mentioned `jwks_uri` or `key_origins`. To repeat the check against the
+  [grading bundle](../adcp-spec-version.md), run
+  `grep -Ec 'jwks_uri|key_origins' "$ADCP_HOME/compliance/universal/signed-requests.yaml"`.
+  Use `grep -c signature` on the same file as a positive control.
 * The spec couples two cache TTLs (step 4: a JWKS cache "MUST be bounded above by the JWKS
   revocation polling interval so a key rotation cannot be masked by a stale brand.json")
   purely because key location comes from a mutable document. A fixed location has no second
@@ -85,10 +85,10 @@ this seller's own surface, and each one advertised a promise it did not keep.
 
 ### `warn_for` — deleted, with the outcome it named
 
-**Corpus coverage: zero.** `warn_for` appears in NO file under
-`tests/storyboard/runner/adcp-3.1.1/compliance/` — not in `signed-requests.yaml`, not in any
-vector. (`grep -rl warn_for` over that tree: 0 files. The positive control is `required_for`:
-43 files.) AdCP grades two outcomes, and we implemented three.
+**Original corpus coverage.** A recursive search of the compliance tree found
+`warn_for` in zero files and `required_for` in 43. AdCP graded two outcomes,
+and we implemented three. To repeat the comparison, search for both fields
+under `$ADCP_HOME/compliance/` in the grading bundle.
 
 What the third one did, from the truth table:
 
@@ -158,7 +158,7 @@ store one: `_reject_undeclarable_posture_fields` refuses a declaration naming an
 before pydantic types anything, with the reason LOGGED and the envelope carrying the field
 names alone. A value that cannot be stored is a value no response can echo.
 
-## 3. `covers_content_digest` — not a narrowing at the 3.2 pin
+## 3. `covers_content_digest` — required for signed requests
 
 **The posture is `required`, and it is not a decision.** The 3.2 response schema requires the
 field with a `const` wherever `request_signing.supported` is true and the document speaks 3.2
@@ -179,8 +179,8 @@ the body-swap consequence).
 ### What changed, and what did not: the measurement below is still true of the 3.1.1 corpus
 
 The rest of this section is the measurement that kept the posture at `either` under the 3.1.1
-pin, and it is kept because the loss it records is real and still being paid. Its PREMISE is
-what 3.2 removed. The root corpus signs 36 of its 40 vectors without `content-digest`, so a
+pin, before the runner selected vectors by profile. The root corpus signs 36 of its 40
+vectors without `content-digest`, so a
 `required` verifier cannot grade them; `profile-3.2/` was added to restore exactly that
 coverage, and **all 11 of its positive vectors cover `content-digest`** while
 `profile-3.2/negative/007-missing-content-digest` carries

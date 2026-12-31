@@ -122,12 +122,14 @@ To reduce webhook volume without changing campaign speed, raise
 
 ## Webhook payload
 
-`webhook_delivery_service.send_delivery_webhook()` builds each webhook body as
-a delivery notification:
+`webhook_delivery_service.send_delivery_webhook()` puts the delivery report
+in the webhook envelope’s `result` field. This example shows that inner
+object. Replace `<seller-spec-version>` with the full version reported by
+the seller SDK.
 
 ```json
 {
-  "adcp_version": "3.1.1",
+  "adcp_version": "<seller-spec-version>",
   "notification_type": "scheduled",
   "is_adjusted": false,
   "sequence_number": 3,
@@ -155,8 +157,8 @@ a delivery notification:
 
 The fields behave as follows:
 
-- **`adcp_version`** — the AdCP spec version the server pins. See
-  [AdCP spec version](../../adcp-spec-version.md).
+- **`adcp_version`** — the value of `adcp.get_adcp_spec_version()` in the seller.
+  See [AdCP spec versions](../../adcp-spec-version.md) for the lookup command.
 - **`notification_type`** — `scheduled` for a periodic update, `final` for the
   last webhook of a completed campaign, and `adjusted` for a restatement of
   previously reported data.
