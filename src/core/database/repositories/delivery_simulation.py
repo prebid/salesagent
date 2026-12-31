@@ -11,12 +11,15 @@ boundary.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from src.core.database.models import DeliverySimulationConfig
+
+if TYPE_CHECKING:
+    from src.core.schemas.delivery import AdapterGetMediaBuyDeliveryResponse, ReportingPeriod
 
 
 class DeliverySimulationConfigRepository:
@@ -65,3 +68,41 @@ class DeliverySimulationConfigRepository:
         else:
             row.response_payload = response_payload
         return row
+
+    def batches(self, media_buy_id: str) -> list[dict[str, Any]]:
+        """Controller history or a legacy snapshot treated as undated delivery."""
+        row = self.get(media_buy_id)
+        if row is None:
+            return []
+        if "simulation_batches" in row.response_payload:
+            return row.response_payload["simulation_batches"]
+        # A legacy snapshot stores absent optional metrics as null; an undated batch omits them.
+        totals = {name: value for name, value in row.response_payload["totals"].items() if value is not None}
+        totals["reported_spend"] = {"amount": totals.pop("spend", 0)}
+        return [totals]
+
+    def load(
+        self, media_buy_id: str, period: ReportingPeriod | None = None
+    ) -> AdapterGetMediaBuyDeliveryResponse | None:
+        """Legacy snapshots have no dated history and always return in full."""
+        from src.core.delivery_simulation import simulated_report
+        from src.core.schemas.delivery import AdapterGetMediaBuyDeliveryResponse
+
+        row = self.get(media_buy_id)
+        if row is None:
+            return None
+        payload = dict(row.response_payload)
+        batches = payload.pop("simulation_batches", None)
+        report = AdapterGetMediaBuyDeliveryResponse.model_validate(payload)
+        if period is not None and batches:
+            return simulated_report(report, batches, period)
+        return report
+
+    def record(
+        self, response: AdapterGetMediaBuyDeliveryResponse, *, batches: list[dict[str, Any]] | None = None
+    ) -> DeliverySimulationConfig:
+        """Persist the snapshot and any dated history in one transaction."""
+        payload = response.model_dump(mode="json")
+        if batches is not None:
+            payload["simulation_batches"] = batches
+        return self.upsert(response.media_buy_id, payload)

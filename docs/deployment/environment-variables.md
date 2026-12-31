@@ -250,8 +250,9 @@ tenant on an empty database. See [quickstart step 6](../quickstart.md#6-create-a
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `FLASK_DEBUG` | `0` | Enable Flask debug mode |
-| `ADCP_TESTING` | `false` | A test deployment. Selects, at composition: the reference-formats creative registry (no creative agent is dialled), the debug and reset routes, loopback webhook targets, the mock ad server's seeded delivery rows, the setup checklist counting the mock adapter as configured, and relaxed brand validation in `get_products`. Each is a named property on the settings; nothing reads the flag itself. |
+| `ADCP_TESTING` | `false` | A test deployment. Selects, at composition: the reference-formats creative registry (no creative agent is dialled), the debug and reset routes, loopback webhook targets, the setup checklist counting the mock adapter as configured, and relaxed brand validation in `get_products`. Each is a named property on the settings; nothing reads the flag itself. |
 | `ADCP_COMPLY_TEST_CONTROLLER` | `false` | Sandbox deployments only. Wires the AdCP `comply_test_controller` tool, which a compliance runner uses to seed and force test state. Takes effect only in an image built with `INCLUDE_COMPLY_TEST_CONTROLLER=true`; release images leave the controller out, so the setting does nothing there. Startup fails when it is set on a production deployment. The tool serves only callers that target a sandbox account they hold, on a tenant using the mock adapter. |
+| `ADCP_MOCK_DELIVERY_SEED` | `false` | Non-production deployments only. The mock ad server returns the delivery stored for a media buy in `delivery_simulation_configs` instead of computing it. `ADCP_COMPLY_TEST_CONTROLLER` turns the same reads on, so `simulate_delivery` results are visible. Production deployments ignore it. |
 
 ### Service startup
 

@@ -768,7 +768,7 @@ def _persist_simulation_config(env: Any, resp: AdapterGetMediaBuyDeliveryRespons
     )
 
     repo = DeliverySimulationConfigRepository(env._session, env._tenant_id)
-    row = repo.upsert(resp.media_buy_id, resp.model_dump(mode="json"))
+    row = repo.record(resp)
     env._commit_factory_data()
     return row
 

@@ -234,6 +234,23 @@ def seed_media_buy(identity: AccountIdentity, media_buy_id: str, fixture: Mappin
     return SeedOutcome(created=True, message=f"media buy {media_buy_id!r} seeded")
 
 
+def held_media_buy(uow: MediaBuyUoW, identity: AccountIdentity, media_buy_id: str) -> MediaBuy:
+    """*media_buy_id*, when the caller holds it in the targeted sandbox account; ``NOT_FOUND`` otherwise.
+
+    comply-test-controller.mdx, Seeding semantics: "a seller that cannot see the parent ...
+    for the caller's account MUST return ``NOT_FOUND``".
+    """
+    assert uow.media_buys is not None
+    buy = uow.media_buys.get_by_id(media_buy_id)
+    if (
+        buy is None
+        or buy.principal_id != identity.principal.principal_id
+        or buy.account_id != identity.account.account_id
+    ):
+        raise TestControllerError("NOT_FOUND", f"media buy {media_buy_id!r} is not in the targeted sandbox account")
+    return buy
+
+
 def purge_media_buy(identity: ResolvedIdentity, media_buy_id: str, *, account_id: str | None = None) -> dict[str, str]:
     """Physically delete *media_buy_id*, leaving the idempotency ledger as it is.
 

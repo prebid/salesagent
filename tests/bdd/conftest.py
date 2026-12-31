@@ -7538,6 +7538,11 @@ ENV_ROUTES: list[EnvRoute] = [
         when=_uc("UC-011", lambda m: True),
         env_builder=_env("tests.harness.account_sync.AccountSyncEnv"),
     ),
+    EnvRoute(
+        tag="T-UC-004-storyboard-controller-driven-delivery-schema-compliance",
+        when=lambda m: "T-UC-004-storyboard-controller-driven-delivery-schema-compliance" in m,
+        env_builder=_env("tests.harness.comply_test_controller.ComplyTestControllerEnv"),
+    ),
     # ── UC-004 ──────────────────────────────────────────────────────────────
     EnvRoute(
         tag="uc004-create",

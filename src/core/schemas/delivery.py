@@ -316,10 +316,24 @@ class GetAllMediaBuyDeliveryResponse(NestedModelSerializerMixin, SalesAgentBaseM
 # ---------------------------------------------------------------------------
 
 
-class AdapterPackageDelivery(SalesAgentBaseModel):
+class AdapterReportingPeriod(ReportingPeriod):
+    """Keep the requested bounds distinct from defaults used for live adapter polling."""
+
+    requested_start: date | None = Field(default=None, exclude=True)
+    requested_end: date | None = Field(default=None, exclude=True)
+
+
+class AdapterPackageDelivery(LibraryDeliveryMetrics):
     package_id: str
-    impressions: int
+    impressions: float
     spend: float
+
+    def reported_metrics(self) -> dict[str, Any]:
+        """Include all reported SDK metrics, leaving breakdown selection to the tool."""
+        return {
+            name: getattr(self, name) for name in LibraryDeliveryMetrics.model_fields if getattr(self, name) is not None
+        }
+
     by_placement: list[dict[str, Any]] | None = None
     by_geo: list[dict[str, Any]] | None = None
     by_device_type: list[dict[str, Any]] | None = None

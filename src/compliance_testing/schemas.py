@@ -24,6 +24,9 @@ from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse2 as LibraryStateTransitionSuccess,
 )
 from adcp.types.domains.compliance.comply_test_controller_response import (
+    ComplyTestControllerResponse3 as LibrarySimulationSuccess,
+)
+from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse5 as LibrarySeedSuccess,
 )
 from adcp.types.domains.compliance.comply_test_controller_response import (
@@ -91,6 +94,10 @@ class ComplySeedSuccess(LibrarySeedSuccess, ComplyTestControllerResult):
 
 class ComplyStateTransitionSuccess(LibraryStateTransitionSuccess, ComplyTestControllerResult):
     """A ``force_*`` scenario moved an entity from ``previous_state`` to ``current_state``."""
+
+
+class ComplySimulationSuccess(LibrarySimulationSuccess, ComplyTestControllerResult):
+    """A ``simulate_*`` scenario: what this call injected, and the running totals."""
 
 
 class ComplyControllerError(LibraryControllerError, ComplyTestControllerResult):

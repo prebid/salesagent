@@ -18,12 +18,14 @@ from __future__ import annotations
 
 from src.compliance_testing.scenarios.accounts_products import AccountsProductsScenarios
 from src.compliance_testing.scenarios.creatives import CreativeScenarios
+from src.compliance_testing.scenarios.delivery import DeliveryScenarios
 from src.compliance_testing.scenarios.media_buys import MediaBuyScenarios
 
 
 class SalesAgentControllerStore(
     AccountsProductsScenarios,
     CreativeScenarios,
+    DeliveryScenarios,
     MediaBuyScenarios,
 ):
     """Every scenario this seller implements, for one gated request."""

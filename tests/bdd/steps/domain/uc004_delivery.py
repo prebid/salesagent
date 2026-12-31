@@ -30,7 +30,7 @@ from tests.bdd.steps._outcome_helpers import (
     wire_field,
     wire_matching_entries,
 )
-from tests.bdd.steps.generic._dispatch import dispatch_request
+from tests.bdd.steps.generic._dispatch import dispatch_request, gate_and_record
 from tests.bdd.steps.generic._table import rows as table_rows
 from tests.bdd.steps.generic.then_error import _get_error_message
 from tests.bdd.steps.generic.then_payload import register_boundary_handler
@@ -459,7 +459,7 @@ def given_media_buys_owned_by(ctx: dict, owner: str) -> None:
 def given_adapter_has_data(ctx: dict, mb_id: str) -> None:
     """Configure adapter mock to return delivery data for the media buy."""
     env = ctx["env"]
-    env.set_adapter_response(media_buy_id=mb_id)
+    env.set_adapter_response(media_buy_id=mb_id, clicks=150)
 
 
 @given(parsers.parse('the ad server adapter reports {impressions:d} impressions and {spend:g} spend for "{pkg_id}"'))
@@ -1919,10 +1919,7 @@ def then_has_metrics(ctx: dict) -> None:
         f"impressions must be numeric, got {type(totals.impressions).__name__}"
     )
     assert isinstance(totals.spend, (int, float)), f"spend must be numeric, got {type(totals.spend).__name__}"
-    # clicks is present (may be None or numeric per schema)
-    assert totals.clicks is None or isinstance(totals.clicks, (int, float)), (
-        f"clicks must be numeric or None, got {type(totals.clicks).__name__}"
-    )
+    assert totals.clicks == 150, f"Expected the adapter's 150 clicks, got {totals.clicks}"
     # Cross-field consistency: nonzero spend implies nonzero impressions
     if totals.spend > 0:
         assert totals.impressions > 0, f"Nonzero spend ({totals.spend}) with zero impressions"
@@ -4961,3 +4958,65 @@ def then_refusal_names_available_cadence(ctx: dict, cadence: str) -> None:
         f"buy's products advertise. A refusal that names the wrong set is worse than one that "
         f"names none, because the buyer acts on it."
     )
+
+
+@given(
+    parsers.parse(
+        "a comply_test_controller has injected simulated delivery with impressions {impressions:d}, clicks {clicks:d}, and spend {spend:g} USD into a media buy"
+    )
+)
+def injected_delivery(ctx, installed_controller, impressions, clicks, spend):
+    from tests.harness.transport import Transport
+
+    env = ctx["env"]
+    env.setup_caller()
+    account = {"account_id": env.caller_account_id(True), "sandbox": True}
+    buy = "mb_injected"
+    metrics = {"impressions": impressions, "clicks": clicks, "reported_spend": {"amount": spend, "currency": "USD"}}
+    setup_transport = Transport.E2E_MCP if env.is_e2e else Transport.MCP
+    for scenario, fields in (
+        (
+            "seed_media_buy",
+            {
+                "fixture": {
+                    "status": "active",
+                    "currency": "USD",
+                    "total_budget": 5000,
+                    "packages": [{"package_id": "injected_pkg", "budget": 5000}],
+                }
+            },
+        ),
+        ("simulate_delivery", metrics),
+    ):
+        seed = {"scenario": scenario, "params": {"media_buy_id": buy, **fields}, "account": account}
+        gate_and_record(seed)
+        result = ctx["client"].call("comply_test_controller", seed, setup_transport)
+        assert result.wire_response and result.wire_response["success"], result
+    ctx["injection"] = (buy, account["account_id"], impressions, clicks, spend)
+
+
+@when("the Buyer Agent calls get_media_buy_delivery for the media buy with include_package_daily_breakdown true")
+def read_injected_delivery(ctx):
+    from tests.bdd.steps.generic._dispatch import dispatch_via_client
+
+    buy, account, *_ = ctx["injection"]
+    dispatch_via_client(
+        ctx,
+        "get_media_buy_delivery",
+        {"media_buy_ids": [buy], "account": {"account_id": account}, "include_package_daily_breakdown": True},
+    )
+
+
+@then("the response should carry a media_buy_deliveries array with at least one entry")
+def injected_entries(ctx):
+    assert wire_field(ctx, "media_buy_deliveries")
+
+
+@then("the per-package breakdown should reflect the injected impressions and spend")
+def injected_package_metrics(ctx):
+    buy, _, impressions, clicks, spend = ctx["injection"]
+    _assert_wire_delivery_totals(ctx, buy, impressions=impressions, spend=spend)
+    entry = wire_entry(ctx, "media_buy_deliveries", media_buy_id=buy)
+    (package,) = entry["by_package"]
+    assert package["package_id"] == "injected_pkg"
+    assert (package["impressions"], package["clicks"], package["spend"]) == (impressions, clicks, spend)

@@ -231,7 +231,7 @@ def test_failed_seed_cannot_claim_an_ordinary_product_or_mutate_its_prices(integ
         with monkeypatch.context() as m:
             m.setattr(seeding, "_refuse_unoffered", refuse)
             result = env.call_impl("seed_product", {"product_id": "ordinary", "fixture": _PRODUCT})
-        assert not result.success
+        assert (result.success, result.error) == (False, "INVALID_PARAMS")
         ProductFactory(tenant=tenant, product_id="ordinary")
         price = env.call_impl(
             "seed_pricing_option", {"product_id": "ordinary", "pricing_option_id": "foreign", "fixture": _PRICING}
@@ -658,6 +658,100 @@ def test_an_auction_cpv_floor_is_served_as_its_floor_price(integration_db) -> No
     assert served.pricing_options[0].floor_price == 0.02
 
 
+# --------------------------------------------------------------------------- simulate_delivery
+
+
+def test_simulate_delivery_adds_to_the_report_get_media_buy_delivery_serves(integration_db) -> None:
+    """§ simulate_delivery: additive counters, latest reach, and the running totals in the response."""
+    fixture = {**_MEDIA_BUY, "packages": [{"package_id": "pkg_1", "budget": 5000}]}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_delivering", "fixture": fixture})
+        first = env.call_impl(
+            "simulate_delivery",
+            {
+                "media_buy_id": "mb_delivering",
+                "impressions": 10000,
+                "clicks": 150,
+                "reach": 4000,
+                "reported_spend": {"amount": 150.0, "currency": "USD"},
+            },
+        )
+        second = env.call_impl(
+            "simulate_delivery",
+            {"media_buy_id": "mb_delivering", "impressions": 15000, "clicks": 230, "reach": 6000},
+        )
+        report = env.reported_delivery("mb_delivering")
+        served = env._call_delivery_impl(media_buy_ids=["mb_delivering"])
+    assert first.success is True, first
+    assert second.simulated["impressions"] == 15000
+    assert (second.cumulative["impressions"], second.cumulative["clicks"]) == (25000, 380)
+    assert second.cumulative["reported_spend"] == {"amount": 150.0, "currency": "USD"}
+    assert (report.totals.impressions, report.totals.clicks, report.totals.reach) == (25000, 380, 6000)
+    assert [(p.package_id, p.impressions) for p in report.by_package] == [("pkg_1", 25000)]
+    totals = served.media_buy_deliveries[0].totals
+    assert (totals.impressions, totals.clicks, totals.reach) == (25000, 380, 6000)
+
+
+def test_simulate_delivery_for_a_buy_the_caller_does_not_hold_is_not_found(integration_db) -> None:
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        result = env.call_impl("simulate_delivery", {"media_buy_id": "never_seeded", "impressions": 1})
+        report = env.reported_delivery("never_seeded")
+    assert (result.success, result.error) == (False, "NOT_FOUND")
+    assert report is None
+
+
+def test_purging_a_buy_clears_its_simulated_delivery(integration_db) -> None:
+    """A buy re-seeded under a purged id starts from no delivery, not the purged buy's totals."""
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_reused", "fixture": _MEDIA_BUY})
+        env.call_impl("simulate_delivery", {"media_buy_id": "mb_reused", "impressions": 100})
+        env.call_impl("force_media_buy_purge", {"media_buy_id": "mb_reused"})
+        cleared = env.reported_delivery("mb_reused")
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_reused", "fixture": _MEDIA_BUY})
+        again = env.call_impl("simulate_delivery", {"media_buy_id": "mb_reused", "impressions": 10})
+    assert cleared is None
+    assert again.cumulative["impressions"] == 10
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_simulated_subcent_spend_survives_repeated_increments(integration_db, count):
+    from decimal import Decimal
+
+    fixture = {**_MEDIA_BUY, "packages": [{"package_id": f"pkg_{n}", "budget": 1000} for n in range(count)]}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        assert env.call_impl("seed_media_buy", {"media_buy_id": "mb_cost", "fixture": fixture}).success
+        for expected in ("0.004", "0.008", "0.012"):
+            assert env.call_impl(
+                "simulate_delivery",
+                {"media_buy_id": "mb_cost", "impressions": 5, "reported_spend": {"amount": 0.004, "currency": "USD"}},
+            ).success
+            report = env.reported_delivery("mb_cost")
+            assert len(report.by_package) == count
+            assert (
+                sum(Decimal(str(p.spend)) for p in report.by_package)
+                == Decimal(str(report.totals.spend))
+                == Decimal(expected)
+            )
+
+
+def test_simulated_spend_split_across_packages_sums_to_the_total(integration_db) -> None:
+    fixture = {**_MEDIA_BUY, "packages": [{"package_id": f"pkg_{n}", "budget": 1000} for n in (1, 2, 3)]}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_three", "fixture": fixture})
+        env.call_impl(
+            "simulate_delivery",
+            {"media_buy_id": "mb_three", "impressions": 10, "reported_spend": {"amount": 1.0, "currency": "USD"}},
+        )
+        report = env.reported_delivery("mb_three")
+    assert round(sum(p.spend for p in report.by_package), 2) == 1.0
+    assert sum(p.impressions for p in report.by_package) == 10
+
+
 def test_a_price_the_seller_would_round_is_refused(integration_db) -> None:
     """rate is DECIMAL(10, 2): a third decimal would be served rounded, so the seed refuses it."""
     with ComplyTestControllerEnv() as env:
@@ -673,6 +767,48 @@ def test_a_price_the_seller_would_round_is_refused(integration_db) -> None:
         )
     assert (result.success, result.error) == (False, "INVALID_PARAMS")
     assert "precision" in result.error_detail
+
+
+def test_simulated_delivery_filters_dates_and_preserves_package_metrics(integration_db):
+    fixture = {**_MEDIA_BUY, "packages": [{"package_id": "pkg_1", "budget": 5000}]}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_dates", "fixture": fixture})
+        for day, count in (("01", 100), ("15", 200), ("16", 400)):
+            response = env.call_impl(
+                "simulate_delivery",
+                {
+                    "media_buy_id": "mb_dates",
+                    "delivery_date": f"2026-04-{day}",
+                    "impressions": count,
+                    "clicks": count // 10,
+                    "plays": count // 2,
+                    "conversion_value": 0.1,
+                    "commissionable_value": 0.1,
+                },
+            )
+            assert response.success, response
+        assert response.cumulative["conversion_value"] == response.cumulative["commissionable_value"] == 0.3
+        full = env._call_delivery_impl(media_buy_ids=["mb_dates"]).media_buy_deliveries[0]
+        filtered = env._call_delivery_impl(
+            media_buy_ids=["mb_dates"], start_date="2026-04-15", end_date="2026-04-16"
+        ).media_buy_deliveries[0]
+        assert full.totals.impressions == 700
+        for metrics in (filtered.totals, filtered.by_package[0]):
+            assert (metrics.impressions, metrics.clicks, metrics.plays) == (200, 20, 100)
+
+
+@pytest.mark.parametrize(
+    "field,value", [("plays", 123), ("dooh_metrics", {"loop_plays": 5, "screens_used": 1, "screen_time_seconds": 30})]
+)
+def test_multi_package_simulation_rejects_single_package_metrics(integration_db, field, value):
+    fixture = {**_MEDIA_BUY, "packages": [{"package_id": f"pkg_{i}", "budget": 1000} for i in (1, 2)]}
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env.call_impl("seed_media_buy", {"media_buy_id": "mb_multi", "fixture": fixture})
+        result = env.call_impl("simulate_delivery", {"media_buy_id": "mb_multi", field: value})
+        assert env.reported_delivery("mb_multi") is None
+        assert (result.success, result.error) == (False, "INVALID_PARAMS")
 
 
 @pytest.mark.parametrize(

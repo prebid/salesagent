@@ -86,7 +86,6 @@ from src.core.helpers.adapter_helpers import get_adapter
 from src.core.resolved_identity import ResolvedIdentity, identity_of
 from src.core.schemas import (
     AggregatedTotals,
-    DeliveryTotals,
     DeviceTypeBreakdown,
     GeoBreakdown,
     GetMediaBuyDeliveryRequest,
@@ -100,6 +99,7 @@ from src.core.schemas import (
 from src.core.schemas import (
     ReportingPeriod as MediaBuyReportingPeriod,
 )
+from src.core.schemas.delivery import AdapterReportingPeriod
 from src.core.tools._media_buy_status import (
     CANONICAL_STATUSES,
     NO_MORE_DATA_STATUSES,
@@ -199,6 +199,9 @@ def get_media_buy_delivery(
         start_dt = end_dt - timedelta(days=30)
 
     reporting_period = MediaBuyReportingPeriod(start=start_dt, end=end_dt)
+    adapter_period = AdapterReportingPeriod(
+        start=start_dt, end=end_dt, requested_start=req.start_date, requested_end=req.end_date
+    )
 
     # Determine reference date for status calculations use end_date, it either will be today or the user provided end_date.
     reference_date = end_dt.date()
@@ -261,7 +264,7 @@ def get_media_buy_delivery(
         total_spend = 0.0
         total_impressions = 0
         media_buy_count = 0
-        total_clicks = 0
+        total_clicks: float = 0
         # Spec-optional ("if applicable") — stay None (omitted) unless at least
         # one buy reports the metric; never zeroed.
         total_conversions: float | None = None
@@ -301,13 +304,6 @@ def get_media_buy_delivery(
                     status = "reporting_delayed"
 
                 # Get delivery metrics from adapter
-                adapter_package_metrics = {}  # Map package_id -> {impressions, spend, clicks}
-                adapter_ext: dict[str, Any] = {}  # Ext data from adapter response
-                total_spend_from_adapter = 0.0
-                total_impressions_from_adapter = 0
-                adapter_conversions: float | None = None
-                adapter_conversion_value: float | None = None
-                adapter_viewability: float | None = None
                 expected_availability: datetime | None = None
 
                 # Call adapter to get per-package delivery metrics
@@ -315,22 +311,11 @@ def get_media_buy_delivery(
                 try:
                     adapter_response = adapter.get_media_buy_delivery(
                         media_buy_id=media_buy_id,
-                        date_range=reporting_period,
+                        date_range=adapter_period,
                         today=end_dt,
                     )
 
-                    # Map adapter's by_package to package_id -> metrics
-                    for adapter_pkg in adapter_response.by_package:
-                        adapter_package_metrics[adapter_pkg.package_id] = {
-                            "impressions": float(adapter_pkg.impressions),
-                            "spend": float(adapter_pkg.spend),
-                            "clicks": None,  # AdapterPackageDelivery doesn't have clicks yet
-                            "by_placement": adapter_pkg.by_placement,
-                            "by_geo": adapter_pkg.by_geo,
-                            "by_device_type": adapter_pkg.by_device_type,
-                        }
-                        total_spend_from_adapter += float(adapter_pkg.spend)
-                        total_impressions_from_adapter += int(adapter_pkg.impressions)
+                    adapter_package_metrics = {pkg.package_id: pkg for pkg in adapter_response.by_package}
 
                     # media-buy-delivery-webhook-result.json makes both required on
                     # `totals`, but the SDK types them optional, so a None here is a
@@ -341,12 +326,6 @@ def get_media_buy_delivery(
                         raise AdCPInternalError(details=EntityRefDetails(media_buy_id=media_buy_id))
                     spend = float(totals.spend)
                     impressions = int(totals.impressions)
-                    raw_conversions = getattr(adapter_response.totals, "conversions", None)
-                    adapter_conversions = float(raw_conversions) if raw_conversions is not None else None
-                    raw_conversion_value = getattr(adapter_response.totals, "conversion_value", None)
-                    adapter_conversion_value = float(raw_conversion_value) if raw_conversion_value is not None else None
-                    adapter_viewability = getattr(adapter_response.totals, "viewability", None)
-
                     # The ad server has not finished reporting the period. Any buy, not only an
                     # active one: a buy that completed yesterday still has figures to come.
                     if webhook_context and adapter_response.expected_availability is not None:
@@ -393,25 +372,30 @@ def get_media_buy_delivery(
                     raw_device_type: list[dict[str, Any]] | None = None
                     pkg_metrics = adapter_package_metrics.get(package_id)
                     if pkg_metrics is not None:
-                        package_spend = pkg_metrics["spend"]
-                        package_impressions = pkg_metrics["impressions"]
-                        _raw = pkg_metrics.get("by_placement")
-                        raw_placements = _raw if isinstance(_raw, list) else None
-                        _raw_geo = pkg_metrics.get("by_geo")
-                        raw_geo = _raw_geo if isinstance(_raw_geo, list) else None
-                        _raw_dt = pkg_metrics.get("by_device_type")
-                        raw_device_type = _raw_dt if isinstance(_raw_dt, list) else None
+                        package_spend = pkg_metrics.spend
+                        package_impressions = pkg_metrics.impressions
+                        raw_placements = pkg_metrics.by_placement
+                        raw_geo = pkg_metrics.by_geo
+                        raw_device_type = pkg_metrics.by_device_type
                     else:
                         # Fallback: divide equally if adapter didn't return this package
                         package_spend = spend / len(media_packages)
                         package_impressions = impressions / len(media_packages)
 
-                    package_clicks = (
-                        # A float quotient can land just under a whole click (0.3 / 0.1), so round before flooring.
-                        floor(round(package_spend / pricing["rate"], 6))
-                        if pricing["pricing_model"] == PricingModel.cpc.value and pricing["rate"]
-                        else None
+                    metrics = (
+                        pkg_metrics.reported_metrics()
+                        if pkg_metrics is not None
+                        else {"impressions": package_impressions, "spend": package_spend}
                     )
+                    package_clicks = metrics.get("clicks")
+                    if (
+                        package_clicks is None
+                        and pricing["pricing_model"] == PricingModel.cpc.value
+                        and pricing["rate"]
+                    ):
+                        # A float quotient can land just under a whole click (0.3 / 0.1), so round before flooring.
+                        package_clicks = floor(round(package_spend / pricing["rate"], 6))
+                        metrics["clicks"] = package_clicks
 
                     # Build placement breakdown if reporting_dimensions includes "placement"
                     placement_dim = req.reporting_dimensions.placement if req.reporting_dimensions else None
@@ -429,10 +413,7 @@ def get_media_buy_delivery(
                     package_deliveries.append(
                         PackageDelivery(
                             package_id=package_id,
-                            impressions=package_impressions or 0.0,
-                            spend=package_spend or 0.0,
-                            clicks=package_clicks,
-                            completed_views=None,  # Optional field, not calculated in this implementation
+                            **metrics,
                             pacing_index=1.0 if status == "active" else 0.0,
                             **pricing,
                             by_placement=placement_breakdown,
@@ -446,7 +427,7 @@ def get_media_buy_delivery(
 
                 # Calculate clicks and CTR (click-through rate) where applicable
 
-                clicks = 0
+                clicks = totals.clicks or 0
 
                 ctr = (clicks / impressions) if clicks is not None and impressions > 0 else None
 
@@ -461,17 +442,7 @@ def get_media_buy_delivery(
                     pricing_model=PricingModel(
                         "cpm"
                     ),  # TODO: @yusuf - remove this from adcp protocol. MediaBuy itself doesn't have pricing model. It is in package level
-                    totals=DeliveryTotals(
-                        impressions=impressions,
-                        spend=spend,
-                        clicks=clicks,  # Optional field
-                        ctr=ctr,  # Optional field
-                        completed_views=None,  # Optional field
-                        completion_rate=None,  # Optional field
-                        conversions=adapter_conversions,  # From adapter totals
-                        conversion_value=adapter_conversion_value,  # From adapter totals
-                        viewability=adapter_viewability,  # From adapter totals
-                    ),
+                    totals=totals.model_copy(update={"clicks": clicks, "ctr": ctr}),
                     by_package=package_deliveries,
                     daily_breakdown=None,  # Optional field, not calculated in this implementation
                     expected_availability=expected_availability,
@@ -482,10 +453,10 @@ def get_media_buy_delivery(
                 total_impressions += impressions
                 media_buy_count += 1
                 total_clicks += clicks if clicks is not None else 0
-                if adapter_conversions is not None:
-                    total_conversions = (total_conversions or 0.0) + adapter_conversions
-                if adapter_conversion_value is not None:
-                    total_conversion_value = (total_conversion_value or 0.0) + adapter_conversion_value
+                if totals.conversions is not None:
+                    total_conversions = (total_conversions or 0.0) + totals.conversions
+                if totals.conversion_value is not None:
+                    total_conversion_value = (total_conversion_value or 0.0) + totals.conversion_value
 
             except AdCPSalesAgentError:
                 # A typed AdCPSalesAgentError from per-buy processing propagates to the boundary

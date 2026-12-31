@@ -1202,7 +1202,9 @@ class MockAdServer(AdServerAdapter):
 
         return CheckMediaBuyStatusResponse(media_buy_id=media_buy_id, status=status)
 
-    def _load_delivery_simulation(self, media_buy_id: str) -> AdapterGetMediaBuyDeliveryResponse | None:
+    def _load_delivery_simulation(
+        self, media_buy_id: str, date_range: ReportingPeriod
+    ) -> AdapterGetMediaBuyDeliveryResponse | None:
         """Return a server-seeded delivery response for this media buy, or None (#1418).
 
         The e2e harness writes the exact wire payload
@@ -1226,10 +1228,7 @@ class MockAdServer(AdServerAdapter):
         from src.core.database.repositories.delivery_simulation import DeliverySimulationConfigRepository
 
         with get_db_session() as session:
-            row = DeliverySimulationConfigRepository(session, self.tenant_id).get(media_buy_id)
-            if row is None:
-                return None
-            return AdapterGetMediaBuyDeliveryResponse.model_validate(row.response_payload)
+            return DeliverySimulationConfigRepository(session, self.tenant_id).load(media_buy_id, date_range)
 
     def get_media_buy_delivery(
         self, media_buy_id: str, date_range: ReportingPeriod, today: datetime
@@ -1244,7 +1243,7 @@ class MockAdServer(AdServerAdapter):
         # row for this (tenant, media_buy), return it verbatim. This lets the
         # e2e harness set exact delivery numbers by writing a DB row instead of
         # patching an in-process MagicMock. Absent a row, behavior is unchanged.
-        seeded = self._load_delivery_simulation(media_buy_id)
+        seeded = self._load_delivery_simulation(media_buy_id, date_range)
         if seeded is not None:
             return seeded
 
@@ -1374,9 +1373,7 @@ class MockAdServer(AdServerAdapter):
         return AdapterGetMediaBuyDeliveryResponse(
             media_buy_id=media_buy_id,
             reporting_period=date_range,
-            totals=DeliveryTotals(
-                impressions=impressions, spend=spend, clicks=100, ctr=0.0, completed_views=5000, completion_rate=0.0
-            ),
+            totals=DeliveryTotals(impressions=impressions, spend=spend, clicks=impressions // 100),
             by_package=by_package,
             currency="USD",
         )

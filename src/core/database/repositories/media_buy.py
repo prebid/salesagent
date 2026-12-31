@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from src.core.database.models import (
     CreativeAssignment,
+    DeliverySimulationConfig,
     MediaBuy,
     MediaPackage,
     PersistedMediaBuyStatus,
@@ -976,10 +977,12 @@ class MediaBuyRepository(SessionEffectsMixin):
         return packages
 
     def delete_by_ids(self, media_buy_ids: Collection[str]) -> None:
-        """Delete *media_buy_ids* in this tenant, with their packages and creative assignments. Does NOT commit.
+        """Delete *media_buy_ids* in this tenant, with their packages, assignments and simulated delivery.
 
-        The assignments and packages are deleted first, by statement: neither foreign key to
-        ``media_buys`` cascades in the database. Nothing else is touched: the creatives stay in
+        Does NOT commit. The assignments, packages and the delivery report the mock ad server
+        serves (``delivery_simulation_configs``) are deleted first, by statement: none of them
+        cascades from ``media_buys`` in the database, and a report left behind would be served
+        for a later buy under the same id. Nothing else is touched: the creatives stay in
         the library, and the idempotency ledger (``idempotency_attempts``), which is keyed by
         request rather than by row, keeps every entry.
         """
@@ -991,6 +994,11 @@ class MediaBuyRepository(SessionEffectsMixin):
         )
         self._session.execute(delete(CreativeAssignment).where(CreativeAssignment.media_buy_id.in_(owned)))
         self._session.execute(delete(MediaPackage).where(MediaPackage.media_buy_id.in_(owned)))
+        self._session.execute(
+            delete(DeliverySimulationConfig).where(
+                DeliverySimulationConfig.tenant_id == self._tenant_id, DeliverySimulationConfig.media_buy_id.in_(owned)
+            )
+        )
         self._session.execute(
             delete(MediaBuy).where(MediaBuy.tenant_id == self._tenant_id, MediaBuy.media_buy_id.in_(ids))
         )

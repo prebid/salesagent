@@ -37,6 +37,7 @@ _PARAMS: dict[str, dict[str, Any]] = {
     "seed_creative": {"creative_id": "c1", "fixture": {"status": "approved"}},
     "seed_media_buy": {"media_buy_id": "mb1", "fixture": {"status": "active"}},
     "force_media_buy_purge": {"media_buy_id": "mb1"},
+    "simulate_delivery": {"media_buy_id": "mb1", "impressions": 100},
     "force_creative_status": {"creative_id": "c1", "status": "approved"},
     "nonexistent_scenario": {},
 }
@@ -68,7 +69,15 @@ def test_a_live_account_is_forbidden_whatever_the_wire_and_environment_say(scena
 
 @pytest.mark.parametrize(
     "scenario",
-    ["seed_product", "seed_pricing_option", "seed_account", "seed_creative", "seed_media_buy", "force_media_buy_purge"],
+    [
+        "seed_product",
+        "seed_pricing_option",
+        "seed_account",
+        "seed_creative",
+        "seed_media_buy",
+        "force_media_buy_purge",
+        "simulate_delivery",
+    ],
 )
 def test_a_bare_assertion_never_writes(scenario: str) -> None:
     result = _run(scenario, sandbox=True)

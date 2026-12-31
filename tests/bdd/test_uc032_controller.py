@@ -86,7 +86,16 @@ def invoke(ctx, scenario, **params):
 def dispatch(ctx, name, suffix):
     if "omits the account" in suffix:
         ctx["account"] = None
-    if name == "seed_creative":
+    if name == "simulate_delivery":
+        invoke(
+            ctx,
+            name,
+            media_buy_id="mb-789",
+            impressions=10000,
+            clicks=150,
+            reported_spend={"amount": 150, "currency": "USD"},
+        )
+    elif name == "seed_creative":
         invoke(
             ctx,
             name,
@@ -212,3 +221,46 @@ def test_creative():
 @then(parsers.parse('the creative "{creative_id}" is available for reference by ID'))
 def approved_creative(ctx, creative_id):
     assert ctx["env"].creative_status(creative_id) == "approved"
+
+
+@scenario(FEATURE, "simulate_delivery injects metrics and returns cumulative totals")
+def test_simulation():
+    pass
+
+
+@given('a media buy "mb-789" exists in the sandbox')
+def active_buy(ctx):
+    invoke(
+        ctx,
+        "seed_media_buy",
+        media_buy_id="mb-789",
+        fixture={
+            "status": "active",
+            "currency": "USD",
+            "total_budget": 5000,
+            "packages": [{"package_id": "pkg", "budget": 5000}],
+        },
+    )
+    assert wire_field(ctx, "success")
+
+
+@then("the response has simulated with impressions 10000, clicks 150, reported_spend amount 150")
+def amounts(ctx):
+    simulated = wire_field(ctx, "simulated")
+    assert (simulated["impressions"], simulated["clicks"], simulated["reported_spend"]["amount"]) == (10000, 150, 150)
+
+
+@then("the response has cumulative with running totals across all simulation calls for this media buy")
+def cumulative(ctx):
+    from tests.harness.transport import Transport
+
+    totals = wire_field(ctx, "cumulative")
+    assert (totals["impressions"], totals["clicks"], totals["reported_spend"]["amount"]) == (10000, 150, 150)
+    read_back = {"media_buy_ids": ["mb-789"], "account": {"account_id": ctx["account"]["account_id"]}}
+    for transport in (ctx["transport"], Transport.REST):
+        gate_and_record(read_back)
+        report = ctx["client"].call("get_media_buy_delivery", read_back, transport)
+        assert report.wire_response, report.error
+        buy = report.wire_response["media_buy_deliveries"][0]
+        for row in (buy["totals"], buy["by_package"][0]):
+            assert (row["impressions"], row["clicks"], row["spend"]) == (10000, 150, 150)

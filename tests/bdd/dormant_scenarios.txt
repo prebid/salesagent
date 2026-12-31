@@ -178,9 +178,6 @@ T-UC-004-sandbox-natural-key :: given a sandbox account referenced by natural ke
 # T-UC-004-status-reporting-delayed  (test_uc004_deliver_media_buy_metrics.py)
 T-UC-004-status-reporting-delayed :: given the ad server adapter cannot return data for "<>" yet
 
-# T-UC-004-storyboard-controller-driven-delivery-schema-compliance  (test_uc004_deliver_media_buy_metrics.py)
-T-UC-004-storyboard-controller-driven-delivery-schema-compliance :: given a comply_test_controller has injected simulated delivery with impressions <n>, clicks <n>, and spend <n>.<n> USD into a media buy
-
 # T-UC-004-storyboard-required-metrics-end-to-end-accountability  (test_uc004_deliver_media_buy_metrics.py)
 T-UC-004-storyboard-required-metrics-end-to-end-accountability :: given the buyer declared filters.required_metrics including "<>" at get_products time
 
