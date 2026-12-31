@@ -27,8 +27,8 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.orm import Session, contains_eager
 
 from src.core.database.jsonb_append import jsonb_list_append
+from src.core.database.models import AgentAccountAccess, ObjectWorkflowMapping, Principal, WorkflowStep
 from src.core.database.models import Context as DBContext
-from src.core.database.models import ObjectWorkflowMapping, Principal, WorkflowStep
 from src.core.database.repositories.base import Repository
 from src.core.errors.details import EntityRefDetails
 from src.core.operator_errors import WorkflowStepNotFound
@@ -294,7 +294,21 @@ class WorkflowRepository(Repository):
         stmt = select(WorkflowStep).join(DBContext).where(DBContext.tenant_id == self._tenant_id)
         if principal_id is None:
             return stmt
-        owned = DBContext.account_id == account_id
+        if account_id is not None:
+            owned: ColumnElement[bool] = DBContext.account_id == account_id
+        else:
+            # Task polling may omit a singleton account (AdCP 3.2.7). A grant still
+            # identifies its tasks when the account can no longer place new orders.
+            singleton = (
+                select(func.min(AgentAccountAccess.account_id))
+                .where(
+                    AgentAccountAccess.tenant_id == self._tenant_id,
+                    AgentAccountAccess.principal_id == principal_id,
+                )
+                .having(func.count() == 1)
+                .scalar_subquery()
+            )
+            owned = DBContext.account_id.is_(None) | (DBContext.account_id == singleton)
         return stmt.options(contains_eager(WorkflowStep.context)).where(DBContext.principal_id == principal_id, owned)
 
     def buyer_task(self, task_id: str, *, principal_id: str, account_id: str | None) -> WorkflowStep | None:

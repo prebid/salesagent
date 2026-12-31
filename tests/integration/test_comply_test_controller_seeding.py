@@ -118,14 +118,13 @@ def test_a_live_account_is_refused_before_any_write(integration_db, scenario: st
         )
         after = env.accessible_account_ids()
         still_offered = env.is_offered("p_before")
-        written = env.is_offered("p_written")
+        env.assert_no_seed("acct_written", "p_written", "po_written")
         buy_written = env.media_buy("mb_written")
         creative_written = env.creative_status("c_written")
     assert (result.success, result.error) == (False, "FORBIDDEN")
     assert "live" in result.error_detail
     assert after == before
     assert still_offered is True
-    assert written is False
     assert (buy_written, creative_written) == (None, None)
 
 
@@ -133,8 +132,11 @@ def test_a_live_account_is_refused_before_any_write(integration_db, scenario: st
 def test_an_account_the_caller_does_not_hold_is_refused(integration_db, scenario: str) -> None:
     """comply-controller-mode-gate.yaml's shape: a principal holding only a live account sends the sandbox key."""
     with ComplyTestControllerEnv() as env:
-        env.setup_caller(sandbox=False)
+        _authorized_tenant(env, sandbox=False)
+        before = env.accessible_account_ids()
         result = env.call_impl(scenario, _params_for(scenario))
+        env.assert_no_seed("acct_written", "p_written", "po_written")
+        assert env.accessible_account_ids() == before
     assert (result.success, result.error) == (False, "FORBIDDEN")
     assert "ACCOUNT_NOT_FOUND" in result.error_detail
 
@@ -152,11 +154,10 @@ def test_a_bare_assertion_discovers_but_never_writes(integration_db) -> None:
         listed = env.call_impl("list_scenarios", account=bare)
         unknown = env.call_impl("nonexistent_scenario", {}, account=bare)
         seeded = env.call_impl("seed_product", {"product_id": "p_bare", "fixture": _PRODUCT}, account=bare)
-        written = env.is_offered("p_bare")
+        env.assert_no_seed("acct_written", "p_bare", "po_written")
     assert listed.success is True
     assert (unknown.success, unknown.error) == (False, "UNKNOWN_SCENARIO")
     assert (seeded.success, seeded.error) == (False, "FORBIDDEN")
-    assert written is False
 
 
 def test_a_bare_assertion_from_a_live_mode_caller_is_refused(integration_db) -> None:
@@ -168,8 +169,6 @@ def test_a_bare_assertion_from_a_live_mode_caller_is_refused(integration_db) -> 
 
 
 def test_correlation_changes_neither_ownership_nor_visibility(integration_db) -> None:
-    from src.core.database.repositories.uow import ProductUoW
-
     with ComplyTestControllerEnv() as env:
         _authorized_tenant(env)
         assert env.call_impl("seed_product", {"product_id": "p_first", "fixture": _PRODUCT}, storyboard="first").success
@@ -180,9 +179,7 @@ def test_correlation_changes_neither_ownership_nor_visibility(integration_db) ->
             storyboard="second",
         ).success
         assert env.is_offered("p_first")
-        with ProductUoW(env.identity.tenant_id) as uow:
-            assert not uow.list_offered(["p_first"], sandbox_principal_id="other")
-            assert not uow.list_offered(["p_first"])
+        env.assert_private_inventory("p_first")
 
 
 def test_revoking_the_seed_account_hides_its_products_even_with_another_sandbox_grant(integration_db):
@@ -261,7 +258,7 @@ def test_a_fixture_cannot_authorize_its_own_verifier(integration_db, url):
             "seed_product", {"product_id": "untrusted", "fixture": {**_PRODUCT, "creative_policy": policy}}
         )
         assert (result.success, result.error) == (False, "INVALID_PARAMS")
-        assert not env.is_offered("untrusted")
+        env.assert_no_seed("acct_written", "untrusted", "po_written")
 
 
 def test_seed_account_creates_a_sandbox_account_the_caller_can_name(integration_db) -> None:
@@ -720,3 +717,197 @@ def test_storyboard_reset_only_clears_the_runners_own_seeds(integration_db) -> N
         reset_products(tenant, principal)
         assert not env.is_offered("fixture")
         assert env.call_impl("seed_product", {"product_id": "fixture", "fixture": {"name": "next"}}).success
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("delivery_type", "zzz"),
+        ("channels", ["unknown_channel"]),
+        ("pricing_options", [1]),
+        ("pricing_options", [{"pricing_option_id": "x", **_PRICING, "parameters": [1]}]),
+        ("pricing_options", [{"pricing_option_id": "x", "pricing_model": "cpm", "currency": "USD"}]),
+        ("pricing_options", [{"pricing_option_id": "x", **_PRICING}] * 2),
+    ],
+)
+def test_malformed_product_seed_is_atomic(integration_db, field, value):
+    from src.core.database.models import Product
+
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        result = env.call_impl("seed_product", {"product_id": "bad", "fixture": {**_PRODUCT, field: value}})
+        assert (result.success, result.error) == (False, "INVALID_PARAMS"), result
+        assert not env.query(Product, product_id="bad")
+
+
+@pytest.mark.parametrize("change", [{"status": "unknown"}, {"brand": {"domain": "NOT A DOMAIN"}}, {"sandbox": "false"}])
+def test_malformed_account_seed_is_atomic(integration_db, change):
+    from src.core.database.models import Account
+
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller()
+        result = env.call_impl("seed_account", {"account_id": "bad", "fixture": {**_SANDBOX_ACCOUNT, **change}})
+        assert (result.success, result.error) == (False, "INVALID_PARAMS"), result
+        assert not env.query(Account, account_id="bad")
+
+
+def test_unheld_sandbox_cannot_be_claimed_by_natural_key(integration_db):
+    from tests.factories import PrincipalFactory
+    from tests.factories.account import seed_default_account
+
+    with ComplyTestControllerEnv() as env:
+        tenant = env.setup_caller()
+        other = PrincipalFactory(tenant=tenant, principal_id="other_buyer")
+        seed_default_account(
+            tenant.tenant_id,
+            other.principal_id,
+            account_id="private",
+            natural_key=("acmeoutdoor.example", "pinnacle-agency.example", True),
+        )
+        result = env.call_impl("seed_account", {"account_id": "alias", "fixture": _SANDBOX_ACCOUNT})
+        assert (result.success, result.error) == (False, "NOT_FOUND")
+        assert "private" not in result.error_detail
+        assert "private" not in env.accessible_account_ids()
+
+
+def test_account_seed_compares_unmapped_terms(integration_db):
+    with ComplyTestControllerEnv() as env:
+        env.setup_caller()
+        params = {"account_id": "terms", "fixture": {**_SANDBOX_ACCOUNT, "payment_terms": "net_30"}}
+        assert env.call_impl("seed_account", params).success
+        params["fixture"]["payment_terms"] = "net_60"
+        result = env.call_impl("seed_account", params)
+        assert (result.success, result.error) == (False, "INVALID_PARAMS")
+        assert "payment_terms" in result.error_detail
+
+
+@pytest.mark.parametrize("inline", [True, False])
+def test_price_seed_compares_unmapped_adjustments(integration_db, inline):
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        price = {**_PRICING, "eligible_adjustments": ["fee"]}
+        fixture = {**_PRODUCT, "pricing_options": [dict(price, pricing_option_id="cpm")]} if inline else _PRODUCT
+        assert env.call_impl("seed_product", {"product_id": "p", "fixture": fixture}).success
+        params = {"product_id": "p", "pricing_option_id": "cpm", "fixture": price}
+        assert env.call_impl("seed_pricing_option", params).success
+        params["fixture"]["eligible_adjustments"] = ["discount"]
+        result = env.call_impl("seed_pricing_option", params)
+        assert (result.success, result.error) == (False, "INVALID_PARAMS")
+        assert "eligible_adjustments" in result.error_detail
+
+
+def test_duplicate_product_writes_confirm_the_committed_winner(integration_db):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from src.compliance_testing.seeding import seed_product
+    from src.core.resolved_identity import identity_of
+
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        env._commit_factory_data()
+        identity = identity_of(env.tenant_id, env.principal_id, env.caller_account_id(True))
+        ready = Barrier(2)
+
+        def write():
+            ready.wait(timeout=15)
+            return seed_product(identity, "simultaneous", _PRODUCT).created
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = [pool.submit(write) for _ in range(2)]
+            assert sorted(result.result(timeout=30) for result in futures) == [False, True]
+
+
+def test_unexpected_database_error_does_not_expose_sql(integration_db, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    from src.core.database.database_session import reset_health_state
+    from src.core.database.repositories.product import ProductRepository
+
+    def broken(*args):
+        raise OperationalError("INSERT INTO products", {"token": "sensitive"}, RuntimeError("database unavailable"))
+
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        monkeypatch.setattr(ProductRepository, "create", broken)
+        try:
+            result = env.call_impl("seed_product", {"product_id": "broken", "fixture": _PRODUCT})
+        finally:
+            reset_health_state()
+        assert (result.success, result.error) == (False, "INTERNAL_ERROR")
+        assert "INSERT" not in result.error_detail and "sensitive" not in result.error_detail
+
+
+def test_sandbox_seed_cannot_change_public_formats_channels_or_live_provenance(integration_db):
+    from src.core.database.repositories.uow import CreativeUoW, ProductUoW
+
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        policy = {
+            "provenance_required": True,
+            "co_branding": "optional",
+            "landing_page": "any",
+            "templates_available": False,
+        }
+        fixture = {**_PRODUCT, "channels": ["podcast"], "creative_policy": policy}
+        seeded = env.call_impl("seed_product", {"product_id": "private", "fixture": fixture})
+        assert seeded.success, seeded
+        with ProductUoW(env.tenant_id) as uow:
+            assert "private" not in {p.product_id for p in uow.products.list_public()}
+        with CreativeUoW(env.tenant_id) as uow:
+            assert uow.creatives.get_provenance_policies(sandbox_principal_id=env.principal_id) == [policy]
+            assert uow.creatives.get_provenance_policies() == []
+            assert uow.creatives.get_provenance_policies(sandbox_principal_id="other") == []
+
+
+@pytest.mark.parametrize("status", ["active", "suspended", "payment_required", "closed"])
+def test_implicit_task_account_requires_exactly_one_grant(integration_db, status):
+    from src.core.database.repositories.uow import AccountUoW, WorkflowUoW
+    from tests.factories import ContextFactory, WorkflowStepFactory
+
+    with ComplyTestControllerEnv() as env:
+        tenant = env.setup_caller()
+        principal = env.ensure_principal(tenant, principal_id=env.principal_id)
+        account_id = env.caller_account_id(True)
+        scoped = WorkflowStepFactory(context=ContextFactory(principal=principal, account_id=account_id)).step_id
+        legacy = WorkflowStepFactory(context=ContextFactory(principal=principal, account_id=None)).step_id
+        with AccountUoW(env.tenant_id) as uow:
+            uow.accounts.update_status(account_id, status)
+
+        def check(account, expected):
+            with WorkflowUoW(env.tenant_id) as uow:
+                args = {"principal_id": env.principal_id, "account_id": account}
+                assert uow.workflows.count_by_tenant(**args) == len(expected)
+                assert {step.step_id for step in uow.workflows.list_by_tenant(**args)} == expected
+                for task in (scoped, legacy):
+                    assert (uow.workflows.buyer_task(task, **args) is not None) == (task in expected)
+
+        check(None, {scoped, legacy})
+        env.setup_caller(sandbox=False)
+        check(None, {legacy})
+        check(env.caller_account_id(False), set())
+        check(account_id, {scoped})
+
+
+def test_storyboard_product_fixtures_temporarily_hide_generic_catalogue(integration_db):
+    from src.core.database.models import Product
+    from tests.factories import ProductFactory
+    from tests.storyboard.catalog import reset_products
+
+    with ComplyTestControllerEnv() as env:
+        tenant = _authorized_tenant(env)
+        ProductFactory(tenant=tenant, product_id="generic", allowed_principal_ids=None)
+        ProductFactory(tenant=tenant, product_id="restricted", allowed_principal_ids=["other"])
+        reset_products(env.tenant_id, env.principal_id, seeded=True)
+        assert env.get_one(Product, product_id="generic").allowed_principal_ids
+        reset_products(env.tenant_id, env.principal_id)
+        assert env.get_one(Product, product_id="generic").allowed_principal_ids is None
+        assert env.get_one(Product, product_id="restricted").allowed_principal_ids == ["other"]
+
+
+def test_overlong_product_id_refused_before_insert(integration_db):
+    with ComplyTestControllerEnv() as env:
+        _authorized_tenant(env)
+        result = env.call_impl("seed_product", {"product_id": "p" * 101, "fixture": _PRODUCT})
+        assert (result.success, result.error) == (False, "INVALID_PARAMS")
+        assert "product_id" in result.error_detail

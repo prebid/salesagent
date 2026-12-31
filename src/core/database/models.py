@@ -662,6 +662,7 @@ class PricingOption(Base):
     """
 
     __tablename__ = "pricing_options"
+    seed_fixture: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(50), nullable=False)
@@ -1212,6 +1213,7 @@ class Account(Base):
     """
 
     __tablename__ = "accounts"
+    seed_fixture: Mapped[dict[str, Any] | None] = mapped_column(JSONType, nullable=True)
 
     tenant_id: Mapped[str] = mapped_column(
         String(50), ForeignKey("tenants.tenant_id", ondelete="CASCADE"), primary_key=True

@@ -366,6 +366,7 @@ class MediaBuyCreateEnv(
             return real.create_context(
                 tenant_id=kwargs.get("tenant_id", self._tenant_id),
                 principal_id=kwargs.get("principal_id", self._principal_id),
+                account_id=kwargs.get("account_id"),
             )
 
         def _get_or_create_context(*_args: Any, **kwargs: Any):
@@ -376,6 +377,7 @@ class MediaBuyCreateEnv(
             return real.get_or_create_context(
                 tenant_id=kwargs.get("tenant_id", self._tenant_id),
                 principal_id=kwargs.get("principal_id", self._principal_id),
+                account_id=kwargs.get("account_id"),
                 context_id=kwargs.get("context_id"),
                 is_async=kwargs.get("is_async", True),
             )
