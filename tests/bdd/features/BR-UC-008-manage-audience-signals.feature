@@ -53,12 +53,12 @@ Feature: BR-UC-008 Manage Audience Signals
     # POST-S6: Buyer receives signal_agent_segment_id
     # POST-S6a: Buyer knows value_type and categories/range
 
-  @T-UC-008-main-rest @main-flow @rest @a2a
-  Scenario: Signal discovery via REST/A2A endpoint
+  @T-UC-008-main-rest @main-flow @rest
+  Scenario: Signal discovery via REST endpoint
     Given the Buyer provides a valid signal_spec "luxury travel"
     And destinations includes "trade-desk"
     And countries includes "GB"
-    When the Buyer Agent sends a get_signals A2A task request
+    When the Buyer Agent sends a get_signals request via REST
     Then the response contains a non-empty signals array
     And each signal includes pricing_options array with at least 1 entry
     And the response is returned directly (no ToolResult wrapper)
@@ -119,11 +119,11 @@ Feature: BR-UC-008 Manage Audience Signals
     And all returned signals have coverage_percentage >= 75
     # POST-S1, POST-S2, POST-S3
 
-  @T-UC-008-ext-a @extension @rest @a2a
+  @T-UC-008-ext-a @extension @rest
   Scenario: No matching signals via REST -- empty result
     Given the Buyer provides signal_spec "nonexistent_category_xyz"
     And the request includes context {"trace_id": "empty-search"}
-    When the Buyer Agent sends a get_signals A2A task request
+    When the Buyer Agent sends a get_signals request via REST
     Then the response contains an empty signals array
     And the response does not contain errors
     And the response context equals {"trace_id": "empty-search"}
@@ -138,12 +138,12 @@ Feature: BR-UC-008 Manage Audience Signals
     And the response does not contain errors
     # POST-F1: System state unchanged (read-only)
 
-  @T-UC-008-ext-b-rest @extension @rest @a2a @activation
+  @T-UC-008-ext-b-rest @extension @rest @activation
   Scenario: Successful signal activation via REST
     Given the Buyer is authenticated with a valid principal_id
     And the Buyer Agent provides signal_agent_segment_id "auto_intenders_q1_2025"
     And destinations include "dv360"
-    When the Buyer Agent sends an activate_signal A2A task request
+    When the Buyer Agent sends an activate_signal request via REST
     Then the response contains deployments array (success variant)
     And the response does not contain errors
     And the activation includes a decisioning_platform_segment_id matching "seg_auto_intenders_q1_2025_*"
@@ -248,13 +248,13 @@ Feature: BR-UC-008 Manage Audience Signals
     And the response contains deployments array (success variant)
     # BR-RULE-048 INV-3 (counter): dedup is scoped to the key; a distinct key is not a replay
 
-  @T-UC-008-ext-c-rest @extension @ext-c @rest @a2a @activation @error
+  @T-UC-008-ext-c-rest @extension @ext-c @rest @activation @error
   Scenario: Premium signal requires approval via REST
     Given the Buyer is authenticated with a valid principal_id
     And the Buyer Agent provides signal_agent_segment_id "premium_luxury_auto"
     And destinations include "dv360"
     And the request includes context {"trace_id": "premium-trace"}
-    When the Buyer Agent sends an activate_signal A2A task request
+    When the Buyer Agent sends an activate_signal request via REST
     Then the response contains errors array (error variant)
     And the response does not contain deployments
     And the error code is "PERMISSION_DENIED"
@@ -280,14 +280,14 @@ Feature: BR-UC-008 Manage Audience Signals
     # POST-F2: Buyer knows error code
     # POST-F3: Context echoed
 
-  @T-UC-008-ext-d-failed-rest @extension @ext-d @rest @a2a @activation @error
+  @T-UC-008-ext-d-failed-rest @extension @ext-d @rest @activation @error
   Scenario: Activation fails -- provider unavailable via REST
     Given the Buyer is authenticated with a valid principal_id
     And the Buyer Agent provides signal_agent_segment_id "unavailable_provider_signal"
     And the signal provider is unreachable
     And destinations include "dv360"
     And the request includes context {"trace_id": "fail-trace"}
-    When the Buyer Agent sends an activate_signal A2A task request
+    When the Buyer Agent sends an activate_signal request via REST
     Then the response contains errors array (error variant)
     And the response does not contain deployments
     And the error code is "SERVICE_UNAVAILABLE"
@@ -311,13 +311,13 @@ Feature: BR-UC-008 Manage Audience Signals
     And the suggestion should contain "retry later or contact support"
     # POST-F1, POST-F2
 
-  @T-UC-008-ext-d-error-rest @extension @ext-d @rest @a2a @activation @error
+  @T-UC-008-ext-d-error-rest @extension @ext-d @rest @activation @error
   Scenario: Activation fails -- unexpected error via REST
     Given the Buyer is authenticated with a valid principal_id
     And the Buyer Agent provides signal_agent_segment_id "error_trigger_signal"
     And an unexpected error occurs during activation
     And destinations include "dv360"
-    When the Buyer Agent sends an activate_signal A2A task request
+    When the Buyer Agent sends an activate_signal request via REST
     Then the response contains errors array (error variant)
     And the response does not contain deployments
     And the error code is "INTERNAL_ERROR"

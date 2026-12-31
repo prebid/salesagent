@@ -23,7 +23,7 @@ Feature: BR-UC-020 Build Creative
   Scenario: Build creative via REST - pure generation with minimal request
     Given the Buyer has a target_format_id with agent_url "https://creative.example.com" and id "display_300x250"
     And the creative agent supports the requested format
-    When the Buyer Agent sends a build_creative request via A2A with target_format_id and message "Create a display banner"
+    When the Buyer Agent sends a build_creative request via REST with target_format_id and message "Create a display banner"
     Then the response should be a successful BuildCreativeResponse
     And the response should contain a creative_manifest
     And the output creative_manifest format_id should match the requested target_format_id
@@ -49,43 +49,43 @@ Feature: BR-UC-020 Build Creative
     # POST-S3: All required assets present
     # POST-S4: Provenance metadata reflects AI generation
 
-  @T-UC-020-main-transform @main-flow @rest @post-s1 @post-s2
-  Scenario: Build creative via REST - transformation mode
+  @T-UC-020-main-transform @main-flow @post-s1 @post-s2
+  Scenario: Build creative - transformation mode
     Given the Buyer has an existing creative_manifest for format "display_728x90"
     And the Buyer has a target_format_id with agent_url "https://creative.example.com" and id "display_300x250"
     And the creative agent supports the requested format
-    When the Buyer Agent sends a build_creative request via A2A with the existing creative_manifest and target_format_id
+    When the Buyer Agent sends a build_creative request with the existing creative_manifest and target_format_id
     Then the response should be a successful BuildCreativeResponse
     And the output creative_manifest format_id should match the requested target_format_id
     # POST-S1: Transformed manifest ready
     # POST-S2: Output format matches requested target
 
-  @T-UC-020-main-refine @main-flow @rest @post-s1
-  Scenario: Build creative via REST - refinement mode
+  @T-UC-020-main-refine @main-flow @post-s1
+  Scenario: Build creative - refinement mode
     Given the Buyer has a previously generated creative_manifest from build_creative
     And the Buyer has the same target_format_id used for the original generation
     And the creative agent supports the requested format
-    When the Buyer Agent sends a build_creative request via A2A with the previous output as creative_manifest and message "Make the headline bolder"
+    When the Buyer Agent sends a build_creative request with the previous output as creative_manifest and message "Make the headline bolder"
     Then the response should be a successful BuildCreativeResponse
     And the output creative_manifest should reflect the refinement instructions
     # POST-S1: Refined manifest ready
 
-  @T-UC-020-main-brand @main-flow @rest @post-s1
+  @T-UC-020-main-brand @main-flow @post-s1
   Scenario: Build creative with brand context resolved
     Given the Buyer has a target_format_id for a supported format
     And the Buyer Agent provides a brand reference with domain "acme-corp.com"
     And the brand domain resolves to brand identity (colors, logos, tone)
-    When the Buyer Agent sends a build_creative request via A2A with target_format_id and brand reference
+    When the Buyer Agent sends a build_creative request with target_format_id and brand reference
     Then the response should be a successful BuildCreativeResponse
     And the output creative should reflect the resolved brand identity
     # POST-S1: Creative manifest generated with brand context
 
-  @T-UC-020-main-precedence @main-flow @rest
+  @T-UC-020-main-precedence @main-flow
   Scenario: Message takes precedence over brief asset on conflict
     Given the Buyer has a creative_manifest with a brief asset containing direction "use blue background"
     And the Buyer Agent provides message "use red background"
     And the Buyer has a target_format_id for a supported format
-    When the Buyer Agent sends a build_creative request via A2A with both message and creative_manifest
+    When the Buyer Agent sends a build_creative request with both message and creative_manifest
     Then the response should be a successful BuildCreativeResponse
     And the message instruction should take precedence over the brief asset direction
     # BR-5: Message field takes precedence over brief asset on conflicts
@@ -94,7 +94,7 @@ Feature: BR-UC-020 Build Creative
   Scenario: Format not supported - unregistered agent URL via REST
     Given the Buyer has a target_format_id with agent_url "https://unknown-agent.example.com" and id "display_300x250"
     And no creative agent is registered for "https://unknown-agent.example.com"
-    When the Buyer Agent sends a build_creative request via A2A with the target_format_id
+    When the Buyer Agent sends a build_creative request via REST with the target_format_id
     Then the operation should fail
     And the error code should be "FORMAT_NOT_SUPPORTED"
     And the error should include "suggestion" field
@@ -118,11 +118,11 @@ Feature: BR-UC-020 Build Creative
     # POST-F2: Error explains format is not available
     # POST-F3: Suggestion advises list_creative_formats for discovery
 
-  @T-UC-020-ext-a-unknown-format @extension @ext-a @error @rest @post-f1 @post-f2 @post-f3
+  @T-UC-020-ext-a-unknown-format @extension @ext-a @error @post-f1 @post-f2 @post-f3
   Scenario: Format not supported - agent registered but format id unknown
     Given the Buyer has a target_format_id with agent_url "https://creative.example.com" and id "nonexistent_format"
     And the creative agent at "https://creative.example.com" is registered but does not support format "nonexistent_format"
-    When the Buyer Agent sends a build_creative request via A2A with the target_format_id
+    When the Buyer Agent sends a build_creative request with the target_format_id
     Then the operation should fail
     And the error code should be "FORMAT_NOT_SUPPORTED"
     And the error should include "suggestion" field
@@ -136,7 +136,7 @@ Feature: BR-UC-020 Build Creative
   Scenario: Invalid manifest - malformed creative_manifest via REST
     Given the Buyer has a target_format_id for a supported format
     And the Buyer Agent provides a creative_manifest that is structurally malformed (missing required format_id within it)
-    When the Buyer Agent sends a build_creative request via A2A with the invalid creative_manifest
+    When the Buyer Agent sends a build_creative request via REST with the invalid creative_manifest
     Then the operation should fail
     And the error code should be "INVALID_REQUEST"
     And the error should include "field" pointing to the problematic path
@@ -162,7 +162,7 @@ Feature: BR-UC-020 Build Creative
     # POST-F2: Error explains what is wrong with the manifest
     # POST-F3: Suggestion advises how to fix the manifest
 
-  @T-UC-020-ext-b-incompatible @extension @ext-b @error @rest @post-f1 @post-f2 @post-f3
+  @T-UC-020-ext-b-incompatible @extension @ext-b @error @post-f1 @post-f2 @post-f3
   Scenario: Invalid manifest - assets incompatible with target format
     Given the Buyer has a target_format_id for a display format
     And the Buyer Agent provides a creative_manifest with assets that do not match the target format's input requirements
@@ -178,10 +178,10 @@ Feature: BR-UC-020 Build Creative
     # POST-F3: Suggestion advises providing compatible assets
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/build-creative-request.json
 
-  @T-UC-020-ext-b-width-no-height @extension @ext-b @error @rest @post-f1 @post-f2 @post-f3
+  @T-UC-020-ext-b-width-no-height @extension @ext-b @error @post-f1 @post-f2 @post-f3
   Scenario: Invalid manifest - width provided without height in format_id
     Given the Buyer has a target_format_id with width 300 but no height
-    When the Buyer Agent sends a build_creative request via A2A with the target_format_id
+    When the Buyer Agent sends a build_creative request with the target_format_id
     Then the operation should fail
     And the error code should be "INVALID_REQUEST"
     And the error should include "suggestion" field
@@ -195,7 +195,7 @@ Feature: BR-UC-020 Build Creative
   Scenario: Compliance unsatisfied - single disclosure unsatisfiable via REST
     Given the Buyer has a target_format_id for a format that does not support footer position
     And the Buyer Agent provides a creative_manifest with brief containing compliance.required_disclosures with position "footer"
-    When the Buyer Agent sends a build_creative request
+    When the Buyer Agent sends a build_creative request via REST
     Then the operation should fail
     And the error code should be "CREATIVE_REJECTED"
     And the error should include "field" pointing to the unsatisfied disclosure path
@@ -225,7 +225,7 @@ Feature: BR-UC-020 Build Creative
     # POST-F3: Suggestion advises compatible format or position change
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/build-creative-request.json
 
-  @T-UC-020-ext-c-multiple @extension @ext-c @error @rest @post-f1 @post-f2 @post-f3
+  @T-UC-020-ext-c-multiple @extension @ext-c @error @post-f1 @post-f2 @post-f3
   Scenario: Compliance unsatisfied - multiple disclosures with one unsatisfiable
     Given the Buyer has a target_format_id for a format that supports "prominent" but not "footer" position
     And the Buyer Agent provides a creative_manifest with brief containing two required_disclosures
@@ -244,7 +244,7 @@ Feature: BR-UC-020 Build Creative
   Scenario: Creative agent unavailable - connection refused via REST
     Given the Buyer has a target_format_id for a registered format
     And the creative agent at the agent_url is unreachable (connection refused)
-    When the Buyer Agent sends a build_creative request
+    When the Buyer Agent sends a build_creative request via REST
     Then the operation should fail
     And the error code should be "SERVICE_UNAVAILABLE"
     And the error should include "suggestion" field
@@ -272,7 +272,7 @@ Feature: BR-UC-020 Build Creative
     # POST-F3: Suggestion advises retrying after delay
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/build-creative-request.json
 
-  @T-UC-020-ext-d-timeout @extension @ext-d @error @rest @post-f1 @post-f2 @post-f3
+  @T-UC-020-ext-d-timeout @extension @ext-d @error @post-f1 @post-f2 @post-f3
   Scenario: Creative agent unavailable - timeout during delegation
     Given the Buyer has a target_format_id for a registered format
     And the creative agent at the agent_url times out (30s default)
@@ -288,7 +288,7 @@ Feature: BR-UC-020 Build Creative
     # POST-F3: Suggestion advises retrying
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/build-creative-request.json
 
-  @T-UC-020-ext-d-malformed @extension @ext-d @error @rest @post-f1 @post-f2 @post-f3
+  @T-UC-020-ext-d-malformed @extension @ext-d @error @post-f1 @post-f2 @post-f3
   Scenario: Creative agent unavailable - non-parseable response from agent
     Given the Buyer has a target_format_id for a registered format
     And the creative agent returns a response that cannot be parsed as BuildCreativeResponse

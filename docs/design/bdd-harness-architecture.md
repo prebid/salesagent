@@ -71,12 +71,14 @@ that dies dormant while the run stays green.
 
 **Transport-pinned scenarios.** A scenario carrying `@rest`, `@mcp`, or `@a2a` skips
 parametrization entirely and runs once, on whatever transport its When step names
-(`_TRANSPORT_SPECIFIC_TAGS`, `tests/bdd/conftest.py:4015`). This is the declared exception
-to transport independence, not a loophole in it: the tag exists so a scenario whose subject
-IS one transport's own frame can say so. Three such scenarios live in collected feature
-files — `T-UC-011-ext-c-a2a`, and the `T-UC-026-main-mcp` / `T-UC-026-main-rest` twins
-(measured 2026-09-15 by scanning `tests/bdd/features/*.feature` against the feature names
-referenced from `tests/bdd/test_*.py`).
+(`TRANSPORT_SPECIFIC_TAGS` in `tests/helpers/bdd_transport.py`). Reserve these tags for
+checks of a transport's own framing. For a shared behavior, leave the tag and the
+transport name out of the steps so the harness selects each transport.
+
+`tests/unit/test_architecture_bdd_transport_tags.py` checks that the tags match the
+transports named in the When steps, including in features without a pytest driver.
+A second tag alone adds no dispatch. This check verifies the scenario text. Only a
+collected scenario with a wired harness can demonstrate live coverage.
 
 **Single-transport scenarios** get a real one-element parametrization rather than being
 dropped (`_SINGLE_TRANSPORT_TAGS`, `:4039`). Dropping a transport at collection is exactly

@@ -53,10 +53,10 @@ Feature: BR-UC-024 Content Compliance
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/content-standards/get-media-buy-artifacts-request.json
 
   @T-UC-024-main-rest @main-flow @get-artifacts @rest @post-s2 @post-s5 @post-s6
-  Scenario: Get media buy artifacts via REST/A2A -- success with default sampling and pagination
+  Scenario: Get media buy artifacts via REST -- success with default sampling and pagination
     Given a media buy "mb-002" exists for the authenticated buyer
     And the media buy has 2000 delivered impressions with content artifacts
-    When the Buyer Agent sends get_media_buy_artifacts A2A task with media_buy_id "mb-002" and context "ctx-def"
+    When the Buyer Agent invokes get_media_buy_artifacts via REST with media_buy_id "mb-002" and context "ctx-def"
     Then the response contains media_buy_id "mb-002"
     And the response contains an artifacts array with sampled delivery records
     And the response includes collection_info with total_deliveries, total_collected, returned_count, and effective_rate
@@ -249,7 +249,7 @@ Feature: BR-UC-024 Content Compliance
   @T-UC-024-ext-d-rest @extension @ext-d @error @media-buy-not-found
   Scenario: Get media buy artifacts via REST -- MEDIA_BUY_NOT_FOUND
     Given no media buy exists with media_buy_id "missing-mb"
-    When the Buyer Agent sends get_media_buy_artifacts A2A task with media_buy_id "missing-mb"
+    When the Buyer Agent invokes get_media_buy_artifacts via REST with media_buy_id "missing-mb"
     Then the operation should fail
     And the error code should be "MEDIA_BUY_NOT_FOUND"
     And the error should include "suggestion" field
