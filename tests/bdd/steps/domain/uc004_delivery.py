@@ -1955,8 +1955,8 @@ def then_has_packages(ctx: dict) -> None:
     assert len(ids) == len(set(ids)), f"Duplicate package_ids: {ids}"
     # Package impressions must sum to media-buy totals (rollup invariant)
     pkg_impressions = sum(p["impressions"] for p in packages)
-    assert pkg_impressions == d["totals"].impressions, (
-        f"Package impressions ({pkg_impressions}) != media-buy total ({d['totals'].impressions})"
+    assert pkg_impressions == d["totals"]["impressions"], (
+        f"Package impressions ({pkg_impressions}) != media-buy total ({d['totals']['impressions']})"
     )
 
 
@@ -2005,12 +2005,12 @@ def then_has_aggregated_totals(ctx: dict) -> None:
     agg = resp["aggregated_totals"]
     deliveries = resp["media_buy_deliveries"]
     # Aggregated impressions must equal the sum of individual delivery impressions
-    individual_impressions = sum(d["totals"].impressions for d in deliveries)
+    individual_impressions = sum(d["totals"]["impressions"] for d in deliveries)
     assert agg["impressions"] == individual_impressions, (
         f"aggregated_totals.impressions ({agg['impressions']}) != sum of individual impressions ({individual_impressions})"
     )
     # Aggregated spend must equal the sum of individual delivery spend
-    individual_spend = sum(d["totals"].spend for d in deliveries)
+    individual_spend = sum(d["totals"]["spend"] for d in deliveries)
     assert agg["spend"] == individual_spend, (
         f"aggregated_totals.spend ({agg['spend']}) != sum of individual spend ({individual_spend})"
     )
@@ -2987,14 +2987,8 @@ def then_has_errors_field(ctx: dict) -> None:
     """
     error_exc = ctx.get("error")
     resp = success_wire_or_none(ctx)
-    assert resp is not None or error_exc is not None, (
-        "Expected either a response with errors or an exception, got neither"
-    )
     if resp is not None:
-        errors = wire_advisory_errors(ctx)
-        if not errors:
-            # Must have an exception instead
-            assert error_exc is not None, "Response has no errors list and no exception was raised"
+        assert "errors" in resp and wire_advisory_errors(ctx), "Expected a non-empty errors array on the wire"
     else:
         assert isinstance(error_exc, Exception), (
             f"Expected an Exception in ctx['error'], got {type(error_exc).__name__}: {error_exc}"
@@ -3201,12 +3195,9 @@ def then_packages_include_breakdown(ctx: dict, field: str) -> None:
 
 
 @then(parsers.parse('the response packages should NOT include "{field}" breakdown arrays'))
-def then_packages_exclude_breakdown(ctx: dict, field: str) -> None:
+@then(parsers.parse('the response packages should NOT include "{field}"'))
+def then_packages_exclude_field(ctx: dict, field: str) -> None:
     """An excluded field must be absent, including fields unknown to the SDK."""
-    _assert_package_field_absent(ctx, field)
-
-
-def _assert_package_field_absent(ctx: dict, field: str) -> None:
     for pkg in _wire_packages(ctx):
         assert field not in pkg, (
             f"Package {pkg.get('package_id')!r} should not have field {field!r}: {pkg.get(field)!r}"
@@ -3348,12 +3339,6 @@ def then_packages_include_two(ctx: dict, f1: str, f2: str) -> None:
             assert value, f"Package {pkg.get('package_id')!r} has empty '{field}' breakdown list"
         checked += 1
     assert checked >= 1, "Response has no packages to check"
-
-
-@then(parsers.parse('the response packages should NOT include "{field}"'))
-def then_packages_exclude_field(ctx: dict, field: str) -> None:
-    """An excluded field must be absent, including fields unknown to the SDK."""
-    _assert_package_field_absent(ctx, field)
 
 
 @then(parsers.parse('the response geo breakdown should use classification system "{system}"'))

@@ -98,7 +98,7 @@ FIXME_MARKER = "FIXME(#2613)"
 # the same change; at zero, delete the entry and the page's FIXME comment.
 #: Reference counts per page that the guard tolerates today. Counts only go down.
 BASELINE: dict[str, int] = {
-    "docs/design/bdd-harness-architecture.md": 84,
+    "docs/design/bdd-harness-architecture.md": 82,
     "docs/design/error-architecture.md": 60,
     "docs/design/sdk-type-generation.md": 60,
     "docs/design/webhook-testing-architecture.md": 121,

@@ -19,7 +19,6 @@ from src.core.schemas._base import GetMediaBuysRequest
 from tests.bdd.steps._outcome_helpers import (
     capture_created_media_buy,
     parked_media_buy,
-    wire_absent,
     wire_advisory,
     wire_advisory_errors,
     wire_dict,
@@ -2108,12 +2107,6 @@ def then_sandbox_true(ctx: dict) -> None:
     resp = wire_dict(ctx)
     sandbox = resp.get("sandbox")
     assert sandbox is True, f"Expected sandbox=true, got {sandbox!r}"
-
-
-@then("the response should not include a sandbox field")
-def then_no_sandbox_field(ctx: dict) -> None:
-    """An omitted sandbox field cannot be replaced by JSON null."""
-    wire_absent(ctx, "sandbox")
 
 
 @then("the error should be a real validation error, not simulated")

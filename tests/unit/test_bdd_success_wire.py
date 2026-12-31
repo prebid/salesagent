@@ -17,7 +17,7 @@ def _delivery(package: dict) -> dict:
     [
         (delivery.then_field_true, "by_geo_truncated", True, "true"),
         (delivery.then_field_false, "by_device_type_truncated", False, "false"),
-        (delivery.then_packages_exclude_breakdown, "by_audience", None, []),
+        (delivery.then_packages_exclude_field, "by_audience", None, []),
         (delivery.then_packages_exclude_field, "daily_breakdown", None, []),
         (delivery.then_packages_limited, "by_geo", [{"geo_code": "US"}], "1"),
         (
@@ -201,3 +201,31 @@ def test_response_reason_cannot_come_from_given():
 
     with pytest.raises(AssertionError):
         then_media_buy.then_rejection_reason_contains({"existing_media_buy": {"rejection_reason": "past"}}, "past")
+
+
+def test_package_impressions_roll_up_to_wire_totals():
+    body = _delivery({"package_id": "p", "impressions": 7})
+    totals = {"impressions": 7}
+    body["media_buy_deliveries"][0]["totals"] = totals
+    ctx = {"wire_response": body}
+    delivery.then_has_packages(ctx)
+    totals["impressions"] = 8
+    with pytest.raises(AssertionError, match="media-buy total"):
+        delivery.then_has_packages(ctx)
+
+
+@pytest.mark.parametrize("field", ["impressions", "spend"])
+def test_aggregated_totals_match_wire_deliveries(field):
+    aggregate = {"impressions": 12, "spend": 3.5}
+    body = {
+        "aggregated_totals": aggregate,
+        "media_buy_deliveries": [
+            {"totals": {"impressions": 7, "spend": 2.5}},
+            {"totals": {"impressions": 5, "spend": 1}},
+        ],
+    }
+    ctx = {"wire_response": body}
+    delivery.then_has_aggregated_totals(ctx)
+    aggregate[field] += 1
+    with pytest.raises(AssertionError, match=field):
+        delivery.then_has_aggregated_totals(ctx)
