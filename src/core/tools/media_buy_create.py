@@ -1275,9 +1275,12 @@ def execute_approved_media_buy(
                         paused=bool(package_config.get("paused", False)),
                         # The inventory the line item books, resolved through the entry point the
                         # create gate uses (profile, else ProductInventoryMapping rows, else the
-                        # product's own ids). Only GAM reads it.
+                        # product's own ids). Only a GAM create reads it; a buy the ad server
+                        # already holds (stored_order_id above) books no line items.
                         implementation_config=(
-                            uow.products.line_item_config(product) if books_gam_line_items else None
+                            uow.products.line_item_config(product)
+                            if books_gam_line_items and not stored_order_id
+                            else None
                         ),
                     )
                     packages.append(media_package)
