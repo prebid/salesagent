@@ -49,12 +49,13 @@ from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 from src.core.schemas import GetProductsResponse
+from src.services.dynamic_products import generate_variants_for_brief as _real_generate_variants_for_brief
 from tests.harness._base import IntegrationEnv
 from tests.harness._mixins import ProductMixin
 from tests.harness._realize import realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.database_faults import DatabaseFaultMixin
-from tests.harness.egress import EgressHatchMixin
+from tests.harness.peer_agent import PeerCreativeAgentMixin
 from tests.harness.publisher_authorization import PublisherAdagentsMixin
 
 if TYPE_CHECKING:
@@ -70,7 +71,9 @@ def scripted_ranking_reason(product_id: str) -> str:
     return f"scripted reason for {product_id}"
 
 
-class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin, ProductMixin, IntegrationEnv):
+class ProductEnv(
+    PeerCreativeAgentMixin, PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin, ProductMixin, IntegrationEnv
+):
     """Integration test environment for _get_products_impl.
 
     A property is authorized only by a publisher's stored adagents.json: a scenario writes
@@ -452,6 +455,28 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
             # No running loop — safe to block with asyncio.run
             return asyncio.run(coro)
 
+    def use_real_dynamic_variants(self, signals: list[dict[str, Any]]) -> str:
+        """Let get_products run the REAL variant generator against a peer signals agent.
+
+        Serves ``{"signals": signals}`` as the peer's ``get_signals`` tool answer, stores
+        a tenant ``signals_agents`` row pointing at that peer, and makes the env's
+        ``generate_variants_for_brief`` mock call the real generator instead of returning
+        a canned list. One mechanism on both legs: in process the peer is this worker's
+        TLS peer on loopback, over e2e it is the compose capture service through the TLS
+        front. Returns the URL the seller dials.
+        """
+        from tests.e2e.webhook_capture_service import PEER_SIGNALS_TOOL
+        from tests.factories import SignalsAgentFactory
+        from tests.helpers.peer_creative_agent import new_peer_key
+
+        key = new_peer_key()
+        url = self.serve_peer_tool(key, PEER_SIGNALS_TOOL, {"signals": signals})
+        tenant = self.ensure_tenant(self._tenant_id)
+        SignalsAgentFactory(tenant=tenant, agent_url=url, name=f"Signals agent {key}", timeout=10)
+        self._commit_factory_data()
+        self.mock["dynamic_variants"].side_effect = _real_generate_variants_for_brief
+        return url
+
     def build_rest_body(self, **kwargs: Any) -> dict[str, Any]:
         """Everything the caller sent, on the wire, verbatim.
 
@@ -487,7 +512,7 @@ class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin,
     # `context` makes impossible to construct.
 
 
-class RealResolverProductEnv(EgressHatchMixin, ProductEnv):
+class RealResolverProductEnv(ProductEnv):
     """``ProductEnv`` with the property-list resolver left UNPATCHED.
 
     ``ProductEnv`` mocks ``resolve_property_list`` so ordinary product tests
