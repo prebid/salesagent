@@ -1,11 +1,8 @@
-<!-- FIXME(#2613): this page still names code by line number. Name the function, class, test,
-constant, or section instead, and lower its count in BASELINE in
-tests/unit/test_architecture_docs_no_line_numbers.py in the same change. -->
 # A2A and MCP agent flows
 
 MCP, A2A, and REST run one flow. Each parses its own wire and then hands the raw
 payload plus the request headers to the same function — `serve`
-(`src/core/tools/_boundary.py:224`). Validation, identity resolution, account
+([`src/core/tools/_boundary.py`](../../src/core/tools/_boundary.py)). Validation, identity resolution, account
 resolution, idempotency, the buyer's `context` echo, and the response body all
 happen there, once, identically for every protocol. Framing is what remains per
 protocol: how the call arrives, which container the body travels in, and how
@@ -72,18 +69,18 @@ routes, the state `serve` exists to make unreachable.
 
 | | MCP | A2A | REST |
 | --- | --- | --- | --- |
-| Entry | `RegistryTool.run` (`src/core/main.py:365`) | `AdCPRequestHandler.on_message_send` → `_dispatch_skill` (`src/a2a_server/adcp_a2a_server.py:198`, `:452`) | generated route handler (`src/routes/api_v1.py:52`) |
+| Entry | `RegistryTool.run` ([`src/core/main.py`](../../src/core/main.py)) | `AdCPRequestHandler.on_message_send` → `_dispatch_skill` ([`src/a2a_server/adcp_a2a_server.py`](../../src/a2a_server/adcp_a2a_server.py)) | `_rest_handler` generates the route handler ([`src/routes/api_v1.py`](../../src/routes/api_v1.py)) |
 | How the tool is named | the MCP tool name | `skill` in a DataPart | the route's path and verb |
 | Where the payload comes from | the tool's argument object | `input` (or `parameters`) in that DataPart, decoded from a protobuf `Struct` | the JSON body, with templated path values merged over it — the path wins |
-| Where the headers come from | `get_http_headers` | `context.state["headers"]` (`:187`) | `request.headers` |
-| Advertised shape | the DTO's `model_json_schema()` on the registered tool (`src/core/main.py:261`) | the agent card's skills (`:477`) | the DTO's schema published through `openapi_extra`, with shared `$defs` in `REST_COMPONENT_SCHEMAS` (`src/routes/api_v1.py:114`) |
+| Where the headers come from | `get_http_headers` | `AdCPRequestHandler._headers_of` reads `context.state["headers"]` | `request.headers` |
+| Advertised shape | `_register_tool` publishes the DTO's `model_json_schema()` | `_derived_skills` builds the agent card's skills | `_rest_body_schemas` supplies the DTO schema for `openapi_extra` and the shared `REST_COMPONENT_SCHEMAS` |
 | Success container | `ToolResult.structured_content` | an artifact DataPart on a Task | the HTTP body |
-| Failure marker | a raised `AdCPToolError`, which FastMCP marks `isError` | the Task state, read off the response's own `status` (`:135`) | the HTTP status, from `AdcpErrorResponse.http_status` |
+| Failure marker | a raised `AdCPToolError`, which FastMCP marks `isError` | `_dispatch_skill` maps `AdcpFailure` to `TASK_STATE_FAILED`. A successful call completes even if its business status is pending. | the HTTP status, from `AdcpErrorResponse.http_status` |
 
-The body inside those containers is the same bytes on all three: `to_wire`
-(`src/core/tools/_wire.py:10`) is the one serializer, and it runs on success and
+All three serialize the same response model with `to_wire`
+(`src/core/tools/_wire.py`) is the one serializer, and it runs on success and
 failure alike. A transport adds its marker and nothing else: no transport writes
-a key into the body, and `_served` (`src/core/tools/_boundary.py:329`) stamps
+a key into the body, and `_served` (`src/core/tools/_boundary.py`) stamps
 `context` and `adcp_version` on the model instead.
 
 ### One renderer for every `401`
@@ -92,17 +89,17 @@ The credential decision happens inside `serve`, which holds the registry row
 for the named tool, so `/mcp` has no auth gate in front of it and no transport
 has a `401` of its own. A middleware in front of the mount cannot know which tool
 the call names — the name sits inside the JSON-RPC body. `AuthChallengeResponder`
-(`src/core/auth_middleware.py:149`) renders the challenge app-wide instead.
-`src/app.py:629` registers it as the outermost middleware, and it reads the AdCP
-error code off the finished body — one reader per container, so one piece of
-code answers every transport's refusal. The readers and the buffering rule are
+(`src/core/auth_middleware.py`) renders the challenge app-wide instead.
+`app.add_middleware(AuthChallengeResponder)` in [`src/app.py`](../../src/app.py) registers it
+as the outermost middleware. `adcp_error_code_in` reads the finished body
+with one reader per container, so the same code answers every transport's refusal. The readers and the buffering rule are
 in
 [Request lifecycle § The ASGI middleware stack](request-lifecycle.md#the-asgi-middleware-stack).
 
 ### A2A message framing
 
 An invocation is one DataPart carrying `{"skill": <name>, "input": {...}}`.
-`on_message_send` (`src/a2a_server/adcp_a2a_server.py:198`) enforces two rules:
+`on_message_send` calls `_parse_skill_invocation` in `src/a2a_server/adcp_a2a_server.py` to enforce two rules.
 
 - **One skill per message.** The handler refuses a second skill DataPart whole
   as `InvalidRequestError` before anything runs, rather than treating it as a
@@ -115,9 +112,9 @@ An invocation is one DataPart carrying `{"skill": <name>, "input": {...}}`.
   this seam, with its own response and its own auth handling, so the handler
   does not do it.
 
-An unknown or non-A2A skill is `MethodNotFoundError`. Dispatch admits a skill
-only when it is a registry row with `a2a=True`, and the card derives from the
-same rows, so the card cannot advertise a skill that dispatch refuses (`:452`).
+An unknown or non-A2A skill raises `MethodNotFoundError`. `_dispatch_skill`
+admits only registry rows with `a2a=True`. `_derived_skills` uses that same
+filter, so the card cannot advertise a skill that dispatch refuses.
 
 ### A2A integers
 
@@ -126,8 +123,8 @@ placed in it becomes a double, and comes back out of any `MessageToDict` as a
 float (`86400` → `86400.0`). `A2A_WIRE_INTEGER_FIELDS` names the fields the
 pinned schema types `integer`, and `restore_a2a_integer_types` coerces those
 back on the JSON produced from the `Struct`
-(`src/a2a_server/adcp_a2a_server.py:102`, `:148`). The composition root wraps
-every `/a2a` route endpoint with it (`src/app.py:292`, applied at `:365`).
+(`src/a2a_server/adcp_a2a_server.py`). In `src/app.py`, the composition root
+applies `_restore_a2a_wire_integers` to the A2A route endpoints.
 
 This is the one place adding a field needs A2A-specific work: an integer-typed
 field you add to an A2A response reaches the buyer as a float until you add its
@@ -138,34 +135,35 @@ value.
 ### The agent card
 
 `_derived_skills()` generates the card's skills from `TOOLS`
-(`src/a2a_server/adcp_a2a_server.py:477`): `id` and `name` are the tool name,
-`description` comes from the pinned SDK definitions — the same source MCP
-registration reads — and `tags` come off `DTO.TAGS`. All 14 registry rows carry
+(`src/a2a_server/adcp_a2a_server.py`): `id` and `name` are the tool name,
+`ToolSpec.advertised_description` supplies the same description MCP uses
+from the pinned SDK or, for a deprecated tool, the request schema.
+`tags` come from `DTO.TAGS` when present. All 14 registry rows carry
 `a2a=True`, so the card advertises 14 skills whose names are exactly the tool
 names. There is no hand-written skill list, and no skill on the card that
 dispatch refuses.
 
-`create_agent_card()` (`:504`) adds the AdCP extension declaring
-`adcp_version` and `protocols_supported: ["media_buy"]`, and one supported
-interface with `protocol_binding="JSONRPC"`. That binding is required in
-practice, not decorative. The comment at that line records an A2A 1.x client
-(`@a2a-js/sdk`) selecting its interface by the value and reporting the agent
+`render_agent_card` adds the AdCP extension with `adcp_version` and
+`protocols_supported` (by default `["media_buy"]`), plus one supported
+interface with `protocol_binding="JSONRPC"`. The comment on `AgentInterface`
+explains why the binding matters. An A2A 1.x client
+(`@a2a-js/sdk`) selects its interface by the value and reports the agent
 unreachable when the card omits it. The measurement used runner 14.0.0-rc.35,
 which graded zero checks for that reason.
 
-A dynamic route serves the card at `/.well-known/agent-card.json` and
-advertises the tenant's **stored** host, resolved from the request `Host` header
-(`src/app.py:416`, `:435`). It deliberately does not build the URL from the
-request's own headers: the signed-request check
+In `src/app.py`, `_install_agent_card_routes` serves the card at
+`/.well-known/agent-card.json`. `_create_dynamic_agent_card` uses
+`public_identity_for` to resolve the tenant from the request headers and
+`describe_seller` to supply its **stored** URL. Deriving the URL directly
+from `Host` would let callers rewrite it. The signed-request check
 compares the URL a counterparty invoked against the published URL, and two
 derivations mean two chances to disagree about a scheme, a port, or a trailing
 slash.
 
 ## The tools a buyer can call
 
-One registry row per tool decides all three transports, so each of the 14 tools
-is an MCP tool, an A2A skill, and a REST route
-(`src/core/tools/registry.py:205`, `:288`):
+Each entry in `TOOLS` in [`src/core/tools/registry.py`](../../src/core/tools/registry.py)
+binds one of the following 14 tools to MCP, A2A, and REST.
 
 - **Discovery** — `get_adcp_capabilities`, `get_products`,
   `list_creative_formats`, `list_accounts`, `sync_accounts`
@@ -174,12 +172,12 @@ is an MCP tool, an A2A skill, and a REST route
 - **Creative library** — `sync_creatives`, `list_creatives`
 - **Task management** — `list_tasks`, `get_task_status`, `complete_task`
 
-Nothing is MCP-only or A2A-only. `ToolSpec.requires_credential`
-(`src/core/tools/registry.py:163`) derives a tool's credential policy from its
-implementation's identity annotation instead of reading a declaration on the
-row: `get_adcp_capabilities`, `get_products`, and `list_creative_formats` are
-public, the other eleven require a credential, and naming an `account` requires
-one on any tool.
+Nothing is MCP-only or A2A-only. `ToolSpec.requires_credential` derives
+the default policy from the implementation's identity annotation.
+`get_adcp_capabilities`, `get_products`, and `list_creative_formats` are public
+by that test. The other eleven require a credential. Naming an `account`
+requires one even on a public tool, and a tenant with a non-public
+`brand_manifest_policy` requires one for a tool that accepts `brand`.
 
 The registry is the authority on this list. Print the live one with:
 
@@ -204,29 +202,31 @@ flowchart LR
 The buyer talks to one public agent. The outbound calls make this a multi-agent
 system, and only one of them is a protocol call:
 
-- **The creative agent, over MCP.** `CreativeAgentRegistry` calls
-  `list_creative_formats` on a tenant's configured creative agents
-  (`src/core/creative_agent_registry.py:565`) and the two non-AdCP tools
-  `preview_creative` (`:838`) and `build_creative` (`:889`). All three go out
-  through the one outbound MCP seam, `call_mcp_tool` — see
-  [Outbound egress](../security/outbound-egress.md).
+- **The creative agent, over MCP.** In [`src/core/creative_agent_registry.py`](../../src/core/creative_agent_registry.py),
+  `CreativeAgentRegistry._fetch_formats_operator` calls `list_creative_formats`
+  on configured agents. It shares `call_operator_mcp_tool` with
+  `preview_creative` and `build_creative`. The separate
+  `_fetch_formats_raw_mcp` path sends the format query through `asend`.
+  See [Outbound egress](../security/outbound-egress.md).
 - **The policy and review agents** under `src/services/ai/agents/` are
   in-process service components, not tools. No registry row reaches them
   directly and no buyer can call them.
 
 ### Governance
 
-There is no buyer-facing governance tool. `get_adcp_capabilities` reports
-`supported_protocols: ["media_buy"]` (`src/core/tools/capabilities.py:100`), and
-the storyboard run above records the same absence from the buyer's side: its
+There is no buyer-facing governance tool. `_get_adcp_capabilities_impl` in
+`src/core/tools/capabilities.py` reads `seller.supported_protocols` from
+`describe_seller`, just like the card. `DEFAULT_SUPPORTED_PROTOCOLS` in
+`src/core/schemas/capability_declarations.py` supplies `["media_buy"]`
+by default. The storyboard run above records the same absence on the buyer side. Its
 governance storyboards skip with `missing_tool: sync_governance` and
 `missing_tool: sync_plans`, identically on both protocols.
 
 Governance-adjacent data and internal review exist instead.
-`governance_agents` is a persisted account field that `sync_accounts` carries
-through with an omission-preserving resolver, so a buyer that omits it does not
-clear it (`src/core/tools/accounts.py:279`, `:559`). Creative approval runs
-through the internal review path below.
+`sync_accounts` persists `governance_agents`. In `src/core/tools/accounts.py`,
+`_resolve_entry_changes` uses `_resolve_governance_agents` to preserve the
+stored value when a buyer omits the field. Creative approval runs through
+the internal review path below.
 
 ### Creative approval inside `sync_creatives`
 
@@ -253,11 +253,12 @@ flowchart TD
     Pending2 --> Save
 ```
 
-`sync_creatives` consults the registry only for an agent-backed format; the
-generative branch calls `build_creative` and skips `preview_creative`, because
-the built output is already the answer
-(`src/core/tools/creatives/_processing.py:337`). Both the update and create
-paths read the three approval modes off the tenant (`tenant.approval_mode`) and
-apply them the same way (`:299`, `:1035`); `ai-powered` sets
-`pending_review` and submits the review as an after-commit effect
-(`_defer_ai_review`, `:175`), so a rolled-back sync submits nothing.
+In [`src/core/tools/creatives/_processing.py`](../../src/core/tools/creatives/_processing.py),
+`_create_new_creative` and `_update_existing_creative` use the creative agent
+for agent-backed formats. Generative builds call `build_creative` and skip
+`preview_creative` because the build already supplies the output. An update
+without a new prompt keeps the previous build.
+
+Both paths use `_apply_approval_mode` to apply the tenant's approval policy.
+In `ai-powered` mode it sets `pending_review` and calls `_defer_ai_review`
+to submit the review after commit, so a rolled-back sync submits nothing.
