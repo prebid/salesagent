@@ -11,12 +11,14 @@ storyboards assert on ``path: "error"``, so they are returned, never raised.
 
 from __future__ import annotations
 
-from typing import ClassVar
+from typing import Annotated, Any, ClassVar
 
 from adcp.types import AccountReference, AccountReferenceById, AccountReferenceByNaturalKey
 from adcp.types import BrandReference as LibraryBrandReference
 from adcp.types import ComplyTestControllerRequest as LibraryComplyTestControllerRequest
+from adcp.types.base import NoExplicitNull
 from adcp.types.domains.compliance.comply_test_controller_request import Account as LibrarySandboxAccount
+from adcp.types.domains.compliance.comply_test_controller_request import Params as LibraryParams
 from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse1 as LibraryListScenariosSuccess,
 )
@@ -29,6 +31,7 @@ from adcp.types.domains.compliance.comply_test_controller_response import (
 from adcp.types.domains.compliance.comply_test_controller_response import (
     ComplyTestControllerResponse8 as LibraryControllerError,
 )
+from pydantic import AfterValidator, WithJsonSchema
 
 from src.core.schemas._base import BuyerRequest, SalesAgentAdcpResponse
 
@@ -57,6 +60,27 @@ class ControllerAccount(LibrarySandboxAccount):
         return None
 
 
+def _result_object(value: Any) -> dict[str, Any] | None:
+    if value is not None and not isinstance(value, dict):
+        raise ValueError("result must be an object")
+    return value
+
+
+class Params(LibraryParams):
+    """Only the originating task can select the result schema. Preserve the submitted document.
+
+    ``result`` is annotated ``Any`` so it can replace the library's completion union; the validator
+    keeps it a JSON object and the schema advertises one.
+    """
+
+    result: Annotated[
+        Any,
+        NoExplicitNull,
+        AfterValidator(_result_object),
+        WithJsonSchema({"additionalProperties": True, "type": "object"}),
+    ] = None
+
+
 class ComplyTestControllerRequest(BuyerRequest, LibraryComplyTestControllerRequest):
     """The pinned controller request, with ``account`` narrowed to :class:`ControllerAccount`.
 
@@ -72,6 +96,8 @@ class ComplyTestControllerRequest(BuyerRequest, LibraryComplyTestControllerReque
     TAGS: ClassVar[tuple[str, ...]] = ("compliance", "testing", "sandbox")
 
     account: ControllerAccount | None = None
+
+    params: Annotated[Params | None, NoExplicitNull] = None
 
     def get_account(self) -> None:
         return None

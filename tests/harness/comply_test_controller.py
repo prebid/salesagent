@@ -10,6 +10,7 @@ import asyncio
 from typing import Any
 
 from tests.harness._base import IntegrationEnv
+from tests.harness._mixins import LocalOriginMixin
 
 
 class ComplyTestControllerEnv(IntegrationEnv):
@@ -139,6 +140,56 @@ class ComplyTestControllerEnv(IntegrationEnv):
             assert uow.accounts is not None
             return uow.accounts.list_accessible_account_ids(self._principal_id)
 
+    def open_task(self, *, status: str = "pending", tool_name: str = "create_media_buy", **step: Any) -> str:
+        """A workflow step for *tool_name* in *status*, owned by this env's principal. Returns its task id.
+
+        Its stored request names the caller's sandbox account, as a buyer's request does;
+        ``request_data`` replaces that request. ``principal_id`` names another principal of
+        this tenant to own it instead.
+        """
+        from tests.factories.principal import PrincipalFactory
+        from tests.factories.workflow import ContextFactory, WorkflowStepFactory
+
+        tenant, principal = self.setup_default_data(account_sandbox=True)
+        owner_id = step.pop("principal_id", None)
+        if owner_id is not None:
+            principal = PrincipalFactory(tenant=tenant, principal_id=owner_id)
+        step.setdefault("request_data", {"account": {"account_id": self.caller_account_id(True)}})
+        task = WorkflowStepFactory(
+            context=ContextFactory(
+                principal=principal,
+                account_id=step.pop("account_id", self.caller_account_id(True)),
+                task_id=step.pop("task_id", None),
+            ),
+            status=status,
+            tool_name=tool_name,
+            **step,
+        )
+        self._commit_factory_data()
+        return task.step_id
+
+    def task_row(self, task_id: str) -> tuple[str, Any]:
+        """``(status, response_data)`` of the stored workflow step *task_id*, whoever owns it."""
+        from src.core.database.repositories.uow import WorkflowUoW
+
+        with WorkflowUoW(self._tenant_id) as uow:
+            assert uow.workflows is not None
+            row = uow.workflows.get_by_step_id(task_id)
+            assert row is not None, f"no workflow step {task_id}"
+            return row.status, row.response_data
+
+    def polled_task(self, task_id: str) -> Any:
+        """The task as ``get_task_status`` with ``include_result`` serves it to this env's principal."""
+        from adcp.types import AccountReferenceById
+
+        from src.core.resolved_identity import with_account
+        from src.core.schemas import GetTaskStatusRequest
+        from src.core.tools.task_management import _get_task_status_impl
+
+        scoped = with_account(self.identity, AccountReferenceById(account_id=self.caller_account_id(True)))
+        req = GetTaskStatusRequest(task_id=task_id, include_result=True)
+        return asyncio.run(_get_task_status_impl(req, scoped))
+
     def publisher_selectors(self, product_id: str) -> list[dict[str, Any]]:
         """The ``core/publisher-property-selector.json`` documents the stored product sells."""
         from src.core.database.repositories.uow import ProductUoW
@@ -148,3 +199,20 @@ class ComplyTestControllerEnv(IntegrationEnv):
             product = uow.products.get_by_id_with_pricing(product_id)
             assert product is not None
             return [selection.as_selector() for selection in product.publisher_selections]
+
+
+class ControllerWebhookEnv(LocalOriginMixin, ComplyTestControllerEnv):
+    """Run completion delivery against the test buyer's HTTPS receiver."""
+
+    def open_registered_task(self, *, task_id: str, media_buy_id: str) -> str:
+        from src.core.context_manager import get_context_manager
+
+        self.set_http_status(200)
+        internal = self.open_task(
+            task_id=task_id,
+            request_data={"push_notification_config": {"url": self.webhook_url, "operation_id": "op_task_completion"}},
+        )
+        get_context_manager().link_workflow_to_object(
+            internal, "media_buy", media_buy_id, action="create_media_buy", tenant_id=self._tenant_id
+        )
+        return internal
