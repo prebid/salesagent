@@ -1,6 +1,3 @@
-<!-- FIXME(#2613): this page still names code by line number. Name the function, class, test,
-constant, or section instead, and lower its count in BASELINE in
-tests/unit/test_architecture_docs_no_line_numbers.py in the same change. -->
 # Error architecture
 
 Every buyer-facing error resolves through one mechanism. This page describes it: the one
@@ -26,20 +23,20 @@ which lane a failure belongs in, or change how an error reaches the wire.
 
 ## One table classifies every code
 
-`CODE_TABLE` (`src/core/errors/codes.py:463`) maps a code to the four things a buyer
+`CODE_TABLE` ([`src/core/errors/codes.py`](../../src/core/errors/codes.py)) maps a code to the four things a buyer
 needs with it: the recovery classification, the suggestion, the message, and the HTTP
 status that signals the failure. Nothing else decides those four, and nothing decides
 them per raise site.
 
-The table holds 128 entries, and they come from two sources.
+At the measurement above the table held 128 entries from two sources. For the current population, follow `_build_code_table`.
 
-The SDK supplies the vocabulary for 120 of them. `_load_published_codes` reads the 92
+The SDK supplied the vocabulary for 120 of them. `_load_published_codes` reads the 92
 codes AdCP 3.1.1 publishes from the pinned bundle's `enums/error-code.json` through
 `importlib.resources`, so the table cannot drift from the file it came from. The other
-28 are the request-signature family, which `SignatureErrorCode` generates from
+28 at that revision were the request-signature family, which `SignatureErrorCode` derives from
 `adcp.signing.errors.REQUEST_TO_WEBHOOK_CODE`.
 
-The remaining 8 belong to this platform. `AppErrorCode` declares them with their
+The remaining 8 at that revision belonged to this platform. `AppErrorCode` declares them with their
 `CodeEntry` inline, so declaring a code and declaring what it means are one act — a
 member with no entry raises `TypeError` at class creation.
 
@@ -51,24 +48,25 @@ class (`SIGNATURE_MESSAGES` in `src/core/errors/signature_codes.py`): the pin's 
 these codes name which verification step refused, and `transport-errors.mdx` forbids that detail
 in a client-facing field.
 
-`recovery` and `suggestion` come from the pinned files and nowhere else, and so does `message` outside the signature family. A
-message resolves from the first of two sources that has one: an authored override for
-the nine published codes whose pinned text is implementer-facing
+For published codes, `recovery` and `suggestion` come from the pinned files.
+Outside the signature family, `_build_code_table` takes the first available
+message from two sources. It checks for an authored override where the
+pinned text addresses implementers (nine overrides at the measurement above)
 (`_AUTHORED_SPEC_MESSAGES` in `src/core/errors/codes.py`), then the pinned
 `enumDescriptions` with the trailing `Recovery: …` clause stripped. The SDK is a cross-check here, as it is everywhere else.
 
 `CodeEntry` refuses an empty suggestion or message, and a status outside 100..599, at
-construction (`src/core/errors/codes.py:108`). That check runs at the one place that
+construction (`CodeEntry.__post_init__` in [`src/core/errors/_entry.py`](../../src/core/errors/_entry.py)). That check runs at the one place that
 builds both the loaded and the authored entries, so no test and no raise site re-checks
 non-emptiness.
 
 The HTTP status belongs to the code, not to the class that raised it. `_HTTP_STATUS`
-(`src/core/errors/codes.py:357`) maps the published codes this seller emits to a status
+(`src/core/errors/codes.py`) maps the published codes this seller emits to a status
 inside the band the pin fixes per code; a published code this seller never raises
 resolves to 500. `AppErrorCode` members carry their status in their own entry.
-`CODE_BY_VALUE` (`src/core/errors/codes.py:466`) is the same vocabulary keyed by the
+`CODE_BY_VALUE` (`src/core/errors/codes.py`) is the same vocabulary keyed by the
 wire string, which is how `AdcpErrorResponse.http_status`
-(`src/core/schemas/_base.py:858`) turns a serialized code back into a status.
+(`src/core/schemas/_base.py`) turns a serialized code back into a status.
 
 ## The code vocabulary is open; recovery is not
 
@@ -79,19 +77,19 @@ reaches the buyer verbatim, and nothing between the raise site and the envelope 
 a code.
 
 That openness is what makes `recovery` the field with a closed set. `Recovery`
-(`src/core/errors/codes.py:71`) is a `StrEnum` of `correctable`, `transient`, and
+(`src/core/errors/_entry.py`) is a `StrEnum` of `correctable`, `transient`, and
 `terminal` — the one transcription of the wire schema's closed set, and the one
 vocabulary in this codebase for that axis.
 
 ## An error names its code by its class
 
-`AdCPSalesAgentError` (`src/core/exceptions.py:165`) is generic in its details class, so
+`AdCPSalesAgentError` ([`src/core/exceptions.py`](../../src/core/exceptions.py)) is generic in its details class, so
 each of the 77 concrete subclasses declares its exact detail type in its type parameter
 and mypy rejects both a dict and a foreign detail class at every raise site.
 
 An error names its code by its class. There is no second way and no exception:
-`__init_subclass__` (`src/core/exceptions.py:258`) refuses at class creation a subclass
-whose `_code` the table does not classify, and `__new__` (`src/core/exceptions.py:274`)
+`__init_subclass__` (`src/core/exceptions.py`) refuses at class creation a subclass
+whose `_code` the table does not classify, and `__new__` (`src/core/exceptions.py`)
 refuses to construct a class that declares none — which is what makes
 `AdCPSalesAgentError` and `AdCPRequestSignatureError` abstract.
 
@@ -100,28 +98,28 @@ and `__new__` carried a second refusal for an `error_code=` on a class that alre
 declared one. Both halves existed for a single caller. `AdCPRequestSignatureError` was
 the only class in the tree declaring no `_code`, so the RFC 9421 verifier was the only
 raise site naming its own — which made the invariant a convention with one exception in
-it rather than a property nothing can violate. It is now the abstract parent of the 28
-request-signature classes (`src/core/exceptions.py:513` onward), each declaring its code
-like every other class here, and `error_code` is off the constructor entirely.
+it rather than a property nothing can violate. The class is now the abstract parent of
+the request-signature exceptions in `src/core/exceptions.py`. Each subclass in
+`_SIGNATURE_ERROR_BY_CODE` declares its code, and `error_code` is off the constructor entirely.
 
-Those 28 are **written out**, one class statement each, never generated from
+The subclasses (28 at the original measurement) are **written out**, one class statement each, never generated from
 `SignatureErrorCode`. The enum is derived from the SDK's taxonomy, so generating classes
 from it would let an SDK upgrade rename this seller's public error classes — silently,
 with no source line to change and no diff to review. Typed out, the same upstream change
 is an `AttributeError` at import on the line that names the member.
 
-The constructor (`src/core/exceptions.py:318`) has no `message` parameter and no
+`AdCPSalesAgentError.__init__` (`src/core/exceptions.py`) has no `message` parameter and no
 `error_code` parameter. Its keyword-only parameters are `details`, `issues`, `field`,
 `retry_after`, and `internal_detail`. `message`, `recovery`, `suggestion`, and
 `status_code` are read-only properties that resolve from `CODE_TABLE` at every read
-(`src/core/exceptions.py:376`). No instance can carry a value that disagrees with the
+(`src/core/exceptions.py`). No instance can carry a value that disagrees with the
 table by any route, assignment included, and `__str__` returns the property.
 
-`adcp_error_for` (`src/core/exceptions.py:1650`) is the one normalizer from an untyped
+`adcp_error_for` (`src/core/exceptions.py`) is the one normalizer from an untyped
 exception to a typed one. Every branch carries a type mapping and no text. A typed error
 passes through unchanged. The SDK's `SignatureVerificationError` becomes the
 request-signature class its `code` names, through the written-out
-`_SIGNATURE_ERROR_BY_CODE` table (`src/core/exceptions.py:889`) — the one seam where a
+`_SIGNATURE_ERROR_BY_CODE` table (`src/core/exceptions.py`) — the one seam where a
 code arrives as a string, because checks 1-13 run inside `adcp.signing.verifier` and it
 reports which failed the only way it can. A pydantic `ValidationError` becomes
 `AdCPInvalidRequestError` with a derived `field` and `issues[]`, and the function tests
@@ -135,12 +133,12 @@ There are exactly two ways an error reaches a buyer, and the response type says 
 
 | Lane | What the buyer gets | What builds it |
 |---|---|---|
-| Raised failure | `AdcpErrorResponse` — `status: "failed"`, the error at both `adcp_error` and `errors[0]`, and no tool payload | `AdcpErrorResponse.of` (`src/core/schemas/_base.py:872`), from the boundary's `failure_response` (`src/core/tools/_boundary.py:163`) |
-| Advisory | The tool's own success response, carrying the failure in its declared `errors[]` array | `Error.of` / `Error.from_exception` (`src/core/schemas/_base.py:251`, `:284`) at the tool |
+| Raised failure | `AdcpErrorResponse` — `status: "failed"`, the error at both `adcp_error` and `errors[0]`, and no tool payload | `AdcpErrorResponse.of` (`src/core/schemas/_base.py`), from the boundary's `failure_response` (`src/core/tools/_boundary.py`) |
+| Advisory | The tool's own success response, carrying the failure in its declared `errors[]` array | `Error.of` / `Error.from_exception` ([`src/core/schemas/_base.py`](../../src/core/schemas/_base.py)) at the tool |
 
 An implementation raises an `AdCPSalesAgentError` subclass and returns only on success.
 The boundary records the fault, builds the response once, and raises `AdcpFailure`
-(`src/core/exceptions.py:1594`) — the one exception a transport catches. Each transport
+(`src/core/exceptions.py`) — the one exception a transport catches. Each transport
 adds only its own failure marker: an HTTP status, an MCP `ToolError`, or a failed A2A
 task state. All three serialize the body with the same `to_wire` the success path uses.
 
@@ -167,15 +165,22 @@ Two consequences are worth stating, because both have gone wrong here before:
   it: the response validates, the status is `completed`, and nothing distinguishes
   "none exist" from "the source is unreachable".
 
-Six tools and one service carry an advisory site: `get_adcp_capabilities`
-(`src/core/tools/capabilities.py:131`), `get_media_buys`
-(`src/core/tools/media_buy_list.py:310`, `:498`), `sync_accounts`
-(`src/core/tools/accounts.py:455`, `:1030`), `get_media_buy_delivery`
-(`src/core/tools/media_buy_delivery.py:218`, `:342`, `:490`), `list_creatives`
-(`src/core/tools/creatives/listing.py:589`), `list_creative_formats`
-(`src/core/tools/creative_formats.py:570`, `src/core/creative_agent_registry.py:760`),
-and the targeting-capabilities service (`src/services/targeting_capabilities.py:204`).
-Each site under `src/core/tools/` names in a comment which response section it degrades.
+Examples across six tools and one service show where each degraded section comes from.
+
+- `get_adcp_capabilities` — `_get_adcp_capabilities_impl` in [`capabilities.py`](../../src/core/tools/capabilities.py)
+  exposes the advisories `describe_seller` collects in [`seller_capabilities.py`](../../src/services/seller_capabilities.py).
+- `get_media_buys` — `_persisted_value_advisory` describes unreadable stored values.
+  `_get_media_buys_impl` returns the accumulated row advisories in [`media_buy_list.py`](../../src/core/tools/media_buy_list.py).
+- `sync_accounts` — `_gate_failures_to_errors` and `_unmatched_settings_update_result`
+  report per-account failures in [`accounts.py`](../../src/core/tools/accounts.py).
+- `get_media_buy_delivery` — `get_media_buy_delivery` collects per-buy failures in
+  `advisory_errors` in [`media_buy_delivery.py`](../../src/core/tools/media_buy_delivery.py).
+- `list_creatives` — `_list_creatives_impl` returns `unreadable_status_advisories`
+  in [`creatives/listing.py`](../../src/core/tools/creatives/listing.py).
+- `list_creative_formats` — `CreativeAgentRegistry._report` and `_route_agent_failures`
+  separate catalog failures from unresolved buyer references, as in the worked case below.
+- The targeting-capabilities service builds property-list advisories in
+  `build_property_list_unsupported_advisories` in [`targeting_capabilities.py`](../../src/services/targeting_capabilities.py).
 
 ## Neither lane authors text
 
@@ -183,17 +188,17 @@ Both lanes resolve the same three graded fields from the same table, and neither
 a parameter for them.
 
 On the exception, they are read-only properties (above). On the advisory, `Error`
-(`src/core/schemas/_base.py:180`) narrows the SDK's `code: str` to `ErrorCodeT` while
+(`src/core/schemas/_base.py`) narrows the SDK's `code: str` to `ErrorCodeT` while
 carrying the parent's length constraints forward, and a `mode="before"` model validator
 overwrites `message`, `suggestion`, and `recovery` from `CODE_TABLE`
-(`src/core/schemas/_base.py:229`). `Error.of` takes `code`, `field`, `details`, and
+(`Error._derive_graded_fields` in `src/core/schemas/_base.py`). `Error.of` takes `code`, `field`, `details`, and
 `retry_after` and nothing else, so a call site cannot author a sentence — the name does
 not exist to pass. `Error.from_exception` takes the typed exception that already knows
 its code, so nothing can pair a code with another failure's details.
 
 `frozen=True` alone does not close a derived field: measured against pydantic 2.12.5,
 five routes overwrite one. So `model_copy`, `__replace__`, and `model_construct` each
-re-validate instead (`src/core/schemas/_base.py:309`), which also means
+re-validate instead (`src/core/schemas/_base.py`), which also means
 `model_copy(update={"code": X})` correctly yields X's message rather than carrying the
 previous one.
 
@@ -209,24 +214,24 @@ absent from `AdcpErrorResponse.of`, so it never serializes;
 every spelling, over `src/`, `scripts/`, and `tests/`.
 
 A details block is a declared class, never a dict. `ErrorDetails.to_wire`
-(`src/core/errors/details.py:85`) is the one projection and `_details_to_wire`
-(`src/core/exceptions.py:147`) its one call site. `ErrorProblem`
-(`src/core/errors/details.py:101`) carries a list of problems as structured facts —
+(`src/core/errors/details.py`) is the one projection and `_details_to_wire`
+(`src/core/exceptions.py`) its one call site. `ErrorProblem`
+(`src/core/errors/details.py`) carries a list of problems as structured facts —
 `code`, `subject_type`, `subject_id`, `field`, `rejected_value`, `accepted_values` — and
 declares no free-text field, so there is no slot for a sentence to move into.
 
 ## A code's group decides whether it also travels in a header
 
-Most codes reach the buyer one way: inside the response envelope. The 28
+Most codes reach the buyer one way, inside the response envelope. The
 request-signature codes reach the buyer twice. AdCP requires a refused signature to
 name its code in a `WWW-Authenticate: Signature error="<code>"` header beside the
 envelope that already carries it.
 
 `CodeEntry.group` records which family a code belongs to. `CodeGroup` has two members:
 
-- `GENERAL`, the default, for a code that needs no special transport. The 92 published
-  codes and the 9 platform codes declare nothing and take it.
-- `SIGNATURE`, which the 28 request-signature rows declare.
+- `GENERAL` is the default for a code that needs no special transport.
+  Published general codes and platform codes take it.
+- `SIGNATURE` marks the request-signature rows built by `_build_code_table`.
 
 The fact lives on the code rather than on the reader that needs it.
 `AuthChallengeResponder` reads an AdCP code off a finished response body, by which point
@@ -261,31 +266,31 @@ For how a signature refusal reaches the responder, see
 ## Field-level rejections travel in issues
 
 `issues[]` is the pin's structured field-level rejection map, and no raise site authors
-an item's text. `ErrorIssue` (`src/core/errors/issues.py:291`) extends the SDK `Issue`,
+an item's text. `ErrorIssue` (`src/core/errors/issues.py`) extends the SDK `Issue`,
 takes no `message` parameter, derives the message from its `keyword` through
-`_KEYWORD_SENTENCES` (`src/core/errors/issues.py:261`), and refuses a passed `message`
+`_KEYWORD_SENTENCES` (`src/core/errors/issues.py`), and refuses a passed `message`
 explicitly rather than leaving it to the extra mode: `message` is a required field on
 the SDK parent, and production's `extra="ignore"` otherwise accepts one silently.
 
 A pydantic error type becomes a JSON Schema keyword through `PYDANTIC_KEYWORD_MAP`
-(`src/core/errors/issues.py:149`). At import, `_verify_keyword_map_is_total`
-(`src/core/errors/issues.py:234`) verifies that the map is total in both directions over
+(`src/core/errors/issues.py`). At import, `_verify_keyword_map_is_total`
+(`src/core/errors/issues.py`) verifies that the map is total in both directions over
 `pydantic_core.ErrorType`: an unclassified member, or a stale entry pydantic no longer
 defines, raises `RuntimeError` at import instead of failing later on a buyer's error
 path. A member with no honest JSON Schema equivalent maps to `None`, which omits the
 issue rather than naming a cause the seller cannot substantiate.
 
 The pin asks for the same path twice, in two spellings, and one class owns both.
-`JsonPointer` (`src/core/errors/issues.py:78`) renders RFC 6901 for `issues[].pointer`
+`JsonPointer` (`src/core/errors/issues.py`) renders RFC 6901 for `issues[].pointer`
 and the JSONPath-lite form for the top-level `field`, and `pointer_to_field`
-(`src/core/errors/issues.py:456`) is the translation the pin makes a MUST. The exception
+(`src/core/errors/issues.py`) is the translation the pin makes a MUST. The exception
 derives `field` from `issues[0].pointer` in `__init__` when the caller passed none
-(`src/core/exceptions.py:353`), so every reader of the error sees one value.
+(`src/core/exceptions.py`), so every reader of the error sees one value.
 
 ## retry_after is clamped once
 
 The pin bounds `retry_after` at 1..3600 and requires a seller to stay inside it.
-`RETRY_AFTER_MAX` and `clamp_retry_after` (`src/core/exceptions.py:115`, `:118`) are the
+`RETRY_AFTER_MAX` and `clamp_retry_after` (`src/core/exceptions.py`) are the
 one floor and ceiling, shared by the idempotency policy's rejection branches, the egress
 attempt recorder, and the outbound error mapping. It is a spec constant, not an
 operational knob, so it is deliberately not settings-tunable.
@@ -301,19 +306,21 @@ independently while the rest answer.
 `errors: array of core/error.json`, with only `formats` required). The registry returns
 a `FormatFetchResult` carrying formats, one advisory per failed agent, and — never
 serialized — the failed agent URLs in the same order
-(`src/core/creative_agent_registry.py:142`, `:697`). The tool then decides the code and
-builds the response (`src/core/tools/creative_formats.py:137`).
+(`CreativeAgentRegistry.list_all_formats_with_errors` in
+[`src/core/creative_agent_registry.py`](../../src/core/creative_agent_registry.py)).
+`_list_creative_formats_impl` in [`src/core/tools/creative_formats.py`](../../src/core/tools/creative_formats.py)
+then decides the code and builds the response.
 
 These product obligations are what the tests and the source comments cite. They are not
 AdCP obligations: the pin permits the array and does not mandate it for this condition.
 
 | Obligation | What it requires | Where it holds |
 |---|---|---|
-| FD-ERR-01 | A failed agent yields formats from the healthy agents plus one `errors[]` entry for the failed one | `src/core/creative_agent_registry.py:753`, `src/core/tools/creative_formats.py:521` |
-| FD-ERR-02 | All agents failing yields empty `formats` plus `errors[]`, never a bare empty array | same sites; the tool omits `errors` only when the list is empty |
-| FD-ERR-03 | A registry that cannot be created raises `AdCPServiceUnavailableError`, so the failure takes the raised lane and the buyer gets `status: "failed"` | `src/core/tools/creative_formats.py:168` |
+| FD-ERR-01 | A failed agent yields formats from the healthy agents plus one `errors[]` entry for the failed one | `CreativeAgentRegistry._report` records the failure, then `_list_creative_formats_impl` returns the routed `agent_errors` |
+| FD-ERR-02 | All agents failing yields empty `formats` plus `errors[]`, never a bare empty array | `list_all_formats_with_errors` collects all failures. `_list_creative_formats_impl` omits `errors` only when the list is empty. |
+| FD-ERR-03 | A registry that cannot be created raises `AdCPServiceUnavailableError`, so the failure takes the raised lane and the buyer gets `status: "failed"` | `_list_creative_formats_impl` handles failure of `get_creative_agent_registry` |
 | FD-ERR-04 | Each entry is a spec `error.json` object with at least a code and a message | structural: `Error` derives the message from the code and `CodeEntry` refuses an empty one |
-| FD-ERR-05 | All agents succeeding leaves `errors` absent | `src/core/tools/creative_formats.py:521` (`errors=agent_errors if agent_errors else None`) |
+| FD-ERR-05 | All agents succeeding leaves `errors` absent | `_list_creative_formats_impl` (`errors=agent_errors if agent_errors else None`) |
 | FD-ERR-06 | An agent whose catalog has entries the pinned schema cannot validate yields its conforming formats plus one `AGENT_FORMATS_DISCARDED` entry with `field="formats"`; a wholly discarded catalog is reported the same way, never as an empty success | `CreativeAgentRegistry.list_all_formats_with_errors`; the entries are validated one by one through `PeerFormat` |
 
 Two further facts about this case matter more than the obligations.
@@ -321,14 +328,14 @@ Two further facts about this case matter more than the obligations.
 **One internal cause, two buyer-facing conditions.** A failed agent means different
 things depending on whether the request referenced it, and only the tool can tell —
 the registry never sees the request. `_route_agent_failures`
-(`src/core/tools/creative_formats.py:531`) splits them: when `req.format_ids` names a
+(`src/core/tools/creative_formats.py`) splits them: when `req.format_ids` names a
 format on the failed agent, the reference did not resolve, and the entry becomes
 `REFERENCE_NOT_FOUND` with `field="format_ids"`; when nobody asked for it, the agent
 merely failed during seller-side aggregation and the entry stays `AGENT_UNREACHABLE`
 with `field="formats"`, naming the response section it degrades. AdCP 3.1.1 is explicit
 about the first half — "Requested `format_id` doesn't exist, or referenced creative
 agent is unavailable / not accessible. `error.field` MUST identify which typed parameter
-failed to resolve" (`v3.1.1:docs/creative/task-reference/list_creative_formats.mdx:654`).
+failed to resolve" ([`list_creative_formats`, Error Handling, `REFERENCE_NOT_FOUND`](https://github.com/adcontextprotocol/adcp/blob/v3.1.1/docs/creative/task-reference/list_creative_formats.mdx#error-handling)).
 
 Only `AGENT_UNREACHABLE` is split this way. `AGENT_FORMATS_DISCARDED` names an agent
 that answered, so the referenced format may be among the ones it returned, and the entry
@@ -346,9 +353,9 @@ one. Correlation between an advisory and the agent that caused it travels on
 raw cause goes to the server-side log.
 
 **The admin helper is a separate path, and it degrades.**
-`list_available_formats` (`src/core/format_resolver.py:477`) returns `[]` for every
+`list_available_formats` (`src/core/format_resolver.py`) returns `[]` for every
 failure, typed or not. A comment at the site records that as deliberate: its only caller
-is the admin UI (`src/admin/blueprints/products.py:158`), which catches the SDK's
+is the admin UI (`get_creative_formats` in `src/admin/blueprints/products.py`), which catches the SDK's
 `adcp.exceptions.ADCPError` — a different class tree from `AdCPSalesAgentError` — so
 propagating a typed error there reaches no buyer and turns a degrading page into a 500.
 The obligations above are about the buyer-facing tool, not this helper.
@@ -357,10 +364,10 @@ The obligations above are about the buyer-facing tool, not this helper.
 
 | What it holds | Mechanism |
 |---|---|
-| A class cannot name a code the table does not classify | `__init_subclass__` at class creation (`src/core/exceptions.py:258`) |
-| An error cannot be built by a class that declares no code | `__new__` (`src/core/exceptions.py:274`) |
-| A code table entry cannot be blank or carry a non-status | `CodeEntry.__post_init__` (`src/core/errors/codes.py:108`) |
-| Every pydantic error type is classified, or explicitly omitted | import-time totality check (`src/core/errors/issues.py:234`) |
+| A class cannot name a code the table does not classify | `__init_subclass__` at class creation (`src/core/exceptions.py`) |
+| An error cannot be built by a class that declares no code | `__new__` (`src/core/exceptions.py`) |
+| A code table entry cannot be blank or carry a non-status | `CodeEntry.__post_init__` (`src/core/errors/_entry.py`) |
+| Every pydantic error type is classified, or explicitly omitted | `_verify_keyword_map_is_total` at import (`src/core/errors/issues.py`) |
 | A raise site cannot author message, recovery, or suggestion | no such parameter, on either lane; properties and a `mode="before"` validator |
 | `internal_detail` cannot take a string | `.ast-grep/rules/internal-detail-is-an-exception.yml` plus mypy on `src/` |
 | Business logic cannot construct a wire error directly | `tests/unit/test_architecture_no_error_construction_in_impl.py` — `Error(code=...)` literal construction under `src/core/tools/` and `src/adapters/`, with an empty cap dict, so a new site fails immediately; the sanctioned constructors are `Error.of` and `Error.from_exception` |
