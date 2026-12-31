@@ -16,7 +16,7 @@ and customize_description — all pure functions with no DB or HTTP deps.
 #
 # CHARACTERIZATION (21 tests):
 #   extract_activation_key:
-#     test_no_matching_deployment_url — locks: fallback to first live deployment
+#     test_no_matching_deployment_url — known URL refuses another destination's key
 #     test_no_deployments — locks: None for empty deployments
 #     test_missing_deployments_key — locks: None for missing key
 #     test_no_agent_url_uses_first_live — locks: first live used when no URL
@@ -42,6 +42,7 @@ from src.services.dynamic_products import (
     customize_name,
     extract_activation_key,
     generate_variant_id,
+    repair_variant_from_template,
 )
 
 OUR_AGENT_URL = "https://sales.example.com"
@@ -76,6 +77,59 @@ class TestExtractActivationKey:
         assert result["key"] == "axe_segment"
         assert result["value"] == "auto_intender_123"
 
+    def test_top_level_agent_url_matches_deployment(self):
+        """Registry signal deployments carry agent_url at the top level."""
+        signal = {
+            "deployments": [
+                {
+                    "type": "agent",
+                    "agent_url": OUR_AGENT_URL,
+                    "is_live": True,
+                    "activation_key": {
+                        "type": "key_value",
+                        "key": "axe_segment",
+                        "value": "auto_intender_123",
+                    },
+                }
+            ]
+        }
+        result = extract_activation_key(signal, OUR_AGENT_URL)
+        assert result is not None
+        assert result["key"] == "axe_segment"
+        assert result["value"] == "auto_intender_123"
+
+    def test_other_top_level_agent_url_refused(self):
+        """A known agent_url does not use a deployment addressed to another agent."""
+        signal = {
+            "deployments": [
+                {
+                    "type": "agent",
+                    "agent_url": "https://other-agent.com",
+                    "is_live": True,
+                    "activation_key": {"type": "key_value", "key": "k", "value": "v"},
+                }
+            ]
+        }
+        result = extract_activation_key(signal, OUR_AGENT_URL)
+        assert result is None
+
+    def test_equivalent_deployment_url_spellings_match(self):
+        """Trailing slash and default port spellings match the canonical agent URL."""
+        for deployment_url in (f"{OUR_AGENT_URL}/", "https://sales.example.com:443"):
+            signal = {
+                "deployments": [
+                    {
+                        "agent_url": deployment_url,
+                        "is_live": True,
+                        "activation_key": {"type": "key_value", "key": "k", "value": "v"},
+                    }
+                ]
+            }
+            result = extract_activation_key(signal, OUR_AGENT_URL)
+            assert result is not None
+            assert result["key"] == "k"
+            assert result["value"] == "v"
+
     def test_segment_id_type_matching_deployment(self):
         """segment_id activation key is returned when matching."""
         signal = {
@@ -96,7 +150,7 @@ class TestExtractActivationKey:
         assert result["segment_id"] == "seg_456"
 
     def test_no_matching_deployment_url(self):
-        """Returns None when no deployment matches our agent_url."""
+        """A known agent_url requires a matching deployment; another destination's key is not used."""
         signal = {
             "deployments": [
                 {
@@ -106,10 +160,8 @@ class TestExtractActivationKey:
                 }
             ]
         }
-        # With specific URL that doesn't match, falls back to first live
         result = extract_activation_key(signal, OUR_AGENT_URL)
-        # Fallback: uses first live deployment even without URL match
-        assert result is not None
+        assert result is None
 
     def test_not_live_deployment_skipped(self):
         """Deployment with is_live=False is not used."""
@@ -337,3 +389,94 @@ class TestCustomizeDescription:
         ak = {}
         result = customize_description("Original desc", signal, ak, "brief")
         assert result == "Original desc"
+
+
+class TestRepairVariantInventory:
+    """Repairing a legacy variant backfills inventory from the template's effective config."""
+
+    def test_repair_backfills_profile_inventory_into_legacy_config(self):
+        class _Template:
+            allowed_principal_ids = None
+            effective_implementation_config = {
+                "priority": 8,
+                "targeted_ad_unit_ids": ["111", "222"],
+                "targeted_placement_ids": ["333"],
+                "include_descendants": False,
+            }
+
+        class _Variant:
+            product_id = "tmpl_1__variant_legacy"
+            activation_key = None
+            allowed_principal_ids = None
+            inventory_profile_id = None
+            implementation_config = {"priority": 8}
+            pricing_options = [object()]
+
+        class _Repo:
+            def __init__(self, variant):
+                self.variant = variant
+
+            def lock_for_pricing_repair(self, variant_id):
+                assert variant_id == self.variant.product_id
+                return self.variant
+
+        variant = _Variant()
+        repaired = repair_variant_from_template(variant, _Template(), _Repo(variant))
+
+        assert repaired is variant
+        assert repaired.implementation_config == {
+            "priority": 8,
+            "targeted_ad_unit_ids": ["111", "222"],
+            "targeted_placement_ids": ["333"],
+            "include_descendants": False,
+        }
+
+    def test_repair_keeps_existing_inventory(self):
+        class _Template:
+            allowed_principal_ids = None
+            effective_implementation_config = {"targeted_ad_unit_ids": ["111"]}
+
+        class _Variant:
+            product_id = "tmpl_1__variant_own"
+            activation_key = None
+            allowed_principal_ids = None
+            inventory_profile_id = None
+            implementation_config = {"targeted_ad_unit_ids": ["999"]}
+            pricing_options = [object()]
+
+        class _Repo:
+            def lock_for_pricing_repair(self, variant_id):
+                raise AssertionError("nothing to repair")
+
+        variant = _Variant()
+        repaired = repair_variant_from_template(variant, _Template(), _Repo())
+
+        assert repaired is variant
+        assert repaired.implementation_config == {"targeted_ad_unit_ids": ["999"]}
+
+    def test_repair_backfills_template_channels(self):
+        class _Template:
+            allowed_principal_ids = None
+            effective_implementation_config = {}
+            channels = ["ctv"]
+
+        class _Variant:
+            product_id = "tmpl_1__variant_legacy_channels"
+            activation_key = None
+            allowed_principal_ids = None
+            inventory_profile_id = None
+            implementation_config = {}
+            pricing_options = [object()]
+            channels = None
+
+        class _Repo:
+            def __init__(self, variant):
+                self.variant = variant
+
+            def lock_for_pricing_repair(self, variant_id):
+                return self.variant
+
+        variant = _Variant()
+        repaired = repair_variant_from_template(variant, _Template(), _Repo(variant))
+
+        assert repaired.channels == ["ctv"]

@@ -119,10 +119,13 @@ PEER_CATALOG_TOOL = "list_creative_formats"
 PEER_PREVIEW_TOOL = "preview_creative"
 #: The build a seller asks a peer creative agent for when it syncs a generative creative.
 PEER_BUILD_TOOL = "build_creative"
-#: The tools a peer creative agent serves here. A control POST naming any other is
+#: The signals tool a peer signals agent serves here: the seller's own signals registry
+#: dials it over MCP when get_products generates dynamic product variants.
+PEER_SIGNALS_TOOL = "get_signals"
+#: The tools a peer agent serves here. A control POST naming any other is
 #: refused, so a mistyped tool fails where it is stored instead of as a missing tool at
 #: the seller.
-PEER_TOOLS = frozenset({PEER_CATALOG_TOOL, PEER_PREVIEW_TOOL, PEER_BUILD_TOOL})
+PEER_TOOLS = frozenset({PEER_CATALOG_TOOL, PEER_PREVIEW_TOOL, PEER_BUILD_TOOL, PEER_SIGNALS_TOOL})
 
 #: The query parameter that puts one delivery into ECHO mode (salesagent-mp53.4).
 _ECHO_PARAM = "echo"

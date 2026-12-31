@@ -18,6 +18,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import Product, Tenant
 from src.services.dynamic_products import (
     archive_expired_variants,
+    generate_variant_id,
     generate_variants_for_brief,
 )
 
@@ -65,7 +66,7 @@ def _make_signal(
     agent_url: str = OUR_AGENT_URL,
     is_live: bool = True,
     key_type: str = "key_value",
-    key: str = "axe_segment",
+    key: str = "11001",
     value: str = "auto_intender_123",
 ) -> dict:
     """Build a realistic signal dict matching the structure from signals agents."""
@@ -92,11 +93,14 @@ def _make_signal(
     }
 
 
+_UNSET = object()
+
+
 def _create_dynamic_template(
     tenant_id: str,
     product_id: str = "tmpl_001",
     name: str = "Display Template",
-    signals_agent_ids: list[str] | None = None,
+    signals_agent_ids: list[str] | None | object = _UNSET,
     max_signals: int = 5,
     countries: list[str] | None = None,
     variant_name_template: str | None = None,
@@ -104,7 +108,7 @@ def _create_dynamic_template(
     variant_ttl_days: int | None = None,
 ) -> Product:
     """Create a dynamic product template in the DB."""
-    if signals_agent_ids is None:
+    if signals_agent_ids is _UNSET:
         signals_agent_ids = ["sig_agent_1"]
     if countries is None:
         countries = ["US"]
@@ -431,6 +435,132 @@ class TestGenerateVariantsForBrief:
         # Empty signals_agent_ids → skipped in the template loop
         assert result == []
 
+    def test_template_with_all_agents_generates_variants(self, integration_db):
+        """signals_agent_ids=None (the default All Agents choice) still generates variants."""
+        from decimal import Decimal
+
+        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2291-all-agents"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1"):
+            tenant = TenantFactory(tenant_id=tenant_id)
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_001",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=None,
+                max_signals=5,
+            )
+            PricingOptionFactory(
+                product=template,
+                pricing_model="cpm",
+                currency="USD",
+                is_fixed=True,
+                rate=Decimal("12.50"),
+            )
+            signals = [_make_signal()]
+
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=signals)
+                mock_get.return_value = registry
+
+                result = asyncio.run(generate_variants_for_brief(tenant_id, "brief", OUR_AGENT_URL))
+
+        assert len(result) == 1
+        assert result[0].startswith("tmpl_001__variant_")
+
+    def test_max_signals_ignores_ineligible_signals(self, integration_db):
+        """Signals that cannot target this tenant do not consume the max_signals allowance."""
+        from decimal import Decimal
+
+        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2291-max-signals-eligible"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1"):
+            tenant = TenantFactory(tenant_id=tenant_id)
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_001",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=None,
+                max_signals=1,
+            )
+            PricingOptionFactory(
+                product=template,
+                pricing_model="cpm",
+                currency="USD",
+                is_fixed=True,
+                rate=Decimal("12.50"),
+            )
+            unmapped_signal = _make_signal(segment_id="seg_unmapped", key="named_key_not_in_mapping", value="val_0")
+            targetable_signal = _make_signal(segment_id="seg_targetable", value="val_1")
+            signals = [unmapped_signal, targetable_signal]
+
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=signals)
+                mock_get.return_value = registry
+
+                result = asyncio.run(generate_variants_for_brief(tenant_id, "brief", OUR_AGENT_URL))
+
+        assert result == [generate_variant_id("tmpl_001", targetable_signal["deployments"][0]["activation_key"])]
+
+    @pytest.mark.asyncio
+    async def test_variant_preserves_template_channels_in_channel_filter(self, integration_db):
+        """A variant copies its template's declared channels and is filtered by them."""
+        from decimal import Decimal
+
+        from tests.factories import AdapterConfigFactory, PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2993-channels"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            AdapterConfigFactory(tenant=tenant, custom_targeting_keys={"interest": "123"})
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_2993_channels",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=None,
+                max_signals=5,
+                channels=["ctv"],
+                implementation_config={"targeted_ad_unit_ids": ["111"]},
+            )
+            PricingOptionFactory(
+                product=template,
+                pricing_model="cpm",
+                currency="USD",
+                is_fixed=True,
+                rate=Decimal("12.50"),
+            )
+            signal = _make_signal(
+                segment_id="seg_2993_channels",
+                key="interest",
+                value="sports",
+                agent_url=tenant.agent_url,
+            )
+
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=[signal])
+                mock_get.return_value = registry
+
+                generated = await generate_variants_for_brief(tenant_id, "brief", tenant.agent_url)
+
+            assert len(generated) == 1
+            env.mock["dynamic_variants"].return_value = []
+            display = await env.call_impl(brief="test brief", filters={"channels": ["display"]})
+            ctv = await env.call_impl(brief="test brief", filters={"channels": ["ctv"]})
+
+        assert generated[0] not in [product.product_id for product in display.products]
+        assert generated[0] in [product.product_id for product in ctv.products]
+
 
 # ---------------------------------------------------------------------------
 # archive_expired_variants
@@ -572,3 +702,778 @@ class TestArchiveExpiredVariants:
 
         count = archive_expired_variants(tenant_id=None)
         assert count == 2
+
+
+class TestDynamicVariantPricingAndResponse:
+    """Regression tests for #2291: dynamic variants in get_products.
+
+    The generator used to hand detached, expired ORM rows to get_products, which
+    raised DetachedInstanceError on the first attribute read, and a new variant
+    had no PricingOption rows so conversion failed even when attached.
+    """
+
+    def test_generate_returns_ids_and_copies_template_pricing(self, integration_db):
+        from decimal import Decimal
+
+        from src.core.database.repositories.uow import ProductUoW
+        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2291-pricing"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_2291",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=["sig_agent_1"],
+                max_signals=5,
+            )
+            PricingOptionFactory(
+                product=template,
+                pricing_model="cpm",
+                currency="USD",
+                is_fixed=True,
+                rate=Decimal("12.50"),
+            )
+            signal = _make_signal(
+                segment_id="seg_2291", name="Auto Intenders", value="auto_2291", agent_url=tenant.agent_url
+            )
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=[signal])
+                mock_get.return_value = registry
+
+                result = asyncio.run(generate_variants_for_brief(tenant_id, "targeting brief", tenant.agent_url))
+
+            # IDs, not detached rows: the caller re-reads them inside its own UoW.
+            assert len(result) == 1
+            assert isinstance(result[0], str)
+
+            with ProductUoW(tenant_id) as uow:
+                variant = uow.products.get_by_id_with_pricing(result[0])
+                assert variant is not None
+                assert variant.is_dynamic_variant is True
+                assert len(variant.pricing_options) == 1
+                option = variant.pricing_options[0]
+                assert option.pricing_option_id == "cpm_usd_fixed"
+                assert option.pricing_model == "cpm"
+                assert option.currency == "USD"
+                assert option.is_fixed is True
+                assert option.rate == Decimal("12.50")
+
+    @pytest.mark.asyncio
+    async def test_get_products_serves_dynamic_variant(self, integration_db):
+        from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2291"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            PrincipalFactory(tenant=tenant, principal_id="principal-1")
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_2291",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=["sig_agent_1"],
+                max_signals=5,
+                allowed_principal_ids=None,
+            )
+            PricingOptionFactory(product=template)
+            signal = _make_signal(
+                segment_id="seg_2291",
+                name="Auto Intenders",
+                value="auto_2291",
+                agent_url=env.identity.tenant.agent_url,
+            )
+
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=[signal])
+                mock_get.return_value = registry
+                env.mock["dynamic_variants"].side_effect = generate_variants_for_brief
+
+                response = await env.call_impl(brief="test brief")
+
+        variant_id = generate_variant_id("tmpl_2291", signal["deployments"][0]["activation_key"])
+        variant = next((p for p in response.products if p.product_id == variant_id), None)
+        assert variant is not None
+        assert variant.pricing_options
+        assert variant.pricing_options[0].pricing_option_id == "cpm_usd_fixed"
+
+    @pytest.mark.asyncio
+    async def test_get_products_merges_refreshed_variant_once(self, integration_db):
+        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2291-merge"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_2291",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=["sig_agent_1"],
+                max_signals=5,
+            )
+            PricingOptionFactory(product=template)
+            signal = _make_signal(segment_id="seg_2291", value="auto_2291", agent_url=env.identity.tenant.agent_url)
+            variant_id = generate_variant_id("tmpl_2291", signal["deployments"][0]["activation_key"])
+
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=[signal])
+                mock_get.return_value = registry
+                env.mock["dynamic_variants"].side_effect = generate_variants_for_brief
+
+                first = await env.call_impl(brief="test brief")
+                second = await env.call_impl(brief="test brief")
+
+        for response in (first, second):
+            ids = [product.product_id for product in response.products]
+            assert ids.count(variant_id) == 1, f"variant listed {ids.count(variant_id)} times: {ids}"
+
+    @pytest.mark.asyncio
+    async def test_get_products_hides_variant_of_restricted_template(self, integration_db):
+        from src.core.database.repositories.uow import ProductUoW
+        from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2291-acl"
+        signal = _make_signal(segment_id="seg_2291", value="auto_2291")
+        variant_id = generate_variant_id("tmpl_2291", signal["deployments"][0]["activation_key"])
+
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-b") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            PrincipalFactory(tenant=tenant, principal_id="principal-a")
+            PrincipalFactory(tenant=tenant, principal_id="principal-b")
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_2291",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=["sig_agent_1"],
+                max_signals=5,
+                allowed_principal_ids=["principal-a"],
+            )
+            PricingOptionFactory(product=template)
+            signal["deployments"][0]["destination"]["agent_url"] = env.identity.tenant.agent_url
+
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=[signal])
+                mock_get.return_value = registry
+                env.mock["dynamic_variants"].side_effect = generate_variants_for_brief
+
+                hidden = await env.call_impl(brief="test brief")
+
+            hidden_ids = [product.product_id for product in hidden.products]
+            assert variant_id not in hidden_ids
+            assert "tmpl_2291" not in hidden_ids
+
+            with ProductUoW(tenant_id) as uow:
+                variant = uow.products.get_by_id_with_pricing(variant_id)
+                assert variant is not None
+                assert variant.allowed_principal_ids == ["principal-a"]
+
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-a") as env:
+            env.setup_party(tenant_id, "principal-a")
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
+                registry = AsyncMock()
+                registry.get_signals = AsyncMock(return_value=[signal])
+                mock_get.return_value = registry
+                env.mock["dynamic_variants"].side_effect = generate_variants_for_brief
+
+                allowed = await env.call_impl(brief="test brief")
+
+        allowed_ids = [product.product_id for product in allowed.products]
+        assert variant_id in allowed_ids
+        served = next(product for product in allowed.products if product.product_id == variant_id)
+        assert served.pricing_options and served.pricing_options[0].pricing_option_id == "cpm_usd_fixed"
+
+    @pytest.mark.asyncio
+    async def test_get_products_repairs_legacy_unpriced_variant_first(self, integration_db):
+        from tests.factories import AdapterConfigFactory, PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2291-legacy"
+        variant_id = "tmpl_2291__variant_legacy"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            AdapterConfigFactory(tenant=tenant, custom_targeting_keys={"interest": "123"})
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_2291",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=["sig_agent_1"],
+                max_signals=5,
+            )
+            PricingOptionFactory(product=template)
+            # An upgraded tenant's pre-#2291 variant: no pricing rows at all.
+            ProductFactory(
+                tenant=tenant,
+                product_id=variant_id,
+                is_dynamic=False,
+                is_dynamic_variant=True,
+                parent_product_id="tmpl_2291",
+                activation_key={"type": "key_value", "key": "interest", "value": "sports"},
+                allowed_principal_ids=None,
+            )
+
+            response = await env.call_impl(brief="test brief")
+
+        served = next((product for product in response.products if product.product_id == variant_id), None)
+        assert served is not None
+        assert served.pricing_options and served.pricing_options[0].pricing_option_id == "cpm_usd_fixed"
+
+    def test_real_registry_session_close_keeps_profile_and_publisher_template_graph(self, factory_session):
+        """The real registry closes the scoped session before variants are built (#2291).
+
+        A template linked to a profile whose canonical declaration comes from a publisher's
+        catalog needs ``inventory_profile`` and ``tenant.publishers[].format_options`` loaded
+        before that close, or ``template.format_contract`` raises DetachedInstanceError.
+        """
+        from src.core.database.repositories.uow import ProductUoW
+        from src.core.signals_agent_registry import SignalsAgentRegistry
+        from tests.factories import (
+            InventoryProfileFactory,
+            PricingOptionFactory,
+            ProductFactory,
+            SignalsAgentFactory,
+            TenantFactory,
+        )
+        from tests.factories.publisher import declare_format_options
+
+        tenant_id = "dyn-2291-real-registry"
+        domain = "news.psatest.com"
+        tenant = TenantFactory(tenant_id=tenant_id, subdomain="dyn-2291-real-registry")
+        declare_format_options(
+            tenant,
+            domain,
+            [{"format_option_id": "news_leaderboard", "format_kind": "image", "params": {"width": 728, "height": 90}}],
+        )
+        selector = [{"publisher_domain": domain, "selection_type": "all"}]
+        profile = InventoryProfileFactory(
+            tenant=tenant,
+            format_ids=None,
+            format_options=[{"publisher_domain": domain, "format_option_id": "news_leaderboard"}],
+            publisher_properties=selector,
+        )
+        template = ProductFactory(
+            tenant=tenant,
+            product_id="tmpl_2291_profile_pub",
+            is_dynamic=True,
+            is_dynamic_variant=False,
+            signals_agent_ids=["sig_agent_1"],
+            max_signals=5,
+            inventory_profile_id=profile.id,
+            format_ids=None,
+            format_options=None,
+            properties=selector,
+        )
+        PricingOptionFactory(product=template)
+        SignalsAgentFactory(tenant=tenant, agent_url="https://signals.example.com/mcp", enabled=True)
+        signal = _make_signal(
+            segment_id="seg_2291_profile_pub",
+            name="Profile Publisher",
+            value="pub_2291",
+            agent_url=tenant.agent_url,
+        )
+        real_registry = SignalsAgentRegistry()
+        with (
+            patch.object(SignalsAgentRegistry, "_fetch_signals_operator", AsyncMock(return_value=[signal])),
+            patch("src.services.dynamic_products.get_signals_agent_registry", return_value=real_registry),
+        ):
+            result = asyncio.run(generate_variants_for_brief(tenant_id, "targeting brief", tenant.agent_url))
+
+        assert len(result) == 1
+        with ProductUoW(tenant_id) as uow:
+            variant = uow.products.get_by_id_with_pricing(result[0])
+            assert variant is not None
+            assert variant.format_options == [{"publisher_domain": domain, "format_option_id": "news_leaderboard"}]
+
+    def test_profile_inventory_is_copied_to_generated_variant(self, factory_session):
+        """A template whose inventory lives only in its profile yields a variant with that inventory (#2291)."""
+        from src.core.database.repositories.uow import ProductUoW
+        from src.core.signals_agent_registry import SignalsAgentRegistry
+        from tests.factories import (
+            InventoryProfileFactory,
+            PricingOptionFactory,
+            ProductFactory,
+            SignalsAgentFactory,
+            TenantFactory,
+        )
+
+        tenant_id = "dyn-2291-profile-inventory"
+        tenant = TenantFactory(tenant_id=tenant_id, subdomain="dyn-2291-profile-inventory")
+        selector = [{"publisher_domain": "publisher.psatest.com", "selection_type": "all"}]
+        profile = InventoryProfileFactory(
+            tenant=tenant,
+            publisher_properties=selector,
+            inventory_config={
+                "ad_units": ["111", "222"],
+                "placements": ["333"],
+                "include_descendants": False,
+            },
+        )
+        template = ProductFactory(
+            tenant=tenant,
+            product_id="tmpl_2291_profile_inventory",
+            is_dynamic=True,
+            is_dynamic_variant=False,
+            signals_agent_ids=["sig_agent_1"],
+            max_signals=5,
+            inventory_profile_id=profile.id,
+            implementation_config={"priority": 8},
+            properties=selector,
+        )
+        PricingOptionFactory(product=template)
+        SignalsAgentFactory(tenant=tenant, agent_url="https://signals.example.com/mcp", enabled=True)
+        signal = _make_signal(
+            segment_id="seg_2291_profile_inventory",
+            name="Profile Inventory",
+            value="inv_2291",
+            agent_url=tenant.agent_url,
+        )
+        real_registry = SignalsAgentRegistry()
+        with (
+            patch.object(SignalsAgentRegistry, "_fetch_signals_operator", AsyncMock(return_value=[signal])),
+            patch("src.services.dynamic_products.get_signals_agent_registry", return_value=real_registry),
+        ):
+            result = asyncio.run(generate_variants_for_brief(tenant_id, "targeting brief", tenant.agent_url))
+
+        assert len(result) == 1
+        with ProductUoW(tenant_id) as uow:
+            variant = uow.products.get_by_id_with_pricing(result[0])
+            assert variant is not None
+            assert variant.inventory_profile_id is None
+            assert variant.implementation_config == {
+                "priority": 8,
+                "targeted_ad_unit_ids": ["111", "222"],
+                "targeted_placement_ids": ["333"],
+                "include_descendants": False,
+                "custom_targeting_keys": {
+                    "groups": [{"criteria": [{"keyId": "11001", "values": [{"name": "inv_2291"}], "exclude": False}]}]
+                },
+            }
+            assert variant.effective_implementation_config == variant.implementation_config
+
+    def test_persisted_profile_variant_repair_backfills_inventory(self, factory_session):
+        """An upgraded profile-backed variant keeps its legacy config and gains the template inventory."""
+        from src.core.database.repositories.uow import ProductUoW
+        from src.core.signals_agent_registry import SignalsAgentRegistry
+        from src.services.dynamic_products import generate_variant_id
+        from tests.factories import (
+            InventoryProfileFactory,
+            PricingOptionFactory,
+            ProductFactory,
+            SignalsAgentFactory,
+            TenantFactory,
+        )
+
+        tenant_id = "dyn-2993-profile-inventory-repair"
+        tenant = TenantFactory(tenant_id=tenant_id, subdomain="dyn-2993-profile-inventory-repair")
+        selector = [{"publisher_domain": "publisher.psatest.com", "selection_type": "all"}]
+        profile = InventoryProfileFactory(
+            tenant=tenant,
+            publisher_properties=selector,
+            inventory_config={
+                "ad_units": ["111", "222"],
+                "placements": ["333"],
+                "include_descendants": False,
+            },
+        )
+        template = ProductFactory(
+            tenant=tenant,
+            product_id="tmpl_2993_profile_inventory_repair",
+            is_dynamic=True,
+            is_dynamic_variant=False,
+            signals_agent_ids=["sig_agent_1"],
+            max_signals=5,
+            inventory_profile_id=profile.id,
+            implementation_config={"priority": 8},
+            properties=selector,
+        )
+        PricingOptionFactory(product=template)
+        signal = _make_signal(
+            segment_id="seg_2993_profile_inventory_repair",
+            name="Profile Inventory Repair",
+            value="inv_2993_repair",
+            agent_url=tenant.agent_url,
+        )
+        activation_key = signal["deployments"][0]["activation_key"]
+        variant_id = generate_variant_id(template.product_id, activation_key)
+        ProductFactory(
+            tenant=tenant,
+            product_id=variant_id,
+            is_dynamic=False,
+            is_dynamic_variant=True,
+            parent_product_id=template.product_id,
+            activation_key=activation_key,
+            implementation_config={"priority": 8},
+            allowed_principal_ids=None,
+        )
+        SignalsAgentFactory(tenant=tenant, agent_url="https://signals.example.com/mcp", enabled=True)
+        real_registry = SignalsAgentRegistry()
+        with (
+            patch.object(SignalsAgentRegistry, "_fetch_signals_operator", AsyncMock(return_value=[signal])),
+            patch("src.services.dynamic_products.get_signals_agent_registry", return_value=real_registry),
+        ):
+            result = asyncio.run(generate_variants_for_brief(tenant_id, "targeting brief", tenant.agent_url))
+
+        assert result == [variant_id]
+        with ProductUoW(tenant_id) as uow:
+            variant = uow.products.get_by_id_with_pricing(variant_id)
+            assert variant is not None
+            assert variant.inventory_profile_id is None
+            assert variant.implementation_config["priority"] == 8
+            assert variant.implementation_config["targeted_ad_unit_ids"] == ["111", "222"]
+            assert variant.implementation_config["targeted_placement_ids"] == ["333"]
+            assert variant.implementation_config["include_descendants"] is False
+            criteria = variant.implementation_config["custom_targeting_keys"]["groups"][0]["criteria"]
+            assert criteria == [{"keyId": "11001", "values": [{"name": "inv_2993_repair"}], "exclude": False}]
+            assert variant.effective_implementation_config == variant.implementation_config
+
+    def test_concurrent_pricing_backfill_creates_one_option_per_template_option(self, factory_session):
+        """Two app instances repairing the same legacy variant must not both insert pricing rows."""
+        import threading
+
+        from src.core.database.repositories.uow import ProductUoW
+        from src.services.dynamic_products import repair_variant_from_template
+        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+
+        tenant_id = "dyn-2291-concurrent"
+        template_id = "tmpl_2291_concurrent"
+        variant_id = "tmpl_2291_concurrent__variant_legacy"
+        tenant = TenantFactory(tenant_id=tenant_id)
+        template = ProductFactory(
+            tenant=tenant,
+            product_id=template_id,
+            is_dynamic=True,
+            is_dynamic_variant=False,
+            signals_agent_ids=["sig_agent_1"],
+            max_signals=5,
+        )
+        PricingOptionFactory(product=template)
+        ProductFactory(
+            tenant=tenant,
+            product_id=variant_id,
+            is_dynamic=False,
+            is_dynamic_variant=True,
+            parent_product_id=template_id,
+            allowed_principal_ids=None,
+        )
+        barrier = threading.Barrier(2)
+        errors: list[BaseException] = []
+
+        def repair() -> None:
+            try:
+                with ProductUoW(tenant_id) as uow:
+                    variant = uow.products.get_by_id_with_pricing(variant_id)
+                    tmpl = uow.products.get_by_id_with_pricing(template_id)
+                    assert variant is not None and tmpl is not None
+                    barrier.wait(timeout=30)
+                    repair_variant_from_template(variant, tmpl, uow.products)
+            except BaseException as exc:  # noqa: BLE001 - the thread assertion reports it
+                errors.append(exc)
+
+        threads = [threading.Thread(target=repair) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=60)
+
+        assert errors == []
+        with ProductUoW(tenant_id) as uow:
+            repaired = uow.products.get_by_id_with_pricing(variant_id)
+            assert repaired is not None
+            assert [option.pricing_option_id for option in repaired.pricing_options] == ["cpm_usd_fixed"]
+
+    def test_activation_key_is_merged_into_variant_booking_targeting(self, factory_session):
+        """A generated variant targets its own signal, ANDed with the template's targeting (#2291)."""
+        from src.core.database.repositories.uow import ProductUoW
+        from src.core.signals_agent_registry import SignalsAgentRegistry
+        from tests.factories import PricingOptionFactory, ProductFactory, SignalsAgentFactory, TenantFactory
+
+        tenant_id = "dyn-2291-activation-targeting"
+        tenant = TenantFactory(tenant_id=tenant_id, subdomain="dyn-2291-activation-targeting")
+        template = ProductFactory(
+            tenant=tenant,
+            product_id="tmpl_2291_activation",
+            is_dynamic=True,
+            is_dynamic_variant=False,
+            signals_agent_ids=["sig_agent_1"],
+            max_signals=5,
+            implementation_config={
+                "priority": 8,
+                "targeted_ad_unit_ids": ["111"],
+                "custom_targeting_keys": {
+                    "groups": [{"criteria": [{"keyId": "900", "values": [{"name": "existing"}]}]}]
+                },
+            },
+        )
+        PricingOptionFactory(product=template)
+        SignalsAgentFactory(tenant=tenant, agent_url="https://signals.example.com/mcp", enabled=True)
+        signal = _make_signal(
+            segment_id="seg_2291_activation",
+            name="Auto Intenders",
+            value="auto_2291",
+            key="11001",
+            agent_url=tenant.agent_url,
+        )
+        real_registry = SignalsAgentRegistry()
+        with (
+            patch.object(SignalsAgentRegistry, "_fetch_signals_operator", AsyncMock(return_value=[signal])),
+            patch("src.services.dynamic_products.get_signals_agent_registry", return_value=real_registry),
+        ):
+            result = asyncio.run(generate_variants_for_brief(tenant_id, "targeting brief", tenant.agent_url))
+
+        assert len(result) == 1
+        with ProductUoW(tenant_id) as uow:
+            variant = uow.products.get_by_id_with_pricing(result[0])
+            assert variant is not None
+            assert variant.implementation_config["targeted_ad_unit_ids"] == ["111"]
+            assert variant.implementation_config["custom_targeting_keys"] == {
+                "groups": [
+                    {
+                        "criteria": [
+                            {"keyId": "900", "values": [{"name": "existing"}], "exclude": False},
+                            {"keyId": "11001", "values": [{"name": "auto_2291"}], "exclude": False},
+                        ]
+                    }
+                ]
+            }
+
+
+class TestSignalActivationTargetingGuards:
+    """Review 8208271489: unmappable audiences, legacy repair targeting, destination match."""
+
+    def test_unmapped_named_key_and_missing_axe_include_key_are_omitted(self, factory_session):
+        from src.core.database.repositories.uow import ProductUoW
+        from src.core.signals_agent_registry import SignalsAgentRegistry
+        from tests.factories import (
+            AdapterConfigFactory,
+            PricingOptionFactory,
+            ProductFactory,
+            SignalsAgentFactory,
+            TenantFactory,
+        )
+
+        tenant_id = "dyn-2993-target-guards"
+        tenant = TenantFactory(tenant_id=tenant_id, subdomain="dyn-2993-target-guards")
+        AdapterConfigFactory(tenant=tenant, custom_targeting_keys={"interest": "123"})
+        template = ProductFactory(
+            tenant=tenant,
+            product_id="tmpl_2993_guard",
+            is_dynamic=True,
+            is_dynamic_variant=False,
+            signals_agent_ids=["sig_agent_1"],
+            max_signals=10,
+            implementation_config={"priority": 8, "targeted_ad_unit_ids": ["111"]},
+        )
+        PricingOptionFactory(product=template)
+        SignalsAgentFactory(tenant=tenant, agent_url="https://signals.example.com/mcp", enabled=True)
+        mapped_sports = _make_signal(
+            segment_id="seg_sports", name="Sports", key="interest", value="sports", agent_url=tenant.agent_url
+        )
+        mapped_auto = _make_signal(
+            segment_id="seg_auto", name="Auto", key="interest", value="auto", agent_url=tenant.agent_url
+        )
+        unknown_key = _make_signal(
+            segment_id="seg_unknown", name="Unknown", key="unknown_key", value="x", agent_url=tenant.agent_url
+        )
+        segment_without_axe = _make_signal(
+            segment_id="seg_segment", name="Segment", key_type="segment_id", value="seg_42", agent_url=tenant.agent_url
+        )
+        real_registry = SignalsAgentRegistry()
+        with (
+            patch.object(
+                SignalsAgentRegistry,
+                "_fetch_signals_operator",
+                AsyncMock(return_value=[mapped_sports, mapped_auto, unknown_key, segment_without_axe]),
+            ),
+            patch("src.services.dynamic_products.get_signals_agent_registry", return_value=real_registry),
+        ):
+            result = asyncio.run(generate_variants_for_brief(tenant_id, "targeting brief", tenant.agent_url))
+
+        assert len(result) == 2
+        with ProductUoW(tenant_id) as uow:
+            for variant_id in result:
+                variant = uow.products.get_by_id_with_pricing(variant_id)
+                assert variant is not None
+                assert variant.implementation_config["targeted_ad_unit_ids"] == ["111"]
+                criteria = variant.implementation_config["custom_targeting_keys"]["groups"][0]["criteria"]
+                assert [criterion["keyId"] for criterion in criteria] == ["123"]
+
+    @pytest.mark.asyncio
+    async def test_legacy_repair_applies_activation_targeting_without_fresh_signals(self, integration_db):
+        from src.core.database.repositories.uow import ProductUoW
+        from tests.factories import AdapterConfigFactory, PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2993-legacy-target"
+        variant_id = "tmpl_2993_legacy__variant_legacy"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            AdapterConfigFactory(tenant=tenant, custom_targeting_keys={"interest": "123"})
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_2993_legacy",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=["sig_agent_1"],
+                max_signals=5,
+                implementation_config={"targeted_ad_unit_ids": ["111"]},
+            )
+            PricingOptionFactory(product=template)
+            ProductFactory(
+                tenant=tenant,
+                product_id=variant_id,
+                is_dynamic=False,
+                is_dynamic_variant=True,
+                parent_product_id="tmpl_2993_legacy",
+                implementation_config={"targeted_ad_unit_ids": ["111"]},
+                activation_key={"type": "key_value", "key": "interest", "value": "sports"},
+                allowed_principal_ids=None,
+            )
+            # No fresh signals in this request; the catalogue read must repair targeting first.
+            env.mock["dynamic_variants"].return_value = []
+
+            response = await env.call_impl(brief="test brief")
+
+        served = next((product for product in response.products if product.product_id == variant_id), None)
+        assert served is not None
+        assert served.pricing_options and served.pricing_options[0].pricing_option_id == "cpm_usd_fixed"
+        with ProductUoW(tenant_id) as uow:
+            repaired = uow.products.get_by_id_with_pricing(variant_id)
+            assert repaired is not None
+            criteria = repaired.implementation_config["custom_targeting_keys"]["groups"][0]["criteria"]
+            assert criteria == [{"keyId": "123", "values": [{"name": "sports"}], "exclude": False}]
+
+    @pytest.mark.asyncio
+    async def test_stale_legacy_variant_with_unmapped_key_is_not_offered(self, integration_db):
+        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = "dyn-2993-legacy-unmapped"
+        variant_id = "tmpl_2993_unmapped__variant_legacy"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            template = ProductFactory(
+                tenant=tenant,
+                product_id="tmpl_2993_unmapped",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=["sig_agent_1"],
+                max_signals=5,
+                implementation_config={"targeted_ad_unit_ids": ["111"]},
+            )
+            PricingOptionFactory(product=template)
+            ProductFactory(
+                tenant=tenant,
+                product_id=variant_id,
+                is_dynamic=False,
+                is_dynamic_variant=True,
+                parent_product_id="tmpl_2993_unmapped",
+                implementation_config={"targeted_ad_unit_ids": ["111"]},
+                activation_key={"type": "key_value", "key": "interest", "value": "sports"},
+                allowed_principal_ids=None,
+            )
+            env.mock["dynamic_variants"].return_value = []
+
+            response = await env.call_impl(brief="test brief")
+
+        assert variant_id not in [product.product_id for product in response.products]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("activation_key", "label"), [(None, "none"), ({}, "empty")])
+    @pytest.mark.parametrize("reload_variant", [False, True], ids=["initial", "reloaded"])
+    async def test_stale_legacy_variant_with_missing_or_empty_key_is_not_offered(
+        self, integration_db, activation_key, label, reload_variant
+    ):
+        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.harness.product import ProductEnv
+
+        tenant_id = f"dyn-2993-key-{label}"
+        variant_id = f"tmpl_2993_key_{label}__variant_legacy"
+        static_id = f"prod_2993_static_{label}"
+        with ProductEnv(tenant_id=tenant_id, principal_id="principal-1") as env:
+            tenant = TenantFactory(tenant_id=tenant_id)
+            template = ProductFactory(
+                tenant=tenant,
+                product_id=f"tmpl_2993_key_{label}",
+                is_dynamic=True,
+                is_dynamic_variant=False,
+                signals_agent_ids=["sig_agent_1"],
+                max_signals=5,
+                implementation_config={"targeted_ad_unit_ids": ["111"]},
+            )
+            PricingOptionFactory(product=template)
+            ProductFactory(
+                tenant=tenant,
+                product_id=variant_id,
+                is_dynamic=False,
+                is_dynamic_variant=True,
+                parent_product_id=template.product_id,
+                implementation_config={"targeted_ad_unit_ids": ["111"]},
+                activation_key=activation_key,
+                allowed_principal_ids=None,
+            )
+            static_product = ProductFactory(tenant=tenant, product_id=static_id)
+            PricingOptionFactory(product=static_product)
+            # A returned ID can outlive the key between generation and the fresh catalogue read.
+            env.mock["dynamic_variants"].return_value = [variant_id] if reload_variant else []
+
+            response = await env.call_impl(brief="test brief")
+
+        ids = [product.product_id for product in response.products]
+        assert variant_id not in ids
+        assert static_id in ids
+
+    @pytest.mark.parametrize(("activation_key", "label"), [(None, "none"), ({}, "empty")])
+    def test_variant_with_missing_or_empty_key_is_refused_at_booking(self, factory_session, activation_key, label):
+        from src.core.database.repositories.product import ProductRepository
+        from src.core.exceptions import AdCPProductUnavailableError
+        from tests.factories import AdapterConfigFactory, ProductFactory, TenantFactory
+
+        tenant = TenantFactory(tenant_id=f"dyn-2993-book-{label}")
+        AdapterConfigFactory(tenant=tenant, custom_targeting_keys={"interest": "123"})
+        variant = ProductFactory(
+            tenant=tenant,
+            product_id=f"tmpl_2993_book_{label}__variant",
+            is_dynamic=False,
+            is_dynamic_variant=True,
+            implementation_config={"targeted_ad_unit_ids": ["111"]},
+            activation_key=activation_key,
+        )
+
+        with pytest.raises(AdCPProductUnavailableError) as exc_info:
+            ProductRepository(factory_session, tenant.tenant_id).line_item_config(variant)
+
+        assert exc_info.value.error_code == "PRODUCT_UNAVAILABLE"
+
+    def test_variant_books_its_activation_key_criterion(self, factory_session):
+        from src.core.database.repositories.product import ProductRepository
+        from tests.factories import AdapterConfigFactory, ProductFactory, TenantFactory
+
+        tenant = TenantFactory(tenant_id="dyn-2993-book-mapped")
+        AdapterConfigFactory(tenant=tenant, custom_targeting_keys={"interest": "123"})
+        variant = ProductFactory(
+            tenant=tenant,
+            product_id="tmpl_2993_book_mapped__variant",
+            is_dynamic=False,
+            is_dynamic_variant=True,
+            implementation_config={"targeted_ad_unit_ids": ["111"]},
+            activation_key={"type": "key_value", "key": "interest", "value": "sports"},
+        )
+
+        config = ProductRepository(factory_session, tenant.tenant_id).line_item_config(variant)
+
+        assert config["targeted_ad_unit_ids"] == ["111"]
+        assert config["custom_targeting_keys"] == {
+            "groups": [{"criteria": [{"keyId": "123", "values": [{"name": "sports"}], "exclude": False}]}]
+        }

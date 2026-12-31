@@ -393,10 +393,10 @@ any implementation runs, public or protected: the pinned enum's MUST for that co
 decides the absent case only.
 
 A seller's policy can add a requirement. When the DTO declares `brand` and the tenant's
-`brand_manifest_policy` is `require_auth`, `requires_credential(tenant)` answers `True`. The
-resolver loads the tenant first, asks that question, and refuses the anonymous caller the same
-way. The tool never sees the difference: `get_products` keeps `identity: PublicIdentity` and
-receives a `ResolvedIdentity` when the policy applies.
+`brand_manifest_policy` is anything but `public`, `requires_credential(tenant)` answers `True`.
+The resolver loads the tenant first, asks that question, and refuses the anonymous caller the
+same way. The tool never sees the difference: `get_products` keeps `identity: PublicIdentity`
+and receives a `ResolvedIdentity` when the policy applies.
 
 **The account policy is the DTO.** The boundary resolves an account when, and only when, the
 DTO declares `account` and the request carries one. A DTO that requires `account` guarantees
@@ -989,12 +989,16 @@ Replay is a property of the boundary, not of a tool. A nested call carries its o
 because a controller delegates to a service rather than re-entering the boundary. Reads take
 no key: a read is idempotent by construction, and no read schema declares one.
 
-This tree does not implement concurrent same-key requests. The intended design writes the
-attempt row before the work, so a second concurrent request observes a row whose response slot
-is empty and answers `IDEMPOTENCY_IN_FLIGHT`. It is filed as prebid/salesagent#2217, which
-carries the scenario shape: the observable state is a row, so a Given seeds an incomplete
-attempt and the When dispatches a second request with the same key — the harness needs no
-concurrency.
+This tree does not implement AdCP idempotency rule 9 (first-insert-wins). The boundary writes
+the attempt row after the work succeeds, so two concurrent requests with the same key both
+run. In `create_media_buy`, the second one to save its buy hits the unique index on
+`media_buys` and answers `IDEMPOTENCY_IN_FLIGHT` with a short `retry_after`; with
+auto-approval, its ad-server order may already exist. The other keyed tools have no such
+index. The intended design writes the attempt row before the work, in
+`src/core/tools/_boundary.py`, so a second request finds an incomplete row and is refused
+before it runs. The observable state is a row, so a test of that design needs no
+concurrency: a Given seeds an incomplete attempt row, and the When dispatches a second
+request with the same key.
 
 ## Persistence
 

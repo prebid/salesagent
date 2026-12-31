@@ -820,7 +820,7 @@ flowchart TD
     Gate -->|"ruff check"| Lint["Fix the named rule;\ncomplexity rules mean\nextract helpers"]
     Gate -->|"ruff check --config ruff-egress.toml\n(TID251)"| Egress["Route the call through the\negress seam: see An egress\nimport ban fires"]
     Gate -->|"mypy"| Types["Fix types in the files\nyou changed"]
-    Gate -->|"check_code_duplication.py"| Dry["Extract a shared helper —\nthe baseline only shrinks"]
+    Gate -->|"check_code_duplication.py"| Dry["Extract a real duplicate;\nmark a coincidental match —\nthe baseline only shrinks"]
     Gate -->|"pytest tests/unit/"| Unit{"Is it a\ntest_architecture_* test?"}
     Unit -->|Yes| Guard["A structural guard fired:\nsee A structural guard fails"]
     Unit -->|No| Test["Fix the code or the test —\nnever skip it"]

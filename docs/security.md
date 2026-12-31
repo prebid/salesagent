@@ -94,7 +94,16 @@ Tenant users have access to specific tenants through the `User` model. On admin 
 
 A route is admin-only when it is decorated `require_tenant_access(role=UserRole.ADMIN)` (the least role the route needs). The role follows what the request can change: the SSO connection test is admin-only because a successful test turns SSO on, and it is a `POST` so a link from another site cannot start one. A refusal is a 403, in the form that [Tenant access guard](#tenant-access-guard) describes. The Users page adds people as viewers by default; admins choose a role when adding someone and can change it later. A person who signs in from an authorized domain without an invitation becomes an admin. So does a person on the authorized email list who signs in through the deployment's OAuth client. That is why changing those lists is admin-only. The Users page refuses to demote or deactivate a tenant's last active admin. Super admins signed in through the deployment's own sign-in pass every check; a session from a tenant's SSO never counts as a super admin.
 
-Some tenant routes check the tenant inline or not at all instead of using `require_tenant_access`, so they do not get these checks. #2233 and #2496 track them, and the `EXEMPT` set in `tests/unit/test_architecture_admin_tenant_scoping.py` names each one.
+`tests/unit/test_architecture_admin_tenant_scoping.py` checks that every admin route with `<tenant_id>` in its URL carries `require_tenant_access`, an API key check, or `require_auth(admin_only=True)`. Only the first applies the user and role checks above. Its `EXEMPT` set holds only the login entry points, where the caller has no session yet, and it may only shrink.
+
+That guard grades every rule of the admin `url_map`, including the rules that take no `<tenant_id>`. A rule passes when its view carries a decorator that checks tenant membership, an API key, or super admin. A membership check on a rule without `<tenant_id>` fails the guard. Every other rule without `<tenant_id>` needs a row in one of two lists in the guard, and each row states a reason:
+
+- `PUBLIC` names each rule whose view carries no access decorator.
+- `SESSION_ONLY_ROUTES` names each rule whose view carries `require_auth()` and nothing stronger.
+
+A third list, `GET_WRITES`, names the tenant routes that are known to write stored state on a `GET`. Each row states the role that the `GET` runs at and the issue that tracks the write.
+
+When you add an admin route, give it an access decorator. A route that is public on purpose needs a `PUBLIC` row with its reason.
 
 ### Principal isolation
 
