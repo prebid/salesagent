@@ -13,6 +13,7 @@ from pytest_bdd import given, parsers, then, when
 
 from tests.bdd.steps._outcome_helpers import WIRE_MISSING, wire_absent, wire_field, wire_lookup
 from tests.bdd.steps.generic._account_resolution import ensure_tenant_principal
+from tests.bdd.steps.generic._dispatch import gate_and_record
 from tests.bdd.steps.generic.given_auth import _seed_account_for_principal
 from tests.bdd.steps.generic.then_payload import register_boundary_handler
 from tests.bdd.steps.generic.when_request import when_request_unfiltered
@@ -112,6 +113,7 @@ def _controller_page(ctx: dict, sandbox: bool, cursor: str | None = None) -> dic
         "name_search": "Pagination Integrity Format",
         "pagination": {"max_results": 1, **({"cursor": cursor} if cursor else {})},
     }
+    gate_and_record(request)
     result = ctx["client"].call("list_creative_formats", request, ctx["transport"])
     assert result.wire_response and "formats" in result.wire_response, result
     return result.wire_response
