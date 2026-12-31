@@ -1281,6 +1281,7 @@ Feature: BR-UC-003 Update Media Buy
     And the operation should fail
     And the error should include "suggestion" field
     And the error code should be "SERVICE_UNAVAILABLE"
+    And the error recovery should be "transient"
     And the ad server received no update call
     # LOCAL ADDITION: POST-F1, nothing reached the ad server. The agent being down fails the
     # whole sync (a transient error propagates, creatives/_sync.py), so no creative is named;
@@ -1308,10 +1309,7 @@ Feature: BR-UC-003 Update Media Buy
     And package "pkg_001" holds a budget of 5000 and is not paused
     When the Buyer Agent sends the update_media_buy request
     Then the operation should fail
-    # The refusal names the creative that failed with its code. Its code and recovery are
-    # today's, SERVICE_UNAVAILABLE and transient; when #2906 graduates -ext-k-creative-named,
-    # this line becomes that scenario's correctable refusal.
-    And the SERVICE_UNAVAILABLE refusal's problems are exactly:
+    And the CREATIVE_VALIDATION_FAILED_GENERIC refusal's problems are exactly:
     | subject_type | subject_id      | code                |
     | creative     | inline-cr-ext-k | REFERENCE_NOT_FOUND |
     And the ad server received no update call
@@ -1320,10 +1318,8 @@ Feature: BR-UC-003 Update Media Buy
     When the Buyer Agent reads media buy "mb_existing" back with get_media_buys
     Then the package "pkg_001" should report creative approvals for exactly []
 
-  # LOCAL ADDITION: POST-F2 when one inline creative fails on its own and the agent answers. The
-  # failure is the buyer's input, so the refusal is correctable, and details.problems names the
-  # creative with the code its entry carries. Strict xfail against #2906: today the refusal is
-  # SERVICE_UNAVAILABLE, recovery transient.
+  # LOCAL ADDITION: POST-F2. The agent answered. The buyer can correct the unpublished
+  # format, and details.problems identifies the creative and its specific failure (#2906).
   @T-UC-003-ext-k-creative-named @extension @ext-k @error @post-f1 @post-f2
   Scenario: Creative sync failure -- the inline creative that failed is named with its code
     Given a valid update_media_buy request with:
@@ -1338,13 +1334,11 @@ Feature: BR-UC-003 Update Media Buy
     And the package exists in the media buy
     When the Buyer Agent sends the update_media_buy request
     Then the operation should fail
-    And the refusal is correctable, and its problems are exactly:
+    And the error recovery should be "correctable"
+    And the CREATIVE_VALIDATION_FAILED_GENERIC refusal's problems are exactly:
     | subject_type | subject_id      | code                |
     | creative     | inline-cr-ext-k | REFERENCE_NOT_FOUND |
     And the ad server received no update call
-    # POST-F1: System state unchanged
-    # POST-F2: Error explains sync failure
-    # POST-F3: Suggestion to retry
 
   @T-UC-003-ext-l @extension @ext-l @error @post-f1 @post-f2 @post-f3
   Scenario: Package not found -- package_id not in media buy
