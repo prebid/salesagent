@@ -44,6 +44,7 @@ from tests.storyboard import collected, corrected_vectors
 from tests.storyboard.bundle import materialize_bundle as _materialize_bundle
 from tests.storyboard.catalog import catalog_boundaries, storyboard_reset
 from tests.storyboard.sandbox_accounts import correct_sandbox_accounts
+from tests.storyboard.security_checks import require_security_checks
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RUNNER_DIR = Path(__file__).parent / "runner"
@@ -701,29 +702,6 @@ def _drain_grading_replay_rows() -> None:
         session.commit()
 
 
-# TRACK_ORDER in the SDK omits "security" from the per-step record.
-# The summary still reports both failures and the executed storyboard IDs.
-_REQUIRED_SECURITY = frozenset({"comply_controller_mode_gate", "security_baseline"})
-
-
-def _require_security_checks(protocol: str, summary: dict[str, Any], checks: list[dict[str, Any]]) -> None:
-    for check in checks:
-        if check["storyboard_id"] in _REQUIRED_SECURITY:
-            check.update(status="fail", reason_kind="lost_pass")
-    for missing in sorted(_REQUIRED_SECURITY.difference(summary.get("storyboards_executed", []))):
-        checks.append(
-            {
-                "protocol": protocol,
-                "track": "security",
-                "storyboard_id": missing,
-                "step_id": "required_execution",
-                "status": "fail",
-                "reason_kind": "lost_pass",
-                "reason": "The runner did not execute this required security storyboard.",
-            }
-        )
-
-
 def _collect_checks(protocol: str) -> list[dict[str, Any]]:
     """One entry per (protocol, track, storyboard_id, step_id): a failure or a skip.
 
@@ -775,7 +753,7 @@ def _collect_checks(protocol: str) -> list[dict[str, Any]]:
     # Both pass ratchets apply only to measured runs. A missing real report must fail.
     if str(summary.get("agent_url", "")).startswith("stub://"):
         return checks
-    _require_security_checks(protocol, summary, checks)
+    require_security_checks(protocol, summary, checks)
     if (breach := _below_pass_floor(protocol, summary)) is not None:
         checks.append(breach)
     required = json.loads((_REPO_ROOT / "tests/storyboard/passing_steps.json").read_text())[protocol]

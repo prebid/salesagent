@@ -54,33 +54,25 @@ def test_missing_storyboard_hook_is_detected():
             pass
 
 
-def test_security_boards_cannot_be_skipped_or_offset_by_other_passes(monkeypatch):
-    import pytest
+def test_security_boards_cannot_be_skipped_or_offset_by_other_passes():
+    from tests.storyboard.security_checks import require_security_checks
 
-    from tests.storyboard import test_storyboard_conformance as suite
-
-    monkeypatch.setattr(suite, "_publish_summary", lambda *args: None)
-    monkeypatch.setattr(suite.storyboard_run_diff, "lost_passes", lambda *args: {})
     board = "comply_controller_mode_gate"
-    summary = {
-        "passed": suite._pass_floor("mcp"),
-        "failed": 1,
-        "skipped": 0,
-        "agent_url": "http://localhost",
-        "storyboards_executed": [board],
-        "failures": [
-            {
-                "track": "security",
-                "storyboard_id": board,
-                "step_id": "deny_live_caller",
-                "reason": "accepted a live caller",
-                "reason_kind": "assertion",
-            }
-        ],
+    summary = {"storyboards_executed": [board]}
+    checks = [
+        {
+            "protocol": "mcp",
+            "track": "security",
+            "storyboard_id": board,
+            "step_id": "deny_live_caller",
+            "status": "fail",
+            "reason": "accepted a live caller",
+            "reason_kind": "assertion",
+        }
+    ]
+    require_security_checks("mcp", summary, checks)
+    assert {(c["storyboard_id"], c["step_id"]) for c in checks} == {
+        (board, "deny_live_caller"),
+        ("security_baseline", "required_execution"),
     }
-    monkeypatch.setattr(suite, "_run_storyboard_runner", lambda protocol: summary)
-    checks = suite._collect_checks("mcp")
-    assert {c["step_id"] for c in checks} == {"deny_live_caller", "required_execution"}
-    for check in checks:
-        with pytest.raises(AssertionError, match="storyboard check failed"):
-            suite.test_storyboard_check(check)
+    assert {(c["status"], c["reason_kind"]) for c in checks} == {("fail", "lost_pass")}

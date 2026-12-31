@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from tests.storyboard import test_storyboard_conformance as suite
+from tests.storyboard.corrected_vectors import corrected_compliance_tree
 from tests.unit._storyboard_guard_env import DIST, requires_pinned_bundle
 
 _SIGNING = Path("test-vectors/request-signing")
@@ -18,12 +18,11 @@ _STUBS = {
 
 
 @pytest.fixture
-def graded(tmp_path, monkeypatch):
+def graded(tmp_path):
     assert DIST is not None
     source = tmp_path / "published" / "compliance"
     shutil.copytree(DIST, source)
-    monkeypatch.setattr(suite, "_bundle_path", lambda _: str(source))
-    return Path(suite._graded_compliance_dir())
+    return Path(corrected_compliance_tree(source, tmp_path / "published-corrected" / "compliance"))
 
 
 @requires_pinned_bundle
