@@ -1130,7 +1130,7 @@ def _update_media_buy_impl(
                     )
 
                 property_targeting_violations: list[str] = []
-                for pkg_update in req.packages:
+                for pkg_update in req.packages or []:
                     if (
                         pkg_update.targeting_overlay is None
                         or pkg_update.targeting_overlay.property_list is None
