@@ -33,17 +33,11 @@ RUN echo 'path-exclude /usr/share/doc/*' > /etc/dpkg/dpkg.cfg.d/01_nodoc \
 
 COPY --from=uv /uv /uvx /bin/
 
-# Node 20 for the `storyboard` tox env: the AdCP conformance runner is the real
-# @adcp/sdk CLI (a Node binary), driven as a subprocess by tests/storyboard/.
-# It has to live in THIS image because the runner and pytest must share a
-# container — the runner talks to the agent at proxy:8000, in-network, the same
-# way every other suite reaches its services by name.
-#
-# Copied from the official image rather than apt-installed: bookworm ships Node
-# 18, and the runner's package-lock.json is resolved against 20 (matching the
-# CI job's actions/setup-node). The node_modules themselves are NOT baked in —
-# they come from `npm ci` in the env's commands_pre, over the /app bind mount,
-# so the pinned lockfile stays the single source of truth.
+# The storyboard tests launch the @adcp/sdk CLI from pytest inside this
+# container so both can reach the agent on the Compose network.
+# Use Node and npm from the pinned node stage above when regenerating
+# tests/storyboard/runner/package-lock.json. The storyboard tox environment
+# runs `npm ci` on the /app bind mount before the tests start.
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
