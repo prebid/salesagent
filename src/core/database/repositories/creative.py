@@ -440,6 +440,15 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         creative.data = data
         attributes.flag_modified(creative, "data")
 
+    def record_verification(self, creative: Creative, evidence: dict) -> None:
+        """Replace the last evaluation, including clearing observations absent on recheck."""
+        updated = dict(creative.data or {})
+        updated.pop("audit_observations", None)
+        updated.pop("provenance_receipt", None)
+        updated.update(evidence)
+        if updated != creative.data:
+            self.update_data(creative, updated)
+
     def flush(self) -> None:
         """Flush pending changes to the database without committing."""
         self._session.flush()
@@ -461,12 +470,18 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         self._session.add(review)
         return review
 
-    def assigned_policies(self, creative_id: str, principal_id: str) -> list[dict]:
+    def assigned_products(
+        self, creative_id: str, principal_id: str, *, sandbox_account_id: str | None
+    ) -> list[Product]:
         """Resolve only this principal's existing package bindings on a library replacement."""
         from src.core.database.repositories.media_buy import MediaBuyRepository
         from src.core.database.repositories.product import ProductRepository
 
         pairs = MediaBuyRepository(self._session, self._tenant_id).buy_packages_of_creative(creative_id, principal_id)
+        if sandbox_account_id is not None and any(buy.account_id != sandbox_account_id for buy, _ in pairs):
+            from src.core.exceptions import AdCPValidationError
+
+            raise AdCPValidationError(field="account")
         ids = {
             package.package_config["product_id"]
             for _, package in pairs
@@ -475,7 +490,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         if not ids:
             return []
         products = ProductRepository(self._session, self._tenant_id).list_by_ids(list(ids))
-        return [product.creative_policy or {} for product in products]
+        return list(products)
 
     # ------------------------------------------------------------------
     # Cross-model lookups (shared by admin and _impl)

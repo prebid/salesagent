@@ -413,7 +413,7 @@ def pending_media_buy_with_approved_creative(pending_media_buy_with_package):
     from src.core.database.models import Principal as DBPrincipal
     from src.core.database.models import Tenant as DBTenant
     from tests.factories import CreativeAssignmentFactory, CreativeFactory, MediaBuyFactory
-    from tests.factories.creative_asset import make_legacy_image_assets
+    from tests.helpers.media_buy_approval import uploadable_creative
 
     data = pending_media_buy_with_package
     # The parent fixture bound every factory to its (committed) session; reuse it so the
@@ -428,13 +428,12 @@ def pending_media_buy_with_approved_creative(pending_media_buy_with_package):
         select(DBMediaBuy).filter_by(tenant_id=data["tenant_id"], media_buy_id=data["media_buy_id"])
     ).first()
 
-    creative = CreativeFactory(
+    creative = uploadable_creative(
+        CreativeFactory,
         tenant=tenant,
         principal=principal,
         creative_id="cre_concept_enrichment",
         status="approved",
-        format="display_300x250",
-        data={"assets": make_legacy_image_assets(url="https://example.com/ad.jpg")},
     )
     CreativeAssignmentFactory(creative=creative, media_buy=mb, package_id=data["package_id"])
 
@@ -551,3 +550,26 @@ class TestExecuteApprovedEnrichesSellerConcept:
             assert creative_id in returned, (
                 f"list_creatives concept_ids filter did not return the enriched creative; got {returned!r}"
             )
+
+
+def test_approval_checks_current_provenance_policy(pending_media_buy_with_approved_creative):
+    """The product tightened its policy after submission. Do not book the order."""
+    from sqlalchemy import select
+
+    from src.core.database.models import Product
+    from src.core.exceptions import AdCPProvenanceRequiredError
+    from tests.factories import MediaBuyFactory
+    from tests.factories.product import provenance_policy
+
+    data = pending_media_buy_with_approved_creative
+    session = MediaBuyFactory._meta.sqlalchemy_session
+    product = session.scalars(
+        select(Product).filter_by(tenant_id=data["tenant_id"], product_id="guaranteed_display")
+    ).one()
+    product.creative_policy = provenance_policy()
+    session.commit()
+    result = run_approval(data["media_buy_id"], data["tenant_id"])
+    assert isinstance(result.error, AdCPProvenanceRequiredError), result.error
+    assert result.error.field == "packages[0].creative_ids[0]"
+    assert result.error.details.creative_id == data["creative_id"]
+    assert result.error.details.product_id == "guaranteed_display"

@@ -3226,11 +3226,11 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # that has one (src/core/schemas/creative.py), so each per-creative entry
             # carries a creative-status member on the wire; the scenario grades live on
             # every transport.
-            # Graduated: the four storyboard provenance scenarios (#1858). Production
+            # Graduated: the storyboard provenance scenarios (#1858, #2877). Production
             # refuses a creative that does not meet the product's provenance policy with
             # the pin's PROVENANCE_REQUIRED / _DIGITAL_SOURCE_TYPE_MISSING /
-            # _DISCLOSURE_MISSING codes (check_provenance_policy,
-            # src/core/tools/creatives/_validation.py) instead of appending a warning, and
+            # _DISCLOSURE_MISSING and _CLAIM_CONTRADICTED codes
+            # (src/core/creative_provenance.py), and
             # Creative.provenance inherits the pinned core/provenance.json shape, so the
             # corrected resubmission is accepted.
             # Error-path scenarios: production returns plain-string errors[] instead of a
@@ -6525,6 +6525,9 @@ _UC006_WIRED_SCENARIOS = frozenset(
         "T-UC-006-partition-generative",
         "T-UC-006-partition-idempotency-key",
         "T-UC-006-partition-provenance",
+        "T-UC-006-provenance-off-list",
+        "T-UC-006-provenance-no-list",
+        "T-UC-006-provenance-sandbox",
         "T-UC-006-boundary-assignment-format",
         "T-UC-006-boundary-assignment-package",
         "T-UC-006-boundary-creative-scope",

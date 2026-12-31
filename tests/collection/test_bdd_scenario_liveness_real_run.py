@@ -1,9 +1,8 @@
 """Real-run proof for tests/bdd/scenario_liveness.py.
 
 The pure-logic tests live in ``tests/unit/test_architecture_bdd_scenario_liveness.py``.
-This file is the grounding the parent finding demands: the liveness artifact must be
-emitted from an ACTUAL BDD run, and a scenario with genuinely unbound steps must be
-recorded as such — not asserted against hand-constructed dataclasses.
+These tests check the liveness artifact emitted by an actual BDD run, including
+the step bindings for every scenario in each slice.
 
 Reads the artifact the suite's own BDD sessions published (``load_run``), and grades two
 slices of it. Each slice is selected by something a PROVENANCE RETAG CANNOT MOVE — a
@@ -14,8 +13,8 @@ routing marker for UC-006, the scenarios' own identity-tag prefix for UC-005:
   Its ``@storyboard-v3.1`` members all landed real step definitions and now all pass
   for real — the multi-format-sync-status and the four provenance gaps that used to be
   ledgered graduated once production emitted the per-creative ``status`` and the pin's
-  ``PROVENANCE_*`` codes. Proves ``steps_bound=True``/live-pass for a whole slice,
-  alongside the one member of it that IS still dormant (third test below).
+  ``PROVENANCE_*`` codes. Proves ``steps_bound=True``/live-pass for the whole slice,
+  including the previously dormant verifier contradiction.
 * UC-005's ``T-UC-005-storyboard-*`` scenarios, selected by that identity-tag PREFIX
   because UC-005 carries no routing marker of its own. Proves
   ``steps_bound=True``/``harness_wired=True`` for scenarios that aren't dormant,
@@ -213,8 +212,6 @@ def _assert_ledgered_or_live(scenarios: Mapping[str, dict], graded_ids: set[str]
     expected_ledgered = graded_ids & set(ledger)
     for scenario_id in sorted(graded_ids):
         record = _graded(scenarios, scenario_id)
-        # Every graded scenario has real steps bound — the dormant/unbound axis is
-        # graded separately, on the one member that genuinely is dormant.
         assert record["steps_bound"] is True, f"{scenario_id} unexpectedly reports steps_bound=False"
         assert record["unbound_steps"] == [], f"{scenario_id} unexpectedly reports unbound step text"
         if scenario_id in expected_ledgered:
@@ -331,21 +328,9 @@ def test_real_run_records_uc005_scenarios_as_ledgered_or_live() -> None:
 def test_provenance_tag_is_a_recorded_field_not_a_collection_filter() -> None:
     """A ``@schema-v3.1`` retag must not delete a scenario from the measurement.
 
-    ``scenario_liveness._TAG`` is used at ``pytest_bdd_before_scenario`` as an
-    early-``return`` COLLECTION FILTER, so every UC-006 scenario carrying
-    ``@schema-v3.1`` instead is invisible to the artifact — the instrument reports on a
-    population that a tag edit can silently shrink. A later change converts that filter
-    into a recorded field: membership is the scenario's ``@T-*`` identity tag
-    (which a provenance retag cannot move), and the provenance tags are carried
-    on the record as data.
-
-    Graded on the WHOLE slice and on what the artifact says about each member,
-    with the non-storyboard subset asserted non-empty as the premise. One member is
-    genuinely DORMANT today (pytest-bdd raises ``StepDefinitionNotFoundError`` on
-    its first Given), so honest measurement must report it ``steps_bound=False``
-    with the unbound step named — the exact fact the old filter hid. The rest are
-    wired, and the record must say THAT: a retag can neither hide a scenario nor
-    invent dormancy for one that runs.
+    Every UC-006 routing scenario must appear in the artifact under its own
+    identity tag. Retagging a scenario must preserve that record and its step
+    bindings, including the verifier contradiction exercised against the peer.
 
     The non-storyboard subset used to be a frozen PAIR of ids here, and the AdCP
     3.2.1 pin grew it to five by withdrawing ``@storyboard-v3.1`` from
@@ -365,20 +350,6 @@ def test_provenance_tag_is_a_recorded_field_not_a_collection_filter() -> None:
         "tag can delete a scenario from the measurement"
     )
 
-    unbound_given = {
-        "T-UC-006-storyboard-provenance-claim-contradicted": (
-            'the Buyer Agent submits a creative claiming digital_source_type "digital_capture"'
-        ),
-    }
-    # The dormancy half's subject is named by identity (a provenance retag cannot move
-    # it), but a rename or a wiring-up can: assert the named scenario is still in the
-    # slice, so that half going ungraded is a failure rather than a quietly skipped
-    # branch of the loop below.
-    assert set(unbound_given) <= _identity_tags(slice_scenarios), (
-        f"{sorted(set(unbound_given) - _identity_tags(slice_scenarios))} is no longer a "
-        f"{UC006_MARKER} member — the dormancy half of this grader has no subject"
-    )
-
     scenarios = _measured_scenarios()
 
     for scenario in slice_scenarios:
@@ -387,25 +358,6 @@ def test_provenance_tag_is_a_recorded_field_not_a_collection_filter() -> None:
         record = _graded(scenarios, scenario.identifier)
         # The provenance tag is DATA on the record, not the membership predicate.
         assert set(record["tags"]) == {t.lstrip("@") for t in scenario.tags}
-        if scenario.identifier in unbound_given:
-            # Dormancy, measured — this is what the collection filter used to hide.
-            assert record["steps_bound"] is False
-            assert unbound_given[scenario.identifier] in record["unbound_steps"]
-            assert all(o["outcome"] == "xfailed" for o in record["observations"])
-            assert all(o["reason_category"] == "no_steps_bound" for o in record["observations"])
-            # Dormancy is reported AS dormancy and never laundered into the
-            # curated-gap bucket: a scenario nobody wired has graded nothing, and
-            # "ledgered" would claim a production gap it never reached.
-            assert record["ledgered"] is False
-            # ``harness_wired`` answers "did a step body run", and the feature's
-            # Background steps ARE bound, so they run before pytest-bdd reaches
-            # this scenario's unbound Given — the same partly-dormant case
-            # tests/unit/test_architecture_bdd_scenario_liveness.py::
-            # test_harness_wired_follows_what_ran_not_the_category pins. The
-            # dormancy is carried by steps_bound/unbound_steps above, which is
-            # the field that cannot be confused by a Background.
-            assert record["harness_wired"] is True
-        else:
-            # Wired and running: the record says so, whatever its provenance tag.
-            assert record["steps_bound"] is True
-            assert not record["unbound_steps"]
+        assert record["steps_bound"] is True
+        assert record["harness_wired"] is True
+        assert not record["unbound_steps"]

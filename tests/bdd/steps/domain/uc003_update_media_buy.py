@@ -3398,6 +3398,9 @@ def _name_account(ctx: dict, *, sandbox: bool) -> None:
     from tests.bdd.steps.generic.given_auth import _seed_account_for_principal
 
     _seed_account_for_principal(ctx, sandbox=sandbox)
+    # These scenarios exercise updates within the named account.
+    ctx["existing_media_buy"].account_id = ctx["account_ref"].account_id
+    ctx["env"]._commit_factory_data()
     ref = {"account_id": ctx["account_ref"].account_id}
     ctx["account_ref"] = ref
     if "update_kwargs" in ctx:
@@ -3844,3 +3847,13 @@ def then_readback_revision_above(ctx: dict, label: str, floor: int) -> None:
     assert _is_wire_integer(reported) and reported > floor, (
         f"get_media_buys reports media buy {label!r} at revision {reported!r}; the update must have moved it past {floor}"
     )
+
+
+@given("the update names a different sandbox account")
+def given_different_sandbox_account(ctx: dict) -> None:
+    from tests.bdd.steps.generic.given_auth import _seed_account_for_principal
+
+    _seed_account_for_principal(ctx, sandbox=True)
+    account_id = ctx["account_ref"].account_id
+    assert account_id != ctx["existing_media_buy"].account_id
+    ctx["update_kwargs"]["account"] = {"account_id": account_id}

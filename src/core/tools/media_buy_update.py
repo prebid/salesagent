@@ -19,7 +19,7 @@ from adcp.server.helpers import MEDIA_BUY_STATE_MACHINE, is_terminal_status
 from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from adcp.types import MediaBuyStatus
 
-from src.core.creative_provenance import check_assignment
+from src.core.creative_provenance import AssignmentChecks
 from src.core.tools._media_buy_status import UNSUPPORTED_ACTIONS, seller_valid_actions
 from src.core.tools._media_buy_transitions import advance_past_pending_creatives
 from src.core.tools.media_buy_list import _compute_status
@@ -591,7 +591,7 @@ def _validate_creatives_for_assignment(
     contract: "FormatContract | None",
     field: str,
     product_name: str | None = None,
-    sandbox: bool = False,
+    checks: AssignmentChecks,
 ) -> None:
     """Validate a set of creatives is assignable to a package.
 
@@ -746,8 +746,9 @@ def _validate_creatives_for_assignment(
             ),
         )
 
-    for creative in creatives_list:
-        check_assignment(creative, [product], local_only=sandbox)
+    for index, cid in enumerate(creative_ids):
+        reference = f"{field}[{index}]" + (".creative_id" if field.endswith("creative_assignments") else "")
+        checks.add(found_by_id[cid], product, reference=reference)
 
 
 def _validated_package_budget(uow: "MediaBuyUoW", req: UpdateMediaBuyRequest, pkg_update: Any, pkg_index: int) -> float:
@@ -838,6 +839,9 @@ def _verify_principal(
 
     # Fetch the media buy (raises AdCPMediaBuyNotFoundError if absent)
     media_buy = repo.get_by_id_or_raise(media_buy_id)
+
+    if identity.in_sandbox and identity.account is not None and media_buy.account_id != identity.account.account_id:
+        raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
 
     if media_buy.principal_id != principal_id:
         # Log security violation
@@ -1238,6 +1242,7 @@ def _update_media_buy_impl(
 
             # Handle package-level updates
             if req.packages:
+                checks = AssignmentChecks()
                 # Every package's creatives first: they can refuse the request, and nothing has
                 # reached the ad server yet. update_media_buy.mdx (v3.2.7) § Compatibility
                 # transaction boundary: "The seller validates the complete post-update state
@@ -1267,7 +1272,7 @@ def _update_media_buy_impl(
                             pkg_update.creative_ids,
                             uow=uow,
                             principal_id=principal_id,
-                            sandbox=identity.in_sandbox,
+                            checks=checks,
                             product=product,
                             contract=contract,
                             field=package_field_path("creative_ids", pkg_index),
@@ -1462,7 +1467,7 @@ def _update_media_buy_impl(
                             [ca.creative_id for ca in pkg_update.creative_assignments],
                             uow=uow,
                             principal_id=principal_id,
-                            sandbox=identity.in_sandbox,
+                            checks=checks,
                             product=ca_product,
                             contract=ca_contract,
                             field=package_field_path("creative_assignments", pkg_index),
@@ -1570,6 +1575,10 @@ def _update_media_buy_impl(
 
                         # Track in affected_packages
                         _package_changes(changes_by_package, pkg_update.package_id)
+
+                if checks.plans:
+                    assert uow.creatives is not None
+                    checks.run(uow.creatives, sandbox=identity.in_sandbox)
 
             # Then the flight, and every package the ad server loop below names, before anything
             # reaches the ad server, for the transaction boundary cited above: a refusal that fires

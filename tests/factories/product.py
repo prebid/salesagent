@@ -270,3 +270,14 @@ class PricingOptionRequestFactory(_RequestFactory):
     currency = "USD"
     # V3: the pre-V3 "rate" key is rejected by the local union members.
     fixed_price = 5.0
+
+
+def provenance_policy(**overrides: object) -> dict:
+    """Complete core/creative-policy.json policy for booking and sync tests."""
+    return {
+        "co_branding": "none",
+        "landing_page": "any",
+        "templates_available": False,
+        "provenance_required": True,
+        **overrides,
+    }

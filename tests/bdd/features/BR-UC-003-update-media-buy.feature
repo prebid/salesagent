@@ -3807,3 +3807,38 @@ Feature: BR-UC-003 Update Media Buy
       | boundary                                  | outcome                                    |
       | tenant flag true (submitted task envelope) | submitted task envelope (awaiting approval) |
       | adapter flag true (submitted task envelope) | submitted task envelope (awaiting approval) |
+
+  # core/creative-policy.json (3.2.7), both reference forms bind the stored creative.
+  @T-UC-003-provenance-required
+  Scenario Outline: Updating a buy refuses a creative missing required provenance via <array>
+    Given a valid update_media_buy request with:
+      | field        | value       |
+      | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+      | field      | value   |
+      | package_id | pkg_001 |
+    And the package update references creative "no-claim" via <array>
+    And all referenced creative_ids exist in the creative library
+    And the booked product requires provenance
+    When the Buyer Agent sends the update_media_buy request
+    Then missing provenance is refused at packages[0].<path>
+
+    Examples:
+      | array                | path                                |
+      | creative_ids         | creative_ids[0]                     |
+      | creative_assignments | creative_assignments[0].creative_id |
+
+  @T-UC-003-sandbox-production-assignment
+  Scenario: A sandbox account cannot bypass provenance on a production buy
+    Given a valid update_media_buy request with:
+      | field        | value       |
+      | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+      | field      | value   |
+      | package_id | pkg_001 |
+    And the package update references creative "production" via creative_ids
+    And all referenced creative_ids exist in the creative library
+    And the booked product requires provenance
+    And the update names a different sandbox account
+    When the Buyer Agent sends the update_media_buy request
+    Then the error code should be "MEDIA_BUY_NOT_FOUND"

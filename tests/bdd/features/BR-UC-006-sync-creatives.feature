@@ -1690,6 +1690,7 @@ Feature: BR-UC-006 Sync Creative Assets
     When the Buyer Agent sends sync_creatives with the corrected manifest
     Then the response is compliant with the sync_creatives success spec
     And the per-creative result's action should be "created" or "updated"
+    And the number of provenance evaluations is 1
     # provenance_enforcement Phase 6: the structural-rejection contract terminates in a
     # corrected acceptance. Buyer reads the rejection error codes from prior phases,
     # attaches a complete disclosure block, and represents an on-list verify_agent
@@ -1701,16 +1702,42 @@ Feature: BR-UC-006 Sync Creative Assets
     # provenance_enforcement: corrected resubmission terminates the rejection cascade
     # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/provenance_enforcement.yaml phase=accept_with_disclosure step=sync_creatives_with_disclosure
 
+  @T-UC-006-provenance-sandbox @provenance
+  Scenario: Sandbox provenance checks never dispatch a paid evaluation
+    Given the Buyer Agent submits a creative claiming digital_source_type "digital_capture"
+    And the request targets a sandbox account
+    And the assigned creative belongs to the named sandbox account
+    When the Buyer Agent sends sync_creatives
+    Then the response is compliant with the sync_creatives success spec
+    And the per-creative result's action should be "created" or "updated"
+    And the number of provenance evaluations is 0
+
+  @T-UC-006-provenance-off-list @provenance @rejection
+  Scenario: Provenance verifier not accepted by the destination
+    Given a replacement naming a verifier outside the booked product's list
+    When the Buyer Agent sends sync_creatives
+    Then the response is compliant with the sync_creatives success spec
+    And the per-creative result should report action "failed"
+    And the creatives entry carries error code "PROVENANCE_VERIFIER_NOT_ACCEPTED"
+    And the number of provenance evaluations is 0
+
+  @T-UC-006-provenance-no-list @provenance
+  Scenario: A product publishing no verifier list does not authorize a call
+    Given a replacement naming a verifier on a product without a verifier list
+    When the Buyer Agent sends sync_creatives
+    Then the response is compliant with the sync_creatives success spec
+    And the per-creative result's action should be "created" or "updated"
+    And the number of provenance evaluations is 0
+
   @T-UC-006-storyboard-provenance-claim-contradicted @uc006-storyboard-routing @schema-v3.1 @v3-1 @provenance @rejection @truth-of-claim
   Scenario: PROVENANCE_CLAIM_CONTRADICTED -- on-list verifier refutes buyer's digital_source_type claim
     Given the Buyer Agent submits a creative claiming digital_source_type "digital_capture"
-    And the on-list verifier responds with ai_generated true at confidence at least 0.9
-    When the seller invokes the verifier against the creative manifest
+    When the Buyer Agent sends sync_creatives
     Then the response is compliant with the sync_creatives success spec
     And the per-creative result should report action "failed"
     And the creatives entry carries error code "PROVENANCE_CLAIM_CONTRADICTED"
-    And the error details should include agent_url, feature_id, claimed_value, observed_value, and confidence
-    And the error details should NOT carry detail_url or verifier extension fields
+    And the number of provenance evaluations is 1
+    And the contradiction contains only the audit-safe evidence from the verifier
     # provenance_truth_of_claim: buyer claims digital_source_type=digital_capture (non-AI)
     # but the asset URL drives the seller's on-list verifier to return ai_generated:true.
     # Seller invokes the verifier (via get_creative_features on accepted_verifiers entry),
@@ -1720,11 +1747,7 @@ Feature: BR-UC-006 Sync Creative Assets
     # fields. This is the cross-tenant trust boundary.
     # provenance_truth_of_claim: verifier contradicts buyer claim; details bounded to audit-safe allowlist
     # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/provenance_truth_of_claim.yaml phase=reject_contradicted_claim step=sync_creatives_contradicted
-    # NOT IMPLEMENTED, deliberately: provenance verification is deferred feature work,
-    # tracked at https://github.com/prebid/salesagent/issues/1074 (accepted_verifiers on the
-    # creative policy, the outbound get_creative_features call, the
-    # PROVENANCE_CLAIM_CONTRADICTED refusal and its details class, and a verifier the e2e
-    # stack can reach). It stays expected-to-fail until that lands.
+
 
   # STORYBOARD CLAIM WITHDRAWN at the AdCP 3.2.1 pin — RESTORABLE BY DECLARING.
     # Gated upstream by the `creative` PROTOCOL, which AdCP 3.2 split creatives into and which this seller does not declare, so the claim that an AdCP storyboard grades this scenario is FALSE at 3.2.1

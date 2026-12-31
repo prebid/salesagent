@@ -23,7 +23,6 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
 
 from adcp.types import AssetContentType as AssetType
 from adcp.types.domains.creative.get_creative_features_request import GetCreativeFeaturesRequest
@@ -33,7 +32,12 @@ from pydantic import ValidationError
 from src.core.config import get_settings
 from src.core.database.models import CreativeAgent as DBCreativeAgent
 from src.core.errors.codes import AppErrorCode
-from src.core.exceptions import AdCPConfigurationError, AdCPServiceUnavailableError, AdCPValidationError
+from src.core.exceptions import (
+    AdCPConfigurationError,
+    AdCPCreativeRejectedError,
+    AdCPServiceUnavailableError,
+    AdCPValidationError,
+)
 from src.core.format_cache import DEFAULT_AGENT_URL as REFERENCE_FORMATS_AGENT_URL
 from src.core.format_cache import load_reference_formats
 
@@ -46,6 +50,7 @@ from src.core.format_cache import load_reference_formats
 # DRY invariant).
 from src.core.helpers.adapter_helpers import request_signer_for_tenant
 from src.core.helpers.outbound_error_mapping import raise_mapped_outbound_error
+from src.core.idempotency_canonical import canonical_payload_hash
 from src.core.schemas import Error as AdCPResponseError
 from src.core.schemas import Format, FormatId, ListCreativeFormatsRequest, PeerFormat, canonical_agent_url
 from src.core.security.outbound_http import (
@@ -61,30 +66,73 @@ from src.core.utils.operator_mcp import ProbeResult, call_operator_mcp_tool, pro
 logger = logging.getLogger(__name__)
 
 
-async def get_creative_features(
+def verification_arguments(
     agent_url: str, feature_id: str, manifest: dict[str, Any], *, tenant_id: str
-) -> GetCreativeFeaturesSuccess:
-    """Evaluate once at the seller's exact endpoint. Retries share a single evaluation key."""
+) -> dict[str, Any]:
+    """Canonical input to verification, shared by the local receipt and the provider."""
     request = GetCreativeFeaturesRequest.model_validate(
         {
-            "idempotency_key": str(uuid4()),
             "creative_manifest": manifest,
             "feature_ids": [feature_id],
         }
     )
+    arguments = request.model_dump(mode="json", by_alias=True, exclude_none=True)
+    # Scope the logical evaluation to the seller and provider. A repeated buyer
+    # request after an ambiguous failure must not mint another evaluation key.
+    arguments["idempotency_key"] = canonical_payload_hash(
+        {
+            "tenant_id": tenant_id,
+            "provider": canonical_agent_url(agent_url),
+            "request": arguments,
+        }
+    )
+    return arguments
+
+
+async def get_creative_features(
+    agent_url: str, arguments: dict[str, Any], *, tenant_id: str
+) -> GetCreativeFeaturesSuccess:
+    """No automatic retry without advertised replay support (get_creative_features, 3.2.7)."""
     payload = await call_operator_mcp_tool(
         agent_url=agent_url,
         tool="get_creative_features",
         label="the provenance verifier",
-        arguments=request.model_dump(mode="json", by_alias=True, exclude_none=True),
+        arguments=arguments,
         exact_endpoint=True,
+        max_attempts=1,
         sign=request_signer_for_tenant(tenant_id=tenant_id),
     )
+    # This synchronous gate cannot reconcile a submitted task. Repeating
+    # the initial evaluation would just replay the acknowledgement.
+    if payload.get("status") == "submitted" or "task_id" in payload and "results" not in payload:
+        raise AdCPConfigurationError()
+    errors = payload.get("errors")
+    if isinstance(errors, list) and errors:
+        error = errors[0] if isinstance(errors[0], dict) else {}
+        if error.get("code") == "CREATIVE_INACCESSIBLE":
+            raise AdCPCreativeRejectedError(field="assets")
+        if error.get("recovery") == "terminal" or error.get("code") == "UNSUPPORTED_FEATURE":
+            raise AdCPConfigurationError()
+        raise AdCPServiceUnavailableError()
+    # Observations are non-blocking. A malformed one must neither obscure a
+    # contradiction nor discard the other, valid observations.
+    document = dict(payload)
+    observations = document.pop("audit_observations", None)
     try:
-        return GetCreativeFeaturesSuccess.model_validate(payload)
+        success = GetCreativeFeaturesSuccess.model_validate(document)
     except ValidationError as exc:
-        # A submitted task, error envelope or malformed result proves nothing about the claim.
         raise AdCPServiceUnavailableError(internal_detail=exc) from exc
+    if observations is not None:
+        from adcp.types.domains.creative.audit_observation import CreativeAuditObservation
+
+        readable = []
+        for item in observations if isinstance(observations, list) else [observations]:
+            try:
+                readable.append(CreativeAuditObservation.model_validate(item))
+            except ValidationError:
+                logger.warning("Discarded unreadable creative verifier audit observation")
+        success.audit_observations = readable or None
+    return success
 
 
 @dataclass(frozen=True)

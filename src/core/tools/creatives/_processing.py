@@ -20,7 +20,6 @@ from adcp.types.domains.core.provenance import Provenance
 from adcp.types.domains.core.representation_selection import (
     RepresentationSelection as LibraryRepresentationSelection,
 )
-from adcp.types.domains.creative.audit_observation import CreativeAuditObservation
 from adcp.types.legacy import LegacyCreativeAsset as CreativeAsset
 
 from src.core.errors.details import (
@@ -766,7 +765,6 @@ def _update_existing_creative(
     registry: Any,
     principal_id: str,
     incoming_identity: CreativeFormatIdentity,
-    observations: list[CreativeAuditObservation] | None = None,
 ) -> tuple[SyncCreativeResult, bool]:
     """Update an existing creative with upsert semantics .
 
@@ -820,7 +818,7 @@ def _update_existing_creative(
     # Store creative properties in data field
     # Full upsert semantics (replace all data, not merge)
     url = _extract_url_from_assets(creative)
-    data = _build_creative_data(creative, url, observations)
+    data = _build_creative_data(creative, url)
     # The ad server's id for the creative is the seller's record, not the buyer's content: a
     # re-sync keeps it, so the creative is not created in the ad server a second time. It and
     # whether the ad server still holds older content are carried over here until they have a
@@ -1090,6 +1088,12 @@ def _update_existing_creative(
 
     # `data` carries the agent's enrichment and is what gets PERSISTED. It is deliberately
     # not what the result below reports on.
+    # A resync may also add a package. The assignment gate still checks the
+    # destination and matches the receipt against the complete evaluation input.
+    if not changes:
+        for key in ("provenance_receipt", "audit_observations"):
+            if key in (existing_creative.data or {}):
+                data[key] = existing_creative.data[key]
     creative_repo.update_data(existing_creative, data)
 
     # Record result for updated creative, from the buyer's submission and the row's prior
@@ -1114,7 +1118,6 @@ def _create_new_creative(
     registry: Any,
     principal_id: str,
     incoming_identity: CreativeFormatIdentity,
-    observations: list[CreativeAuditObservation] | None = None,
 ) -> tuple[SyncCreativeResult, bool]:
     """Create a new creative and persist it to the database .
 
@@ -1133,7 +1136,7 @@ def _create_new_creative(
 
     # Prepare data field with all creative properties
     url = _extract_url_from_assets(creative)
-    data = _build_creative_data(creative, url, observations)
+    data = _build_creative_data(creative, url)
 
     # Store user-provided assets for preservation check
     user_provided_assets = creative.assets

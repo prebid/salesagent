@@ -6,7 +6,7 @@ from typing import Any
 
 from adcp.types import CreativeAssignment as LibraryCreativeAssignment
 
-from src.core.creative_provenance import check_assignment
+from src.core.creative_provenance import AssignmentChecks
 from src.core.database.models import CreativeAssignment, PersistedMediaBuyStatus
 from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeAssignmentRepository
 from src.core.database.repositories.media_buy import stored_line_item_id
@@ -187,8 +187,8 @@ def _process_assignments(
     principal_id: str,
     uow: CreativeUoW,
     tenant: TenantContext,
-    local_only: bool,
-    prior_policies: dict[str, list[dict]],
+    sandbox_account_id: str | None,
+    prior_products: dict[str, list[Any]],
 ) -> list:
     """Process creative-to-package assignments and update results in-place.
 
@@ -294,6 +294,8 @@ def _process_assignments(
                 actual_package_id = None
                 if pkg_result:
                     db_package, db_media_buy = pkg_result
+                    if sandbox_account_id is not None and db_media_buy.account_id != sandbox_account_id:
+                        raise AdCPValidationError(field="account")
                     media_buy_id = db_package.media_buy_id
                     actual_package_id = db_package.package_id
 
@@ -410,13 +412,12 @@ def _process_assignments(
 
         # Verify only after every requested package has passed the local format
         # and placement checks. A refusal rolls back this same unit of work.
+        checks = AssignmentChecks()
         for creative_row, destinations in pending_checks:
-            check_assignment(
-                creative_row,
-                destinations,
-                local_only=local_only,
-                prior_policies=prior_policies.get(creative_row.creative_id, ()),
-            )
+            for product in [*destinations, *prior_products.get(creative_row.creative_id, ())]:
+                checks.add(creative_row, product)
+        assert uow.creatives is not None
+        checks.run(uow.creatives, sandbox=sandbox_account_id is not None)
 
         # Update media buy status if needed (draft -> pending_creatives).
         for mb_id, mb_obj in media_buys_with_new_assignments.items():

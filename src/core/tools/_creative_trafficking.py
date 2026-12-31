@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from adcp.types.legacy import LegacyPackageRequest as AdcpPackageRequest
 
-from src.core.creative_provenance import check_assignment
+from src.core.creative_provenance import AssignmentChecks
 from src.core.creative_to_traffic import TrafficRefusal, read_creative_to_traffic
 from src.core.database.repositories.creative import CreativeRepository
 from src.core.errors.codes import ErrorCode
@@ -208,7 +208,7 @@ def _validate_creatives_before_adapter_call(
     session: "Session",
     *,
     stored: "Mapping[str, DBMediaPackage] | None",
-    sandbox: bool = False,
+    sandbox: bool,
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """Validate all creatives have required fields BEFORE calling adapter.
 
@@ -245,7 +245,8 @@ def _validate_creatives_before_adapter_call(
         return {}
 
     # Fetch all creatives in one principal-scoped query
-    creatives_list = CreativeRepository(session, tenant_id).get_by_ids(list(all_creative_ids), principal_id)
+    creative_repo = CreativeRepository(session, tenant_id)
+    creatives_list = creative_repo.get_by_ids(list(all_creative_ids), principal_id)
 
     # Referenced creative_ids that don't exist are rejected up front so BOTH
     # approval paths fail identically before anything is persisted (the pending
@@ -407,12 +408,10 @@ def _validate_creatives_before_adapter_call(
             product_id=product.product_id,
             package_index=index,
         )
-    destinations: dict[str, list[Any]] = {}
-    for _, product, creative, _ in pairing_verdicts:
-        destinations.setdefault(creative.creative_id, []).append(product)
-    for _, _, creative, _ in pairing_verdicts:
-        if creative.creative_id in destinations:
-            check_assignment(creative, destinations.pop(creative.creative_id), local_only=sandbox)
+    checks = AssignmentChecks()
+    for index, product, creative, _ in pairing_verdicts:
+        checks.add(creative, product, reference=_creative_path(packages, index, creative.creative_id))
+    checks.run(creative_repo, sandbox=sandbox)
     return carriers
 
 

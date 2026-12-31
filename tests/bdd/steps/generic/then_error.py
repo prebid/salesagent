@@ -1806,3 +1806,10 @@ def then_selected_entry_omits_field(ctx: dict, collection: str, entry_id: str, f
     assert field not in entry, (
         f"Expected the {collection} entry for {entry_id!r} to omit {field!r}, but it carries {entry.get(field)!r}"
     )
+
+
+@then(parsers.parse("missing provenance is refused at {path}"))
+def then_missing_provenance_refused(ctx: dict, path: str) -> None:
+    from tests.bdd.steps._outcome_helpers import assert_wire_rejection
+
+    assert_wire_rejection(ctx, "PROVENANCE_REQUIRED", recovery="correctable", field=path)

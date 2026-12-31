@@ -4110,3 +4110,13 @@ Feature: BR-UC-002 Create Media Buy
     # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=create_without_creatives step=create_buy_no_creatives
     # @source repo=adcp ref=v3.2.7 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=supply_creatives step=assign_creative_to_package
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/specification.mdx section="Media Buy State Transitions"
+
+  # core/creative-policy.json (3.2.7), provenance_required applies to the destination.
+  @T-UC-002-provenance-required
+  Scenario: Creating a buy refuses a library creative missing required provenance
+    Given the tenant is configured for auto-approval
+    And a valid create_media_buy request
+    And the creative scenario is assignments_only
+    And the booked product requires provenance
+    When the Buyer Agent sends the create_media_buy request
+    Then missing provenance is refused at packages[0].creative_ids[0]

@@ -3564,3 +3564,11 @@ def given_reporting_webhook_url(ctx: dict, url: str) -> None:
     """
     kwargs = _ensure_request_defaults(ctx)
     kwargs["reporting_webhook"] = valid_reporting_webhook(url)
+
+
+@given("the booked product requires provenance")
+def given_product_requires_provenance(ctx: dict) -> None:
+    from tests.factories.product import provenance_policy
+
+    ctx["default_product"].creative_policy = provenance_policy()
+    ctx["env"]._commit_factory_data()

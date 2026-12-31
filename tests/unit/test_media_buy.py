@@ -851,7 +851,7 @@ class TestCreateMediaBuyCreativeValidation:
             # enums/error-code.json). Not CREATIVE_REJECTED — no policy review runs here.
             with pytest.raises(AdCPValidationError) as exc_info:
                 _validate_creatives_before_adapter_call(
-                    [package], "test_tenant", "test_principal", session=session, stored=None
+                    [package], "test_tenant", "test_principal", session=session, sandbox=False, stored=None
                 )
 
             assert exc_info.value.details.reasons is not None
@@ -886,7 +886,7 @@ class TestCreateMediaBuyCreativeValidation:
         # the same way. The STATE travels per creative, as a problem, not as a sentence.
         with pytest.raises(AdCPGoneError) as exc_info:
             _validate_creatives_before_adapter_call(
-                [package], "test_tenant", "test_principal", session=session, stored=None
+                [package], "test_tenant", "test_principal", session=session, sandbox=False, stored=None
             )
 
         problems = exc_info.value.details.problems or []
@@ -924,7 +924,7 @@ class TestCreateMediaBuyCreativeValidation:
         # the same way. The STATE travels per creative, as a problem, not as a sentence.
         with pytest.raises(AdCPGoneError) as exc_info:
             _validate_creatives_before_adapter_call(
-                [package], "test_tenant", "test_principal", session=session, stored=None
+                [package], "test_tenant", "test_principal", session=session, sandbox=False, stored=None
             )
 
         problems = exc_info.value.details.problems or []
@@ -967,7 +967,7 @@ class TestCreateMediaBuyCreativeValidation:
 
             with pytest.raises(AdCPValidationError) as exc_info:
                 _validate_creatives_before_adapter_call(
-                    [package], "test_tenant", "test_principal", session=session, stored=None
+                    [package], "test_tenant", "test_principal", session=session, sandbox=False, stored=None
                 )
 
             # Both errors should be accumulated in a single exception

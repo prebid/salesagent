@@ -6,19 +6,22 @@ import pytest
 
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.exceptions import (
+    AdCPConfigurationError,
     AdCPProvenanceRequiredError,
     AdCPProvenanceVerifierNotAcceptedError,
     AdCPServiceUnavailableError,
+    AdCPValidationError,
 )
 from tests.factories import MediaBuyFactory, MediaPackageFactory, ProductFactory
 from tests.factories.creative_asset import build_assets, manifest_image_spec
+from tests.factories.product import provenance_policy
 from tests.harness import CreativeSyncEnv, Transport
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 URL = "https://verify.example/mcp"
 ASSIGNMENT = {"creative_id": "probe", "package_id": "first"}
-POLICY = {"provenance_required": True, "accepted_verifiers": [{"agent_url": URL, "feature_id": "ai_generated"}]}
+POLICY = provenance_policy(accepted_verifiers=[{"agent_url": URL, "feature_id": "ai_generated"}])
 
 
 def _claim(url: str = URL) -> dict:
@@ -43,15 +46,22 @@ def dial():
 
 
 @pytest.fixture
-def seller(integration_db):
+def seller(integration_db, request):
     with CreativeSyncEnv() as env:
         tenant, principal = env.setup_default_data(approval_mode="auto-approve")
-        buy = MediaBuyFactory(tenant=tenant, principal=principal)
+        options = {}
+        if getattr(request, "param", None) == "sandbox":
+            options["account_id"] = _sandbox_account(env).account_id
+        buy = MediaBuyFactory(tenant=tenant, principal=principal, **options)
         for key in ("first", "second"):
             product = ProductFactory(
                 tenant=tenant,
                 product_id=key,
-                creative_policy=POLICY,
+                creative_policy=POLICY
+                if key == "first"
+                else provenance_policy(
+                    accepted_verifiers=[{"agent_url": URL}, {"agent_url": "https://VERIFY.example:443/x/../mcp"}]
+                ),
                 format_options=[
                     {"format_kind": "image", "format_option_id": "mrec", "params": {"width": 300, "height": 250}}
                 ],
@@ -186,26 +196,27 @@ def test_mixed_catalog_defers_to_destination(integration_db, restricted_first):
         env._commit_factory_data()
         creative = _image()
         with patch("src.core.utils.operator_mcp.call_mcp_tool") as dial:
-            with pytest.raises(AdCPProvenanceVerifierNotAcceptedError):
-                env.call_impl(
-                    creatives=[creative],
-                    assignments=[
-                        {"creative_id": "probe", "package_id": "restricted"},
-                        {"creative_id": "probe", "package_id": "open"},
-                    ],
-                )
-            dial.assert_not_called()
+            dial.return_value.structured_content = {"results": [{"feature_id": "ai_generated", "value": False}]}
+            env.call_impl(
+                creatives=[creative],
+                assignments=[
+                    {"creative_id": "probe", "package_id": "restricted"},
+                    {"creative_id": "probe", "package_id": "open"},
+                ],
+            )
+            dial.assert_awaited_once()
+        creative["creative_id"] = "other"
         del creative["provenance"]
         assert env.call_impl(creatives=[creative]).creatives[0].action == "created"
         with pytest.raises(AdCPProvenanceRequiredError):
-            env.call_impl(creatives=[creative], assignments=[{"creative_id": "probe", "package_id": "restricted"}])
-        result = env.call_impl(creatives=[creative], assignments=[{"creative_id": "probe", "package_id": "open"}])
+            env.call_impl(creatives=[creative], assignments=[{"creative_id": "other", "package_id": "restricted"}])
+        result = env.call_impl(creatives=[creative], assignments=[{"creative_id": "other", "package_id": "open"}])
         assert result.creatives[0].assigned_to == ["open"]
 
 
 def test_malformed_verification_is_not_evidence(assigned_seller, dial):
     before = _stored(assigned_seller)
-    dial.return_value.structured_content = {"results": []}
+    dial.return_value.structured_content = {"results": [{}]}
     with pytest.raises(AdCPServiceUnavailableError):
         assigned_seller.call_impl(creatives=[_image()])
     assert _stored(assigned_seller) == before
@@ -241,10 +252,9 @@ def test_assigned_creative_cannot_drop_provenance_on_resync(integration_db):
             assert result.creatives[0].assigned_to == ["restricted"]
             dial.assert_awaited_once()
             assert dial.await_args.kwargs["exact_endpoint"] is True
-        with patch("src.core.utils.operator_mcp.call_mcp_tool") as dial:
-            with pytest.raises(AdCPProvenanceVerifierNotAcceptedError):
-                env.call_impl(creatives=[creative], assignments=[{"creative_id": "probe", "package_id": "open"}])
-            dial.assert_not_called()
+            result = env.call_impl(creatives=[creative], assignments=[{"creative_id": "probe", "package_id": "open"}])
+            assert result.creatives[0].assigned_to == ["open"]
+            dial.assert_awaited_once()
         del creative["provenance"]
         result = env.call_impl(creatives=[creative]).creatives[0]
         assert result.errors[0].code == "PROVENANCE_REQUIRED"
@@ -262,25 +272,49 @@ def test_asset_pointer_cannot_bypass_manifest_allowlist(assigned_seller, dial):
     assert result.errors[0].field == "assets.image_main.provenance.embedded_provenance[0].verify_agent.agent_url"
 
 
-def test_sandbox_checks_the_allowlist_without_buying_verification(assigned_seller, dial):
+def _sandbox_account(env):
     from adcp.types import AccountReferenceById
 
     from tests.factories.account import seed_default_account
 
-    account_id = seed_default_account(
-        assigned_seller.identity.tenant_id,
-        assigned_seller.identity.principal_id,
-        account_id="test_only",
-        natural_key=("brand.example", "agency.example", True),
+    return AccountReferenceById(
+        account_id=seed_default_account(
+            env.identity.tenant_id,
+            env.identity.principal_id,
+            account_id="test_only",
+            natural_key=("brand.example", "agency.example", True),
+        )
     )
-    accepted = assigned_seller.call_impl(account=AccountReferenceById(account_id=account_id), creatives=[_image()])
-    refused = assigned_seller.call_impl(
-        account=AccountReferenceById(account_id=account_id),
+
+
+@pytest.mark.parametrize("seller", ["sandbox"], indirect=True)
+def test_sandbox_checks_the_allowlist_without_buying_verification(seller, dial):
+    from adcp.types import AccountReferenceById
+
+    account = AccountReferenceById(account_id="test_only")
+    accepted = seller.call_impl(account=account, creatives=[_image()], assignments=[ASSIGNMENT])
+    refused = seller.call_impl(
+        account=account,
         creatives=[_image(embedded_provenance=[_claim("https://other.example/mcp")])],
     )
     dial.assert_not_called()
-    assert accepted.sandbox and accepted.creatives[0].action == "updated"
+    assert accepted.sandbox and accepted.creatives[0].action == "created"
     assert refused.creatives[0].errors[0].code == "PROVENANCE_VERIFIER_NOT_ACCEPTED"
+
+
+def test_sandbox_cannot_assign_to_production(seller, dial):
+    with pytest.raises(AdCPValidationError):
+        seller.call_impl(account=_sandbox_account(seller), creatives=[_image()], assignments=[ASSIGNMENT])
+    dial.assert_not_called()
+    assert _stored(seller) is None
+
+
+def test_sandbox_cannot_replace_production_creative(assigned_seller, dial):
+    before = _stored(assigned_seller)
+    result = assigned_seller.call_impl(account=_sandbox_account(assigned_seller), creatives=[_image()])
+    assert result.creatives[0].action == "failed"
+    dial.assert_not_called()
+    assert _stored(assigned_seller) == before
 
 
 def test_slot_override_replaces_the_parent_verification_target(assigned_seller, dial):
@@ -326,3 +360,87 @@ def test_uniform_catalog_allows_missing_provenance_until_assignment(seller):
     assert seller.call_impl(creatives=[creative]).creatives[0].action == "created"
     with pytest.raises(AdCPProvenanceRequiredError):
         seller.call_impl(creatives=[creative], assignments=[ASSIGNMENT])
+
+
+def test_shadowed_parent_nomination_still_checked(assigned_seller, dial):
+    creative = _image(embedded_provenance=[_claim("https://unlisted.example/mcp")])
+    creative["assets"]["image_main"]["provenance"] = {"digital_source_type": "trained_algorithmic_media"}
+    before = _stored(assigned_seller)
+    result = assigned_seller.call_impl(creatives=[creative]).creatives[0]
+    dial.assert_not_called()
+    assert result.errors[0].code == "PROVENANCE_VERIFIER_NOT_ACCEPTED"
+    assert _stored(assigned_seller) == before
+
+
+def test_repeat_verification_is_single_attempt_with_stable_key(assigned_seller, dial):
+    dial.return_value.structured_content = {
+        "results": [{"feature_id": "ai_generated", "value": True, "confidence": 0.97}]
+    }
+    for _ in range(2):
+        result = assigned_seller.call_impl(creatives=[_image()]).creatives[0]
+        assert result.errors[0].code == "PROVENANCE_CLAIM_CONTRADICTED"
+    first, second = dial.await_args_list
+    assert first.kwargs["arguments"]["idempotency_key"] == second.kwargs["arguments"]["idempotency_key"]
+    assert first.kwargs["max_attempts"] == second.kwargs["max_attempts"] == 1
+
+
+def test_unchanged_content_is_not_evaluated_twice(assigned_seller, dial):
+    dial.return_value.structured_content = {"results": [{"feature_id": "ai_generated", "value": False}]}
+    assert assigned_seller.call_impl(creatives=[_image()]).creatives[0].action == "updated"
+    assert assigned_seller.call_impl(creatives=[_image()]).creatives[0].action == "unchanged"
+    dial.assert_awaited_once()
+
+
+def test_preflight_rejects_second_assignment_before_verifying_first(seller, dial):
+    other = {**_image(embedded_provenance=[_claim("https://unknown.example/mcp")]), "creative_id": "other"}
+    with pytest.raises(AdCPProvenanceVerifierNotAcceptedError) as exc:
+        seller.call_impl(
+            creatives=[_image(), other], assignments=[ASSIGNMENT, {"creative_id": "other", "package_id": "second"}]
+        )
+    assert exc.value.details.product_id == "second"
+    dial.assert_not_called()
+    assert _stored(seller) is None
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"status": "submitted", "task_id": "pending"},
+        {"results": []},
+        {"results": [{"feature_id": "unrelated", "value": True}]},
+        {"errors": [{"code": "UNSUPPORTED_FEATURE", "recovery": "terminal"}]},
+    ],
+)
+def test_unusable_verifier_is_seller_configuration(assigned_seller, dial, answer):
+    dial.return_value.structured_content = answer
+    with pytest.raises(AdCPConfigurationError):
+        assigned_seller.call_impl(creatives=[_image()])
+    dial.assert_awaited_once()
+
+
+def test_verifier_cannot_read_creative(assigned_seller, dial):
+    dial.return_value.structured_content = {"errors": [{"code": "CREATIVE_INACCESSIBLE", "recovery": "correctable"}]}
+    result = assigned_seller.call_impl(creatives=[_image()]).creatives[0]
+    assert result.action == "failed"
+    assert result.errors[0].code == "CREATIVE_REJECTED"
+
+
+@pytest.mark.parametrize("confidence", [None, 0.89, 0.9])
+def test_confidence_threshold_despite_unreadable_observation(assigned_seller, dial, confidence):
+    result = {"feature_id": "ai_generated", "value": True}
+    if confidence is not None:
+        result["confidence"] = confidence
+    dial.return_value.structured_content = {"results": [result], "audit_observations": [{"unknown": 3}]}
+    row = assigned_seller.call_impl(creatives=[_image()]).creatives[0]
+    if confidence == 0.9:
+        assert row.errors[0].code == "PROVENANCE_CLAIM_CONTRADICTED"
+    else:
+        assert row.action == "updated"
+    assert "audit_observations" not in _stored(assigned_seller)
+
+
+def test_two_packages_and_duplicate_list_entries_share_one_evaluation(seller, dial):
+    dial.return_value.structured_content = {"results": [{"feature_id": "ai_generated", "value": False}]}
+    result = seller.call_impl(creatives=[_image()], assignments=[ASSIGNMENT, {**ASSIGNMENT, "package_id": "second"}])
+    assert set(result.creatives[0].assigned_to) == {"first", "second"}
+    dial.assert_awaited_once()

@@ -13,7 +13,13 @@ from pydantic import BaseModel
 from src.core.creative_provenance import check_upload
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.errors.details import CapabilityRefusalDetails, ValidationDetails
-from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPGoneError, AdCPSalesAgentError, adcp_error_for
+from src.core.exceptions import (
+    AdCPCapabilityNotSupportedError,
+    AdCPConfigurationError,
+    AdCPGoneError,
+    AdCPSalesAgentError,
+    adcp_error_for,
+)
 from src.core.format_resolver import seller_format_catalogue
 from src.core.helpers import enum_value, log_tool_activity
 from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
@@ -234,8 +240,10 @@ def sync_creatives(
         # otherwise: the error shape forbids the field, and a production account's
         # response simply has none.
         sandbox = identity.sandbox_echo
-        local_only = dry_run or identity.in_sandbox
-        prior_policies: dict[str, list[dict]] = {}
+        sandbox_account_id = (
+            identity.account.account_id if identity.in_sandbox and identity.account is not None else None
+        )
+        prior_products: dict[str, list[Any]] = {}
 
         # Process each creative with proper transaction isolation
         for creative_index, raw_creative in enumerate(creatives):
@@ -326,22 +334,26 @@ def sync_creatives(
                     # gate. Replacing an already assigned creative must also satisfy its
                     # existing destinations, even when the buyer sends no assignments.
                     cid = validated_creative.creative_id
-                    policies = creative_repo.assigned_policies(cid, principal_id) if existing_creative else []
+                    products = (
+                        creative_repo.assigned_products(cid, principal_id, sandbox_account_id=sandbox_account_id)
+                        if existing_creative
+                        else []
+                    )
                     if cid in assigned_creative_ids:
-                        # Let the assignment gate combine old and new requirements after
-                        # it has checked the booked formats. Evaluate each claim once.
-                        prior_policies[cid] = policies
-                        policies = []
-                    observations = (
+                        # Combine prior and new destinations before any verifier call.
+                        prior_products[cid] = products
+                        products = []
+                    evidence = (
                         check_upload(
                             creative,
-                            policies,
-                            creative_id=cid,
-                            tenant_id=tenant.tenant_id,
-                            dry_run=local_only or assigned_by_caller,
+                            (product.creative_policy or {} for product in products),
+                            existing=existing_creative,
+                            identity=incoming_identity,
+                            repo=creative_repo,
+                            sandbox=identity.in_sandbox or assigned_by_caller,
                         )
-                        if policies
-                        else []
+                        if products
+                        else {}
                     )
 
                     if existing_creative:
@@ -357,7 +369,6 @@ def sync_creatives(
                             registry=registry,
                             principal_id=principal_id,
                             incoming_identity=incoming_identity,
-                            observations=observations,
                         )
 
                         # Handle failed updates
@@ -372,6 +383,9 @@ def sync_creatives(
                             failed_count += 1
                             results.append(update_result)
                             continue
+
+                        if evidence:
+                            creative_repo.record_verification(existing_creative, evidence)
 
                         # Track counts
                         if update_result.action == "updated":
@@ -410,7 +424,6 @@ def sync_creatives(
                             registry=registry,
                             principal_id=principal_id,
                             incoming_identity=incoming_identity,
-                            observations=observations,
                         )
 
                         # Handle failed creates
@@ -453,10 +466,10 @@ def sync_creatives(
                 # request-level infra failures — propagate so the buyer sees
                 # RATE_LIMITED/SERVICE_UNAVAILABLE on the wire and retries the
                 # request, matching create_media_buy .
-                # Correctable/terminal typed errors (e.g. unknown-format
+                # Seller configuration also fails the request. Other errors (e.g. unknown-format
                 # AdCPValidationError) remain PER-ITEM failures: the request is
                 # fine, that creative is not.
-                if e.recovery == "transient":
+                if e.recovery == "transient" or isinstance(e, AdCPConfigurationError):
                     raise
                 creative_id = _get_field(raw_creative, "creative_id", "unknown")
                 error_msg = str(e)
@@ -559,8 +572,8 @@ def sync_creatives(
         # (sync-creatives-request.json: "'strict' fails entire sync on any validation error").
         assignment_list = _process_assignments(
             assignments=req.assignments,
-            local_only=local_only,
-            prior_policies=prior_policies,
+            sandbox_account_id=sandbox_account_id,
+            prior_products=prior_products,
             results=results,
             principal_id=principal_id,
             uow=uow,
