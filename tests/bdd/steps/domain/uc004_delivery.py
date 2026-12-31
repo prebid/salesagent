@@ -5,7 +5,7 @@ When steps: delivery metric request dispatch
 Then steps: delivery-specific assertions (metrics, periods, status, webhooks)
 
 Steps store results in ctx:
-    ctx key "response" — GetMediaBuyDeliveryResponse on success
+    ctx key "result" — captured transport result
     ctx key "error" — Exception on failure
 """
 
@@ -2197,23 +2197,33 @@ def then_only_status(ctx: dict, status: str) -> None:
 # ── Reporting period assertions ────────────────────────────────────
 
 
+def _period_date(ctx: dict, field: str) -> str:
+    """Check the date-time before comparing its calendar date in the reported offset."""
+    from datetime import datetime
+
+    value = wire_field(ctx, f"reporting_period.{field}")
+    assert isinstance(value, str) and value[10:11].lower() == "t", (
+        f"Expected reporting_period.{field} date-time, got {value!r}"
+    )
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError as exc:
+        raise AssertionError(f"Invalid reporting_period.{field} date-time: {value!r}") from exc
+    assert timestamp.tzinfo is not None, f"Missing timezone on reporting_period.{field}: {value!r}"
+    return timestamp.date().isoformat()
+
+
 @then(parsers.parse('the response reporting_period start should be "{date}"'))
 def then_period_start(ctx: dict, date: str) -> None:
     """Assert reporting period start date (response-level, not per-delivery)."""
-    resp = wire_dict(ctx)
-    period = resp.get("reporting_period")
-    assert period is not None, "Response missing reporting_period"
-    actual = str(period["start"])[:10]
+    actual = _period_date(ctx, "start")
     assert actual == date, f"Expected period start '{date}', got '{actual}'"
 
 
 @then(parsers.parse('the response reporting_period end should be "{date}"'))
 def then_period_end(ctx: dict, date: str) -> None:
     """Assert reporting period end date (response-level, not per-delivery)."""
-    resp = wire_dict(ctx)
-    period = resp.get("reporting_period")
-    assert period is not None, "Response missing reporting_period"
-    actual = str(period["end"])[:10]
+    actual = _period_date(ctx, "end")
     assert actual == date, f"Expected period end '{date}', got '{actual}'"
 
 
@@ -2222,11 +2232,8 @@ def then_period_end_today(ctx: dict) -> None:
     """Assert reporting period end is today (response-level)."""
     from datetime import UTC, datetime
 
-    resp = wire_dict(ctx)
     today = datetime.now(UTC).strftime("%Y-%m-%d")
-    period = resp.get("reporting_period")
-    assert period is not None, "Response missing reporting_period"
-    actual = str(period["end"])[:10]
+    actual = _period_date(ctx, "end")
     assert actual == today, f"Expected period end '{today}', got '{actual}'"
 
 
@@ -4045,10 +4052,9 @@ def then_filter_result(ctx: dict, expected: str) -> None:
             for d in deliveries:
                 actual_status = d.get("status")
                 if actual_status is not None:
-                    status_str = actual_status.value if hasattr(actual_status, "value") else str(actual_status)
-                    assert status_str in request_filter, (
+                    assert actual_status in request_filter, (
                         f"Status filter violation: delivery {d.get('media_buy_id', '?')!r} "
-                        f"has status '{status_str}' but filter requested {request_filter}"
+                        f"has status '{actual_status}' but filter requested {request_filter}"
                     )
         else:
             # Omitted filter or field absent: all buyer's media buys should be returned

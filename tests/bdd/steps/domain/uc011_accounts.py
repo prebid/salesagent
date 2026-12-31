@@ -219,33 +219,13 @@ def _status_str(status: Any) -> str:
     return status.value if hasattr(status, "value") else str(status)
 
 
-def _action_str(action: Any) -> str:
-    """Extract string value from Action enum or return as-is."""
-    return action.value if hasattr(action, "value") else str(action)
-
-
-def _brand_id_str(bid: Any) -> str | None:
-    """Extract the string value of a brand id, whatever shape it arrives in.
-
-    ``BrandId`` is a ``ScalarStr`` -- a plain ``str`` subclass -- from adcp 9 on,
-    so the ``isinstance(bid, str)`` branch is what answers today. It was a
-    ``RootModel[str]`` before; the ``.root`` read below stays only for a caller
-    still handing one over, and must not be copied into new code.
-    """
-    if bid is None:
-        return None
-    if isinstance(bid, str):
-        return bid
-    return str(bid.root)
-
-
-def _find_account_by_brand(resp: Any, domain: str, brand_id: str | None = None) -> Any:
+def _find_account_by_brand(resp: dict, domain: str, brand_id: str | None = None) -> dict:
     """Find an account in sync response by brand domain (and optional brand_id)."""
     for acct in resp["accounts"]:
         if acct["brand"]["domain"] != domain:
             continue
         if brand_id is not None:
-            acct_bid = _brand_id_str(acct["brand"].get("brand_id"))
+            acct_bid = acct["brand"].get("brand_id")
             if acct_bid != brand_id:
                 continue
         return acct
@@ -1985,7 +1965,7 @@ def then_all_accounts_echo_brand(ctx: dict) -> None:
     for acct in resp["accounts"]:
         brand = acct.get("brand")
         domain = brand["domain"]
-        bid = _brand_id_str(brand.get("brand_id"))
+        bid = brand.get("brand_id")
         pair = (domain, bid)
         assert pair in submitted, f"Response brand pair {pair} not in submitted pairs {submitted}"
 
@@ -2014,7 +1994,7 @@ def then_per_account_brand_echo(ctx: dict, domain: str, bid: str) -> None:
     """Assert a per-account result echoes the exact brand domain and brand_id."""
     resp = wire_dict(ctx)
     acct = _find_account_by_brand(resp, domain, brand_id=bid)
-    acct_bid = _brand_id_str(acct["brand"].get("brand_id"))
+    acct_bid = acct["brand"].get("brand_id")
     assert acct["brand"]["domain"] == domain, f"Expected brand domain '{domain}', got '{acct['brand']['domain']}'"
     assert acct_bid == bid, f"Expected brand_id '{bid}', got '{acct_bid}'"
 
@@ -4788,7 +4768,7 @@ def then_listed_account_binds_governance_agent(ctx: dict, domain: str, url: str)
     """
     acct = _listed_account(ctx, domain)
     agents = acct.get("governance_agents") or []
-    urls = [str(a.get("url")) if isinstance(a, dict) else str(a.get("url")) for a in agents]
+    urls = [agent.get("url") for agent in agents]
     assert urls == [url], (
         f"governance binding for {domain!r} must survive a re-sync that omitted governance_agents; "
         f"expected exactly ['{url}'], got {urls} (an omission-wipe is a governance BYPASS: "
@@ -4818,7 +4798,7 @@ def then_listed_account_billing(ctx: dict, domain: str, billing: str) -> None:
     ("billing is fixed at provisioning time and cannot be changed via settings-update").
     """
     acct = _listed_account(ctx, domain)
-    actual = _status_str(acct.get("billing"))
+    actual = acct.get("billing")
     assert actual == billing, f"Expected persisted billing '{billing}' for {domain!r}, got '{actual}'"
 
 

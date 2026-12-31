@@ -49,7 +49,6 @@ from tests.bdd.steps._outcome_helpers import (
     wire_entry_errors,
 )
 from tests.bdd.steps.domain.uc006_sync_creatives import (
-    _action_str,
     _build_creative_payload,
     _creative_format_id_entry,
     _product_format_entry,
@@ -409,7 +408,7 @@ def then_per_creative_result_reports_action(ctx: dict, action: str) -> None:
     action reads as what production actually answered.
     """
     first = _first_creative_result(ctx, f'a per-creative result with action="{action}"')
-    actual = _action_str(first["action"])
+    actual = first["action"]
     assert actual == action, (
         f"expected per-creative action={action!r}, production returned {actual!r} "
         f"(errors={wire_entry_errors(ctx, 'creatives', index=0)!r}, warnings={first.get('warnings')!r})"
@@ -425,7 +424,7 @@ def then_per_creative_result_created_or_updated(ctx: dict) -> None:
     seller already recorded is conformantly answered either way.
     """
     first = _first_creative_result(ctx, 'a per-creative result with action="created" or "updated"')
-    actual = _action_str(first["action"])
+    actual = first["action"]
     assert actual in ("created", "updated"), (
         f"expected per-creative action 'created' or 'updated', production returned {actual!r} (errors={wire_entry_errors(ctx, 'creatives', index=0)!r})"
     )
@@ -435,7 +434,7 @@ def then_per_creative_result_created_or_updated(ctx: dict) -> None:
 def then_per_creative_result_not_failed(ctx: dict) -> None:
     """Assert the first per-creative result's action is NOT 'failed'."""
     first = _first_creative_result(ctx, 'a per-creative result with action != "failed"')
-    actual = _action_str(first["action"])
+    actual = first["action"]
     assert actual != "failed", (
         f"Expected action != 'failed', got 'failed' (errors={wire_entry_errors(ctx, 'creatives', index=0)!r})"
     )
@@ -445,7 +444,7 @@ def then_per_creative_result_not_failed(ctx: dict) -> None:
 def then_per_creative_result_not_failed_due_to_format_id(ctx: dict) -> None:
     """Assert the seller accepted its own advertised format_id (action != failed)."""
     first = _first_creative_result(ctx, "a per-creative result accepting the seller's own format_id")
-    actual = _action_str(first["action"])
+    actual = first["action"]
     assert actual != "failed", (
         f"Seller rejected its own advertised format_id: action=failed, errors={wire_entry_errors(ctx, 'creatives', index=0)!r} "
         "(AdCP format_id roundtrip: seller MUST accept its own format_ids on sync_creatives)"
@@ -510,9 +509,9 @@ def then_status_present_exactly_when_not_failed_or_deleted(ctx: dict) -> None:
     resp = _require_response(ctx, "a status on exactly the entries that are neither failed nor deleted")
     assert resp["creatives"], "Expected at least one per-creative result"
     wrong = [
-        (r["creative_id"], _action_str(r["action"]), r.get("status"))
+        (r["creative_id"], r["action"], r.get("status"))
         for r in resp["creatives"]
-        if (r.get("status") is None) != (_action_str(r["action"]) in ("failed", "deleted"))
+        if (r.get("status") is None) != (r["action"] in ("failed", "deleted"))
     ]
     assert not wrong, f"(creative_id, action, status) entries violating the status rule: {wrong!r}"
 
@@ -522,7 +521,7 @@ def then_every_action_value_in_set(ctx: dict, a1: str, a2: str, a3: str) -> None
     """Assert every per-creative action is one of the three listed values."""
     resp = _require_response(ctx, f'every action in ("{a1}", "{a2}", "{a3}")')
     allowed = {a1, a2, a3}
-    actions = [_action_str(result["action"]) for result in resp["creatives"]]
+    actions = [result["action"] for result in resp["creatives"]]
     assert all(a in allowed for a in actions), f"Expected every action in {allowed}, got {actions}"
 
 

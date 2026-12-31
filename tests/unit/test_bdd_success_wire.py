@@ -184,3 +184,20 @@ def test_parsed_success_cannot_supply_missing_or_coerced_sandbox():
     result = TransportResult(payload=result.payload, has_wire=True)
     with pytest.raises(AssertionError, match="wire"):
         then_success.then_sandbox_true({"result": result})
+
+
+@pytest.mark.parametrize("value", ["2026-01-01", "2026-01-01T00:00:00", "2026-01-01garbage"])
+def test_reporting_period_requires_a_timezone_aware_timestamp(value):
+    period = {"start": "2026-01-01T00:00:00Z"}
+    ctx = {"wire_response": {"reporting_period": period}}
+    delivery.then_period_start(ctx, "2026-01-01")
+    period["start"] = value
+    with pytest.raises(AssertionError, match="start"):
+        delivery.then_period_start(ctx, "2026-01-01")
+
+
+def test_response_reason_cannot_come_from_given():
+    from tests.bdd.steps.generic import then_media_buy
+
+    with pytest.raises(AssertionError):
+        then_media_buy.then_rejection_reason_contains({"existing_media_buy": {"rejection_reason": "past"}}, "past")

@@ -520,16 +520,6 @@ def when_sync_creative(ctx: dict) -> None:
     dispatch_request(ctx, **kwargs)
 
 
-def _action_str(action: object) -> str:
-    """Normalize a SyncCreativeResult.action to a plain string.
-
-    Handles both enum instances (action.value) and raw strings.
-    """
-    if action is None:
-        return "None"
-    return str(action.value) if hasattr(action, "value") else str(action)
-
-
 def _ensure_tenant_principal_from_db(ctx: dict, env: object) -> None:
     """The shared bootstrap reuses rows already seeded by authentication."""
     ensure_tenant_principal(ctx, env)

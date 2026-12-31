@@ -1392,11 +1392,7 @@ def then_creative_approval_state(ctx: dict) -> None:
                     assert approval["approval_status"] is not None, (
                         f"CreativeApproval for '{approval['creative_id']}' has no approval_status"
                     )
-                    status_str = (
-                        approval["approval_status"].value
-                        if hasattr(approval["approval_status"], "value")
-                        else str(approval["approval_status"])
-                    )
+                    status_str = _approval_status(approval)
                     assert status_str in valid_statuses, (
                         f"Unexpected approval_status '{status_str}' for creative "
                         f"'{approval['creative_id']}', expected one of {valid_statuses}"
@@ -1765,10 +1761,11 @@ def _response_approvals(ctx: dict) -> list[Any]:
     ]
 
 
-def _approval_status(approval: Any) -> str:
-    """The approval_status as a plain string, whether the payload parsed it to an enum."""
+def _approval_status(approval: dict) -> str:
+    """Check the serialized status before comparing it to the expected value."""
     value = approval.get("approval_status")
-    return value.value if hasattr(value, "value") else str(value)
+    assert isinstance(value, str), f"Expected a string approval_status, got {value!r}"
+    return value
 
 
 def _assert_some_approval_has_status(ctx: dict, status: str) -> Any:
@@ -2402,9 +2399,8 @@ def then_mixed_snapshot(ctx: dict, pkg1: str, pkg2: str) -> None:
                     f"Package '{pkg2}' expected to have SNAPSHOT_TEMPORARILY_UNAVAILABLE "
                     f"but snapshot_unavailable_reason is None"
                 )
-                reason_str = reason.value if hasattr(reason, "value") else str(reason)
-                assert reason_str == "SNAPSHOT_TEMPORARILY_UNAVAILABLE", (
-                    f"Expected SNAPSHOT_TEMPORARILY_UNAVAILABLE for '{pkg2}', got '{reason_str}'"
+                assert reason == "SNAPSHOT_TEMPORARILY_UNAVAILABLE", (
+                    f"Expected SNAPSHOT_TEMPORARILY_UNAVAILABLE for '{pkg2}', got '{reason}'"
                 )
     if not pkg1_found or not pkg2_found:
         missing = []
