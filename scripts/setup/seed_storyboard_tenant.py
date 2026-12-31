@@ -375,10 +375,10 @@ def seed_storyboard_tenant() -> str:
         if adapter.adapter_type != "mock":
             raise ValueError("Storyboard tenant requires the mock adapter")
         config = adapter.config_json or {}
-        # total_budget_redistribution exercises 40 million impressions in one package.
+        # Grade the protocol independently of the mock’s simulated inventory capacity.
         adapter.config_json = {
             **config,
-            "test_behavior": {**config.get("test_behavior", {}), "max_impressions": 100_000_000},
+            "test_behavior": {**config.get("test_behavior", {}), "max_impressions": None},
         }
         session.commit()
 

@@ -254,7 +254,7 @@ class MockAdServer(AdServerAdapter):
                 )
             )
 
-        # Goal validation (like GAM limits)
+        # An explicit null disables simulated capacity for the storyboard tenant.
         for pkg_index, package in enumerate(packages):
             pricing_model = None
             if package_pricing_info and package.package_id in package_pricing_info:
@@ -262,7 +262,7 @@ class MockAdServer(AdServerAdapter):
 
             default_limit = 100_000_000 if pricing_model in ["cpcv", "cpv", "cpp"] else 1_000_000
             limit = self._test_behavior.get("max_impressions", default_limit)
-            if package.impressions > limit:
+            if limit is not None and package.impressions > limit:
                 problems.append(
                     ErrorProblem(
                         code=ErrorCode.VALIDATION_ERROR,

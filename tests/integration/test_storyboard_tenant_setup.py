@@ -25,7 +25,7 @@ def test_storyboard_tenant_reseed_restores_mock_and_preserves_operators(integrat
         tenant_id = seeder.seed_storyboard_tenant()
         adapter = env.get_one(AdapterConfig, tenant_id=tenant_id)
         assert adapter.adapter_type == "mock"
-        assert adapter.config_json["test_behavior"]["max_impressions"] >= 40_000_000
+        assert adapter.config_json["test_behavior"]["max_impressions"] is None
         accounts = env.query(Account, tenant_id=tenant_id)
         assert len(accounts) == len(references) + 1
         grants = {(g.principal_id, g.account_id) for g in env.query(AgentAccountAccess, tenant_id=tenant_id)}
@@ -36,4 +36,5 @@ def test_storyboard_tenant_reseed_restores_mock_and_preserves_operators(integrat
 
         assert seeder.seed_storyboard_tenant() == tenant_id
         assert env.get_one(AdapterConfig, tenant_id=tenant_id).adapter_type == "mock"
+        assert env.get_one(AdapterConfig, tenant_id=tenant_id).config_json["test_behavior"]["max_impressions"] is None
         assert {(g.principal_id, g.account_id) for g in env.query(AgentAccountAccess, tenant_id=tenant_id)} == grants

@@ -4102,3 +4102,16 @@ Feature: BR-UC-002 Create Media Buy
     # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=create_without_creatives step=create_buy_no_creatives
     # @source repo=adcp ref=v3.2.14 path=static/compliance/source/protocols/media-buy/scenarios/pending_creatives_to_start.yaml phase=supply_creatives step=assign_creative_to_package
     # @source repo=adcp ref=v3.2.7 path=docs/media-buy/specification.mdx section="Media Buy State Transitions"
+
+  @T-UC-002-mock-unlimited-capacity @requires_db
+  Scenario: A mock seller can disable its simulated impression ceiling
+    Given the tenant is configured for auto-approval
+    And a valid create_media_buy request
+    And the account exists and is active
+    And the tenant runs the "mock" ad server
+    And the mock seller has explicitly disabled the impression ceiling
+    And the buyer requests two million impressions at the offered CPM
+    When the Buyer Agent sends the create_media_buy request
+    Then the response is compliant with the create_media_buy success spec
+    And the response should succeed
+    And the response should include a "media_buy_id"

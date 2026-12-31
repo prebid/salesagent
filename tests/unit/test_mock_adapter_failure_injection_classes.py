@@ -207,3 +207,43 @@ def test_suggestion_stays_first_class(monkeypatch: pytest.MonkeyPatch) -> None:
         "a fault-injection knob must not author buyer-facing text — the suggestion is a "
         "function of the code, so an injected one can only be ignored, never promoted"
     )
+
+
+@pytest.mark.parametrize(
+    ("behavior", "impressions", "accepted"),
+    [
+        ({}, 1_000_001, False),
+        ({"max_impressions": 10}, 10, True),
+        ({"max_impressions": 10}, 11, False),
+        ({"max_impressions": None}, 2_500_000, True),
+        ({"max_impressions": None}, 100_000_001, True),
+    ],
+)
+def test_mock_package_capacity(monkeypatch, behavior, impressions, accepted):
+    """Only the opt-out removes the simulated inventory constraint."""
+    from datetime import UTC, datetime, timedelta
+    from decimal import Decimal
+
+    from src.adapters.base import AdapterCreateRequest
+    from src.core.schemas import MediaPackage
+
+    adapter = _adapter_with_behavior(monkeypatch, behavior)
+    start = datetime.now(UTC) + timedelta(days=1)
+    package = MediaPackage(
+        package_id="pkg",
+        product_id="product",
+        name="Video",
+        delivery_type="guaranteed",
+        cpm=10,
+        impressions=impressions,
+        format_ids=[],
+    )
+    problems = adapter.validate_media_buy_request(
+        AdapterCreateRequest(brand={"domain": "example.com"}, total_budget=Decimal("25000")),
+        [package],
+        start,
+        start + timedelta(days=7),
+        {"pkg": {"pricing_model": "cpm"}},
+        creatives_by_package={},
+    )
+    assert [problem.field for problem in problems] == ([] if accepted else ["packages[0].impressions"])

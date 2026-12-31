@@ -2437,3 +2437,18 @@ def then_ad_server_receives_no_clickthrough(ctx: dict) -> None:
         f"manifest never identified as the click destination -- that is the mechanism guess "
         f"core/assets/url-asset.json forbids"
     )
+
+
+@given("the mock seller has explicitly disabled the impression ceiling")
+def seller_disables_impression_ceiling(ctx: dict) -> None:
+    from tests.factories.core import set_adapter_test_behavior
+
+    env = ctx["env"]
+    set_adapter_test_behavior(env, env.tenant_id, manual_approval_required=False, max_impressions=None)
+
+
+@given("the buyer requests two million impressions at the offered CPM")
+def buy_two_million_impressions(ctx: dict) -> None:
+    option = ctx["default_pricing_option"]
+    assert option.pricing_model == "cpm" and option.is_fixed
+    _first_package(ctx)["budget"] = 2000 * float(option.rate)
