@@ -73,7 +73,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from scripts.audit import scenario_liveness_join, storyboard_spec  # noqa: E402
+from scripts.audit import scenario_liveness_join, storyboard_applicability, storyboard_spec  # noqa: E402
 from src.core.tools.registry import TOOLS  # noqa: E402
 
 #: What this agent advertises. NOT a list — the registry's own keys.
@@ -138,9 +138,11 @@ def classify(
     """
     return classify_gates(
         rel,
+        has_phases=bool(storyboard_spec.phases(text)),
         required_tools=storyboard_spec.required_tools(text),
         requires_capability=storyboard_spec.requires_capability(text),
         requires_all_capabilities=storyboard_spec.requires_all_capabilities(text),
+        buyer_receiver_only=storyboard_spec.buyer_receiver_only(text),
         decl=decl,
         tools=tools,
         required_by=required_by,
@@ -149,12 +151,15 @@ def classify(
 
 def classify_gates(
     rel: str,
+    *,
+    has_phases: bool,
     required_tools: set[str],
-    requires_capability: tuple[str, str, str] | None,
+    requires_capability: storyboard_spec.CapabilityGate | None,
     decl: dict[str, set[str]],
     tools: set[str],
     required_by: dict[str, list[str]] | None = None,
-    requires_all_capabilities: list[tuple[str, str, str]] | None = None,
+    requires_all_capabilities: list[storyboard_spec.CapabilityGate] | None = None,
+    buyer_receiver_only: bool = False,
 ) -> tuple[str, str]:
     """Return (status, reason) for one storyboard from its already-extracted gates.
 
@@ -178,11 +183,21 @@ def classify_gates(
     storyboard"), not an exhaustive list of what applies — treating it as one
     wrongly excludes scenarios that are graded on their own applicability.
     """
+    # A file with no phases is an index or placeholder, not a storyboard the runner
+    # executes (at 3.2.7: universal/governance.yaml, "Non-executable index", which no
+    # run lists in bundle_results; specialisms/sponsored-intelligence/index.yaml,
+    # `phases: []`). Grading us on it would publish a gap nothing can close.
+    if not has_phases:
+        return "OFF-PATH", "declares no phases — a non-executable index, not a graded storyboard"
+
     # Reachability first: if every index that pulls this scenario in is behind a
     # gate we fail, the scenario is unreachable regardless of its own directory.
     owners = (required_by or {}).get(storyboard_spec.storyboard_key(rel), [])
     if owners and not any(storyboard_spec.index_reachable(o, decl) for o in owners):
         return "OFF-PATH", f"only required by {sorted(owners)} — all behind gates we do not declare"
+
+    if buyer_receiver_only:
+        return "OFF-PATH", "not_applicable: the narrative grades buyer/orchestrator webhook receivers only"
 
     def tool_gate() -> tuple[str, str] | None:
         if not advertises_required_tools(required_tools, tools):
@@ -212,26 +227,28 @@ def classify_gates(
     else:
         return "UNKNOWN", "unclassified tier"
 
-    # Shared epilogue. The capability gate is consulted BEFORE tool_gate(),
-    # matching the precedence `protocols/` already had — it was the only tier
-    # that consulted the gate at all, so its order is the one with precedent.
-    #
-    # This precedence is UNOBSERVABLE at the current pin but not inert forever.
-    # A `universal/` or `specialisms/` storyboard that declares a capability gate
-    # AND advertises none of its required_tools used to be OFF-PATH (tool gate
-    # first, and the capability gate never read); it is now GATED, which means it
-    # ENTERS the index. Measured at 3.1.1 that class is empty: 0 of 54 declaring
-    # storyboards fail their tool gate, and 0 declare in `specialisms/`. A future
-    # pin can populate it — if the gated count jumps on a repin, look here first.
+    if missing := tool_gate():
+        return missing
+
+    # A single false conjunct settles applicability even if another is unresolved.
+    results = []
     reasons = []
     if requires_capability:
-        reasons.append(f"requires_capability {storyboard_spec.capability_predicate(requires_capability)}")
+        matched, detail = storyboard_applicability.evaluate(requires_capability)
+        results.append(matched)
+        reasons.append(f"requires_capability {detail}")
     if requires_all_capabilities:
-        predicates = " AND ".join(map(storyboard_spec.capability_predicate, requires_all_capabilities))
-        reasons.append(f"requires_all_capabilities {predicates}")
-    if reasons:
-        return "GATED", " AND ".join(reasons)
-    return tool_gate() or ("ON-PATH", tier_reason)
+        group = [storyboard_applicability.evaluate(gate) for gate in requires_all_capabilities]
+        results.extend(matched for matched, _ in group)
+        reasons.append("requires_all_capabilities " + " AND ".join(detail for _, detail in group))
+    if not results:
+        return "ON-PATH", tier_reason
+    reason = " AND ".join(reasons)
+    if False in results:
+        return "OFF-PATH", f"not_applicable: {reason}"
+    if None in results:
+        return "GATED", reason
+    return "ON-PATH", reason
 
 
 def statuses_from_vendored_index(repo: Path, index: dict[str, Any]) -> dict[str, str]:
@@ -262,6 +279,7 @@ def statuses_from_vendored_index(repo: Path, index: dict[str, Any]) -> dict[str,
         capability = entry.get("requires_capability")
         status, _ = classify_gates(
             rel,
+            has_phases=bool(entry.get("phases")),
             required_tools=set(entry.get("required_tools", [])),
             requires_capability=storyboard_spec.capability_gate(capability) if capability is not None else None,
             requires_all_capabilities=(
@@ -270,6 +288,7 @@ def statuses_from_vendored_index(repo: Path, index: dict[str, Any]) -> dict[str,
                 else None
             ),
             decl=declared,
+            buyer_receiver_only=entry.get("buyer_receiver_only", False),
             tools=ADVERTISED_TOOLS,
             required_by=required_by,
         )

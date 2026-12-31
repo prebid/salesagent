@@ -648,6 +648,72 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         else None
     )
 
+    # Build targeting capabilities from adapter, unless a per-tenant
+    # test_behavior override is configured (salesagent-689e fault injection).
+    # Same degrade-on-exception posture as the adapter-channels block above —
+    # the override read is a DB call, not a hard requirement.
+    def _resolve_targeting_caps() -> TargetingCapabilities | None:
+        # INSIDE the degradation boundary: an adapter raising here is recorded as an
+        # advisory, not surfaced as a 500.
+        if adapter and hasattr(adapter, "get_targeting_capabilities"):
+            return adapter.get_targeting_capabilities()
+        return None
+
+    targeting_caps = _resolve_or_degrade(advisories, "targeting capabilities", _resolve_targeting_caps, default=None)
+
+    media_buy = build_media_buy_capabilities(
+        tenant=tenant,
+        adapter=adapter,
+        targeting_caps=targeting_caps,
+        declarations=declarations,
+        portfolio=portfolio,
+        supported_pricing_models=supported_pricing_models,
+    )
+    # The canonical origin plus the path the app actually serves A2A at. Read from the
+    # tenant's STORED host, never from a request header: a tenant answering on several
+    # hosts would otherwise publish several identities, and the card's URL must be the
+    # byte-identical string brand.json's ``agents[].url`` carries.
+    agent_url = tenant.agent_url + AGENT_ENDPOINT_PATHS["a2a"]
+
+    # specialisms declaration activates the storyboard scenarios bundled under
+    # `sales-non-guaranteed` (`inventory_list_targeting`, `inventory_list_no_match`,
+    # `delivery_reporting`, `pending_creatives_to_start`, `invalid_transitions`).
+    # The runner gates scenarios by specialism, not by `supported_protocols` alone.
+    #
+    # We declare the specialism even though `pending_creatives_to_start` and
+    # `invalid_transitions` are not yet fully green. Storyboard compliance runs
+    # are advisory — no required CI job executes them — so those scenario
+    # failures don't block merge, and the public declaration forces
+    # prioritization of the remaining gaps instead of hiding them.
+    return SellerCapabilities(
+        adcp=_build_adcp_block(tenant),
+        # Declared protocols UNION the defaults -- see
+        # CapabilityDeclarations.emitted_supported_protocols for why replacement
+        # would emit a specialism whose parent protocol is absent.
+        supported_protocols=declarations.emitted_supported_protocols(_DEFAULT_SUPPORTED_PROTOCOLS),
+        specialisms=declarations.emitted_specialisms(_DEFAULT_SPECIALISMS),
+        measurement=declarations.measurement,
+        experimental_features=declarations.emitted_experimental_features(),
+        media_buy=media_buy,
+        account=_build_account_block(tenant),
+        webhook_signing=signing.webhook_signing,
+        request_signing=signing.request_signing,
+        identity=signing.identity,
+        agent_url=agent_url,
+        advisories=advisories,
+    )
+
+
+def build_media_buy_capabilities(
+    *,
+    tenant: TenantContext,
+    adapter: type | None,
+    targeting_caps: TargetingCapabilities | None,
+    declarations: CapabilityDeclarations,
+    portfolio: Portfolio | None,
+    supported_pricing_models: list[PricingModel] | None,
+) -> MediaBuy:
+    """Build the same SDK block for discovery and the offline storyboard audit from resolved inputs."""
     # Build features - be honest about what we actually support
     # These should be adapter-dependent in the future
     features = MediaBuyFeatures(
@@ -680,19 +746,6 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
         # commitment today). Mirrors the catalog_management=False rationale above.
         committed_metrics_supported=False,
     )
-
-    # Build targeting capabilities from adapter, unless a per-tenant
-    # test_behavior override is configured (salesagent-689e fault injection).
-    # Same degrade-on-exception posture as the adapter-channels block above —
-    # the override read is a DB call, not a hard requirement.
-    def _resolve_targeting_caps() -> TargetingCapabilities | None:
-        # INSIDE the degradation boundary: an adapter raising here is recorded as an
-        # advisory, not surfaced as a 500.
-        if adapter and hasattr(adapter, "get_targeting_capabilities"):
-            return adapter.get_targeting_capabilities()
-        return None
-
-    targeting_caps = _resolve_or_degrade(advisories, "targeting capabilities", _resolve_targeting_caps, default=None)
 
     # Build GeoMetros if any metro targeting is supported
     geo_metros = None
@@ -749,44 +802,11 @@ def describe_seller(identity: PublicIdentity) -> SellerCapabilities:
     # what makes webhook_signing's `must_equal_when` rule non-vacuous: a response that
     # emitted no webhook-triggering field at all would satisfy the invariant only because
     # nothing could fire it.
-    media_buy = MediaBuy(
+    return MediaBuy(
         portfolio=portfolio,
         features=features,
         execution=execution,
         supported_pricing_models=supported_pricing_models,
         creative_approval_mode=creative_approval_mode,
         reporting_delivery_methods=declarations.reporting_delivery_methods,
-    )
-    # The canonical origin plus the path the app actually serves A2A at. Read from the
-    # tenant's STORED host, never from a request header: a tenant answering on several
-    # hosts would otherwise publish several identities, and the card's URL must be the
-    # byte-identical string brand.json's ``agents[].url`` carries.
-    agent_url = tenant.agent_url + AGENT_ENDPOINT_PATHS["a2a"]
-
-    # specialisms declaration activates the storyboard scenarios bundled under
-    # `sales-non-guaranteed` (`inventory_list_targeting`, `inventory_list_no_match`,
-    # `delivery_reporting`, `pending_creatives_to_start`, `invalid_transitions`).
-    # The runner gates scenarios by specialism, not by `supported_protocols` alone.
-    #
-    # We declare the specialism even though `pending_creatives_to_start` and
-    # `invalid_transitions` are not yet fully green. Storyboard compliance runs
-    # are advisory — no required CI job executes them — so those scenario
-    # failures don't block merge, and the public declaration forces
-    # prioritization of the remaining gaps instead of hiding them.
-    return SellerCapabilities(
-        adcp=_build_adcp_block(tenant),
-        # Declared protocols UNION the defaults -- see
-        # CapabilityDeclarations.emitted_supported_protocols for why replacement
-        # would emit a specialism whose parent protocol is absent.
-        supported_protocols=declarations.emitted_supported_protocols(_DEFAULT_SUPPORTED_PROTOCOLS),
-        specialisms=declarations.emitted_specialisms(_DEFAULT_SPECIALISMS),
-        measurement=declarations.measurement,
-        experimental_features=declarations.emitted_experimental_features(),
-        media_buy=media_buy,
-        account=_build_account_block(tenant),
-        webhook_signing=signing.webhook_signing,
-        request_signing=signing.request_signing,
-        identity=signing.identity,
-        agent_url=agent_url,
-        advisories=advisories,
     )

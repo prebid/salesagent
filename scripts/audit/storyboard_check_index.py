@@ -95,13 +95,8 @@ class CheckRecord:
     # the headline count a floor that read like a total, and made a single
     # misclassification silently shrink the denominator by 43.
     #
-    # GATED means "this storyboard declares `requires_capability` and the
-    # offline classifier cannot evaluate it" — `declared_capabilities()` exposes
-    # specialisms and protocols only, so a `media_buy.features.*` path is not
-    # expressible. It does NOT assert we lack the capability. The live @adcp/sdk
-    # runner reads the real capability document off the wire and may well grade
-    # what we gate; when the two disagree the runner is right and the ledger
-    # will show it. Reported, not hidden — that is the point of the column.
+    # GATED is reserved for unresolved predicates. Keep the declared value
+    # for satisfied predicates too, so a graded record explains why it applies.
     gate: str
     gate_reason: str
     # gating: why a check may be unreachable rather than untested
@@ -336,7 +331,7 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
         if row["status"] not in INDEXED_STATUSES:
             continue
         gate = row["status"]
-        gate_reason = row["reason"] if gate == "GATED" else ""
+        gate_reason = row["reason"] if gate == "GATED" or row["reason"].startswith("requires_") else ""
         text = (dist / row["storyboard"]).read_text(encoding="utf-8")
         storyboard_id = ledger.join_id(storyboard_spec.storyboard_id(text), row["stem"])
         tools = sorted(storyboard_spec.required_tools(text))
@@ -589,12 +584,9 @@ def render(result: dict[str, Any]) -> str:
         f"- of those, GRADED (`gate=ON-PATH`): **{totals['graded_checks']}** across "
         f"**{totals['graded_storyboards']}** storyboards — every metric below is over this set",
         f"- GATED, not graded (`gate=GATED`): **{totals['gated_checks']}** across "
-        f"**{totals['gated_storyboards']}** storyboards. GATED means the storyboard declares "
-        "`requires_capability` and the OFFLINE classifier cannot evaluate it — "
-        "`declared_capabilities()` exposes specialisms and protocols only, so a "
-        "`media_buy.features.*` path is not expressible. It is not a claim that we lack the "
-        "capability: the live runner reads the real capability document off the wire and may "
-        "grade what we gate. These rows are listed, with their reason, in §7.",
+        f"**{totals['gated_storyboards']}** storyboards. The offline audit evaluates capability predicates "
+        "against the default mock seller including SDK defaults. False predicates are off-path. "
+        "Only unresolved predicates remain GATED. See §7 for the reasons.",
         f"- claimed by a BDD scenario: **{totals['with_scenario']} of {totals['graded_checks']}**",
         (
             f"- graded by a LIVE scenario (steps bound + registry-verified harness): "

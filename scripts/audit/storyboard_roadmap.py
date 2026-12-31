@@ -286,9 +286,8 @@ def render(result: dict[str, Any]) -> str:
         "",
         f"- on-path storyboards: **{result['totals']['on_path']}**",
         f"- gated, not graded: **{result['totals']['gated']}** — listed below the table. A gated "
-        "storyboard declares `requires_capability` that the OFFLINE classifier cannot evaluate "
-        "(`declared_capabilities()` exposes specialisms and protocols only). It is NOT a claim "
-        "that we lack the capability; per-check detail is in the check index "
+        "storyboard has an unresolved capability predicate. The audit tests the default mock "
+        "seller including SDK defaults and excludes false predicates. Per-check detail is in the check index "
         "(`scripts/audit/storyboard_check_index.py --jsonl`), where "
         "gated checks are indexed with `gate=GATED` rather than dropped.",
         f"- **measured FAILING: {result['totals']['failing']} storyboards, "
@@ -392,14 +391,9 @@ def render(result: dict[str, Any]) -> str:
 
     out += [
         "",
-        "## Gated storyboards (declared `requires_capability`, not graded)",
+        "## Gated storyboards (unresolved capability predicates)",
         "",
-        "Listed, not dropped. The offline classifier cannot evaluate a `requires_capability` "
-        "path because `declared_capabilities()` exposes specialisms and protocols only — so "
-        'GATED means "undetermined offline", not "does not apply to us". The live @adcp/sdk '
-        "runner reads the real capability document off the wire and may grade what we gate; "
-        "when it does, the ledger shows it and the disagreement is visible here rather than "
-        "silently absent.",
+        "The live runner can resolve these against the actual tenant response.",
         "",
         "| Storyboard | Gate |",
         "|---|---|",

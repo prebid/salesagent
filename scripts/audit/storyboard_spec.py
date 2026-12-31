@@ -292,6 +292,7 @@ _CAPABILITY_BLOCK_RE = re.compile(
     r"^(requires_capability|requires_all_capabilities):[^\n]*(?:\n(?:[ \t#][^\n]*|- [^\n]*|(?=\n)))*",
     re.M,
 )
+CapabilityGate = tuple[str, str, Any]
 _CAPABILITY_MATCHERS = ("equals", "contains", "not_contains", "present")
 _REQUIRES_SCENARIOS_RE = re.compile(r"^requires_scenarios:\n((?:\s+-\s+\S+\n)+)", re.M)
 
@@ -317,13 +318,29 @@ def _gate_block(text: str, name: str) -> Any:
     return None
 
 
-def requires_capability(text: str) -> tuple[str, str, str] | None:
+def buyer_receiver_only(text: str) -> bool:
+    """A compliance runner replaying vectors against a buyer receiver does not exercise a seller."""
+    if "replay_webhook_vector" not in text or checks_by_owner(text) or graded_steps_by_task(text):
+        return False
+    # Inspect every step so a mixed replay and seller invocation stays in scope,
+    # even when the seller task has no explicit validations.
+    try:
+        storyboard = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise StoryboardAuditError(f"Cannot resolve webhook replay caller and steps: {exc}") from exc
+    if storyboard.get("caller", {}).get("role") != "compliance_runner":
+        return False
+    tasks = [step.get("task") for phase in storyboard["phases"] for step in phase.get("steps", [])]
+    return bool(tasks) and all(task == "replay_webhook_vector" for task in tasks)
+
+
+def requires_capability(text: str) -> CapabilityGate | None:
     """The single storyboard-level gate as (path, matcher, value)."""
     gate = _gate_block(text, "requires_capability")
     return capability_gate(gate) if gate is not None else None
 
 
-def requires_all_capabilities(text: str) -> list[tuple[str, str, str]]:
+def requires_all_capabilities(text: str) -> list[CapabilityGate]:
     """Every predicate in the storyboard-level conjunction, in declaration order."""
     gates = _gate_block(text, "requires_all_capabilities")
     if gates is None:
@@ -331,14 +348,14 @@ def requires_all_capabilities(text: str) -> list[tuple[str, str, str]]:
     return capability_group(gates)
 
 
-def capability_group(gates: Any) -> list[tuple[str, str, str]]:
+def capability_group(gates: Any) -> list[CapabilityGate]:
     """The schema reserves a single predicate for requires_capability."""
     if not isinstance(gates, list) or len(gates) < 2:
         raise StoryboardAuditError("requires_all_capabilities requires at least two predicates")
     return [capability_gate(gate) for gate in gates]
 
 
-def capability_gate(gate: Any) -> tuple[str, str, str]:
+def capability_gate(gate: Any) -> CapabilityGate:
     """Normalize a predicate from either the release YAML or the offline index."""
     if not isinstance(gate, dict) or "path" not in gate:
         raise StoryboardAuditError(f"requires_capability declares no `path`: {gate!r}")
@@ -352,14 +369,10 @@ def capability_gate(gate: Any) -> tuple[str, str, str]:
             f"requires_capability must declare exactly one of {list(_CAPABILITY_MATCHERS)}, got {declared or 'none'}"
         )
     matcher = declared[0]
-    return (
-        str(gate["path"]),
-        matcher,
-        str(gate[matcher]).lower() if isinstance(gate[matcher], bool) else str(gate[matcher]),
-    )
+    return str(gate["path"]), matcher, gate[matcher]
 
 
-def capability_predicate(gate: tuple[str, str, str]) -> str:
+def capability_predicate(gate: CapabilityGate) -> str:
     """Render a gate as the predicate the schema defines, e.g. ``a.b contains x``.
 
     One renderer, so no call site re-spells it — the reason string in
@@ -367,6 +380,8 @@ def capability_predicate(gate: tuple[str, str, str]) -> str:
     ``path == value`` for 29 storyboards that declare ``contains`` or ``present``.
     """
     path, matcher, value = gate
+    if isinstance(value, bool):
+        value = str(value).lower()
     symbol = {"equals": "==", "contains": "contains", "not_contains": "not_contains", "present": "present:"}[matcher]
     return f"{path} {symbol} {value}"
 
@@ -1159,6 +1174,8 @@ __all__ = [
     "required_tools",
     "requires_capability",
     "requires_all_capabilities",
+    "CapabilityGate",
+    "buyer_receiver_only",
     "capability_gate",
     "capability_group",
     "verify_bundle_version",

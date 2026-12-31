@@ -39,9 +39,9 @@ def test_stale_release_bundle_is_rejected(tmp_path: Path) -> None:
 
 
 def test_only_storyboard_level_capability_groups_affect_coverage() -> None:
-    phases = "phases:\n  - requires_all_capabilities: [{path: ignored, present: true}]\n"
+    phases = "phases:\n  - id: discover\n    requires_all_capabilities: [{path: ignored, present: true}]\n"
     gates = """requires_all_capabilities:
-  - path: media_buy.buying_modes
+  - path: future_protocol.buying_modes
     contains: wholesale
   - {path: enabled, equals: true}
 """
@@ -49,18 +49,19 @@ def test_only_storyboard_level_capability_groups_affect_coverage() -> None:
     assert coverage.classify(rel, phases, {}, set())[0] == "ON-PATH"
     status, reason = coverage.classify(rel, gates + phases, {}, set())
     assert status == "GATED"
-    assert "media_buy.buying_modes contains wholesale" in reason
+    assert "future_protocol.buying_modes contains wholesale" in reason
     assert "enabled == true" in reason
     assert "ignored" not in reason
     single = "requires_capability: {path: roles, not_contains: operator}\n"
-    _, combined = coverage.classify(rel, single + gates, {}, set())
+    _, combined = coverage.classify(rel, single + gates + phases, {}, set())
     assert "roles not_contains operator" in combined and reason in combined
 
     entry = {
+        "phases": ["discover"],
         "requires_all_capabilities": [
-            {"path": "media_buy.buying_modes", "contains": "wholesale"},
+            {"path": "future_protocol.buying_modes", "contains": "wholesale"},
             {"path": "enabled", "equals": True},
-        ]
+        ],
     }
     assert coverage.statuses_from_vendored_index(REPO_ROOT, {"storyboards": {rel: entry}}) == {rel: status}
 
