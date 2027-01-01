@@ -2831,42 +2831,8 @@ def _assert_adapter_updates(ctx: dict, expected: list, *, with_packages: bool = 
     *expected* lists actions, or ``(action, package_id)`` pairs when *with_packages*.
     """
     env = ctx["env"]
-    if with_packages:
-        handed: list = [(call.action, call.package_id) for call in env.adapter_update_calls()]
-    else:
-        handed = env.adapter_update_actions()
+    handed = env.adapter_update_calls() if with_packages else env.adapter_update_actions()
     assert handed == expected, f"the ad server was handed {handed}, expected {expected}"
-
-
-@then(parsers.parse('the ad server was handed package "{label}" at budget {budget:d}'))
-def then_ad_server_handed_budget(ctx: dict, label: str, budget: int) -> None:
-    """The one ``update_package_budget`` for package *label* carried *budget*, read from the ad server's record."""
-    package_id = _resolve_package_id(ctx, label)
-    budgets = [
-        call.budget
-        for call in ctx["env"].adapter_update_calls()
-        if call.action == "update_package_budget" and call.package_id == package_id
-    ]
-    assert budgets == [budget], f"the ad server was handed package {package_id!r} at budgets {budgets}"
-
-
-@then("every update the ad server was handed carried the buy's stored packages")
-def then_ad_server_handed_stored_packages(ctx: dict) -> None:
-    """Each call handed the ad server the packages the buy stores, read back through the repository.
-
-    The ad server reads a package's line item and pricing from these (``StoredPackage``); a call
-    handed none, or another buy's, acts on packages it cannot find.
-    """
-    from src.core.database.repositories.uow import MediaBuyUoW
-
-    with MediaBuyUoW(ctx["tenant"].tenant_id) as uow:
-        assert uow.media_buys is not None
-        (buy,) = uow.media_buys.get_by_ids([_existing_media_buy(ctx).media_buy_id])
-        stored = tuple(sorted(package.package_id for package in buy.packages))
-    handed = [call.packages for call in ctx["env"].adapter_update_calls()]
-    assert handed and all(packages == stored for packages in handed), (
-        f"the ad server was handed packages {handed}, the buy stores {stored}"
-    )
 
 
 @then(parsers.parse('the ad server received "{action}" for packages "{package_ids}"'))

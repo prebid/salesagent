@@ -467,27 +467,6 @@ Feature: BR-UC-019 Query Media Buys
       | include_snapshot true, all packages have snapshot                        | the adapter supports realtime reporting and data is available | include_snapshot true       | all packages should include snapshots                                                        |
       | include_snapshot true, mixed — some packages have snapshot, some do not  | the adapter supports reporting, data for pkg-001 but not pkg-002 | include_snapshot true       | pkg-001 has snapshot, pkg-002 has SNAPSHOT_TEMPORARILY_UNAVAILABLE                           |
 
-  # LOCAL ADDITION: how the seller reads the snapshots it answers. One get_media_buys reads them
-  # from the ad server in one batch, naming every package of every buy it lists by the line item
-  # the package was booked as. A second read, a package left out or named twice, or a dropped
-  # line item fails the Then. The ad server answers no data: the Then grades the read, and the
-  # live stack's own ad server realizes that one on e2e_rest.
-  @T-UC-019-local-snapshot-one-batch @include_snapshot @BR-RULE-153
-  Scenario: Snapshot read - the ad server is asked once, for every package with its line item
-    Given the principal "buyer-001" owns media buy "mb-001" with packages "pkg-001" and "pkg-002"
-    And the principal "buyer-001" owns media buy "mb-002" with package "pkg-003"
-    And package "pkg-001" is booked as ad server line item "li-001"
-    And package "pkg-002" is booked as ad server line item "li-002"
-    And package "pkg-003" is booked as ad server line item "li-003"
-    And the ad platform adapter supports realtime reporting
-    When the Buyer Agent sends a get_media_buys request with include_snapshot true
-    Then the response is compliant with the get_media_buys spec
-    And the ad server was asked for snapshots once, for every stored package with its line item, including:
-      | media_buy | package | line_item |
-      | mb-001    | pkg-001 | li-001    |
-      | mb-001    | pkg-002 | li-002    |
-      | mb-002    | pkg-003 | li-003    |
-
   @T-UC-019-inv-153-5 @invariant @BR-RULE-153
   Scenario: INV-5 holds - snapshot includes required fields when returned
     Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"

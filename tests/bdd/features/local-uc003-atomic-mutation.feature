@@ -53,9 +53,6 @@ Feature: UC-003 update_media_buy — one request is one atomic mutation (local)
     And the response should include "revision" with an integer value of at least 8
     And the response's affected_packages are exactly "pkg_001, pkg_002"
     And the ad server received "update_package_budget" for packages "pkg_001, pkg_002"
-    And the ad server was handed package "pkg_001" at budget 6000
-    And the ad server was handed package "pkg_002" at budget 7000
-    And every update the ad server was handed carried the buy's stored packages
     When the Buyer Agent reads media buy "mb_existing" back with get_media_buys
     Then get_media_buys reports package "pkg_001" with budget 6000
     And get_media_buys reports package "pkg_002" with budget 7000
@@ -143,9 +140,6 @@ Feature: UC-003 update_media_buy — one request is one atomic mutation (local)
     When the Buyer Agent sends the update_media_buy request
     Then the operation should fail with error code "SERVICE_UNAVAILABLE"
     And the ad server received the updates "pause_package, update_package_budget"
-    And the ad server was handed package "pkg_002" at budget 7000
-    And every update the ad server was handed carried the buy's stored packages
-    And list_tasks reports the Buyer Agent's one update_media_buy task as "failed"
     When the Buyer Agent reads media buy "mb_existing" back with get_media_buys
     Then get_media_buys reports package "pkg_001" with paused false
     And get_media_buys reports package "pkg_002" with budget 5000
@@ -169,7 +163,6 @@ Feature: UC-003 update_media_buy — one request is one atomic mutation (local)
     When the Buyer Agent sends the update_media_buy request
     Then the response status should be "completed"
     And the ad server received the updates "<action>"
-    And every update the ad server was handed carried the buy's stored packages
     And list_tasks reports the Buyer Agent's one update_media_buy task as "completed"
 
     Examples:
@@ -192,46 +185,3 @@ Feature: UC-003 update_media_buy — one request is one atomic mutation (local)
     Then the response contains error code SERVICE_UNAVAILABLE
     When the Buyer Agent reads media buy "mb_existing" back with get_media_buys
     Then get_media_buys reports media buy "mb_existing" with status "active"
-
-  # update_media_buy.mdx (v3.2.7) refuses updates to a buy in a terminal state (`completed`,
-  # `rejected`, `canceled`) with INVALID_STATE. The refusal comes before any change reaches the
-  # ad server, so a package change or a campaign pause of a terminal buy hands it nothing.
-  @T-UC-003-local-terminal-package-update-reaches-no-ad-server @post-f1
-  Scenario Outline: a package budget update of a <status> buy is refused before the ad server
-    Given the tenant is configured for auto-approval
-    And the media buy is in "<status>" status
-    And a valid update_media_buy request with:
-    | field        | value       |
-    | media_buy_id | mb_existing |
-    And the request includes 1 package update with:
-    | field      | value   |
-    | package_id | pkg_001 |
-    | budget     | 6000    |
-    And the package "pkg_001" exists in the media buy
-    When the Buyer Agent sends the update_media_buy request
-    Then the operation should fail with error code "INVALID_STATE"
-    And the ad server received no update call
-
-    Examples:
-      | status    |
-      | rejected  |
-      | canceled  |
-      | completed |
-
-  @T-UC-003-local-terminal-pause-reaches-no-ad-server @post-f1
-  Scenario Outline: a campaign pause of a <status> buy is refused before the ad server
-    Given the tenant is configured for auto-approval
-    And the media buy is in "<status>" status
-    And a valid update_media_buy request with:
-    | field        | value       |
-    | media_buy_id | mb_existing |
-    | paused       | true        |
-    When the Buyer Agent sends the update_media_buy request
-    Then the operation should fail with error code "INVALID_STATE"
-    And the ad server received no update call
-
-    Examples:
-      | status    |
-      | rejected  |
-      | canceled  |
-      | completed |

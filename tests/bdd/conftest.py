@@ -4537,11 +4537,9 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             # The snapshot stand-in is declared on MediaBuyListEnv.stand_in_snapshot_adapter: on
             # e2e_rest the live server's own ad server realizes an ad server that exists, and one
             # with realtime reporting and no data, and every other stand-in raises
-            # E2EUnsupportedSetup with its reason. The partition and boundary snapshot outlines,
-            # inv-153-3/4/5 and local-snapshot-one-batch, whose Then reads the ad server's own
-            # record of each read (MediaBuyListEnv.snapshot_reads), therefore need no ledger entry
-            # here. main-snapshot runs on MediaBuyCreateListEnv (route uc019-booked-snapshot),
-            # which books its package.
+            # E2EUnsupportedSetup with its reason. The partition and boundary snapshot outlines
+            # and inv-153-3/4/5 therefore need no ledger entry here. main-snapshot runs on
+            # MediaBuyCreateListEnv (route uc019-booked-snapshot), which books its package.
             if marker_names & _UC019_E2E_SUITE_DB_SEED_TAGS:
                 item.add_marker(
                     pytest.mark.xfail(

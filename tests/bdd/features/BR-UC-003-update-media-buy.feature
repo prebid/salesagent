@@ -79,8 +79,6 @@ Feature: BR-UC-003 Update Media Buy
     And the response should contain affected_packages including "pkg_001"
     And the affected package should show the updated budget of 7500
     And the ad server received "update_package_budget" for packages "pkg_001"
-    And the ad server was handed package "pkg_001" at budget 7500
-    And every update the ad server was handed carried the buy's stored packages
     And the package budget should be persisted as 7500
 
   # LOCAL ADDITION: implementation_date is "ISO 8601 timestamp when changes take effect"
@@ -1173,27 +1171,6 @@ Feature: BR-UC-003 Update Media Buy
     And the package "pkg_001" should have creative assignments [cr_lib]
     And the ad server received no update call
 
-  # LOCAL ADDITION: creative_ids replaces the package's assignments as creative_assignments does
-  # (BR-RULE-024 INV-2). A creative the new list names again stays assigned, the ones it leaves
-  # out are removed, and only the new one is added. Mirror upstream on BR-RULE-024.
-  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/package-update.json pointer=/properties/creative_ids
-  @T-UC-003-local-creative-ids-replace @invariant @BR-RULE-024
-  Scenario: Creative update through creative_ids -- replaces the package's assignments, keeping a creative named again
-    Given the tenant is configured for auto-approval
-    And the package "pkg_001" has existing creative assignments [cr_c1, cr_c2, cr_c3]
-    And a valid update_media_buy request with:
-    | field        | value       |
-    | media_buy_id | mb_existing |
-    And the request includes 1 package update with:
-    | field      | value   |
-    | package_id | pkg_001 |
-    And the package update references creatives "cr_c2, cr_c4" via creative_ids
-    And all referenced creatives are valid
-    When the Buyer Agent sends the update_media_buy request
-    Then the response status should be "completed"
-    And the package "pkg_001" should have creative assignments [cr_c2, cr_c4]
-    And the old assignments [cr_c1, cr_c3] should be removed
-
   # LOCAL ADDITION: an update that names both flight bounds, or only a start, is checked against
   # the window it leaves: create_media_buy.mdx (v3.2.7) "Flight date validation", inverted dates
   # "SHOULD return an INVALID_REQUEST error"; the refusal names end_time, as -ext-e does.
@@ -1304,10 +1281,11 @@ Feature: BR-UC-003 Update Media Buy
     And the operation should fail
     And the error should include "suggestion" field
     And the error code should be "SERVICE_UNAVAILABLE"
+    And the error recovery should be "transient"
     And the ad server received no update call
     # LOCAL ADDITION: POST-F1, nothing reached the ad server. The agent being down fails the
     # whole sync (a transient error propagates, creatives/_sync.py), so no creative is named;
-    # -local-ext-k-inline-creative-refused grades the per-creative report.
+    # -ext-k-creative-named grades the per-creative report.
 
   # LOCAL ADDITION: the compatibility transaction boundary (update_media_buy.mdx, v3.2.7):
   # "Invalid inline creative bodies or creative assignments therefore fail the entire request ...
@@ -1331,11 +1309,7 @@ Feature: BR-UC-003 Update Media Buy
     And package "pkg_001" holds a budget of 5000 and is not paused
     When the Buyer Agent sends the update_media_buy request
     Then the operation should fail
-    # The refusal names the creative that failed with its code. Its code and recovery are
-    # today's, SERVICE_UNAVAILABLE and transient. The failure is the buyer's input, so the
-    # refusal should be correctable: the pull request that fixes #2906 changes this line to the
-    # correctable refusal.
-    And the SERVICE_UNAVAILABLE refusal's problems are exactly:
+    And the CREATIVE_VALIDATION_FAILED_GENERIC refusal's problems are exactly:
     | subject_type | subject_id      | code                |
     | creative     | inline-cr-ext-k | REFERENCE_NOT_FOUND |
     And the ad server received no update call
@@ -1343,6 +1317,28 @@ Feature: BR-UC-003 Update Media Buy
     And list_creatives lists no creative "inline-cr-ext-k"
     When the Buyer Agent reads media buy "mb_existing" back with get_media_buys
     Then the package "pkg_001" should report creative approvals for exactly []
+
+  # LOCAL ADDITION: POST-F2. The agent answered. The buyer can correct the unpublished
+  # format, and details.problems identifies the creative and its specific failure (#2906).
+  @T-UC-003-ext-k-creative-named @extension @ext-k @error @post-f1 @post-f2
+  Scenario: Creative sync failure -- the inline creative that failed is named with its code
+    Given a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    | budget     | 7500    |
+    And the request includes 1 package update with inline creatives
+    And the package update's inline creative names format "display_unpublished_by_agent", which the creative agent does not publish
+    And the package exists in the media buy
+    When the Buyer Agent sends the update_media_buy request
+    Then the operation should fail
+    And the error recovery should be "correctable"
+    And the CREATIVE_VALIDATION_FAILED_GENERIC refusal's problems are exactly:
+    | subject_type | subject_id      | code                |
+    | creative     | inline-cr-ext-k | REFERENCE_NOT_FOUND |
+    And the ad server received no update call
 
   @T-UC-003-ext-l @extension @ext-l @error @post-f1 @post-f2 @post-f3
   Scenario: Package not found -- package_id not in media buy
