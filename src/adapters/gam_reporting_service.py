@@ -20,7 +20,9 @@ from urllib.parse import urlparse
 import pytz
 
 from src.adapters.gam.client import current_network_time_zone
+from src.adapters.gam_ids import validate_numeric_id
 from src.core.exceptions import AdCPAdapterError, AdCPSalesAgentError
+from src.core.schemas import ReportingPeriod
 from src.core.security.outbound_http import OperatorEndpoint, OutboundError, send
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,16 @@ class ReportingConfig:
 
     # User agent for HTTP requests
     USER_AGENT = "AdCP-Sales-Agent/1.0"
+
+
+def last_reported_day(period: ReportingPeriod) -> datetime:
+    # AdCP period ends are exclusive, GAM's endDate is inclusive
+    return period.end - timedelta(microseconds=1)
+
+
+def reported_days(period: ReportingPeriod, *, now: datetime) -> tuple[datetime, datetime]:
+    elapsed = min(last_reported_day(period), now, key=datetime.date)
+    return period.start, max(period.start, elapsed, key=datetime.date)
 
 
 @dataclass
@@ -87,7 +99,7 @@ class GAMReportingService:
 
     def get_reporting_data(
         self,
-        date_range: Literal["lifetime", "this_month", "today"],
+        date_range: Literal["lifetime", "this_month", "today"] | ReportingPeriod,
         advertiser_id: str | None = None,
         order_id: str | None = None,
         line_item_id: str | None = None,
@@ -99,7 +111,7 @@ class GAMReportingService:
         Get reporting data for specified date range and filters
 
         Args:
-            date_range: One of "lifetime", "this_month", or "today"
+            date_range: One of "lifetime", "this_month", or "today", or the period to report by day
             advertiser_id: Optional advertiser/company ID filter
             order_id: Optional order ID filter
             line_item_id: Optional line item ID filter
@@ -111,9 +123,12 @@ class GAMReportingService:
             ReportingData object containing results and metadata
         """
         # Determine the appropriate dimensions and date range
+        preset = date_range if isinstance(date_range, str) else "lifetime"
         dimensions, start_date, end_date, granularity = self._get_report_config(
-            date_range, requested_timezone, include_country, include_ad_unit
+            preset, requested_timezone, include_country, include_ad_unit
         )
+        if not isinstance(date_range, str):
+            start_date, end_date = reported_days(date_range, now=end_date)
 
         # Build the report query
         report_job = self._build_report_query(dimensions, start_date, end_date, advertiser_id, order_id, line_item_id)
@@ -122,7 +137,7 @@ class GAMReportingService:
         report_data = self._run_report(report_job)
 
         # Calculate data freshness
-        data_valid_until = self._calculate_data_validity(date_range, requested_timezone)
+        data_valid_until = self._calculate_data_validity(preset, requested_timezone)
 
         # Process and aggregate the data
         processed_data = self._process_report_data(report_data, granularity, requested_timezone)
@@ -137,7 +152,7 @@ class GAMReportingService:
             requested_timezone=requested_timezone,
             data_timezone=self.network_timezone if self.network_timezone != requested_timezone else requested_timezone,
             data_valid_until=data_valid_until,
-            query_type=date_range,
+            query_type=date_range if isinstance(date_range, str) else "custom",
             dimensions=dimensions,
             metrics=metrics,
         )
@@ -257,15 +272,11 @@ class GAMReportingService:
                 logger.warning(f"Invalid advertiser_id format: {advertiser_id}")
 
         if order_id:
-            # Validate numeric ID
-            try:
-                order_id_int = int(order_id)
-                where_clauses.append("ORDER_ID = :orderId")
-                bind_variables.append(
-                    {"key": "orderId", "value": {"value": str(order_id_int), "xsi_type": "NumberValue"}}
-                )
-            except (ValueError, TypeError):
-                logger.warning(f"Invalid order_id format: {order_id}")
+            if not validate_numeric_id(order_id):
+                logger.error("Invalid order_id format: %s", order_id)
+                raise AdCPAdapterError()
+            where_clauses.append("ORDER_ID = :orderId")
+            bind_variables.append({"key": "orderId", "value": {"value": str(int(order_id)), "xsi_type": "NumberValue"}})
 
         if line_item_id:
             # Validate numeric ID

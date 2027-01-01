@@ -96,3 +96,17 @@ def test_a_gam_tenant_not_set_up_for_reporting_is_refused(
 
     assert response.status_code == 409, response.get_json()
     assert response.get_json() == {"success": False, "error": GAMNotConnected.MESSAGE}
+
+
+@pytest.mark.parametrize("order_id", [" ", "+5", "5 ", "5\n", "５", "5" * 21])
+def test_an_order_id_gam_cannot_hold_is_refused(
+    authenticated_admin_session, bound_factory_session, reporting_service, order_id
+):
+    tenant = TenantFactory(ad_server="google_ad_manager")
+
+    response = authenticated_admin_session.get(
+        f"/api/tenant/{tenant.tenant_id}/gam/reporting", query_string={"date_range": "today", "order_id": order_id}
+    )
+
+    assert response.status_code == 400, response.get_json()
+    assert response.get_json() == {"error": "Invalid order_id format"}

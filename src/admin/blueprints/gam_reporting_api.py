@@ -15,6 +15,7 @@ import pytz
 from flask import Blueprint, Response, jsonify, request
 
 from scripts.ops.gam_helper import get_ad_manager_client_for_tenant
+from src.adapters.gam_ids import validate_numeric_id
 from src.adapters.gam_reporting_service import GAMReportingService
 from src.admin.utils import require_tenant_access
 from src.core.database.repositories.uow import PrincipalUoW, TenantConfigUoW
@@ -28,7 +29,6 @@ gam_reporting_api = Blueprint("gam_reporting_api", __name__)
 # Input validation patterns
 TENANT_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]+$")
 PRINCIPAL_ID_PATTERN = re.compile(rf"^{PRINCIPAL_ID_CHARACTERS}+$")
-ID_PATTERN = re.compile(r"^\d+$")  # For advertiser_id, order_id, line_item_id
 
 
 def validate_tenant_id(tenant_id: str) -> bool:
@@ -39,11 +39,6 @@ def validate_tenant_id(tenant_id: str) -> bool:
 def validate_principal_id(principal_id: str) -> bool:
     """Validate principal ID format"""
     return bool(PRINCIPAL_ID_PATTERN.match(principal_id)) and len(principal_id) <= 100
-
-
-def validate_numeric_id(id_str: str) -> bool:
-    """Validate numeric ID format"""
-    return bool(ID_PATTERN.match(id_str)) and len(id_str) <= 20
 
 
 def validate_timezone(tz_str: str) -> bool:

@@ -16,7 +16,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     from src.core.schemas import Snapshot
@@ -52,6 +52,7 @@ from src.adapters.gam.managers.orders import (
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
 from src.adapters.gam_data_freshness import GAMDataFreshnessValidator
+from src.adapters.gam_ids import validate_numeric_id
 from src.adapters.gam_implementation_config_schema import CustomTargeting
 from src.adapters.signal_targeting import (
     activation_key_can_target,
@@ -70,6 +71,7 @@ from src.core.errors.details import (
 )
 from src.core.exceptions import (
     AdCPActivationWorkflowError,
+    AdCPAdapterError,
     AdCPAuthorizationError,
     AdCPBulkUpdateError,
     AdCPCapabilityNotSupportedError,
@@ -87,6 +89,7 @@ from src.core.schemas import (
     AffectedPackage,
     AssetStatus,
     CheckMediaBuyStatusResponse,
+    DeliveryTotals,
     MediaPackage,
     ReportingPeriod,
 )
@@ -96,6 +99,18 @@ from src.services.ai.config import SellerAIConfig
 
 # Set up logger
 logger = logging.getLogger(__name__)
+
+
+def _zero_delivery(media_buy_id: str, date_range: ReportingPeriod, currency: str) -> AdapterGetMediaBuyDeliveryResponse:
+    return AdapterGetMediaBuyDeliveryResponse(
+        media_buy_id=media_buy_id,
+        reporting_period=date_range,
+        by_package=[],
+        totals=DeliveryTotals(
+            impressions=0, spend=0, clicks=None, ctr=None, completed_views=None, completion_rate=None
+        ),
+        currency=currency,
+    )
 
 
 class GoogleAdManager(AdServerAdapter):
@@ -1030,36 +1045,20 @@ class GoogleAdManager(AdServerAdapter):
         Returns:
             AdapterGetMediaBuyDeliveryResponse with real metrics from GAM
         """
-        from src.adapters.gam_reporting_service import GAMReportingService
+        from src.adapters.gam_reporting_service import GAMReportingService, last_reported_day
         from src.core.database.database_session import get_db_session
-        from src.core.database.repositories.media_buy import MediaBuyRepository
-        from src.core.schemas import AdapterPackageDelivery, DeliveryTotals
+        from src.core.database.repositories.media_buy import MediaBuyRepository, stored_platform_order_id
+        from src.core.schemas import AdapterPackageDelivery
 
         # Input validation
         if not media_buy_id or not isinstance(media_buy_id, str):
             logger.error(f"Invalid media_buy_id: {media_buy_id}")
-            return AdapterGetMediaBuyDeliveryResponse(
-                media_buy_id=str(media_buy_id) if media_buy_id else "invalid",
-                reporting_period=date_range,
-                by_package=[],
-                totals=DeliveryTotals(
-                    impressions=0, spend=0, clicks=None, ctr=None, completed_views=None, completion_rate=None
-                ),
-                currency="USD",
-            )
+            return _zero_delivery(str(media_buy_id) if media_buy_id else "invalid", date_range, "USD")
 
         # Sanitize input (basic security check)
         if len(media_buy_id) > 255 or not media_buy_id.isprintable():
             logger.error(f"Suspicious media_buy_id format: {media_buy_id}")
-            return AdapterGetMediaBuyDeliveryResponse(
-                media_buy_id=media_buy_id[:50],  # Truncate for safety
-                reporting_period=date_range,
-                by_package=[],
-                totals=DeliveryTotals(
-                    impressions=0, spend=0, clicks=None, ctr=None, completed_views=None, completion_rate=None
-                ),
-                currency="USD",
-            )
+            return _zero_delivery(media_buy_id[:50], date_range, "USD")  # Truncate for safety
 
         # The buy's packages are its persisted rows, each carrying the line item create
         # booked for it. Read through the repository, as update_media_buy does; nothing
@@ -1086,39 +1085,38 @@ class GoogleAdManager(AdServerAdapter):
                 )
 
             currency = str(media_buy.currency or "USD")
+            packages = repo.get_packages(media_buy_id)
+            order_id = str(stored_platform_order_id(packages) or media_buy_id)
             package_by_line_item = {
                 str(package.package_config["platform_line_item_id"]): package.package_id
-                for package in repo.get_packages(media_buy_id)
+                for package in packages
                 if package.package_config.get("platform_line_item_id")
             }
+
+        if not validate_numeric_id(order_id):
+            if package_by_line_item:
+                logger.error("Media buy %s has GAM line items but no GAM order id", media_buy_id)
+                raise AdCPAdapterError(details=AdapterFailureDetails(media_buy_id=media_buy_id))
+            logger.warning("Media buy %s has no GAM order, reporting zero delivery", media_buy_id)
+            return _zero_delivery(media_buy_id, date_range, currency)
 
         # Initialize GAM reporting service
         reporting_service = GAMReportingService(self.client)
 
-        # date_range.start/.end are AwareDatetime objects
-        start_dt = date_range.start
-        end_dt = date_range.end
-
-        # Determine date range type for reporting
-        days_diff = (end_dt - start_dt).days
-        if days_diff <= 1:
-            range_type: str = "today"
-        elif days_diff <= 31:
-            range_type = "this_month"
-        else:
-            range_type = "lifetime"
-
         # Fetch delivery data from GAM
         # Note: We'll aggregate across all line items associated with this media buy
         reporting_data = reporting_service.get_reporting_data(
-            date_range=cast("Literal['lifetime', 'this_month', 'today']", range_type),
+            date_range=date_range,
             advertiser_id=self.advertiser_id,
+            order_id=order_id,
             requested_timezone="America/New_York",
         )
 
         # The figures GAM has reported so far are the answer (get_media_buy_delivery.mdx: "zero or
         # partial metrics"). When GAM has not finished the period, say when to expect it complete.
-        _, expected_availability = GAMDataFreshnessValidator.should_retry_later(reporting_data, date_range.end)
+        _, expected_availability = GAMDataFreshnessValidator.should_retry_later(
+            reporting_data, last_reported_day(date_range)
+        )
 
         # Aggregate totals across all packages
         total_impressions = reporting_data.metrics.get("total_impressions", 0)

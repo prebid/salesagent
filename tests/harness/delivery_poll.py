@@ -31,6 +31,7 @@ composite env (``MediaBuyCreateListEnv``) dispatches the same verb through the s
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from src.core.schemas import AdapterGetMediaBuyDeliveryResponse, GetMediaBuyDeliveryRequest, GetMediaBuyDeliveryResponse
@@ -38,7 +39,6 @@ from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
 from tests.harness._base import IntegrationEnv, rest_body_from_kwargs
 from tests.harness._mixins import DeliveryPollMixin
 from tests.harness.gam import GAM_CLIENT_PATCH, GamSellerMixin
-from tests.helpers.gam_client import gam_delivery_row
 
 #: The request fields the delivery route's body accepts, for a dispatch in the flat form.
 _DELIVERY_BODY_FIELDS = (
@@ -149,28 +149,15 @@ class DeliveryPollEnv(GamSellerMixin, DeliveryDispatchMixin, DeliveryPollMixin, 
         self,
         *,
         advertiser_id: str,
-        impressions: int | None = None,
-        spend: float | None = None,
+        rows: Iterable[Mapping[str, object]] = (),
         job_status: str = "COMPLETED",
     ) -> None:
         """Make the tenant a GAM seller whose network reports for the buyer's *advertiser_id*.
 
-        GAM's report job ends in *job_status*. When *impressions* and *spend* are given, the
-        finished report holds one row with them (``gam_delivery_row``). Without them the report
-        has no rows: GAM has reported nothing yet.
+        GAM's report job ends in *job_status*. *rows* are what GAM has for the advertiser
+        (``gam_delivery_row``). Without them GAM has reported nothing yet.
         """
         self.sell_through_gam(advertiser_id=advertiser_id, products=())
-        rows = []
-        if impressions is not None and spend is not None:
-            rows.append(
-                gam_delivery_row(
-                    advertiser_id=advertiser_id,
-                    order_id="5000001",
-                    line_item_id="6000001",
-                    impressions=impressions,
-                    spend=spend,
-                )
-            )
         self.serve_gam_report_rows(rows, job_status=job_status)
 
     def build_rest_body(self, **kwargs: Any) -> dict[str, Any]:

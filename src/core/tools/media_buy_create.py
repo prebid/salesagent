@@ -36,7 +36,7 @@ from rich.console import Console
 
 from src.core.database.integrity import is_constraint_violation
 from src.core.database.repositories.creative import CLEARED_TO_SERVE, CreativeRepository
-from src.core.database.repositories.media_buy import RequestedPackage, stored_line_item_id
+from src.core.database.repositories.media_buy import RequestedPackage, stored_line_item_id, stored_platform_order_id
 from src.core.exceptions import (
     AdCPAdapterError,
     AdCPBudgetExceededError,
@@ -759,14 +759,6 @@ def _persist_adapter_package_ids(
     logger.info(f"{prefix}Saved platform_line_item_ids to database")
 
 
-def _stored_order_id(packages: Sequence["DBMediaPackage"]) -> str | None:
-    """The ad server order a buy is booked as. It is per-buy, so any package that has it carries it."""
-    return next(
-        (p.package_config["platform_order_id"] for p in packages if (p.package_config or {}).get("platform_order_id")),
-        None,
-    )
-
-
 def _build_adapter_asset_from_creative(
     creative: Any, package_assignments: list[PackageAssignmentDict]
 ) -> AdapterCreativeAsset:
@@ -1044,7 +1036,7 @@ def execute_approved_media_buy(
 
             # The order the ad server already holds for this buy, when create booked it before
             # the buy was held for its creatives (#1690). Booking again would create a second order.
-            stored_order_id = _stored_order_id(db_packages)
+            stored_order_id = stored_platform_order_id(db_packages)
 
             # Reconstruct MediaPackage objects (what adapters expect) from database
             # We need to load Products to get name, delivery_type, format_ids, etc.
@@ -1682,7 +1674,7 @@ def push_creative_to_existing_buy(
                 return CreativePushFailure("Adapter does not support creative upload")
 
             packages = uow.media_buys.get_packages(media_buy_id)
-            platform_order_id = _stored_order_id(packages)
+            platform_order_id = stored_platform_order_id(packages)
             if not platform_order_id:
                 return CreativePushFailure(
                     f"Media buy {media_buy_id} has no platform_order_id — buy may not be live yet"

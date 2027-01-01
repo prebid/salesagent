@@ -26,6 +26,7 @@ from tests.harness._realize import E2EUnsupportedSetup, e2e_unsupported, realize
 from tests.helpers.gam_client import (
     GAM_REPORT_DOWNLOAD_TARGET,
     calls_to,
+    gam_report_rows_covered,
     serve_gam_report,
     stub_gam_client,
 )
@@ -394,10 +395,14 @@ class GamSellerMixin:
         """GAM's report job ends in *job_status*, and the finished report holds *rows*.
 
         Rows are keyed by GAM's own column names (``Dimension.*``, ``Column.*``), as
-        ``serve_gam_report`` writes them.
+        ``serve_gam_report`` writes them. The download holds the ones the seller's report
+        query covers (``gam_report_rows_covered``).
         """
-        self.mock["gam_report_download"].return_value = serve_gam_report(
-            self.mock["gam_client"].return_value, rows=list(rows), job_status=job_status
+        client = self.mock["gam_client"].return_value
+        held = list(rows)
+        serve_gam_report(client, job_status=job_status)
+        self.mock["gam_report_download"].side_effect = lambda *_args, **_kwargs: serve_gam_report(
+            client, rows=gam_report_rows_covered(client, held), job_status=job_status
         )
 
     @realize_e2e(_live_server_builds_its_own_adapter)
@@ -654,6 +659,13 @@ class GamSellerMixin:
 
         package = self.get_one(MediaPackage, package_id=package_id)
         package.package_config = {**package.package_config, "paused": True}
+        self._commit_factory_data()
+
+    def record_booking(self, media_buy_id: str, **ids: str) -> None:
+        from src.core.database.models import MediaBuy
+
+        for package in self.get_one(MediaBuy, media_buy_id=media_buy_id).packages:
+            package.package_config = {**package.package_config, **ids}
         self._commit_factory_data()
 
     def hold_unbooked_buy(self, *, package_id: str, product: Any, status: str) -> Any:
