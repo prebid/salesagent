@@ -5,7 +5,6 @@ import json
 import logging
 import uuid
 from collections.abc import Sequence
-from contextlib import ExitStack
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -771,18 +770,18 @@ def _selectors_from_product_form(
     return selectors_or_refusal(field, id_selection(choices, authorized))
 
 
-def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None, *, session=None):
+def _render_add_product_form(db_session, tenant_id, tenant, adapter_type, currencies, form_data=None):
     """Helper to render add product form with optional preserved form data.
 
     Args:
+        db_session: The route's open session, which the form reads on. The form opens none of
+            its own: ``get_db_session()`` hands out the thread's scoped session, so one opened
+            here would close the route's on exit (#1644).
         tenant_id: Tenant ID
         tenant: Tenant object
         adapter_type: Adapter type (e.g., "google_ad_manager")
         currencies: List of currency codes
         form_data: Optional dict of form data to preserve on validation errors
-        session: The caller's open session, which the form reads on; without one it opens
-            its own. ``get_db_session()`` hands out the thread's scoped session, so a session
-            opened here inside the caller's would close the caller's on exit (#1644).
 
     Returns:
         Rendered template response
@@ -794,73 +793,68 @@ def _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_d
         SignalsAgent,
     )
 
-    with ExitStack() as stack:
-        # The caller's open session when it holds one, else a session of the form's own:
-        # get_db_session() hands out the thread's scoped session, so opening one inside the
-        # caller's would close the caller's on exit (#1644).
-        db_session = session if session is not None else stack.enter_context(get_db_session())
-        # The properties the publishers authorize now; nothing else can be selected.
-        catalog = _publisher_catalog(db_session, tenant_id)
-        properties_list = catalog.refs
+    # The properties the publishers authorize now; nothing else can be selected.
+    catalog = _publisher_catalog(db_session, tenant_id)
+    properties_list = catalog.refs
 
-        # Load property tags
-        property_tags = db_session.scalars(
-            select(PropertyTag).filter_by(tenant_id=tenant_id).order_by(PropertyTag.name)
+    # Load property tags
+    property_tags = db_session.scalars(
+        select(PropertyTag).filter_by(tenant_id=tenant_id).order_by(PropertyTag.name)
+    ).all()
+
+    # Load principals for access control dropdown
+    principals = PrincipalRepository(db_session, tenant_id).list_all()
+    principals_list = [{"principal_id": p.principal_id, "name": p.name} for p in principals]
+
+    # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
+    # ast-grep-ignore: no-ad-server-id-branch
+    if adapter_type == gam.ID:
+        # Check if inventory has been synced
+        inventory_count = db_session.scalar(
+            select(func.count()).select_from(GAMInventory).filter_by(tenant_id=tenant_id)
+        )
+        inventory_synced = inventory_count > 0
+
+        # Get signals agents
+        signals_agents = db_session.scalars(select(SignalsAgent).filter_by(tenant_id=tenant_id, enabled=True)).all()
+
+        # Get inventory profiles
+        inventory_profiles = db_session.scalars(
+            select(InventoryProfile).filter_by(tenant_id=tenant_id).order_by(InventoryProfile.name)
         ).all()
 
-        # Load principals for access control dropdown
-        principals = PrincipalRepository(db_session, tenant_id).list_all()
-        principals_list = [{"principal_id": p.principal_id, "name": p.name} for p in principals]
-
-        # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
-        # ast-grep-ignore: no-ad-server-id-branch
-        if adapter_type == gam.ID:
-            # Check if inventory has been synced
-            inventory_count = db_session.scalar(
-                select(func.count()).select_from(GAMInventory).filter_by(tenant_id=tenant_id)
-            )
-            inventory_synced = inventory_count > 0
-
-            # Get signals agents
-            signals_agents = db_session.scalars(select(SignalsAgent).filter_by(tenant_id=tenant_id, enabled=True)).all()
-
-            # Get inventory profiles
-            inventory_profiles = db_session.scalars(
-                select(InventoryProfile).filter_by(tenant_id=tenant_id).order_by(InventoryProfile.name)
-            ).all()
-
-            return render_template(
-                "add_product_gam.html",
-                tenant_id=tenant_id,
-                tenant_name=tenant.name,
-                tenant=tenant,
-                inventory_synced=inventory_synced,
-                formats=get_creative_formats(tenant_id=tenant_id),
-                authorized_properties=properties_list,
-                publisher_format_options=list(catalog.options.values()),
-                property_tags=property_tags,
-                currencies=currencies,
-                signals_agents=signals_agents,
-                inventory_profiles=inventory_profiles,
-                principals=principals_list,
-                form_data=form_data,  # Preserve form data on error
-            )
-        else:
-            # For Mock and other adapters - use unified template
-            formats = get_creative_formats(tenant_id=tenant_id)
-            return render_template(
-                "add_product.html",
-                tenant_id=tenant_id,
-                tenant=tenant,
-                adapter_type=adapter_type,
-                formats=formats,
-                authorized_properties=properties_list,
-                publisher_format_options=list(catalog.options.values()),
-                property_tags=property_tags,
-                currencies=currencies,
-                principals=principals_list,
-                form_data=form_data,  # Preserve form data on error
-            )
+        return render_template(
+            "add_product_gam.html",
+            tenant_id=tenant_id,
+            tenant_name=tenant.name,
+            tenant=tenant,
+            inventory_synced=inventory_synced,
+            formats=get_creative_formats(tenant_id=tenant_id),
+            authorized_properties=properties_list,
+            publisher_format_options=list(catalog.options.values()),
+            property_tags=property_tags,
+            currencies=currencies,
+            signals_agents=signals_agents,
+            inventory_profiles=inventory_profiles,
+            principals=principals_list,
+            form_data=form_data,  # Preserve form data on error
+        )
+    else:
+        # For Mock and other adapters - use unified template
+        formats = get_creative_formats(tenant_id=tenant_id)
+        return render_template(
+            "add_product.html",
+            tenant_id=tenant_id,
+            tenant=tenant,
+            adapter_type=adapter_type,
+            formats=formats,
+            authorized_properties=properties_list,
+            publisher_format_options=list(catalog.options.values()),
+            property_tags=property_tags,
+            currencies=currencies,
+            principals=principals_list,
+            form_data=form_data,  # Preserve form data on error
+        )
 
 
 def _product_form_context(tenant_id: str) -> tuple[Tenant, str, list[str]] | None:
@@ -891,17 +885,18 @@ def add_product(tenant_id):
         return redirect(url_for("products.list_products", tenant_id=tenant_id))
     tenant, adapter_type, currencies = context
 
-    if request.method == "POST":
-        # Sanitize form data
-        form_data = sanitize_form_data(request.form.to_dict())
+    # The route's one session: the product's reads and writes, and the form rendered again, run on it.
+    with get_db_session() as db_session:
+        if request.method == "POST":
+            # Sanitize form data
+            form_data = sanitize_form_data(request.form.to_dict())
 
-        # Validate required fields
-        if not form_data.get("name"):
-            flash("Product name is required", "error")
-            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+            # Validate required fields
+            if not form_data.get("name"):
+                flash("Product name is required", "error")
+                return _render_add_product_form(db_session, tenant_id, tenant, adapter_type, currencies, form_data)
 
-        try:
-            with get_db_session() as db_session:
+            try:
                 # format_ids IS NOT AUTHORED HERE. The pin deprecates it in AdCP 3.2,
                 # removes it in 4.0, and says outright "Do not author a new product from
                 # format_ids alone"; this epic's charter keeps format_id an INPUT only. So
@@ -929,7 +924,7 @@ def add_product(tenant_id):
                             "error",
                         )
                         return _render_add_product_form(
-                            tenant_id, tenant, adapter_type, currencies, form_data, session=db_session
+                            db_session, tenant_id, tenant, adapter_type, currencies, form_data
                         )
 
                 # Parse the CANONICAL arm the pin tells new products to author, and refuse
@@ -966,9 +961,7 @@ def add_product(tenant_id):
                 # CRITICAL: Products MUST have at least one pricing option
                 if not pricing_options_data or len(pricing_options_data) == 0:
                     flash("Product must have at least one pricing option", "error")
-                    return _render_add_product_form(
-                        tenant_id, tenant, adapter_type, currencies, form_data, session=db_session
-                    )
+                    return _render_add_product_form(db_session, tenant_id, tenant, adapter_type, currencies, form_data)
 
                 # Derive delivery_type from first pricing option for implementation_config
                 delivery_type = "guaranteed"  # Default
@@ -1014,7 +1007,7 @@ def add_product(tenant_id):
                             )
                             # Redirect to form instead of re-rendering to avoid missing context
                             return _render_add_product_form(
-                                tenant_id, tenant, adapter_type, currencies, form_data, session=db_session
+                                db_session, tenant_id, tenant, adapter_type, currencies, form_data
                             )
 
                         # Validate ad unit IDs exist in inventory
@@ -1109,7 +1102,7 @@ def add_product(tenant_id):
                         read = _read_gam_custom_targeting(implementation_config["custom_targeting_keys"])
                         if read is None:
                             return _render_add_product_form(
-                                tenant_id, tenant, adapter_type, currencies, form_data, session=db_session
+                                db_session, tenant_id, tenant, adapter_type, currencies, form_data
                             )
                         custom_targeting = read
                         implementation_config["custom_targeting_keys"] = custom_targeting.to_stored()
@@ -1215,7 +1208,7 @@ def add_product(tenant_id):
                             # User selected "specific" but didn't choose any agents - error
                             flash("Please select at least one signals agent", "error")
                             return _render_add_product_form(
-                                tenant_id, tenant, adapter_type, currencies, form_data, session=db_session
+                                db_session, tenant_id, tenant, adapter_type, currencies, form_data
                             )
                     else:
                         # "all" selected - set signals_agent_ids to None or empty list to indicate "use all"
@@ -1317,15 +1310,16 @@ def add_product(tenant_id):
                 flash(f"Product '{product.name}' created successfully!", "success")
                 # Redirect to products list
                 return redirect(url_for("products.list_products", tenant_id=tenant_id))
-        except (InvalidFormInput, FormatOptionsOutsideCommonIntersection) as refusal:
-            # Caught here only to render the form again with what the operator typed (the
-            # GAM form shows it); the error handler would go back to an empty form. The
-            # session closed without a commit, so nothing the refused form built is stored.
-            flash_refusal(refusal)
-            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+            except (InvalidFormInput, FormatOptionsOutsideCommonIntersection) as refusal:
+                # Caught here only to render the form again with what the operator typed (the
+                # GAM form shows it); the error handler would go back to an empty form. The
+                # rollback discards what the refused form built, so none of it is stored.
+                db_session.rollback()
+                flash_refusal(refusal)
+                return _render_add_product_form(db_session, tenant_id, tenant, adapter_type, currencies, form_data)
 
-    # GET request - show adapter-specific form (use helper with no form_data)
-    return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None)
+        # GET request - show adapter-specific form (use helper with no form_data)
+        return _render_add_product_form(db_session, tenant_id, tenant, adapter_type, currencies, form_data=None)
 
 
 # FIXME(#2589): log_admin_action writes the audit row when this form opens, on GET.
