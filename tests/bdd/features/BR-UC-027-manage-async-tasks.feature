@@ -30,7 +30,7 @@ Feature: BR-UC-027 Manage Async Tasks
   Background:
     Given a Seller Agent is operational and accepting requests
     And a tenant is resolvable from the request context
-    And the Buyer Agent has an authenticated connection via MCP
+    And the Buyer Agent has an authenticated connection
 
 
   @T-UC-027-main-mcp @main-flow @list-tasks @mcp @happy-path @post-s1 @post-s4 @post-s6
@@ -48,9 +48,9 @@ Feature: BR-UC-027 Manage Async Tasks
     # POST-S6: Cursor-based pagination available
 
   @T-UC-027-main-rest @main-flow @list-tasks @rest @happy-path @post-s1
-  Scenario: List tasks via REST/A2A -- returns same schema as MCP path
+  Scenario: List tasks via REST -- returns same schema as MCP path
     Given the tenant has workflow tasks
-    When the Buyer Agent sends a tasks_list A2A request with no filters
+    When the Buyer Agent invokes list_tasks via REST with no filters
     Then the response conforms to tasks-list-response.json schema
     And the response contains query_summary, tasks array, and pagination
     # POST-S1: Buyer has paginated list of tasks

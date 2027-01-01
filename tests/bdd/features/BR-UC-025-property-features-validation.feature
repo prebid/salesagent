@@ -42,7 +42,7 @@ Feature: BR-UC-025 Validate Property Delivery Compliance
     Given the Buyer Agent has an authenticated connection
     And property list "pl-valid" exists and is accessible by the buyer
     And the list contains properties "good.com" and "approved.com"
-    When the Buyer Agent invokes validate_property_delivery with list_id "pl-valid" and records containing deliveries to "good.com" (1000 impressions) and "bad.com" (500 impressions)
+    When the Buyer Agent invokes validate_property_delivery via MCP with list_id "pl-valid" and records containing deliveries to "good.com" (1000 impressions) and "bad.com" (500 impressions)
     Then the response contains list_id "pl-valid"
     And the summary shows total_records 2 with compliant_records 1 and non_compliant_records 1
     And the results array contains the non-compliant record for "bad.com"
@@ -54,10 +54,10 @@ Feature: BR-UC-025 Validate Property Delivery Compliance
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/property/validate-property-delivery-request.json
 
   @T-UC-025-delivery-rest @main-flow @rest @post-s3 @post-s6
-  Scenario: Delivery validation via REST/A2A -- same semantics as MCP
+  Scenario: Delivery validation via REST -- same semantics as MCP
     Given the Buyer Agent has an authenticated connection
     And property list "pl-valid" exists and is accessible by the buyer
-    When the Buyer Agent sends validate_property_delivery via A2A with list_id "pl-valid" and 10 delivery records
+    When the Buyer Agent sends validate_property_delivery via REST with list_id "pl-valid" and 10 delivery records
     Then the response contains list_id "pl-valid"
     And the summary shows all 10 counters correctly
     And the response includes validated_at timestamp

@@ -35,6 +35,10 @@ from __future__ import annotations
 
 import re
 
+#: These tags suppress parametrization because the When step selects the transport.
+#: Collection and the feature-file guard must agree on which tags do this.
+TRANSPORT_SPECIFIC_TAGS = frozenset({"rest", "mcp", "a2a"})
+
 #: Every transport a BDD nodeid can be parametrized over.
 #:
 #: DERIVED FROM THE RUN, not chosen. ``admin_integration`` is here because a full-run

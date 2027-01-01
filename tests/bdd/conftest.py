@@ -31,7 +31,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 import pytest
 
 from scripts.audit import storyboard_spec
-from tests.helpers.bdd_transport import NODEID_TRANSPORTS, transport_of
+from tests.helpers.bdd_transport import NODEID_TRANSPORTS, TRANSPORT_SPECIFIC_TAGS, transport_of
 from tests.helpers.ledger import load_ledger_nodeids
 from tests.helpers.marker_names import derive_marker_names
 from tests.utils.database_helpers import production_db_pointed_at
@@ -5219,17 +5219,6 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
 # ---------------------------------------------------------------------------
 # Multi-transport dispatch
 # ---------------------------------------------------------------------------
-# Tags that indicate a scenario already dispatches through a specific transport.
-# These scenarios must NOT be multiplied — they have explicit When steps.
-#
-# The former ``_CHANNEL_COLUMN_TAGS`` member is GONE with the column that justified
-# it: @T-UC-010-auth no longer takes the transport as an Examples value, there is no
-# ``when_invoke_via_channel`` step to hard-set ``ctx["transport"]``, and the BR-UC-010
-# header records why (auth policy is a property of the tool, not of the channel). A tag
-# left here would hold that outline out of transport parametrization for a reason that
-# no longer exists.
-_TRANSPORT_SPECIFIC_TAGS = {"rest", "mcp", "a2a"}
-
 # Scenarios whose graded production is reachable on ONE wire transport only.
 #
 # @a2a_untyped_ingest: the two surviving scenarios are A2A PROTOCOL-ENVELOPE
@@ -5628,7 +5617,7 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
     from tests.harness.transport import BDD_IN_PROCESS_TRANSPORTS, Transport
 
     marker_names = {m.name for m in metafunc.definition.iter_markers()}
-    if marker_names & _TRANSPORT_SPECIFIC_TAGS:
+    if marker_names & TRANSPORT_SPECIFIC_TAGS:
         # Transport-specific scenario — don't multiply: its When step names the
         # transport itself.
         return

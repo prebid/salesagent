@@ -60,10 +60,10 @@ Feature: BR-UC-021 Preview Creative
     # POST-S9: Context echoed unchanged
 
   @T-UC-021-main-rest @main-flow @single @rest @post-s1 @post-s4 @post-s8 @post-s9
-  Scenario: Single preview via REST/A2A -- returns preview renders with expiration
+  Scenario: Single preview via REST -- returns preview renders with expiration
     Given a creative manifest with a valid format_id and assets
     And the creative agent at format_id.agent_url is reachable
-    And the Buyer Agent has an authenticated connection via A2A
+    And the Buyer Agent has an authenticated connection via REST
     When the Buyer Agent sends a POST preview_creative request via REST with request_type "single" and a creative_manifest
     Then the response should succeed
     And the response has response_type "single"
