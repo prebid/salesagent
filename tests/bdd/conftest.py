@@ -118,6 +118,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc001_discovery",
     "tests.bdd.steps.domain.uc_get_products_format_options",
     "tests.bdd.steps.domain.uc_get_products_format_id_filter",
+    "tests.bdd.steps.domain.uc_get_products_vendor_metric_filter",
     "tests.bdd.steps.domain.uc_get_products_canonical_format_filters",
     "tests.bdd.steps.domain.uc_format_satisfaction",
     "tests.bdd.steps.domain.egress_ssrf",
@@ -7007,6 +7008,16 @@ ENV_ROUTES: list[EnvRoute] = [
         # means detect_uc returns None, so without this row the scenario would auto-xfail at
         # fixture setup with "No harness wired for None" and grade nothing while reading green.
         when=lambda m: "format_id_filter" in m,
+        env_builder=_build_product_env,
+    ),
+    EnvRoute(
+        tag="get-products-vendor-metric-filter",
+        # BR-UC-GET-PRODUCTS required_vendor_metrics filtering (#2986): stores real
+        # products.reporting_capabilities documents and reads which products get_products
+        # announces, so it takes the UC-GET-PRODUCTS branch like its siblings above. Its own
+        # identity tag means detect_uc returns None, so without this row the scenarios would
+        # auto-xfail at fixture setup with "No harness wired for None".
+        when=lambda m: "vendor_metric_filter" in m,
         env_builder=_build_product_env,
     ),
     EnvRoute(
