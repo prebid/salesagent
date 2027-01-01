@@ -200,6 +200,7 @@ def given_last_fetch_moved_back(ctx: dict, publisher: str, hours: int) -> None:
 @when(parsers.parse('the caller adds the publisher "{publisher}"'))
 def when_add_publisher(ctx: dict, publisher: str) -> None:
     ctx["admin_page"] = _env(ctx).add_publisher(publisher)
+    ctx["admin_success_status"] = 201
 
 
 @when(parsers.parse('the operator removes the publisher "{publisher}"'))
@@ -218,6 +219,7 @@ def when_caller_removes_publisher(ctx: dict, publisher: str) -> None:
 @when("the caller syncs publisher partners")
 def when_sync(ctx: dict) -> None:
     ctx["admin_page"] = _env(ctx).sync_publisher_partners()
+    ctx["admin_success_status"] = 200
 
 
 @when("the operator opens the publishers page")
@@ -245,17 +247,16 @@ def when_open_properties(ctx: dict, publisher: str) -> None:
 # ── Then ──────────────────────────────────────────────────────────────────
 
 
-def _admin_body(ctx: dict, *statuses: int) -> dict:
+def _admin_body(ctx: dict, status: int = 200) -> dict:
     response = _require_admin_page(ctx)
-    assert response.status_code in (statuses or (200,)), (
-        f"the admin route answered {response.status_code}: {response.data[:300]!r}"
-    )
+    assert response.status_code == status, f"the admin route answered {response.status_code}: {response.data[:300]!r}"
     return dict(response.get_json())
 
 
 @then(parsers.parse('the seller stored the adagents.json of "{publisher}"'))
 def then_document_stored(ctx: dict, publisher: str) -> None:
-    body = _admin_body(ctx, 200, 201)
+    # Adding a partner answers 201 Created; a sync answers 200. The When records which ran.
+    body = _admin_body(ctx, ctx["admin_success_status"])
     stored = _publishers(ctx).stored_publisher(publisher)
     served = _publishers(ctx).adagents_document(publisher)
     assert (stored.fetch_status, stored.fetch_error, stored.adagents) == ("ok", None, served), (

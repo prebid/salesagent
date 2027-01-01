@@ -100,7 +100,7 @@ def test_authorized_rotate_token_still_rotates_and_is_audited(integration_db):
         before = env.token_hash(principal_id)
 
         response = env.post_rotate_token(principal_id, authenticated=True)
-        assert response.status_code in (200, 302), f"authorized rotation was refused with {response.status_code}"
+        assert response.status_code == 200, f"authorized rotation was refused with {response.status_code}"
 
         after = env.token_hash(principal_id)
         audited = [row for row in env.audit_rows(ROTATE_OPERATION) if row.success]

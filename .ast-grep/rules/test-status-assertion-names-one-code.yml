@@ -16,11 +16,9 @@
 # outside an assert; and membership of a task or media-buy status in a set of strings
 # (`result.status in {"completed", "submitted"}`), which is not an HTTP code.
 #
-# THE SITES THAT STILL ACCEPT SEVERAL CODES are in the files under `ignores`, which this list
-# names whole, with no comment at each site. The count of matches with `ignores` removed is
-# ratcheted (.multi-code-status-baseline, .pre-commit-hooks/check_multi_code_status_count.py,
-# graded in the unit suite), so a new site in one of these files fails too. The list and the
-# count only shrink: a file whose sites are fixed leaves the list.
+# No site is exempt: `ignores` is empty, and the count of matches
+# (.multi-code-status-baseline, .pre-commit-hooks/check_multi_code_status_count.py, graded in
+# the unit suite) is 0. Neither may grow.
 #
 # Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
 id: test-status-assertion-names-one-code
@@ -31,21 +29,7 @@ message: >-
   statuses for two inputs gets one test per input.
 files:
   - "tests/**/*.py"
-ignores:
-  - "tests/admin/test_media_buy_approval_single_writer.py"
-  - "tests/bdd/steps/domain/admin_accounts.py"
-  - "tests/bdd/steps/domain/admin_inventory_profiles.py"
-  - "tests/bdd/steps/domain/publisher_authorization.py"
-  - "tests/e2e/test_a2a_endpoints_working.py"
-  - "tests/e2e/test_a2a_regression_prevention.py"
-  - "tests/e2e/test_landing_pages.py"
-  - "tests/e2e/test_webhook_capture_service_raw_capture.py"
-  - "tests/harness/delivery_circuit_breaker.py"
-  - "tests/integration/test_account_natural_key_immutability.py"
-  - "tests/integration/test_account_natural_key_race.py"
-  - "tests/integration/test_account_natural_key_uniqueness.py"
-  - "tests/integration/test_audit_decorator_auth_order.py"
-  - "tests/integration/test_tenant_sso_privilege.py"
+ignores: []
 rule:
   kind: comparison_operator
   nthChild: 1

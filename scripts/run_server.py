@@ -8,6 +8,10 @@ and Admin UI from a single process.
 import argparse
 import sys
 
+#: The line the server prints once its socket is bound, followed by the port it got. With
+#: ``--port 0`` the system picks the port, and this line is the only place it is reported.
+LISTENING = "AdCP Sales Agent listening on port "
+
 
 def main():
     """Run the server with configurable port."""
@@ -48,11 +52,22 @@ def main():
     print(f"Server endpoint: http://{host}:{port}/")
 
     import uvicorn
+    from uvicorn.config import STARTUP_FAILURE
 
     from src.core.logging_config import uvicorn_logging_kwargs
 
     try:
-        uvicorn.run("src.app:app", host=host, port=port, **uvicorn_logging_kwargs())
+        # ``uvicorn.run`` for one worker, with the bind done here so the server reports the port
+        # it got: a caller asking for port 0 learns it from the process that holds it, with no
+        # window in which another process could take it. A failed bind exits STARTUP_FAILURE
+        # inside ``bind_socket``, and a server that never started exits it below.
+        config = uvicorn.Config("src.app:app", host=host, port=port, **uvicorn_logging_kwargs())
+        sock = config.bind_socket()
+        print(f"{LISTENING}{sock.getsockname()[1]}", flush=True)
+        server = uvicorn.Server(config)
+        server.run(sockets=[sock])
+        if not server.started:
+            sys.exit(STARTUP_FAILURE)
     except KeyboardInterrupt:
         print("\nServer stopped.")
         sys.exit(0)

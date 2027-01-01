@@ -72,9 +72,7 @@ def _assert_edit_succeeded(response, tenant_id: str, account_id: str) -> None:
     so a bare status check cannot tell a successful edit from a no-op — and a
     no-op would make the re-key assertions below pass for the wrong reason.
     """
-    assert response.status_code in (302, 303), (
-        f"admin edit must still succeed for an operator, got {response.status_code}"
-    )
+    assert response.status_code == 302, f"admin edit must still succeed for an operator, got {response.status_code}"
     location = response.headers.get("Location", "")
     assert f"/accounts/{account_id}" in location, (
         f"expected a redirect to the account detail page, got Location={location!r} "

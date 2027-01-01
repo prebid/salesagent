@@ -75,7 +75,7 @@ class TestLandingPages:
             assert "login" in response.text.lower(), "Rendered login page should contain a login form"
             return
 
-        assert response.status_code in (301, 302, 307, 308), (
+        assert response.status_code == 302, (
             f"Login should render or hand off to a provider, got {response.status_code}. "
             f"Body starts: {response.text[:200]!r}"
         )

@@ -210,9 +210,9 @@ class TestAdminCreateLosingTheRace:
                     }
                 )
 
-            assert response.status_code < 500, (
-                f"the losing admin create returned {response.status_code} — the operator gets a 500 for "
-                "the very condition _find_natural_key_conflict explains politely when it wins"
+            assert response.status_code == 302, (
+                f"the losing admin create returned {response.status_code}, not the redirect back to the "
+                "create form that _find_natural_key_conflict's flash rides on when it wins"
             )
 
             on_key = admin.accounts_on_natural_key(domain=_DOMAIN, operator=_OPERATOR)
