@@ -227,9 +227,18 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
   # The booking's approval runs only on a stored buy. A create that books its order and then
   # cannot store the buy rolls back, so the seller neither asks GAM to approve that order nor
   # tells the buyer anything about its approval. GAM would refuse the approval if asked, which
-  # would send the failed approval webhook. The create answers a failure it did not classify
-  # after the ad server booked as SERVICE_UNAVAILABLE (create_media_buy's catch-all raises
-  # AdCPAdapterError). On e2e the configured network numbers its own orders.
+  # would send the failed approval webhook. On e2e the configured network numbers its own orders.
+  # The code: the pinned enum has no INTERNAL_ERROR, and no code names "booked, but not stored".
+  # A seller-side failure the buyer cannot fix and a retry can clear (the retry books a new
+  # order under a new id) is SERVICE_UNAVAILABLE: enums/error-code.json @ 3.2.7 (SDK-bundled
+  # adcp/_schemas/3.2/enums/error-code.json:135) "Seller service is temporarily unavailable.
+  # Retry with exponential backoff. Recovery: transient.", and docs/snippets/
+  # compliance-error-codes.mdx @ v3.2.7:115 "| `SERVICE_UNAVAILABLE` | transient | retry with
+  # exponential backoff |". CONFIGURATION_ERROR is a misconfigured deployment (same file :415),
+  # which this is not. create_media_buy.mdx @ v3.2.7 "Error Handling" lists no code for it.
+  # Ungraded at 3.2.14: the storyboards that expect SERVICE_UNAVAILABLE from a seller grade the
+  # buyer's handling of it (specialisms/buyer-recovery, specialisms/orchestrator-multi-agent,
+  # both track media_buy_buyer).
   @T-UC-002-local-gam-order-approval-not-asked-on-rollback @extension
   Scenario: A create that books its GAM order but cannot store the buy asks no approval and sends no approval webhook
     Given a valid create_media_buy request
