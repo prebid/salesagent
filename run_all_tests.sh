@@ -13,7 +13,7 @@
 # `postgres`/`proxy` here can never collide with another stack's — many of these
 # can run concurrently with zero port coordination.
 #
-# STATUS — all six suites run in-network, addressing every dependency by SERVICE
+# STATUS — every tox.ini env_list suite runs in-network, addressing every dependency by SERVICE
 # NAME (postgres:5432, proxy:8000, creative-agent:8080, runner alias `tests`):
 #   unit              -> no DB (DATABASE_URL unset by the unit tox env)
 #   integration       -> suite DB (/adcp_test) + creative-agent for the 18
@@ -26,13 +26,17 @@
 #   ui                -> SERVER DB (/adcp) + playwright chromium baked into
 #                        Dockerfile.test; browser drives proxy:8000
 #
+# Suites that do not gate CI Summary (ui, quality, storyboard) are listed with
+# their owning issue in tests/unit/test_architecture_ci_suite_coverage.py
+# (UNGATED_LOCAL_SUITES).
+#
 # Per-suite DB split: integration/bdd/admin use the runner's DATABASE_URL
 # (/adcp_test); e2e/ui override it to E2E_DATABASE_URL (/adcp) in their tox envs.
 # Both DBs live on the same `postgres` service — different database names, no
 # collision, and NO published host ports anywhere.
 #
 # Usage:
-#   ./run_all_tests.sh                          # all six suites in-network (default)
+#   ./run_all_tests.sh                          # every tox.ini env_list suite in-network (default)
 #   ./run_all_tests.sh ci                       # same, explicit
 #   ./run_all_tests.sh unit,integration         # explicit suite list
 #   ./run_all_tests.sh bdd_e2e -- -k expr       # explicit suite list, pytest args after -- (tox {posargs})
@@ -170,7 +174,7 @@ export E2E_WORKERS="${E2E_WORKERS:-$_e2e_workers}"
 echo "Parallelism: docker_mem=${_docker_mem_gb}GB cores=${_cores} -> unit=$UNIT_XDIST_N integration=$INTEGRATION_XDIST_N e2e_workers=$E2E_WORKERS" >&2
 # Argument contract — back-compat with the historical MODE words so the
 # pre-existing callers (Makefile quality-full/test-full, docs) keep working:
-#   (no arg) | ci                 -> all six suites, in-network (the default)
+#   (no arg) | ci                 -> every tox.ini env_list suite, in-network (the default)
 #   ci <pytest-target> [args...]  -> targeted run  (delegated to the host runner)
 #   quick                         -> no-Docker unit+integration (host runner)
 #   <comma,list>                  -> explicit tox suite list, in-network

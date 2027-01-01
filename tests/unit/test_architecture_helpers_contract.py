@@ -17,6 +17,7 @@ from tests.unit._architecture_helpers import (
     postgres_tag_pattern_map,
     rel,
     scan_src,
+    tox_env_list,
     uv_version_pattern_map,
 )
 
@@ -272,3 +273,14 @@ def test_scan_src_does_not_raise_when_nothing_is_suppressed(tmp_path):
     dirs = _tree(tmp_path, **{"dirty.py": "MARKER\n"})
 
     assert scan_src(_flag_marker, exempt=frozenset(), skip_prefixes=(), scan_dirs=dirs)
+
+
+def test_tox_env_list_reads_the_env_list_line(tmp_path: Path) -> None:
+    (tmp_path / "tox.ini").write_text("[tox]\nenv_list = unit, ui ,quality,\nskip = x\n", encoding="utf-8")
+    assert tox_env_list(tmp_path) == frozenset({"unit", "ui", "quality"})
+
+
+def test_tox_env_list_refuses_a_tox_ini_without_env_list(tmp_path: Path) -> None:
+    (tmp_path / "tox.ini").write_text("[tox]\n", encoding="utf-8")
+    with pytest.raises(AssertionError, match="has no env_list"):
+        tox_env_list(tmp_path)

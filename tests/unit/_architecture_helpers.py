@@ -45,6 +45,19 @@ def repo_root() -> Path:
 
 # Module-level repo anchor
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def tox_env_list(root: Path = REPO_ROOT) -> frozenset[str]:
+    """The suites ``tox.ini`` ``env_list`` names: the canonical local suite list.
+
+    ``run_all_tests.sh`` ``ALL_SUITES`` and the host runner copy this list; guards
+    read it here rather than parsing a copy.
+    """
+    match = re.search(r"^env_list\s*=\s*(.+)$", (root / "tox.ini").read_text(encoding="utf-8"), re.MULTILINE)
+    assert match, f"{root / 'tox.ini'} has no env_list"
+    return frozenset(part.strip() for part in match.group(1).split(",") if part.strip())
+
+
 SCAN_DIRS = [REPO_ROOT / "src/core/tools", REPO_ROOT / "src/adapters"]
 
 

@@ -16,6 +16,7 @@ import pytest
 
 from scripts.ci.shard_split import SHARD_COUNTS
 from tests.helpers.bash_stubs import run_bash_with_stubs
+from tests.unit._architecture_helpers import tox_env_list
 from tests.unit._run_all_tests_helpers import REPO_ROOT, RUNNER
 
 _HOST_RUNNER = REPO_ROOT / "run_all_tests_host.sh"
@@ -52,13 +53,6 @@ def test_run_all_tests_arg_contract(tmp_path, args, expected):
     assert _resolve(tmp_path, *args) == expected
 
 
-def _tox_env_list() -> set[str]:
-    """Canonical parallel suite set from tox.ini (coverage runs separately)."""
-    m = re.search(r"^env_list\s*=\s*(.+)$", _TOX_INI.read_text(encoding="utf-8"), re.MULTILINE)
-    assert m, "tox.ini has no env_list"
-    return {s.strip() for s in m.group(1).split(",") if s.strip()}
-
-
 def _runner_all_suites() -> set[str]:
     m = re.search(r'ALL_SUITES="([^"]+)"', RUNNER.read_text(encoding="utf-8"))
     assert m, "run_all_tests.sh has no ALL_SUITES"
@@ -88,7 +82,7 @@ def test_six_suite_list_is_single_sourced():
     not run in-network. Compare as sets (parallel-run order vs report-collection
     order legitimately differ); tox.ini env_list is the single source.
     """
-    canonical = _tox_env_list()
+    canonical = tox_env_list()
     assert _runner_all_suites() == canonical, "run_all_tests.sh ALL_SUITES drifted from tox env_list"
     assert _host_runner_collect_suites() == canonical - {"collection"}, (
         "run_all_tests_host.sh collect_reports drifted from tox env_list"
