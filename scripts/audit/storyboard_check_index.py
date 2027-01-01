@@ -26,7 +26,7 @@ Joins, and what each is authoritative for:
 
 * pinned compliance tree — which checks EXIST, and their gates. The standard.
 * ``tests/storyboard/known_failures.txt`` — what a real in-network run MEASURED.
-* ``storyboard_coverage_map`` — which ``@storyboard-v3.1`` scenario claims the
+* ``storyboard_coverage_map`` — which BDD scenario claims the
   storyboard (scenario coverage is declared per storyboard, not per check, so
   it is carried down to every check of that storyboard and marked as such).
 * ``docs/test-obligations/storyboard-issue-map.yaml`` — the curated ticket
@@ -53,10 +53,6 @@ from scripts.audit import (  # noqa: E402
     storyboard_coverage_map,
     storyboard_spec,
 )
-
-# A check whose storyboard needs this tool can never be graded here: the tool is
-# a production test-control backdoor we will not implement.
-CONTROLLER = "comply_test_controller"
 
 
 @dataclass(frozen=True)
@@ -354,11 +350,12 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
         for step_id, check_type, phase_id in owned:
             ordinal = seen[(step_id, check_type)] = seen.get((step_id, check_type), -1) + 1
             failing = ledger_failures.get((storyboard_id, step_id), [])
-            # The controller gate is per-STEP as well as per-storyboard: several
-            # pinned files seed through it in one step and grade ordinary client
-            # traffic in the rest, so judging by the top-level block alone marks
-            # gradable checks ungradable.
-            step_controller = CONTROLLER in tools or CONTROLLER in storyboard_spec.step_tools(text, step_id)
+            # Per STEP, through the rule the roadmap uses: a storyboard-level
+            # `requires: [controller]` gates every check, otherwise only the steps
+            # that call comply_test_controller are ungradable. Several pinned files
+            # seed through the tool in one step and grade ordinary client traffic in
+            # the rest.
+            step_controller = storyboard_spec.requires_controller(text, step_id)
             wire = _wire_fields(wireability.get(f"{row['storyboard']}::{step_id}"), step_controller)
             measured = measured_status(
                 gated=gate == "GATED",
@@ -438,12 +435,18 @@ def build(repo: Path, adcp: Path) -> dict[str, Any]:
         )
 
     # A silent {} fallback here would repeat the exact bug this refactor kills:
-    # a bucket join that renders every row as if it were verified. audit() and
-    # coverage_map share a key space by construction (both walk the same
-    # @storyboard-v3.1-tagged scenarios), so a scenario named in covered_by
-    # that resolves no bucket is a genuine join break, never a legitimate
-    # "nothing to report" case.
-    unresolved_scenarios = sorted({s for r in records for s in r.scenarios if s not in buckets})
+    # a bucket join that renders every row as if it were verified. audit() walks
+    # every @storyboard-v3.1-tagged scenario, so a TAGGED scenario named in
+    # covered_by that resolves no bucket is a genuine join break, never a
+    # legitimate "nothing to report" case. covered_by also holds untagged
+    # scenarios that claim a storyboard through an @source phase/step citation;
+    # the sweep does not audit those, and their bucket reads "-".
+    swept = {
+        s.identifier
+        for s in storyboard_spec.tagged_scenarios(repo / "tests" / "bdd" / "features")
+        if s.identifier is not None
+    }
+    unresolved_scenarios = sorted({s for r in records for s in r.scenarios if s in swept and s not in buckets})
     if unresolved_scenarios:
         raise storyboard_spec.StoryboardAuditError(
             f"{len(unresolved_scenarios)} scenario(s) are claimed by an on-path row's `covered_by` "
@@ -643,8 +646,9 @@ def render(result: dict[str, Any]) -> str:
         "the join made the row-to-record mapping trustworthy; the column now also distinguishes "
         "a check the run reached and did not fail from one no run has been shown to reach.",
         "",
-        "Scenario coverage is declared per STORYBOARD (`@storyboard-v3.1` tags a scenario "
-        "to a storyboard, not to a check), so a scenario shown against a check means "
+        "Scenario coverage is declared per STORYBOARD (a `@storyboard-v3.1` tag or an "
+        "`@source` phase/step citation ties a scenario to a storyboard, not to a check), "
+        "so a scenario shown against a check means "
         '"this check\'s storyboard is claimed" — not that this check is asserted. That '
         "distinction is the whole reason for indexing at this grain, and the whole reason "
         "**claimed by a BDD scenario** and **graded by a LIVE scenario** are reported as two "

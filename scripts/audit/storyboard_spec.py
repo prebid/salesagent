@@ -61,6 +61,19 @@ class StoryboardAuditError(Exception):
 # ── Pinned version + declared capabilities ─────────────────────────────────
 
 
+def pass_floor(repo: Path, protocol: str) -> int:
+    """The same minimum pass count for grading and publication. Never default a missing floor to zero."""
+    path = repo / ".storyboard-pass-floor"
+    try:
+        recorded = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise StoryboardAuditError(f"Cannot read {path}: {exc}") from exc
+    floor = recorded.get(protocol) if isinstance(recorded, dict) else None
+    if type(floor) is not int or floor < 0:
+        raise StoryboardAuditError(f"{path} must record a non-negative integer floor for {protocol!r}")
+    return floor
+
+
 def pinned_version(repo: Path) -> str:
     """Release to grade, independent of the seller's installed Python SDK."""
     pin = repo / ".storyboard-version"
@@ -288,12 +301,59 @@ def storyboard_tier(rel_path: str) -> str:
 _TOOLS_BLOCK_RE = re.compile(r"^required_tools:\n((?:\s+-\s+\S+\n)+)", re.M)
 # Only column-zero gates apply to the whole storyboard. Parse just the
 # relevant YAML fragment because some storyboards include non-YAML examples.
-_CAPABILITY_BLOCK_RE = re.compile(
-    r"^(requires_capability|requires_all_capabilities):[^\n]*(?:\n(?:[ \t#][^\n]*|- [^\n]*|(?=\n)))*",
+_GATE_BLOCK_RE = re.compile(
+    r"^(requires|requires_capability|requires_all_capabilities|skip_result):[^\n]*(?:\n(?:[ \t#][^\n]*|- [^\n]*|(?=\n)))*",
     re.M,
 )
 _CAPABILITY_MATCHERS = ("equals", "contains", "not_contains", "present")
 _REQUIRES_SCENARIOS_RE = re.compile(r"^requires_scenarios:\n((?:\s+-\s+\S+\n)+)", re.M)
+
+
+#: The pinned contract every runner's output follows, relative to the compliance root.
+RUNNER_OUTPUT_CONTRACT = "universal/runner-output-contract.yaml"
+
+
+def skip_reasons(dist: Path) -> dict[str, str]:
+    """``skip_result.reasons`` from the pinned runner-output contract: reason -> its first paragraph.
+
+    The block is read through :func:`_gate_block`, so a malformed contract raises
+    :class:`StoryboardAuditError` rather than a parser traceback. The first paragraph is the
+    definition; the rest is the detail each reason MUST carry.
+    """
+    path = dist / RUNNER_OUTPUT_CONTRACT
+    if not path.is_file():
+        raise StoryboardAuditError(f"missing runner-output contract: {path}")
+    parsed = _gate_block(path.read_text(encoding="utf-8"), "skip_result")
+    if parsed is None:
+        raise StoryboardAuditError(f"{path} has no top-level skip_result block, or it is empty")
+    if not isinstance(parsed, dict):
+        raise StoryboardAuditError(f"{path} skip_result must be a mapping, got {type(parsed).__name__}")
+    reasons = parsed.get("reasons") or {}
+    if not isinstance(reasons, dict):
+        raise StoryboardAuditError(f"{path} skip_result.reasons must be a mapping, got {type(reasons).__name__}")
+    # The contract nests one note about narrower runner-side reasons under ``reasons`` as
+    # ``description``; it is documentation of the enum, not a member of it.
+    return {
+        str(reason): " ".join(str(text).strip().split("\n\n", 1)[0].split())
+        for reason, text in reasons.items()
+        if reason != "description"
+    }
+
+
+def runtime_requires(text: str) -> set[str]:
+    """The storyboard-level ``requires:`` gates (``controller``, ``multi_agent``, ...), or empty.
+
+    A load-time precondition: per the pinned runner-output contract, a runner that
+    cannot meet one skips the whole storyboard as ``requirement_unmet``. This is the
+    gate that decides whether ``comply_test_controller`` is required; ``required_tools``
+    is an any-of list, so the tool appearing there does not make it required.
+    """
+    gates = _gate_block(text, "requires")
+    if gates is None:
+        return set()
+    if not isinstance(gates, list):
+        raise StoryboardAuditError(f"requires must be a list, got {gates!r}")
+    return {str(g) for g in gates}
 
 
 def required_tools(text: str) -> set[str]:
@@ -305,7 +365,8 @@ def required_tools(text: str) -> set[str]:
 
 
 def _gate_block(text: str, name: str) -> Any:
-    for match in _CAPABILITY_BLOCK_RE.finditer(text):
+    """Parse one top-level YAML block without reading unrelated examples or phase gates."""
+    for match in _GATE_BLOCK_RE.finditer(text):
         if match[1] == name:
             try:
                 gate = yaml.safe_load(match[0])[name]
@@ -487,6 +548,25 @@ def step_tools(text: str, step_id: str) -> set[str]:
     """
     window = _phase_window(text, step_id)
     return set(_STEP_TOOL_RE.findall(window[1])) if window else set()
+
+
+#: The tool a storyboard runner calls to seed or force state; salesagent does not expose it.
+CONTROLLER_TOOL = "comply_test_controller"
+
+
+def requires_controller(text: str, step_id: str | None = None) -> bool:
+    """Whether grading needs ``comply_test_controller``: the one rule every generator uses.
+
+    True when the storyboard-level ``requires:`` gate names ``controller`` (the runner then
+    skips the whole storyboard as ``requirement_unmet``), or when the step *step_id* calls the
+    tool through ``task:`` or ``requires_tool:``. With no *step_id*, any step calling it counts.
+    ``required_tools`` plays no part: it is an any-of list, so the tool appearing there does
+    not by itself make it required.
+    """
+    if "controller" in runtime_requires(text):
+        return True
+    called = step_tools(text, step_id) if step_id is not None else set(_STEP_TOOL_RE.findall(text))
+    return CONTROLLER_TOOL in called
 
 
 def checks_by_owner(text: str) -> list[tuple[str, str, str | None]]:
@@ -1004,6 +1084,22 @@ class SourceFooter:
     step: str | None = None
 
 
+def _source_tokens(rest: str) -> tuple[list[tuple[str, str]], str | None]:
+    """Keep duplicate keys for strict validation and stop at the first annotation."""
+    pairs: list[tuple[str, str]] = []
+    for token in rest.split():
+        match = _KV_TOKEN_RE.match(token)
+        if match is None:
+            return pairs, token
+        key, value = match.group(1), match.group(2)
+        pairs.append((key, value.partition("#")[0] if key == "path" else value))
+    return pairs, None
+
+
+def cites_schema(path: str) -> bool:
+    return "schemas" in path
+
+
 def parse_source_footer(block: str) -> SourceFooter | None:
     """Parse an ``@source repo=... ref=... [commit=...] [phase=...] [step=...] path=...`` footer.
 
@@ -1025,27 +1121,71 @@ def parse_source_footer(block: str) -> SourceFooter | None:
         return None
     line = match.group(0)
     values: dict[str, str] = {}
-    for token in match.group("rest").split():
-        kv = _KV_TOKEN_RE.match(token)
-        if kv is None:
-            raise SourceFooterError(f"non key=value token {token!r} in @source footer: {line!r}")
-        key, value = kv.group(1), kv.group(2)
+    pairs, leftover = _source_tokens(match.group("rest"))
+    for key, value in pairs:
         if key not in _SOURCE_FOOTER_KEYS:
             raise SourceFooterError(f"unknown key {key!r} in @source footer: {line!r}")
         if key in values:
             raise SourceFooterError(f"repeated key {key!r} in @source footer: {line!r}")
         values[key] = value
+    if leftover is not None:
+        raise SourceFooterError(f"non key=value token {leftover!r} in @source footer: {line!r}")
     missing = _REQUIRED_SOURCE_FOOTER_KEYS - values.keys()
     if missing:
         raise SourceFooterError(f"missing required key(s) {sorted(missing)} in @source footer: {line!r}")
     return SourceFooter(
         repo=values["repo"],
         ref=values["ref"],
-        path=values["path"].split("#", 1)[0],
+        path=values["path"],
         commit=values.get("commit"),
         phase=values.get("phase"),
         step=values.get("step"),
     )
+
+
+@dataclass(frozen=True)
+class StoryboardCitation:
+    """One ``@source`` line that names a storyboard phase or step.
+
+    ``path`` is as written (``#L..`` fragment stripped); callers normalise it with
+    :func:`normalize_cited_path`. At least one of ``phase`` and ``step`` is set.
+    """
+
+    path: str
+    phase: str | None
+    step: str | None
+
+
+#: A JSON pointer into a phase or step, or anything below one (``/steps``, ``/validations``, ...).
+_POINTER_STEP_RE = re.compile(r"^/?phases/(?P<phase>[^/\s]+)(?:/steps/(?P<step>[^/\s]+))?(?:/\S*)?$")
+
+
+def storyboard_citations(block: str) -> list[StoryboardCitation]:
+    """Every ``@source`` line in *block* that names a storyboard phase or step, in order.
+
+    A line names one through ``phase=``/``step=`` keys or a ``pointer=phases/<phase>[/steps/<step>]``
+    JSON pointer, or a pointer to anything below one. Its ``key=value`` tokens are read up to
+    the first token that is not one, so a trailing parenthetical note does not hide the citation. Lines citing a schema, or naming no
+    phase or step, are not storyboard citations and are skipped. Grammar enforcement is
+    :func:`parse_source_footer`'s job; this reader is for counting what scenarios cite.
+    """
+    found: list[StoryboardCitation] = []
+    for match in _SOURCE_LINE_RE.finditer(block):
+        values: dict[str, str] = {}
+        pairs, _ = _source_tokens(match.group("rest"))
+        for key, value in pairs:
+            values.setdefault(key, value)
+        path = values.get("path", "")
+        if not path or cites_schema(path):
+            continue
+        phase, step = values.get("phase"), values.get("step")
+        pointer = _POINTER_STEP_RE.match(values.get("pointer", ""))
+        if pointer:
+            phase = phase or pointer["phase"]
+            step = step or pointer["step"]
+        if phase or step:
+            found.append(StoryboardCitation(path=path, phase=phase, step=step))
+    return found
 
 
 def normalize_cited_path(raw_path: str) -> str:
@@ -1155,6 +1295,7 @@ __all__ = [
     "phase_index",
     "phase_is_graded",
     "phases",
+    "pass_floor",
     "pinned_version",
     "required_tools",
     "requires_capability",

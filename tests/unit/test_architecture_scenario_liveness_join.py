@@ -180,6 +180,20 @@ def test_build_index_joins_artifact_and_registry(tmp_path: Path) -> None:
     assert index["T-UC-006-y"].ledgered is True
 
 
+def test_build_index_takes_merged_records_in_place_of_the_artifact() -> None:
+    """A CI run's merged sessions are the measurement; the artifact file is not read."""
+    record = {"scenario_id": "T-UC-005-x", "steps_bound": True, "ledgered": False, "marker_names": ["T-UC-005-x"]}
+    records = {"T-UC-005-x": record}
+    index = slj.build_index(
+        {"T-UC-005-x", "T-UC-005-z"},
+        artifact_path=Path("/nonexistent.json"),
+        records=records,
+        env_routes=[_route(uc="UC-005")],
+    )
+    assert index["T-UC-005-x"].graded_by_live_scenario is True
+    assert index["T-UC-005-z"].measured_this_run is False
+
+
 # --- _reject_narrowed_run: a shard is a narrowing too ---
 
 
