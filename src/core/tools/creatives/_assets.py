@@ -174,4 +174,10 @@ def _build_creative_data(creative: CreativeAsset, url: str | None) -> dict[str, 
     # v3.2.7), and an upsert that carries none replaces the execution, so its lineage goes.
     if creative.representation_selection is not None:
         data["representation_selection"] = creative.representation_selection
+    # The buyer's tags (core/creative-asset.json, v3.2.7: "User-defined tags for
+    # organization and searchability"). list_creatives returns them, its tags / tags_any
+    # filters match on them, and the AI reviewer's category rule reads them, all from this
+    # key. The document is rebuilt on every upsert, so a resync without tags clears them.
+    if creative.tags:
+        data["tags"] = list(creative.tags)
     return data

@@ -79,9 +79,9 @@ _UPSERT_FIELDS = ("url", "click_url", "width", "height", "duration")
 #: "explicit operational/metadata fields `name`, `tags`, `status`, `weight`,
 #: `placement_refs`, and `placement_ids`" from revision content and says "a metadata-only
 #: mutation may still return `updated`" while preserving the current revision. Of those,
-#: ``name`` is the one change detection reports; everything else it reports (format
-#: identity, assets, the upsert fields) is revision-bearing.
-_METADATA_CHANGES = frozenset({"name"})
+#: ``name`` and ``tags`` are the ones change detection reports; everything else it
+#: reports (format identity, assets, the upsert fields) is revision-bearing.
+_METADATA_CHANGES = frozenset({"name", "tags"})
 
 
 def _execution(selection: LibraryRepresentationSelection | None) -> tuple[Any, ...] | None:
@@ -177,6 +177,8 @@ class PriorCreativeState:
     """
 
     name: str | None
+    #: The buyer's tags as the row held them; empty for a creative stored without any.
+    tags: list[str]
     #: The stored format identity, read through the ONE row reader. The three partial
     #: columns this used to snapshot were one value decomposed, and comparing them took
     #: three comparisons plus a private agent_url normalization; the identity carries its
@@ -202,6 +204,7 @@ class PriorCreativeState:
         selection = row_data.get("representation_selection")
         return cls(
             name=existing_creative.name,
+            tags=row_data.get("tags") or [],
             identity=CreativeFormatIdentity.from_row(existing_creative),
             upsert_fields={key: row_data.get(key) for key in _UPSERT_FIELDS},
             assets=row_data.get("assets"),
@@ -250,6 +253,9 @@ def comparison_changes(
     changes: list[str] = []
     if creative.name != prior.name:
         changes.append("name")
+    # Omitted tags and an empty list are the same stored state: no tags.
+    if list(creative.tags or []) != prior.tags:
+        changes.append("tags")
 
     # ONE comparison, and it is the identity's own. ``CreativeFormatIdentity`` compares its
     # canonical members and deliberately excludes the verbatim assertion: the same agent
