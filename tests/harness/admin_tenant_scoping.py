@@ -44,6 +44,8 @@ from decimal import Decimal
 from typing import Any, NamedTuple
 from urllib.parse import urlsplit
 
+from bs4 import BeautifulSoup
+
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Account, CreativeAgent, MediaBuy, Principal, SignalsAgent, Tenant, UserRole
 from src.core.database.repositories.tenant_lookup import TenantLookupRepository
@@ -63,6 +65,7 @@ from tests.factories import (
 from tests.factories.mint import mint_id
 from tests.harness.admin_accounts import AdminAccountEnv
 from tests.harness.admin_client import AdminResponse
+from tests.harness.admin_inventory_profile import rendered_form
 from tests.helpers.admin_session import admin_session_payload, member_session_payload, no_configured_super_admins
 from tests.utils.database_helpers import bound_factory_session, delete_tenant, tenant_row_counts, tenant_rows
 
@@ -110,6 +113,24 @@ POLICY_FORM: dict[str, str] = {
     "default_prohibited_tactics": "impersonation",
 }
 
+#: The Creative Review section as an operator saves it. Every value differs from the default
+#: the page offers a tenant that saved nothing, the reject threshold is not the slider's
+#: minimum, and the category field carries stray spaces and an empty entry.
+#: ``learn_from_overrides`` is absent, which is how a browser posts an unticked box.
+CREATIVE_REVIEW_FORM: dict[str, str] = {
+    "auto_approve_threshold": "1.0",
+    "auto_reject_threshold": "0.75",
+    "always_require_human_for": " alcohol ,, gambling ",
+}
+
+#: The four fields of the tenant's AI review policy, by the name each is posted under.
+AI_REVIEW_POLICY_FIELDS = (
+    "auto_approve_threshold",
+    "auto_reject_threshold",
+    "always_require_human_for",
+    "learn_from_overrides",
+)
+
 
 _GAM_API = "/api/tenant/{tenant_id}"
 _TENANT = "/tenant/{tenant_id}"
@@ -136,6 +157,9 @@ ROUTES: dict[str, TenantScopedRoute] = {
     "media buys page": TenantScopedRoute("/tenant/{tenant_id}/media-buys", ("GET",)),
     "policy page": TenantScopedRoute("/tenant/{tenant_id}/policy/", ("GET",)),
     "policy update route": TenantScopedRoute("/tenant/{tenant_id}/policy/update", ("POST",), POLICY_FORM),
+    # The settings page and the save of its Business Rules form, which holds the Creative Review section.
+    "settings page": TenantScopedRoute(f"{_TENANT}/settings", ("GET",)),
+    "business rules route": TenantScopedRoute(f"{_TENANT}/settings/business-rules", ("POST",), CREATIVE_REVIEW_FORM),
     # The two pages that render the dashboard template, and the page its Reports link opens.
     "dashboard": TenantScopedRoute(_TENANT, ("GET",)),
     "advertisers page": TenantScopedRoute(f"{_TENANT}/principals", ("GET",)),
@@ -168,6 +192,34 @@ REDIRECTS: dict[str, str] = {
     "policy page": "/tenant/{tenant_id}/policy/",
     "settings page": "/tenant/{tenant_id}/settings",
 }
+
+
+class CreativeReviewSection(NamedTuple):
+    """What the settings page shows for the tenant's AI review policy."""
+
+    #: What the section's four policy fields submit as rendered: a checkbox only when ticked.
+    fields: dict[str, list[str]]
+    #: The text beside each slider.
+    approve_label: str
+    reject_label: str
+    #: (min, max) of the form's range inputs, in document order.
+    slider_ranges: list[tuple[str | None, str | None]]
+
+
+def creative_review_section(page: AdminResponse) -> CreativeReviewSection:
+    """The Creative Review section of the settings page *page*, as it rendered."""
+    submitted = rendered_form(page, form_id="business-rules-form")
+    soup = BeautifulSoup(page.data, "html.parser")
+    form = soup.find("form", id="business-rules-form")
+    labels = [soup.find(id=label_id) for label_id in ("approve_threshold_value", "reject_threshold_value")]
+    assert form is not None and None not in labels, "the settings page has no Creative Review sliders"
+    approve_label, reject_label = (label.get_text(strip=True) for label in labels)
+    return CreativeReviewSection(
+        fields={name: submitted[name] for name in AI_REVIEW_POLICY_FIELDS if name in submitted},
+        approve_label=approve_label,
+        reject_label=reject_label,
+        slider_ranges=[(slider.get("min"), slider.get("max")) for slider in form.find_all("input", type="range")],
+    )
 
 
 class TargetTenant(NamedTuple):
@@ -243,6 +295,7 @@ class AdminTenantScopingEnv(AdminAccountEnv):
         self._target: TargetTenant | None = None
         self._form_row_ids: dict[str, str] = {}
         self._form_subdomain: str | None = None
+        self._tagged_creative_id: str | None = None
         self._state_before_request: TenantState | None = None
         self._cleanups = ExitStack()
 
@@ -333,6 +386,52 @@ class AdminTenantScopingEnv(AdminAccountEnv):
             assert buy is not None
             creative = CreativeFactory(tenant=buy.tenant, principal=buy.principal, creative_id=mint_id("creative"))
             CreativeAssignmentFactory(creative=creative, media_buy=buy)
+
+    # ── The AI review of one creative (prebid/salesagent#2603) ────────────
+
+    def target_reviews_creatives_with_ai(self, *, decision: str, confidence: str) -> None:
+        """The target tenant can run an AI review, and its model answers *decision* with *confidence*.
+
+        What a review needs to run (``_ai_review_creative_impl``): review criteria, and a model of
+        the tenant's own. The key is a fresh one the scripted model answers.
+        """
+        api_key = self.script_ai_review(decision=decision, confidence=confidence)
+        with bound_factory_session() as session:
+            tenant = session.get(Tenant, self.target.tenant_id)
+            assert tenant is not None
+            tenant.creative_review_criteria = "Approve creatives that are safe for the brand."
+            tenant.ai_config = {"provider": "gemini", "model": "gemini-2.0-flash", "api_key": api_key}
+            session.commit()
+
+    def seed_tagged_creative(self, tag: str) -> None:
+        """A creative of the target tenant whose stored row carries the tag *tag*.
+
+        The AI reviewer's category rule reads the tags on the creative's stored row. No request
+        can put them there (``sync_creatives`` does not store a buyer's tags), so the row is
+        seeded with them.
+        """
+        with bound_factory_session() as session:
+            buy = session.get(MediaBuy, self.target.media_buy_id)
+            assert buy is not None
+            creative = CreativeFactory(tenant=buy.tenant, principal=buy.principal, creative_id=mint_id("creative"))
+            creative.data = {**creative.data, "tags": [tag]}
+            session.commit()
+            self._tagged_creative_id = creative.creative_id
+
+    def save_creative_review_categories(self, categories: str) -> AdminResponse:
+        """POST the Creative Review section as a tenant that saved nothing sees it, with *categories* typed in."""
+        form = {
+            "auto_approve_threshold": "0.9",
+            "auto_reject_threshold": "0.9",
+            "always_require_human_for": categories,
+            "learn_from_overrides": "on",
+        }
+        return self.client.request("POST", self.path_of("business rules route"), data=form)
+
+    def ask_for_ai_review_of_tagged_creative(self) -> AdminResponse:
+        """The creative review page's AI review of the creative ``seed_tagged_creative`` added."""
+        assert self._tagged_creative_id is not None, "seed_tagged_creative() has not run"
+        return self.fetch_tenant_route(self.target.tenant_id, f"creatives/review/{self._tagged_creative_id}/ai-review")
 
     def put_target_on_gam(self, *, named_by: str) -> None:
         """Make the target a Google Ad Manager tenant, named by its ``ad server`` column or its ``adapter config`` alone.

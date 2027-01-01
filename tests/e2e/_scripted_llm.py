@@ -11,12 +11,14 @@ runner outside the compose network that reaches the service on a published port.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any, NamedTuple
+from unittest.mock import patch
 
 import httpx
 
-from tests.e2e.scripted_llm_origin_service import SCRIPT_CONTROL_PREFIX, prompt_carries
+from tests.e2e.scripted_llm_origin_service import SCRIPT_CONTROL_PREFIX, prompt_carries, run_scripted_llm_origin
 
 _CONTROL_TIMEOUT_SECONDS = 10.0
 
@@ -34,8 +36,8 @@ def scripted_llm_origin() -> str:
 def install_script(api_key: str, *, origin: str | None = None, **entries: dict) -> None:
     """Script the answers the origin gives a call carrying ``api_key``, one entry per question.
 
-    ``entries`` is ``ranking=``, ``policy=``, ``naming=`` and/or ``connection_test=``, each an
-    entry as the service module documents it. *origin* is the origin to script, the compose
+    ``entries`` is ``ranking=``, ``policy=``, ``naming=``, ``connection_test=`` and/or ``review=``,
+    each an entry as the service module documents it. *origin* is the origin to script, the compose
     service (:func:`scripted_llm_origin`) by default. Raises when the origin does not accept the
     script: a script that silently failed to install would surface as a catalog-order
     mismatch, blaming production.
@@ -47,6 +49,30 @@ def install_script(api_key: str, *, origin: str | None = None, **entries: dict) 
         raise RuntimeError(f"scripted-llm control PUT {url} failed: {exc!r}") from exc
     if response.status_code != 200:
         raise RuntimeError(f"scripted-llm control PUT {url} answered {response.status_code}: {response.text}")
+
+
+#: The reason a scripted review answer gives (:func:`scripted_review`). A verdict that carries
+#: it was reached by production's review agent on the scripted answer.
+SCRIPTED_REVIEW_REASON = "Scripted review answer"
+
+
+def scripted_review(decision: str, confidence: str) -> dict[str, Any]:
+    """A ``review`` script entry: the review model answers *decision* with *confidence*."""
+    return {"output": {"decision": decision, "reason": SCRIPTED_REVIEW_REASON, "confidence": confidence}}
+
+
+@contextmanager
+def in_process_scripted_llm() -> Iterator[str]:
+    """Run a scripted origin in this process and point the Gemini client at it; yields the origin's URL.
+
+    The in-process leg of a scenario whose model answer is scripted. Production builds its real
+    Gemini model, and ``google-genai`` reads ``GOOGLE_GEMINI_BASE_URL`` when that model's client is
+    made, so the call reaches this origin for as long as the context is open. Nothing in
+    ``src/`` is replaced. Over e2e the compose ``scripted-llm`` service plays this part.
+    """
+    with run_scripted_llm_origin(host="127.0.0.1", port=0) as origin:
+        with patch.dict(os.environ, {"GOOGLE_GEMINI_BASE_URL": origin}):
+            yield origin
 
 
 class ScriptedFailure(NamedTuple):

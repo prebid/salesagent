@@ -4267,6 +4267,18 @@ mappings:
       upstream_refs: ["BR-RULE-037"]
       business_rules: ["BR-RULE-037"]
       status: new
+    - adcp_scenario_id: "T-UC-006-local-ai-review-saved-thresholds"
+      adcp_feature: "local-uc006-ai-review-policy.feature"
+      obligation_id: null
+      upstream_refs: ["BR-RULE-037"]
+      business_rules: ["BR-RULE-037"]
+      status: new
+    - adcp_scenario_id: "T-UC-006-local-ai-review-unsaved-defaults"
+      adcp_feature: "local-uc006-ai-review-policy.feature"
+      obligation_id: null
+      upstream_refs: ["BR-RULE-037"]
+      business_rules: ["BR-RULE-037"]
+      status: new
     - adcp_scenario_id: "T-UC-006-local-dryrun-workflow-step-write-live"
       adcp_feature: "local-uc006-dry-run-out-of-transaction-effects.feature"
       obligation_id: null

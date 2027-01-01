@@ -48,6 +48,7 @@ from src.core.http_utils import canonical_publisher_domain, is_publisher_domain
 from src.core.json_validators import PLACEMENTS_ARE_EXPLICIT_CHECK, PLACEMENTS_ARE_EXPLICIT_SQL, JSONValidatorMixin
 from src.core.operator_errors import InvalidDomainNameError
 from src.core.schemas.advertising_policy import AdvertisingPolicy
+from src.core.schemas.ai_review_policy import UNSAVED_AI_REVIEW_POLICY, AIReviewPolicy
 
 # The ONE NotificationConfig, whose authentication block is the one Authentication class
 # (src/core/schemas/notification.py): a stored row reads back as the same type the request
@@ -148,10 +149,12 @@ class Tenant(Base, JSONValidatorMixin):
     creative_review_criteria: Mapped[str | None] = mapped_column(Text, nullable=True)
     _gemini_api_key: Mapped[str | None] = mapped_column("gemini_api_key", String(500), nullable=True)
     approval_mode: Mapped[str] = mapped_column(String(50), nullable=False, default="require-human")
-    creative_auto_approve_threshold: Mapped[float] = mapped_column(Float, nullable=False, server_default="0.9")
-    creative_auto_reject_threshold: Mapped[float] = mapped_column(Float, nullable=False, server_default="0.1")
-    ai_policy: Mapped[dict | None] = mapped_column(
-        JSONType, nullable=True, comment="AI review policy configuration with confidence thresholds"
+    # The complete AI review policy the operator saved; NULL means the tenant saved none.
+    # Readers ask ``ai_review_policy`` below, which answers the default then.
+    ai_policy: Mapped[AIReviewPolicy | None] = mapped_column(
+        JSONType(model=AIReviewPolicy),
+        nullable=True,
+        comment="AI review policy configuration with confidence thresholds",
     )
     # The complete policy the operator saved; NULL means the tenant saved none.
     advertising_policy: Mapped[AdvertisingPolicy | None] = mapped_column(
@@ -358,6 +361,15 @@ class Tenant(Base, JSONValidatorMixin):
         from src.core.agent_identity import canonical_agent_url
 
         return canonical_agent_url(self)
+
+    @property
+    def ai_review_policy(self) -> AIReviewPolicy:
+        """The policy the AI reviewer applies and the settings page shows.
+
+        The one the operator saved, or :data:`UNSAVED_AI_REVIEW_POLICY` for a tenant that saved
+        none. Both readers ask here, so they cannot disagree about the default.
+        """
+        return self.ai_policy or UNSAVED_AI_REVIEW_POLICY
 
     @property
     def is_gam_tenant(self) -> bool:

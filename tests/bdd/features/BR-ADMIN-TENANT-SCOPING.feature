@@ -297,6 +297,59 @@ Feature: BR-ADMIN-TENANT-SCOPING Tenant-scoped admin routes prove membership
     Then the page returns status 200
     And the policy page says the tenant has saved no policy, with policy checks off
 
+  # prebid/salesagent#2603: the settings page's Creative Review section saves the tenant's AI
+  # review policy, the one the AI reviewer applies, and shows it back. The page used to save
+  # keys nothing read, show a fixed 90% beside each slider, and render the default categories
+  # over the saved ones, so the saved values are read back through the page. Each slider's
+  # value must lie inside its own range: a value below the minimum is one a browser raises
+  # and then saves.
+  @T-ADMIN-SCOPE-021 @auth @main-flow
+  Scenario: An admin saves the Creative Review settings and the reloaded settings page shows them
+    Given the caller is an active member of the target tenant with the admin role
+    When the caller sends POST to the business rules route of the target tenant
+    Then the page redirects to the settings page of the target tenant
+    And the reloaded settings page of the target tenant shows the posted Creative Review settings
+
+  @T-ADMIN-SCOPE-022 @auth @main-flow
+  Scenario: The settings page of a tenant that saved no Creative Review settings shows the defaults
+    Given the caller is an active member of the target tenant with the admin role
+    When the caller sends GET to the settings page of the target tenant
+    Then the page returns status 200
+    And the settings page shows the default Creative Review settings
+
+  # The same policy decides the creative review page's own AI review of one creative
+  # (prebid/salesagent#2603): a creative whose stored row names a category the operator saved
+  # waits for a person, and a default category the operator removed no longer holds one. The
+  # review model's answer is scripted (tests/e2e/scripted_llm_origin_service.py) as APPROVE
+  # with high confidence, which takes effect at the 90% threshold these scenarios leave in
+  # place, so only the category rule can hold the creative. The tag is seeded on the
+  # creative's stored row, where the rule reads it: sync_creatives does not store a buyer's
+  # tags, so no request can put one there.
+  @T-ADMIN-SCOPE-023 @auth @main-flow
+  Scenario Outline: The AI review holds a creative in a category the operator saved - <case>
+    Given the caller is an active member of the target tenant with the admin role
+    And the target tenant reviews creatives with AI, and its model answers APPROVE with high confidence
+    And the target tenant holds a creative tagged "<tag>"
+    And the caller has saved the Creative Review settings with "<categories>" always needing a person
+    When the creative review page asks for an AI review of that creative
+    Then the page returns status 200
+    And the JSON response has "status" as "<status>"
+
+    Examples:
+      | case                                            | categories       | tag       | status         |
+      | a saved category holds its creative             | alcohol          | alcohol   | pending_review |
+      | a default category the operator removed is free | alcohol          | political | approved       |
+      | a category matches whatever its letter case     | Alcohol, Tobacco | tobacco   | pending_review |
+
+  @T-ADMIN-SCOPE-024 @auth @main-flow
+  Scenario: The AI review of a tenant that saved no Creative Review settings holds a default category
+    Given the caller is an active member of the target tenant with the admin role
+    And the target tenant reviews creatives with AI, and its model answers APPROVE with high confidence
+    And the target tenant holds a creative tagged "political"
+    When the creative review page asks for an AI review of that creative
+    Then the page returns status 200
+    And the JSON response has "status" as "pending_review"
+
   # The test-credential login is gone (#2191), and no key its session carried may reach a
   # tenant (#2293): such a session is anonymous, and beside a real sign-in it adds nothing.
   @T-ADMIN-SCOPE-019 @auth @edge-case

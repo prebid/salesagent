@@ -1185,12 +1185,12 @@ def _ai_review_creative_impl_inner(
         confidence_str = review_result.confidence
         confidence_score = parse_confidence_score(confidence_str)
 
-        # Get AI policy from tenant (with defaults)
-        ai_policy_data = tenant.ai_policy if tenant.ai_policy else {}
-        # Thresholds represent MINIMUM confidence required for automatic action
-        auto_approve_threshold = ai_policy_data.get("auto_approve_threshold", 0.90)  # Need 90%+ to auto-approve
-        auto_reject_threshold = ai_policy_data.get("auto_reject_threshold", 0.90)  # Need 90%+ to auto-reject
-        sensitive_categories = ai_policy_data.get("always_require_human_for", ["political", "healthcare", "financial"])
+        # The policy the operator saved, or the default for a tenant that saved none. Each
+        # threshold is the least confidence at which the AI's answer takes effect without a person.
+        policy = tenant.ai_review_policy
+        auto_approve_threshold = policy.auto_approve_threshold
+        auto_reject_threshold = policy.auto_reject_threshold
+        sensitive_categories = policy.always_require_human_for
 
         # Check if creative is in sensitive category (extract from data or infer from tags)
         creative_category = None

@@ -26,6 +26,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from tests.e2e._scripted_llm import SCRIPTED_REVIEW_REASON
 from tests.factories import CreativeAssetFactory, FormatIdFactory
 from tests.factories.webhook import PushNotificationConfigRequestFactory
 from tests.harness import CreativeSyncEnv
@@ -220,3 +221,28 @@ class TestAIReviewNotifiesSlack:
                     tenant_id=TENANT_ID,
                     ai_review_reason=AI_REASON,
                 )
+
+
+@pytest.mark.requires_db
+class TestAIReviewRunsOnTheScriptedModel:
+    """The env's scripted answer reaches production's own review agent, and its verdict is committed.
+
+    Nothing in ``src/`` is replaced here: the seller's Gemini model is built for real and its
+    call is answered by a scripted origin (``CreativeSyncEnv.script_ai_review``).
+    """
+
+    def test_the_scripted_answer_is_the_verdict(self, integration_db):
+        with CreativeSyncEnv(tenant_id=TENANT_ID, principal_id=PRINCIPAL_ID) as env:
+            env.setup_default_data()
+            env.configure_ai_reviewer()
+            env.script_ai_review(decision="APPROVE", confidence="high")
+            creative = CreativeAssetFactory(creative_id="c_ai_scripted", name="Scripted", format_id=FORMAT_ID)
+
+            env.call_impl(creatives=[creative])
+            review = env.settled_ai_review("c_ai_scripted")
+
+        assert review.error is None
+        assert review.status == "approved"
+        assert review.verdict is not None
+        # The reason is the scripted model's own text, so it came through production's agent.
+        assert review.verdict["reason"] == SCRIPTED_REVIEW_REASON

@@ -7149,3 +7149,66 @@ def then_no_additional_workflow_step(ctx: dict) -> None:
         f"the retry minted {after - before} additional approval workflow step(s) "
         f"({before} -> {after}) — the mutation re-executed instead of replaying"
     )
+
+
+# ═══════════════════════════════════════════════════════════════════════
+# The AI reviewer applies the Creative Review settings the operator saved
+# (local-uc006-ai-review-policy.feature, prebid/salesagent#2603)
+# ═══════════════════════════════════════════════════════════════════════
+
+#: The Creative Review section as the settings page renders it for a tenant that saved nothing,
+#: which is what a browser posts when the operator changes one field and saves.
+#: ``human_review_required`` is a checkbox of the same form: posted ticked, the save leaves the
+#: tenant's manual-approval setting as it was seeded.
+_CREATIVE_REVIEW_SECTION_AS_RENDERED = {
+    "auto_approve_threshold": "0.9",
+    "auto_reject_threshold": "0.9",
+    "always_require_human_for": "political, healthcare, financial",
+    "learn_from_overrides": "on",
+    "human_review_required": "on",
+}
+
+
+@given("the tenant reviews creatives with AI on its own model")
+def given_tenant_reviews_with_ai(ctx: dict) -> None:
+    """ai-powered mode, review criteria and a model key of the seller's own; the review job runs for real."""
+    env = ctx["env"]
+    ensure_tenant_principal(ctx, env)
+    env.configure_ai_reviewer()
+
+
+def _operator_saves_creative_review(ctx: dict, **changed: str) -> None:
+    """The operator changes *changed* in the Creative Review section and saves the form."""
+    ctx["env"].save_creative_review_settings({**_CREATIVE_REVIEW_SECTION_AS_RENDERED, **changed})
+
+
+@given(
+    parsers.parse(
+        "the operator saves the Creative Review settings with auto-approve at {approve} and auto-reject at {reject}"
+    )
+)
+def given_operator_saves_review_thresholds(ctx: dict, approve: str, reject: str) -> None:
+    """Both sliders moved, everything else in the section as rendered."""
+    _operator_saves_creative_review(ctx, auto_approve_threshold=approve, auto_reject_threshold=reject)
+
+
+@given(parsers.parse("the review model answers {decision} with {confidence} confidence"))
+def given_review_model_answers(ctx: dict, decision: str, confidence: str) -> None:
+    """What the scripted model answers this tenant's review prompt; production's agent reads it."""
+    ctx["env"].script_ai_review(decision=decision, confidence=confidence)
+
+
+@then(parsers.parse('the AI review leaves the creative "{status}"'))
+def then_ai_review_leaves_creative(ctx: dict, status: str) -> None:
+    """The status the background reviewer committed, read after its job finished.
+
+    A review that failed also parks the creative at ``pending_review``, so the absence of an
+    error is part of the grade: the status has to come from the policy, not from a fault.
+    """
+    (creative_id,) = _requested_creative_ids(ctx)
+    review = ctx["env"].settled_ai_review(creative_id)
+    assert review.error is None, f"the AI review failed instead of deciding: {review.error!r}"
+    assert review.verdict is not None, "the AI review committed no verdict"
+    assert review.status == status, (
+        f"Expected the review to leave the creative {status!r}, got {review.status!r}: {review.verdict!r}"
+    )

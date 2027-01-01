@@ -29,7 +29,8 @@ Which question is being asked is read off the request's output tool, the ``final
 tool pydantic-ai declares: a ``rankings`` property is the ranking agent's
 ``ProductRankingResult``, a ``status`` property the policy agent's ``PolicyAnalysis``, a
 ``name`` property the naming agent's ``OrderName``, a ``word`` property the admin AI
-connection test's one-word answer.
+connection test's one-word answer, a ``decision`` property the creative review agent's
+``CreativeReviewResult``.
 
 A key holds SEVERAL entries per question, told apart by their ``require_text``: the e2e
 servers share one platform key, so scenarios running at once each script it, and an entry
@@ -89,8 +90,15 @@ SCRIPT_CONTROL_PREFIX = "/_control/script/"
 OUTPUT_TOOL_NAME = "final_result"
 
 #: Which question an output tool asks, by a property only that output model declares. ``word``
-#: is the admin AI connection test's one-word answer (``settings.test_ai_connection``).
-_QUESTION_BY_PROPERTY = {"rankings": "ranking", "status": "policy", "name": "naming", "word": "connection_test"}
+#: is the admin AI connection test's one-word answer (``settings.test_ai_connection``), and
+#: ``decision`` the creative review agent's verdict (``CreativeReviewResult``).
+_QUESTION_BY_PROPERTY = {
+    "rankings": "ranking",
+    "status": "policy",
+    "name": "naming",
+    "word": "connection_test",
+    "decision": "review",
+}
 
 
 class _ScriptStore:

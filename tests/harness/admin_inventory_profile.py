@@ -40,7 +40,7 @@ _FORMAT_OPTIONS = json.dumps([{"format_kind": "image", "params": {"width": 300, 
 _UNSUBMITTED_INPUT_TYPES = frozenset({"submit", "button", "reset", "image", "file"})
 
 
-def rendered_form(page: AdminResponse) -> dict[str, list[str]]:
+def rendered_form(page: AdminResponse, form_id: str | None = None) -> dict[str, list[str]]:
     """Every field *page*'s POST form submits when saved as it rendered, as a browser builds it.
 
     The HTML form data set: each enabled, named ``input``, ``select`` and ``textarea``; a
@@ -48,13 +48,21 @@ def rendered_form(page: AdminResponse) -> dict[str, list[str]]:
     a single select marks none. Fields hidden by CSS are submitted, disabled ones are not. The
     fields the page's own script lays out from data it embeds are added by
     :func:`_script_built_fields`, since neither admin transport runs JavaScript.
+
+    With *form_id*, the form is the one that carries that id, whatever method it declares: a
+    form the page's script posts with ``fetch()`` declares none, and its page holds other forms.
     """
     assert page.status_code == 200, f"the form answered {page.status_code}"
     soup = BeautifulSoup(page.data, "html.parser")
-    forms = soup.find_all("form", method=re.compile(r"^post$", re.IGNORECASE))
-    assert len(forms) == 1, f"the page has {len(forms)} POST forms"
+    if form_id is None:
+        forms = soup.find_all("form", method=re.compile(r"^post$", re.IGNORECASE))
+        assert len(forms) == 1, f"the page has {len(forms)} POST forms"
+        form = forms[0]
+    else:
+        form = soup.find("form", id=form_id)
+        assert form is not None, f"the page has no form with the id {form_id!r}"
     fields: dict[str, list[str]] = {}
-    for element in forms[0].find_all(["input", "select", "textarea"]):
+    for element in form.find_all(["input", "select", "textarea"]):
         name = element.get("name")
         if not name or element.has_attr("disabled"):
             continue
