@@ -59,11 +59,14 @@ from tests.harness.admin_accounts import AdminAccountEnv
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FEATURES_DIR = _REPO_ROOT / "tests" / "bdd" / "features"
+# A T-ADMIN-* scenario's tag line. Matched on tag lines only, so a comment that names an
+# admin scenario does not make its feature an admin feature.
+_ADMIN_TAG_LINE = re.compile(r"^\s*(@T-ADMIN-[\w@\- ]+)$", re.MULTILINE)
 # Admin features are found by tag, the way pytest_generate_tests finds admin
 # scenarios, not by file name, so a new admin feature is graded the day it is
 # authored.
 _ADMIN_FEATURES = sorted(
-    p.name for p in _FEATURES_DIR.glob("*.feature") if "@T-ADMIN-" in p.read_text(encoding="utf-8")
+    p.name for p in _FEATURES_DIR.glob("*.feature") if _ADMIN_TAG_LINE.search(p.read_text(encoding="utf-8"))
 )
 _BDD_CONFTEST = _REPO_ROOT / "tests" / "bdd" / "conftest.py"
 
@@ -79,9 +82,7 @@ def _admin_scenario_tag_sets(feature: str) -> list[tuple[str, frozenset[str]]]:
     Read from the feature file rather than hardcoded, so a new scenario is
     graded by this guard the day it is authored.
     """
-    tag_lines = re.findall(
-        r"^\s*(@T-ADMIN-[\w@\- ]+)$", (_FEATURES_DIR / feature).read_text(encoding="utf-8"), re.MULTILINE
-    )
+    tag_lines = _ADMIN_TAG_LINE.findall((_FEATURES_DIR / feature).read_text(encoding="utf-8"))
     scenarios = []
     for line in tag_lines:
         names = frozenset(tag.lstrip("@") for tag in line.split())
