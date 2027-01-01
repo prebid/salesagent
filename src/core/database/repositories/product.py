@@ -8,15 +8,17 @@ is set at construction time and injected into all queries automatically.
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
+from src.core.database.integrity import resolve_or_write
 from src.core.database.models import InventoryProfile, Product, Publisher, Tenant
 from src.core.database.repositories.base import Repository
+from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
 from src.core.operator_errors import ProductNotFound
 from src.core.publisher_format_catalog import PublisherCatalog, format_option_refusal
@@ -74,7 +76,15 @@ def offer_refusal(product: Product, publisher_properties: list[dict], catalog: P
     return format_option_refusal(authored or product.format_options, publisher_properties, catalog)
 
 
-class ProductRepository(Repository):
+_OFFER_LOADS = (
+    selectinload(Product.pricing_options),
+    selectinload(Product.publisher_selections),
+    selectinload(Product.inventory_profile).selectinload(InventoryProfile.publisher_selections),
+    selectinload(Product.tenant).selectinload(Tenant.publishers).selectinload(Publisher.format_options),
+)
+
+
+class ProductRepository(SessionEffectsMixin, Repository):
     """Tenant-scoped data access for Product.
 
     All queries filter by tenant_id automatically. Callers cannot bypass
@@ -113,11 +123,12 @@ class ProductRepository(Repository):
             )
         ).first()
 
-    def get_by_id_with_pricing(self, product_id: str) -> Product | None:
+    def get_by_id_with_pricing(self, product_id: str, *, refresh: bool = False) -> Product | None:
         """Get a product by ID with pricing_options eagerly loaded."""
         return self._session.scalars(
             select(Product)
             .options(joinedload(Product.pricing_options))
+            .execution_options(populate_existing=refresh)
             .where(
                 Product.tenant_id == self._tenant_id,
                 Product.product_id == product_id,
@@ -176,28 +187,29 @@ class ProductRepository(Repository):
         product for the tenant with two eager loads, so filtering afterwards would
         load the whole catalogue to find a handful of templates.
         """
-        # The signals-registry query closes the thread's scoped session before variants
-        # are built, so everything the generator reads from a template must be loaded
-        # here: pricing_options are copied onto each variant, ``format_contract`` reads
-        # ``inventory_profile`` (with its publisher selections) and
-        # ``tenant.publishers[].format_options``, and the variant copies the template's
-        # stored publisher selectors. A lazy load on any of them would raise
-        # DetachedInstanceError (#2291).
-        stmt = (
-            select(Product)
-            .options(
-                selectinload(Product.pricing_options),
-                selectinload(Product.publisher_selections),
-                selectinload(Product.inventory_profile).selectinload(InventoryProfile.publisher_selections),
-                selectinload(Product.tenant).selectinload(Tenant.publishers).selectinload(Publisher.format_options),
-            )
-            .where(
-                Product.tenant_id == self._tenant_id,
-                Product.is_dynamic.is_(True),
-                Product.archived_at.is_(None),
-            )
+        return list(
+            self._session.scalars(
+                select(Product)
+                .options(*_OFFER_LOADS)
+                .where(*self._active_template_filters())
+                .order_by(Product.product_id)
+            ).all()
         )
-        return list(self._session.scalars(stmt).all())
+
+    def _active_template_filters(self) -> tuple[ColumnElement[bool], ...]:
+        return (
+            Product.tenant_id == self._tenant_id,
+            Product.is_dynamic.is_(True),
+            Product.is_dynamic_variant.is_(False),
+            Product.archived_at.is_(None),
+        )
+
+    def signal_template_ids(self) -> set[str]:
+        """Only scalar values leave the read transaction before the signals call."""
+        rows = self._session.execute(
+            select(Product.product_id, Product.signals_agent_ids).where(*self._active_template_filters())
+        )
+        return {product_id for product_id, agents in rows if agents is None or agents}
 
     def list_for_offer(self, product_ids: Collection[str] | None = None) -> list[Product]:
         """The tenant's products, or only *product_ids*, loaded for :func:`offered_products` and conversion.
@@ -208,12 +220,7 @@ class ProductRepository(Repository):
         """
         stmt = (
             select(Product)
-            .options(
-                selectinload(Product.pricing_options),
-                selectinload(Product.publisher_selections),
-                selectinload(Product.inventory_profile).selectinload(InventoryProfile.publisher_selections),
-                selectinload(Product.tenant).selectinload(Tenant.publishers).selectinload(Publisher.format_options),
-            )
+            .options(*_OFFER_LOADS)
             .where(Product.tenant_id == self._tenant_id)
             .order_by(Product.product_id)
         )
@@ -242,6 +249,35 @@ class ProductRepository(Repository):
     # Writes
     # ------------------------------------------------------------------
 
+    def _require_owned(self, *products: Product) -> None:
+        """Require every row being copied or persisted to belong to this repository."""
+        for product in products:
+            if product.tenant_id != self._tenant_id:
+                raise ValueError(
+                    f"Tenant mismatch: product.tenant_id={product.tenant_id!r} != repository tenant_id={self._tenant_id!r}"
+                )
+
+    def get_or_create_variant(
+        self, template: Product, variant_id: str, build: Callable[[], Product]
+    ) -> tuple[Product, bool]:
+        """Resolve concurrent discoveries to one row, isolating a refused insert and its effects."""
+        self._require_owned(template)
+        created: Product | None = None
+        with self.savepoint():
+
+            def current() -> Product | None:
+                return self.get_by_id_with_pricing(variant_id, refresh=True)
+
+            def insert() -> None:
+                nonlocal created
+                created = self.create(build())
+
+            winner = resolve_or_write(self._session, conflict=current, write=insert, constraint="products_pkey")
+            if winner is not None:
+                return winner, False
+            assert created is not None
+            return created, True
+
     def create(self, product: Product) -> Product:
         """Persist a new product within this tenant.
 
@@ -253,10 +289,7 @@ class ProductRepository(Repository):
 
         Does NOT commit — the UoW handles that.
         """
-        if product.tenant_id != self._tenant_id:
-            raise ValueError(
-                f"Tenant mismatch: product.tenant_id={product.tenant_id!r} != repository tenant_id={self._tenant_id!r}"
-            )
+        self._require_owned(product)
         # Added before the check, so the pending product reads its tenant's publishers' format
         # catalogs (``Product.format_contract``); a refused product leaves the session again.
         self._session.add(product)

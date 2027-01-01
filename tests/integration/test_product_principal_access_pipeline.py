@@ -242,30 +242,3 @@ class TestProductAccessFilterPipeline:
         assert "public" in result_ids
         assert "restricted" not in result_ids
         assert len(result.products) == 1
-
-
-class TestProductSchemaWithAllowedPrincipalIds:
-    """Test that the Product schema includes the allowed_principal_ids field.
-
-    Note: These are pure schema tests -- no DB needed, but kept here for suite cohesion.
-    """
-
-    def test_product_schema_has_allowed_principal_ids_field(self):
-        """Product schema accepts allowed_principal_ids."""
-        from src.core.schemas import Product
-
-        assert "allowed_principal_ids" in Product.model_fields
-
-    def test_product_schema_field_is_optional(self):
-        """allowed_principal_ids is optional (None by default)."""
-        from src.core.schemas import Product
-
-        field_info = Product.model_fields["allowed_principal_ids"]
-        assert field_info.default is None
-
-    def test_product_schema_field_is_excluded_from_serialization(self):
-        """allowed_principal_ids is excluded from API responses."""
-        from src.core.schemas import Product
-
-        field_info = Product.model_fields["allowed_principal_ids"]
-        assert field_info.exclude is True

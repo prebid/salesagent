@@ -533,7 +533,4 @@ def convert_product_model_to_schema(
     # fault in the property would have been masked by silently reading the raw column.
     product_data["implementation_config"] = product_model.effective_implementation_config
 
-    # Principal access control (internal field)
-    product_data["allowed_principal_ids"] = getattr(product_model, "allowed_principal_ids", None)
-
     return Product(**product_data)

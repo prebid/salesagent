@@ -291,10 +291,7 @@ def _make_template(tenant, product_id: str = "template_1", **columns):
         name="Dynamic Template",
         description="Template for variants",
         delivery_measurement={"provider": "publisher", "notes": "Test"},
-        is_dynamic=True,
-        signals_agent_ids=["agent_1"],
-        max_signals=10,
-        variant_ttl_days=30,
+        dynamic_template=True,
     )
 
 
@@ -429,7 +426,7 @@ class TestGenerateVariantsForBrief:
             )
 
         assert len(result) >= 1
-        # Variants are detached from session -- verify via DB read-back
+        # Read the saved variants for the returned IDs.
         from sqlalchemy import select
 
         from src.core.database.database_session import get_db_session

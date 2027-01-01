@@ -12,7 +12,7 @@ from typing import Any
 from adcp.exceptions import ADCPConnectionError, ADCPError, ADCPTimeoutError
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from pydantic import ValidationError
-from sqlalchemy import func, inspect, select
+from sqlalchemy import func, select
 from sqlalchemy.orm import joinedload
 
 from src.adapters.gam_implementation_config_schema import CustomTargeting
@@ -38,10 +38,10 @@ from src.core.database.models import (
     ProductPublisherSelection,
     Tenant,
 )
-from src.core.database.product_pricing import get_product_pricing_options
+from src.core.database.product_pricing import get_product_pricing_options, pricing_option_terms
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
-from src.core.database.repositories.product import offer_refusal
+from src.core.database.repositories.product import ProductRepository, offer_refusal
 from src.core.database.repositories.publisher import PublisherRepository
 from src.core.format_resolver import linked_format_contract
 from src.core.format_satisfaction import FormatOptionsOutsideCommonIntersection, refuse_outside_common_intersection
@@ -541,20 +541,6 @@ def parse_pricing_options_from_form(form_data: dict) -> list[PricingOption]:
         index += 1
 
     return pricing_options
-
-
-#: Which columns are IDENTITY rather than terms — the one judgement a program cannot
-#: derive. ``tenant_id``/``product_id`` say which product the row belongs to, and
-#: ``pricing_option_id`` is what a buyer's ``PackageRequest`` names, so re-pricing an
-#: option must not rename the entity that buyer selected.
-_IDENTITY_COLUMNS = frozenset({"id", "tenant_id", "product_id", "pricing_option_id"})
-
-#: Everything else the model declares. Read off the mapper so a column added to
-#: ``PricingOption`` is carried by the edit form without anyone remembering to list it
-#: here — a hand-written list of the same names silently stops covering the model.
-_FORM_OWNED_COLUMNS = tuple(
-    attr.key for attr in inspect(PricingOption).mapper.column_attrs if attr.key not in _IDENTITY_COLUMNS
-)
 
 
 def custom_key_inventory_ids(custom_targeting: CustomTargeting) -> list[str]:
@@ -1422,16 +1408,8 @@ def edit_product(tenant_id, product_id):
             # outside MediaChannel, which the error handler answers on this page.
             product.channels = request.form.getlist("channels")
 
-            # Handle principal access control (allowed_principal_ids)
-            # Empty list or no selection means visible to all (default)
-            from sqlalchemy.orm import attributes
-
-            allowed_principals = request.form.getlist("allowed_principal_ids")
-            if allowed_principals:
-                product.allowed_principal_ids = allowed_principals
-            else:
-                product.allowed_principal_ids = None
-            attributes.flag_modified(product, "allowed_principal_ids")
+            if not product.is_dynamic_variant:
+                product.allowed_principal_ids = request.form.getlist("allowed_principal_ids") or None
 
             # Handle publisher properties (AdCP requirement)
             property_mode = form_data.get("property_mode", "tags")
@@ -1609,8 +1587,8 @@ def edit_product(tenant_id, product_id):
                 if idx < len(existing_options):
                     # Copy the TERMS onto the existing row and keep its identity.
                     po = existing_options[idx]
-                    for column in _FORM_OWNED_COLUMNS:
-                        setattr(po, column, getattr(parsed, column))
+                    for column, value in pricing_option_terms(parsed).items():
+                        setattr(po, column, value)
                 else:
                     parsed.tenant_id = tenant_id
                     parsed.product_id = product.product_id
@@ -1773,7 +1751,18 @@ def edit_product(tenant_id, product_id):
                 )
             targeting_template["key_value_pairs"] = (shown or CustomTargeting()).to_stored()
 
+        access_owner: Product | None = product
+        if product.is_dynamic_variant:
+            access_owner = (
+                ProductRepository(db_session, tenant_id).get_by_id(product.parent_product_id)
+                if product.parent_product_id
+                else None
+            )
+            if access_owner and (not access_owner.is_dynamic or access_owner.archived_at is not None):
+                access_owner = None
         product_dict = {
+            "is_dynamic_variant": product.is_dynamic_variant,
+            "parent_product_id": access_owner.product_id if product.is_dynamic_variant and access_owner else None,
             "product_id": product.product_id,
             "name": product.name,
             "description": product.description,
@@ -1809,7 +1798,7 @@ def edit_product(tenant_id, product_id):
             # Advertising channels
             "channels": product.channels or [],
             # Principal access control
-            "allowed_principal_ids": product.allowed_principal_ids or [],
+            "allowed_principal_ids": (access_owner.allowed_principal_ids or []) if access_owner else [],
         }
 
         product_dict["pricing_options"] = pricing_options_list

@@ -268,3 +268,99 @@ def then_only_bookable_variant(ctx: dict, choice: str) -> None:
     ids = [product["product_id"] for product in wire_field(ctx, "products")]
     assert [pid for pid in ids if pid in _REFRESH_IDS.values()] == [_REFRESH_IDS[choice]]
     assert ids.count("static_control") == 1
+
+
+@given(parsers.parse("a refused {case} before a bookable signal variant"))
+def given_refused_dynamic_variant(ctx: dict, case: str) -> None:
+    from tests.factories.product import (
+        FIRST_PUBLISHER_LEADERBOARD_KEY,
+        PRODUCT_LOCAL_MREC,
+        TWO_PUBLISHER_PROPERTIES,
+        catalog_first_publisher_leaderboard,
+        store_channel_residue,
+    )
+
+    tenant = ctx["tenant"]
+    signals = [_live_signal(tenant.agent_url, "seg_dyn_1", "axe_segment", "auto_intender_123")]
+    if case == "long name":
+        bad_signal = _live_signal(tenant.agent_url, "seg_dyn_2", "axe_segment", "next_456")
+        bad_signal["name"] = "X" * 201
+        signals.insert(0, bad_signal)
+    elif case == "channel":
+        invalid = ProductFactory(tenant=tenant, product_id="bad", dynamic_template=True)
+        store_channel_residue(invalid, ["hologram"])
+        # The new copy is refused and the pre-existing unpriced row cannot
+        # inherit these channels, even without a matching signal.
+        ProductFactory(
+            tenant=tenant,
+            product_id="bad__variant_legacy",
+            parent_product_id="bad",
+            is_dynamic_variant=True,
+            activation_key={"type": "key_value", "key": "axe_segment", "value": "legacy"},
+        )
+    elif case == "publisher format":
+        catalog_first_publisher_leaderboard(tenant)
+        ProductFactory(
+            tenant=tenant,
+            product_id="bad",
+            dynamic_template=True,
+            properties=TWO_PUBLISHER_PROPERTIES,
+            format_ids=None,
+            format_options=[PRODUCT_LOCAL_MREC, FIRST_PUBLISHER_LEADERBOARD_KEY],
+        )
+    else:
+        raise ValueError(case)
+
+    _store_dynamic_template(ctx, "cpm", "12.50", "USD", None, max_signals=1)
+    PricingOptionFactory(product=ProductFactory(tenant=tenant, product_id="static_control"))
+    ctx["env"].set_adapter_config_columns(custom_targeting_keys={"axe_segment": "12345"})
+    ctx["env"].use_real_dynamic_variants(signals)
+
+
+@then("only the healthy variant and static inventory survive the refusal alongside the templates")
+def then_healthy_variant(ctx: dict) -> None:
+    ids = [product["product_id"] for product in wire_field(ctx, "products")]
+    assert [pid for pid in ids if "__variant_" in pid] == [_REFRESH_IDS["first"]]
+    assert ids.count("static_control") == 1
+
+
+@given(parsers.parse("a saved variant with {pricing} pricing and {access} template access"))
+def given_saved_variant(ctx: dict, pricing: str, access: str) -> None:
+    tenant = ctx["tenant"]
+    buyer = ctx["principal"].principal_id
+    allowed = {"changed": ["another-buyer"], "open": None, "restricted": [buyer]}[access]
+    ProductFactory(
+        tenant=tenant,
+        product_id="tmpl_dyn_1",
+        dynamic_template=True,
+        allowed_principal_ids=allowed,
+        template_pricing__rate=Decimal("12.50"),
+    )
+    signal = _live_signal(tenant.agent_url, "seg_dyn_1", "axe_segment", "auto_intender_123")
+    variant = ProductFactory(
+        tenant=tenant,
+        product_id=_REFRESH_IDS["first"],
+        parent_product_id="tmpl_dyn_1",
+        is_dynamic_variant=True,
+        activation_key=signal["deployments"][0]["activation_key"],
+        allowed_principal_ids=[buyer] if access == "changed" else ["another-buyer"],
+    )
+    if pricing == "negotiated":
+        PricingOptionFactory(product=variant, pricing_option_id="buyer-contract", rate=Decimal("7.25"))
+    PricingOptionFactory(product=ProductFactory(tenant=tenant, product_id="static_control"))
+    ctx["env"].set_adapter_config_columns(custom_targeting_keys={"axe_segment": "12345"})
+    ctx["env"].use_real_dynamic_variants([signal] if pricing == "negotiated" else [])
+
+
+@then("the buyer sees only the static control")
+def then_only_static_control(ctx: dict) -> None:
+    assert [p["product_id"] for p in wire_field(ctx, "products")] == ["static_control"]
+
+
+@then("the saved variant keeps only its negotiated price")
+def then_negotiated_price(ctx: dict) -> None:
+    rows = [p for p in wire_field(ctx, "products") if p["product_id"] == _REFRESH_IDS["first"]]
+    [variant] = rows
+    [option] = variant["pricing_options"]
+    assert option["pricing_option_id"] == "buyer-contract"
+    assert option["fixed_price"] == 7.25

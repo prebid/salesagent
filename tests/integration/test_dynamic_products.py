@@ -21,6 +21,7 @@ from src.services.dynamic_products import (
     generate_variant_id,
     generate_variants_for_brief,
 )
+from tests.factories import ProductFactory, TenantFactory
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -33,28 +34,6 @@ def _get_variants(tenant_id: str) -> list[Product]:
 
     with get_db_session() as session:
         return list(session.scalars(select(Product).filter_by(tenant_id=tenant_id, is_dynamic_variant=True)).all())
-
-
-def _ensure_tenant(tenant_id: str) -> None:
-    """Create a tenant in the DB if it doesn't exist."""
-    from sqlalchemy import select
-
-    from tests.utils.database_helpers import vhost_for
-
-    with get_db_session() as session:
-        existing = session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-        if not existing:
-            # Required (NOT NULL) and UNIQUE. Nothing routes to this host; it exists to satisfy the column.
-            session.add(
-                Tenant(
-                    tenant_id=tenant_id,
-                    name=f"Test {tenant_id}",
-                    subdomain=tenant_id,
-                    virtual_host=vhost_for(tenant_id),
-                    ad_server="mock",
-                )
-            )
-            session.commit()
 
 
 def _make_signal(
@@ -97,7 +76,7 @@ _UNSET = object()
 
 
 def _create_dynamic_template(
-    tenant_id: str,
+    tenant: Tenant,
     product_id: str = "tmpl_001",
     name: str = "Display Template",
     signals_agent_ids: list[str] | None | object = _UNSET,
@@ -113,27 +92,19 @@ def _create_dynamic_template(
     if countries is None:
         countries = ["US"]
 
-    with get_db_session() as session:
-        template = Product(
-            tenant_id=tenant_id,
-            product_id=product_id,
-            name=name,
-            description=f"Dynamic template for {name}",
-            format_ids=[{"agent_url": "https://creative.example.com", "id": "display_300x250"}],
-            targeting_template={"geo": ["US"]},
-            delivery_type="standard",
-            publisher_selections=whole_publisher_selections(session, tenant_id),
-            is_dynamic=True,
-            signals_agent_ids=signals_agent_ids,
-            max_signals=max_signals,
-            countries=countries,
-            variant_name_template=variant_name_template,
-            variant_description_template=variant_description_template,
-            variant_ttl_days=variant_ttl_days,
-        )
-        session.add(template)
-        session.commit()
-    return template
+    return ProductFactory(
+        tenant=tenant,
+        product_id=product_id,
+        name=name,
+        description=f"Dynamic template for {name}",
+        dynamic_template=True,
+        signals_agent_ids=signals_agent_ids,
+        max_signals=max_signals,
+        countries=countries,
+        variant_name_template=variant_name_template,
+        variant_description_template=variant_description_template,
+        variant_ttl_days=variant_ttl_days,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -141,12 +112,16 @@ def _create_dynamic_template(
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture
+def signal_tenant(bound_factory_session):
+    return TenantFactory(tenant_id="test_tenant")
+
+
 class TestGenerateVariantsForBrief:
     """End-to-end tests for generate_variants_for_brief with mock registry."""
 
-    def test_no_templates_returns_empty(self, integration_db):
+    def test_no_templates_returns_empty(self, signal_tenant):
         """No dynamic templates in DB → returns []."""
-        _ensure_tenant("test_tenant")
 
         with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
             registry = AsyncMock()
@@ -156,10 +131,9 @@ class TestGenerateVariantsForBrief:
         assert result == []
         registry.get_signals.assert_not_called()
 
-    def test_templates_with_signals_generates_variants(self, integration_db):
+    def test_templates_with_signals_generates_variants(self, signal_tenant):
         """Templates + signals → variants with correct fields."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant", product_id="tmpl_001")
+        _create_dynamic_template(signal_tenant, product_id="tmpl_001")
 
         signals = [
             _make_signal(segment_id="seg_001", name="Auto Intenders", value="auto_123"),
@@ -175,7 +149,7 @@ class TestGenerateVariantsForBrief:
 
         assert len(result) == 2
 
-        # Verify persisted variants in DB (result objects are detached from session)
+        # Check the committed rows behind the returned IDs.
         from sqlalchemy import select
 
         with get_db_session() as session:
@@ -191,10 +165,9 @@ class TestGenerateVariantsForBrief:
                 assert variant.signal_metadata is not None
                 assert variant.tenant_id == "test_tenant"
 
-    def test_signals_agent_returns_empty(self, integration_db):
+    def test_signals_agent_returns_empty(self, signal_tenant):
         """Signals agent returns empty list → no variants generated."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant")
+        _create_dynamic_template(signal_tenant)
 
         with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
             registry = AsyncMock()
@@ -205,10 +178,9 @@ class TestGenerateVariantsForBrief:
 
         assert result == []
 
-    def test_signals_agent_exception_returns_empty(self, integration_db):
+    def test_signals_agent_exception_returns_empty(self, signal_tenant):
         """Signals agent raises exception → caught, returns []."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant")
+        _create_dynamic_template(signal_tenant)
 
         with patch("src.services.dynamic_products.get_signals_agent_registry") as mock_get:
             registry = AsyncMock()
@@ -219,10 +191,9 @@ class TestGenerateVariantsForBrief:
 
         assert result == []
 
-    def test_max_signals_limits_variants(self, integration_db):
+    def test_max_signals_limits_variants(self, signal_tenant):
         """max_signals=2 limits variant generation to 2 signals."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant", max_signals=2)
+        _create_dynamic_template(signal_tenant, max_signals=2)
 
         signals = [_make_signal(segment_id=f"seg_{i}", name=f"Signal {i}", value=f"val_{i}") for i in range(5)]
 
@@ -235,11 +206,10 @@ class TestGenerateVariantsForBrief:
 
         assert len(result) == 2
 
-    def test_multiple_templates(self, integration_db):
+    def test_multiple_templates(self, signal_tenant):
         """Multiple templates × signals → variants from each template."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant", product_id="tmpl_A", name="Template A")
-        _create_dynamic_template("test_tenant", product_id="tmpl_B", name="Template B")
+        _create_dynamic_template(signal_tenant, product_id="tmpl_A", name="Template A")
+        _create_dynamic_template(signal_tenant, product_id="tmpl_B", name="Template B")
 
         signals = [_make_signal(segment_id="seg_001", value="val_001")]
 
@@ -255,10 +225,9 @@ class TestGenerateVariantsForBrief:
         parent_ids = {v.parent_product_id for v in variants}
         assert parent_ids == {"tmpl_A", "tmpl_B"}
 
-    def test_variant_id_is_deterministic(self, integration_db):
+    def test_variant_id_is_deterministic(self, signal_tenant):
         """Same template + signal → same variant ID across calls."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant")
+        _create_dynamic_template(signal_tenant)
 
         signals = [_make_signal()]
 
@@ -283,10 +252,9 @@ class TestGenerateVariantsForBrief:
         variants = _get_variants("test_tenant")
         assert len(variants) == 1  # Only one variant, reused
 
-    def test_existing_variant_updated_not_duplicated(self, integration_db):
+    def test_existing_variant_updated_not_duplicated(self, signal_tenant):
         """Second call with same signal updates existing variant, doesn't create duplicate."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant")
+        _create_dynamic_template(signal_tenant)
 
         signals = [_make_signal()]
 
@@ -309,10 +277,9 @@ class TestGenerateVariantsForBrief:
             all_variants = session.scalars(stmt).all()
         assert len(all_variants) == 1
 
-    def test_variant_has_signal_metadata(self, integration_db):
+    def test_variant_has_signal_metadata(self, signal_tenant):
         """Variant stores signal metadata for traceability."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant")
+        _create_dynamic_template(signal_tenant)
 
         signals = [
             _make_signal(
@@ -339,10 +306,9 @@ class TestGenerateVariantsForBrief:
         assert meta["data_provider"] == "Test Provider"
         assert meta["coverage_percentage"] == 92
 
-    def test_variant_name_customized(self, integration_db):
+    def test_variant_name_customized(self, signal_tenant):
         """Variant name includes signal name by default."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant", name="Display Banner")
+        _create_dynamic_template(signal_tenant, name="Display Banner")
 
         signals = [_make_signal(name="Sports Fans")]
 
@@ -358,11 +324,10 @@ class TestGenerateVariantsForBrief:
         assert "Sports Fans" in variants[0].name
         assert "Display Banner" in variants[0].name
 
-    def test_variant_name_template_macro(self, integration_db):
+    def test_variant_name_template_macro(self, signal_tenant):
         """Custom variant_name_template with macros is expanded."""
-        _ensure_tenant("test_tenant")
         _create_dynamic_template(
-            "test_tenant",
+            signal_tenant,
             name="Banner",
             variant_name_template="{{name}} ({{signal.name}})",
         )
@@ -380,10 +345,9 @@ class TestGenerateVariantsForBrief:
         variants = _get_variants("test_tenant")
         assert variants[0].name == "Banner (Auto Intenders)"
 
-    def test_signal_without_matching_deployment_skipped(self, integration_db):
+    def test_signal_without_matching_deployment_skipped(self, signal_tenant):
         """Signal with no live deployment matching our URL is skipped."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant")
+        _create_dynamic_template(signal_tenant)
 
         signals = [_make_signal(is_live=False)]
 
@@ -396,10 +360,9 @@ class TestGenerateVariantsForBrief:
 
         assert result == []
 
-    def test_variant_has_expiration(self, integration_db):
+    def test_variant_has_expiration(self, signal_tenant):
         """Variant has expires_at set based on template TTL."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant", variant_ttl_days=14)
+        _create_dynamic_template(signal_tenant, variant_ttl_days=14)
 
         signals = [_make_signal()]
 
@@ -418,10 +381,9 @@ class TestGenerateVariantsForBrief:
         expected_max = datetime.now(UTC) + timedelta(days=15)
         assert expected_min < variants[0].expires_at < expected_max
 
-    def test_template_without_signals_agent_ids_skipped(self, integration_db):
+    def test_template_without_signals_agent_ids_skipped(self, signal_tenant):
         """Template with signals_agent_ids=[] (empty list) is skipped."""
-        _ensure_tenant("test_tenant")
-        _create_dynamic_template("test_tenant", signals_agent_ids=[])
+        _create_dynamic_template(signal_tenant, signals_agent_ids=[])
 
         signals = [_make_signal()]
 
@@ -439,7 +401,7 @@ class TestGenerateVariantsForBrief:
         """signals_agent_ids=None (the default All Agents choice) still generates variants."""
         from decimal import Decimal
 
-        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.factories import PricingOptionFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = "dyn-2291-all-agents"
@@ -476,7 +438,7 @@ class TestGenerateVariantsForBrief:
         """Signals that cannot target this tenant do not consume the max_signals allowance."""
         from decimal import Decimal
 
-        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.factories import PricingOptionFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = "dyn-2291-max-signals-eligible"
@@ -515,7 +477,7 @@ class TestGenerateVariantsForBrief:
         """A variant copies its template's declared channels and is filtered by them."""
         from decimal import Decimal
 
-        from tests.factories import AdapterConfigFactory, PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.factories import AdapterConfigFactory, PricingOptionFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = "dyn-2993-channels"
@@ -567,12 +529,13 @@ class TestGenerateVariantsForBrief:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("bound_factory_session")
 class TestArchiveExpiredVariants:
     """Tests for archive_expired_variants()."""
 
     def test_expired_variants_archived(self, integration_db):
         """Expired variants get archived_at set."""
-        _ensure_tenant("test_tenant")
+        TenantFactory(tenant_id="test_tenant")
 
         with get_db_session() as session:
             variant = Product(
@@ -601,7 +564,7 @@ class TestArchiveExpiredVariants:
 
     def test_non_expired_variants_untouched(self, integration_db):
         """Non-expired variants are not archived."""
-        _ensure_tenant("test_tenant")
+        TenantFactory(tenant_id="test_tenant")
 
         with get_db_session() as session:
             variant = Product(
@@ -624,7 +587,7 @@ class TestArchiveExpiredVariants:
 
     def test_already_archived_not_rearchived(self, integration_db):
         """Already-archived variants are not re-archived."""
-        _ensure_tenant("test_tenant")
+        TenantFactory(tenant_id="test_tenant")
 
         with get_db_session() as session:
             variant = Product(
@@ -648,8 +611,8 @@ class TestArchiveExpiredVariants:
 
     def test_tenant_filter_scoping(self, integration_db):
         """archive_expired_variants only affects specified tenant."""
-        _ensure_tenant("tenant_a")
-        _ensure_tenant("tenant_b")
+        TenantFactory(tenant_id="tenant_a")
+        TenantFactory(tenant_id="tenant_b")
 
         with get_db_session() as session:
             for tid in ["tenant_a", "tenant_b"]:
@@ -680,8 +643,8 @@ class TestArchiveExpiredVariants:
 
     def test_no_tenant_archives_all(self, integration_db):
         """archive_expired_variants(tenant_id=None) archives all tenants."""
-        _ensure_tenant("tenant_x")
-        _ensure_tenant("tenant_y")
+        TenantFactory(tenant_id="tenant_x")
+        TenantFactory(tenant_id="tenant_y")
 
         with get_db_session() as session:
             for tid in ["tenant_x", "tenant_y"]:
@@ -716,7 +679,7 @@ class TestDynamicVariantPricingAndResponse:
         from decimal import Decimal
 
         from src.core.database.repositories.uow import ProductUoW
-        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.factories import PricingOptionFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = "dyn-2291-pricing"
@@ -765,7 +728,7 @@ class TestDynamicVariantPricingAndResponse:
 
     @pytest.mark.asyncio
     async def test_get_products_serves_dynamic_variant(self, integration_db):
-        from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, TenantFactory
+        from tests.factories import PricingOptionFactory, PrincipalFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = "dyn-2291"
@@ -805,7 +768,7 @@ class TestDynamicVariantPricingAndResponse:
 
     @pytest.mark.asyncio
     async def test_get_products_merges_refreshed_variant_once(self, integration_db):
-        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.factories import PricingOptionFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = "dyn-2291-merge"
@@ -839,7 +802,7 @@ class TestDynamicVariantPricingAndResponse:
     @pytest.mark.asyncio
     async def test_get_products_hides_variant_of_restricted_template(self, integration_db):
         from src.core.database.repositories.uow import ProductUoW
-        from tests.factories import PricingOptionFactory, PrincipalFactory, ProductFactory, TenantFactory
+        from tests.factories import PricingOptionFactory, PrincipalFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = "dyn-2291-acl"
@@ -877,7 +840,7 @@ class TestDynamicVariantPricingAndResponse:
             with ProductUoW(tenant_id) as uow:
                 variant = uow.products.get_by_id_with_pricing(variant_id)
                 assert variant is not None
-                assert variant.allowed_principal_ids == ["principal-a"]
+                assert variant.allowed_principal_ids is None  # Visibility follows the current template.
 
         with ProductEnv(tenant_id=tenant_id, principal_id="principal-a") as env:
             env.setup_party(tenant_id, "principal-a")
@@ -895,8 +858,9 @@ class TestDynamicVariantPricingAndResponse:
         assert served.pricing_options and served.pricing_options[0].pricing_option_id == "cpm_usd_fixed"
 
     @pytest.mark.asyncio
-    async def test_get_products_repairs_legacy_unpriced_variant_first(self, integration_db):
-        from tests.factories import AdapterConfigFactory, PricingOptionFactory, ProductFactory, TenantFactory
+    @pytest.mark.parametrize("offline", [False, True], ids=["no-match", "outage"])
+    async def test_get_products_repairs_legacy_unpriced_variant_first(self, integration_db, offline):
+        from tests.factories import AdapterConfigFactory, PricingOptionFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = "dyn-2291-legacy"
@@ -924,8 +888,16 @@ class TestDynamicVariantPricingAndResponse:
                 allowed_principal_ids=None,
             )
 
-            response = await env.call_impl(brief="test brief")
+            PricingOptionFactory(product=ProductFactory(tenant=tenant, product_id="static"))
+            env.mock["dynamic_variants"].side_effect = generate_variants_for_brief
+            with patch("src.services.dynamic_products.get_signals_agent_registry") as registry:
+                registry.return_value.get_signals = AsyncMock(
+                    return_value=[], side_effect=OSError("offline") if offline else None
+                )
+                response = await env.call_impl(brief="test brief")
+                registry.return_value.get_signals.assert_awaited_once()
 
+        assert "static" in {product.product_id for product in response.products}
         served = next((product for product in response.products if product.product_id == variant_id), None)
         assert served is not None
         assert served.pricing_options and served.pricing_options[0].pricing_option_id == "cpm_usd_fixed"
@@ -1144,7 +1116,7 @@ class TestDynamicVariantPricingAndResponse:
 
         from src.core.database.repositories.uow import ProductUoW
         from src.services.dynamic_products import repair_variant_from_template
-        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.factories import PricingOptionFactory
 
         tenant_id = "dyn-2291-concurrent"
         template_id = "tmpl_2291_concurrent"
@@ -1197,7 +1169,7 @@ class TestDynamicVariantPricingAndResponse:
         """A generated variant targets its own signal, ANDed with the template's targeting (#2291)."""
         from src.core.database.repositories.uow import ProductUoW
         from src.core.signals_agent_registry import SignalsAgentRegistry
-        from tests.factories import PricingOptionFactory, ProductFactory, SignalsAgentFactory, TenantFactory
+        from tests.factories import PricingOptionFactory, SignalsAgentFactory
 
         tenant_id = "dyn-2291-activation-targeting"
         tenant = TenantFactory(tenant_id=tenant_id, subdomain="dyn-2291-activation-targeting")
@@ -1312,7 +1284,7 @@ class TestSignalActivationTargetingGuards:
     @pytest.mark.asyncio
     async def test_legacy_repair_applies_activation_targeting_without_fresh_signals(self, integration_db):
         from src.core.database.repositories.uow import ProductUoW
-        from tests.factories import AdapterConfigFactory, PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.factories import AdapterConfigFactory, PricingOptionFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = "dyn-2993-legacy-target"
@@ -1356,7 +1328,7 @@ class TestSignalActivationTargetingGuards:
 
     @pytest.mark.asyncio
     async def test_stale_legacy_variant_with_unmapped_key_is_not_offered(self, integration_db):
-        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.factories import PricingOptionFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = "dyn-2993-legacy-unmapped"
@@ -1395,7 +1367,7 @@ class TestSignalActivationTargetingGuards:
     async def test_stale_legacy_variant_with_missing_or_empty_key_is_not_offered(
         self, integration_db, activation_key, label, reload_variant
     ):
-        from tests.factories import PricingOptionFactory, ProductFactory, TenantFactory
+        from tests.factories import PricingOptionFactory
         from tests.harness.product import ProductEnv
 
         tenant_id = f"dyn-2993-key-{label}"

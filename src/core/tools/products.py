@@ -7,7 +7,6 @@ shared implementation pattern from CLAUDE.md.
 import logging
 import time
 from collections.abc import Iterator
-from datetime import UTC, datetime
 from typing import Any, cast
 
 from adcp.types import BuyingMode, PropertyListReference
@@ -45,6 +44,7 @@ from src.core.helpers import enum_value
 from src.core.helpers.brand_key import brand_key_parts
 from src.core.helpers.channel_helpers import effective_channel_names
 from src.core.logging_config import log_safe
+from src.core.media_channels import MEDIA_CHANNEL_VALUES
 from src.core.resolved_identity import PublicIdentity
 from src.core.schemas import (
     Error,
@@ -91,7 +91,6 @@ def get_recommended_cpm(product: Product) -> float | None:
 
 # Import conversion utilities from dedicated module to avoid circular imports
 from src.adapters.signal_targeting import activation_key_can_target, targeting_settings_from_adapter_config
-from src.core.database.repositories.product import offered_products
 from src.core.product_conversion import convert_product_model_to_schema
 
 
@@ -431,54 +430,52 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
     # Resolve adapter type for delivery_measurement defaults
     tenant_adapter_type = tenant.ad_server
 
-    # Query products via repository (tenant-scoped)
     from src.core.database.repositories.uow import ProductUoW
+    from src.services.dynamic_products import generate_variants_for_brief, repair_variant_from_template
 
+    # The signals destination is the URL published on the agent card. Generation
+    # commits before a single catalogue read, even when there are no new signals.
+    await generate_variants_for_brief(tenant.tenant_id, brief_text, tenant.agent_url)
     with ProductUoW(tenant.tenant_id) as uow:
-        assert uow.publishers is not None
         assert uow.products is not None
-        # Once per request: dynamic variants resolve their selectors against these too (#1845).
-        publisher_catalog = uow.publishers.catalog(datetime.now(UTC))
         adapter_config = uow.adapter_configs.find_by_tenant() if uow.adapter_configs else None
         targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
-
-        # Convert the offered database Product models to AdCP Product schema
-        from src.services.dynamic_products import repair_variant_from_template
-
         offered_list = uow.list_offered()
-        templates_by_id = {
-            offered.product.product_id: offered.product
-            for offered in offered_list
-            if getattr(offered.product, "is_dynamic", False)
-            and not getattr(offered.product, "is_dynamic_variant", False)
+        templates = {
+            item.product.product_id: item.product
+            for item in offered_list
+            if item.product.is_dynamic and not item.product.is_dynamic_variant and item.product.archived_at is None
         }
         products = []
         for offered in offered_list:
             product_obj = offered.product
-            # An upgraded tenant can hold dynamic variants made before #2291 with no
-            # pricing rows (or no ACL of a restricted template). Repair them BEFORE
-            # conversion, or the initial catalogue read fails on the old row and the
-            # generator that would repair it is never called.
-            if getattr(product_obj, "is_dynamic_variant", False):
-                activation_key = getattr(product_obj, "activation_key", None)
-                if not activation_key_can_target(activation_key, targeting_key_ids, axe_include_key):
-                    logger.warning(
-                        f"Dynamic variant {product_obj.product_id} has a missing or unapplicable activation key "
-                        "for GAM targeting; omitting it from the catalogue"
-                    )
+            # A copied restriction can be stale in either direction. Only an
+            # offered, live template can authorize a variant, including legacy rows.
+            owner = product_obj
+            if product_obj.is_dynamic_variant:
+                if product_obj.parent_product_id is None or product_obj.parent_product_id not in templates:
                     continue
-                if product_obj.parent_product_id:
-                    template = templates_by_id.get(product_obj.parent_product_id)
-                    if template is None:
-                        template = uow.products.get_by_id_with_pricing(product_obj.parent_product_id)
-                    if template is not None:
-                        product_obj = repair_variant_from_template(
-                            product_obj,
-                            template,
-                            uow.products,
-                            targeting_key_ids=targeting_key_ids,
-                            axe_include_key=axe_include_key,
-                        )
+                owner = templates[product_obj.parent_product_id]
+            if owner.allowed_principal_ids and principal_id not in owner.allowed_principal_ids:
+                continue
+            if product_obj.is_dynamic_variant:
+                if not activation_key_can_target(product_obj.activation_key, targeting_key_ids, axe_include_key):
+                    continue
+                # Repair in place even on an outage or a different brief. Deleting
+                # this row would also delete the seller's manual inventory mappings.
+                # Stored channel residue may be readable but cannot be written
+                # back onto a legacy variant. Never broaden it to all channels.
+                if not product_obj.channels and not MEDIA_CHANNEL_VALUES.issuperset(owner.channels or ()):
+                    continue
+                product_obj = repair_variant_from_template(
+                    product_obj,
+                    owner,
+                    uow.products,
+                    targeting_key_ids=targeting_key_ids,
+                    axe_include_key=axe_include_key,
+                )
+                if not product_obj.pricing_options:
+                    continue
             try:
                 validated_product = convert_product_model_to_schema(
                     product_obj, adapter_type=tenant_adapter_type, publisher_properties=offered.publisher_properties
@@ -496,111 +493,6 @@ async def _get_products_impl(req: GetProductsRequest, identity: PublicIdentity) 
                 raise AdCPInternalError() from e
 
     logger.info(f"[GET_PRODUCTS] Got {len(products)} products from database for tenant {tenant.tenant_id}")
-
-    # Generate dynamic product variants from signals agents
-    try:
-        from src.services.dynamic_products import generate_variants_for_brief
-
-        # A signals agent records its deployments against a ``destination.agent_url``, which
-        # declares "format": "uri" (core/destination.json), and
-        # ``extract_activation_key`` picks ours by comparing that string to this one. So it
-        # is the URL the agent card publishes — the one accessor, so the two cannot name
-        # different agents — never the bare host, which carries no scheme and may carry a
-        # port and therefore matches no URI at all.
-        #
-        our_agent_url = tenant.agent_url
-
-        dynamic_variants = await generate_variants_for_brief(tenant.tenant_id, brief_text, our_agent_url)
-        if dynamic_variants:
-            # The generator returns variant IDs, not rows: its UoW commit expires rows
-            # before returning, so convert inside a new UoW that reads them eagerly (#2291).
-            # Older unit-test doubles return schema Product objects directly; accept those.
-            variant_ids: list[str] = [variant for variant in dynamic_variants if isinstance(variant, str)]
-            direct_variants: list[Any] = [variant for variant in dynamic_variants if not isinstance(variant, str)]
-
-            fresh_variants: list[Product] = []
-            if variant_ids:
-                with ProductUoW(tenant.tenant_id) as variant_uow:
-                    for offered_variant in variant_uow.list_offered(variant_ids):
-                        # Generation and conversion read separate snapshots. Recheck
-                        # the stored key before a refreshed ID re-enters the catalogue.
-                        if not activation_key_can_target(
-                            offered_variant.product.activation_key, targeting_key_ids, axe_include_key
-                        ):
-                            continue
-                        fresh_variants.append(
-                            convert_product_model_to_schema(
-                                offered_variant.product,
-                                adapter_type=tenant_adapter_type,
-                                publisher_properties=offered_variant.publisher_properties,
-                            )
-                        )
-
-            for offered_variant in offered_products(direct_variants, publisher_catalog):
-                fresh_variants.append(
-                    convert_product_model_to_schema(
-                        offered_variant.product,
-                        adapter_type=tenant_adapter_type,
-                        publisher_properties=offered_variant.publisher_properties,
-                    )
-                )
-
-            # A persisted variant is already in the initial catalogue read (list_for_offer
-            # does not exclude variants), so merge by product_id and keep the freshly read
-            # row instead of emitting the same product twice.
-            by_product_id = {product.product_id: product for product in products}
-            for variant_product in fresh_variants:
-                by_product_id[variant_product.product_id] = variant_product
-            products = list(by_product_id.values())
-            logger.info(f"[GET_PRODUCTS] Added {len(fresh_variants)} dynamic product variants")
-    except (ImportError, RuntimeError, OSError) as e:
-        # structural-guard: fail-open is conformant at AdCP.
-        # get-products-response.json requires `errors` ONLY in its `if status ==
-        # "failed"` branch; on a completed response the field carries no emission
-        # condition. The nearest grading obligation is
-        # dist/compliance/<pin>/universal/stale-response-advisory.yaml (required_tools:
-        # [get_products]), which puts STALE_RESPONSE in errors[] on a populated success
-        # — but it requires details.served_from_cache + cache_age_seconds and scopes
-        # itself to serving CACHE past its freshness target, which this path does not
-        # do (nothing cached is served; enrichment is simply absent).
-        # If this is ever surfaced, the correct field is `incomplete[]` with
-        # scope="products" ("not all inventory sources were searched"), NOT errors[].
-        # That is a product decision needing its own grounding, not a defect fix.
-        logger.warning(f"Failed to generate dynamic product variants: {e}. Continuing with static products only.")
-
-    # Filter products by principal access control
-    # Products with allowed_principal_ids set are only visible to those specific principals
-    # Products with null/empty allowed_principal_ids are visible to all (default)
-    if principal_id:
-        filtered_by_access = []
-        for product in products:
-            # Check if product has access restrictions
-            allowed_ids = getattr(product, "allowed_principal_ids", None)
-            if allowed_ids is None or len(allowed_ids) == 0:
-                # No restrictions - visible to all
-                filtered_by_access.append(product)
-            elif principal_id in allowed_ids:
-                # Principal is in the allowed list
-                filtered_by_access.append(product)
-            else:
-                # Principal not in allowed list - skip this product
-                logger.debug(f"Product {product.product_id} hidden from principal {principal_id} (not in allowed list)")
-        products = filtered_by_access
-        logger.info(f"[GET_PRODUCTS] After principal access filtering: {len(products)} products")
-    else:
-        # No principal authenticated - only show unrestricted products
-        # This handles anonymous/discovery requests
-        filtered_by_access = []
-        for product in products:
-            allowed_ids = getattr(product, "allowed_principal_ids", None)
-            if allowed_ids is None or len(allowed_ids) == 0:
-                # No restrictions - visible to anonymous users
-                filtered_by_access.append(product)
-            else:
-                # Product has restrictions - hide from anonymous users
-                logger.debug(f"Product {product.product_id} hidden from anonymous user (has access restrictions)")
-        products = filtered_by_access
-        logger.info(f"[GET_PRODUCTS] After anonymous access filtering: {len(products)} products")
 
     # Filter products by buyer property list (if provided)
     # Use isinstance check to safely handle mock objects in tests

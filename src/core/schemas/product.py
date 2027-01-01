@@ -140,13 +140,6 @@ class Product(LibraryProduct):
     )
     # channels: inherited from library Product as list[MediaChannel] | None (public per AdCP spec)
 
-    # Principal access control
-    allowed_principal_ids: list[str] | None = Field(
-        default=None,
-        description="Internal: Principal IDs that can see this product. NULL/empty means visible to all.",
-        exclude=True,  # Exclude from serialization by default
-    )
-
     @model_validator(mode="after")
     def validate_publisher_properties(self) -> "Product":
         """Validate publisher_properties per AdCP spec.

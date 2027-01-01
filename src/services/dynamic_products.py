@@ -13,7 +13,9 @@ Architecture:
 
 import hashlib
 import logging
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
+from functools import partial
 
 from sqlalchemy import select
 from sqlalchemy.orm import attributes
@@ -25,7 +27,9 @@ from src.adapters.signal_targeting import (
 )
 from src.core.database.database_session import get_db_session
 from src.core.database.models import PricingOption, Product, ProductPublisherSelection
+from src.core.database.product_pricing import mapped_column_values, pricing_option_terms
 from src.core.database.repositories.product import ProductRepository
+from src.core.operator_errors import OperatorRefusal
 from src.core.publisher_format_catalog import stored_declaration
 from src.core.schemas import canonical_agent_url
 from src.core.signals_agent_registry import get_signals_agent_registry
@@ -33,125 +37,48 @@ from src.core.signals_agent_registry import get_signals_agent_registry
 logger = logging.getLogger(__name__)
 
 
+class VariantNameTooLong(ValueError):
+    """The generated name exceeds the product column limit."""
+
+
 async def generate_variants_for_brief(tenant_id: str, brief: str, our_agent_url: str | None = None) -> list[str]:
-    """Generate product variants from signals agents based on buyer's brief.
-
-    Uses the singleton SignalsAgentRegistry which handles:
-    - Multi-agent queries (all configured agents for tenant)
-    - MCP client management and connection pooling
-    - Auth handling per agent
-
-    Args:
-        tenant_id: Tenant ID
-        brief: Buyer's brief text
-        our_agent_url: Our sales agent URL for deployment specification (optional)
-
-    Returns:
-        IDs of Product variants (newly created or existing), in template order.
-
-    Rows are not returned: the UoW commits and closes before this function
-    returns, and no session in this codebase sets ``expire_on_commit=False``,
-    so an ORM row read after the block raises DetachedInstanceError. Callers
-    re-read the variants through their own UoW while converting them (#2291).
-    """
-    variants = []
-
-    # IMPORTED HERE, NOT AT MODULE LEVEL, and this is the fix rather than a style
-    # choice (salesagent-uvca5). ``patch`` rebinds an attribute on a module; a
-    # module-level ``from ... import ProductUoW`` holds the class object itself, so
-    # a patch of ``src.core.database.repositories.uow.ProductUoW`` could not reach
-    # it and whether a test's patch landed depended on whether anything earlier in
-    # the process had already imported this module. Importing at call time looks the
-    # name up after the patch is in place, every time. ``src/core/tools/products.py``
-    # (355, 784) does the same for the same reason. Do not hoist this to module level.
+    """Persist variants from still-active templates. Never hold a transaction across the peer call."""
     from src.core.database.repositories.uow import ProductUoW
 
-    with ProductUoW(tenant_id) as uow:
-        assert uow.products is not None  # inside the context manager the repo is bound
-        templates = uow.products.list_dynamic_templates()
+    with ProductUoW(tenant_id) as reader:
+        assert reader.products is not None
+        template_ids = reader.products.signal_template_ids()
+    if not template_ids:
+        return []
 
-        if not templates:
-            logger.debug(f"No dynamic product templates found for tenant {tenant_id}")
-            return []
+    try:
+        signals = await get_signals_agent_registry().get_signals(brief=brief, tenant_id=tenant_id)
+    except (OSError, RuntimeError):
+        logger.exception("Could not fetch signals for tenant %s", tenant_id)
+        return []
+    if not signals:
+        return []
 
-        # Check if any templates have signals agents configured
-        # Note: signals_agent_ids=None means "use all agents", which counts as configured
-        has_signals_agents = any(
-            template.signals_agent_ids is None or template.signals_agent_ids for template in templates
-        )
-        if not has_signals_agents:
-            logger.debug(f"No dynamic product templates with signals agents for tenant {tenant_id}")
-            return []
-
-        # Query ALL signals agents for this tenant in one call (registry handles multi-agent)
-        # This is more efficient than per-agent queries
-        try:
-            registry = get_signals_agent_registry()
-
-            # Collect unique countries from all dynamic templates
-            # Note: signals_agent_ids=None means "use all agents"
-            all_countries = set()
-            for template in templates:
-                if (template.signals_agent_ids is None or template.signals_agent_ids) and template.countries:
-                    all_countries.update(template.countries)
-
-            # Call async registry function
-            import time
-
-            query_start = time.time()
-
-            countries_info = f" for countries {sorted(all_countries)}" if all_countries else ""
-            logger.info(f"[TIMING] Querying signals agents with brief: {brief[:100]}...{countries_info}")
-
-            # No deliver_to is sent: the registry's get_signals never forwarded the
-            # deployment specification this used to build, so building it claimed a
-            # scoping the query did not have.
-            all_signals = await registry.get_signals(
-                brief=brief,  # Note: Registry uses 'brief', not 'signal_spec' (TODO: update to match AdCP spec)
-                tenant_id=tenant_id,
-            )
-
-            query_duration = time.time() - query_start
-            logger.info(f"[TIMING] Received {len(all_signals)} total signals in {query_duration:.2f}s")
-
-        except Exception as e:
-            logger.error(f"Error querying signals agents for tenant {tenant_id}: {e}", exc_info=True)
-            return []
-
-        # The tenant's GAM key-name to key-ID mapping and AXE include key, for resolving the
-        # signal activation key into the variant's booking targeting.
-        adapter_config = uow.adapter_configs.find_by_tenant() if uow.adapter_configs else None
+    with ProductUoW(tenant_id) as writer:
+        assert writer.products is not None
+        adapter_config = writer.adapter_configs.find_by_tenant() if writer.adapter_configs else None
         targeting_key_ids, axe_include_key = targeting_settings_from_adapter_config(adapter_config)
-
-        # Generate variants for each template using the signals
-        for template in templates:
-            # signals_agent_ids=None is the admin form's recommended "All Agents"
-            # option; only an explicit empty list means no agents.
-            if template.signals_agent_ids is not None and not template.signals_agent_ids:
+        ids: list[str] = []
+        for template in writer.products.list_dynamic_templates():
+            if template.product_id not in template_ids or template.signals_agent_ids == []:
                 continue
-
-            try:
-                # Generate variants from signals. max_signals limits the variants
-                # that are generated, so signals that cannot target this tenant do
-                # not consume the allowance.
-                template_variants = generate_variants_from_signals(
-                    uow.products,
-                    template,
-                    all_signals,
-                    brief,
-                    our_agent_url,
-                    targeting_key_ids=targeting_key_ids,
-                    axe_include_key=axe_include_key,
-                    max_variants=template.max_signals,
-                )
-                variants.extend(template_variants)
-
-            except Exception as e:
-                logger.error(f"Error generating variants for template {template.product_id}: {e}", exc_info=True)
-                continue
-
-        # Read the IDs before the context manager exits: commit expires the rows.
-        return [variant.product_id for variant in variants]
+            variants = generate_variants_from_signals(
+                writer.products,
+                template,
+                signals,
+                brief,
+                our_agent_url,
+                targeting_key_ids=targeting_key_ids,
+                axe_include_key=axe_include_key,
+                max_variants=template.max_signals,
+            )
+            ids.extend(variant.product_id for variant in variants)
+        return ids
 
 
 def generate_variants_from_signals(
@@ -207,46 +134,9 @@ def generate_variants_from_signals(
                 )
                 continue
 
-            # Generate variant ID (deterministic)
             variant_id = generate_variant_id(template.product_id, activation_key)
-
-            # Check if variant already exists. The repository scopes to its own
-            # tenant, which is the tenant the templates were selected for, so this
-            # is the same row the explicit tenant_id filter used to reach.
-            existing = products.get_by_id_with_pricing(variant_id)
-
-            if existing:
-                # Booking reads the stored key. A live signal with the same ID cannot
-                # make a keyless row bookable or earn it a slot under max_variants.
-                if not activation_key_can_target(existing.activation_key, targeting_key_ids, axe_include_key):
-                    continue
-                existing.last_synced_at = datetime.now(UTC)
-                # Extend expiration if still active
-                ttl_days = template.variant_ttl_days or 30
-                new_expiration = datetime.now(UTC) + timedelta(days=ttl_days)
-                if not existing.expires_at or existing.expires_at < new_expiration:
-                    existing.expires_at = new_expiration
-                # Variants made before #2291 have no pricing options and may carry
-                # no ACL of a restricted template; repair both on the existing row.
-                existing = repair_variant_from_template(
-                    existing,
-                    template,
-                    products,
-                    targeting_key_ids=targeting_key_ids,
-                    axe_include_key=axe_include_key,
-                )
-                base_config = existing.implementation_config or template.effective_implementation_config
-                merged_config = merge_activation_key_targeting(
-                    base_config, activation_key, targeting_key_ids, axe_include_key
-                )
-                if merged_config != existing.implementation_config:
-                    existing.implementation_config = merged_config
-                variants.append(existing)
-                logger.debug(f"Updated existing variant {variant_id}")
-                continue
-
-            # Create new variant from template
-            variant = create_variant_from_template(
+            build = partial(
+                create_variant_from_template,
                 template,
                 signal,
                 activation_key,
@@ -255,19 +145,28 @@ def generate_variants_from_signals(
                 targeting_key_ids=targeting_key_ids,
                 axe_include_key=axe_include_key,
             )
-
-            # create() validates tenant_id and flushes; the UoW commits on exit.
-            products.create(variant)
-            variants.append(variant)
-
-            logger.info(
-                f"Created dynamic variant {variant_id} from template {template.product_id} "
-                f"for signal {signal.get('signal_agent_segment_id')}"
+            variant, created = products.get_or_create_variant(template, variant_id, build)
+            if created:
+                variants.append(variant)
+                continue
+            # The stored key is the booking key, even after a concurrent insert.
+            if (
+                not variant.is_dynamic_variant
+                or variant.parent_product_id != template.product_id
+                or not activation_key_can_target(variant.activation_key, targeting_key_ids, axe_include_key)
+            ):
+                continue
+            variant = repair_variant_from_template(
+                variant,
+                template,
+                products,
+                targeting_key_ids=targeting_key_ids,
+                axe_include_key=axe_include_key,
             )
-
-        except Exception as e:
-            logger.error(f"Error generating variant from signal: {e}", exc_info=True)
-            continue
+            _refresh_lifecycle(variant, template)
+            variants.append(variant)
+        except (VariantNameTooLong, OperatorRefusal):
+            logger.exception("Skipping refused variant of template %s", template.product_id)
 
     return variants
 
@@ -400,13 +299,8 @@ def repair_variant_from_template(
 ) -> Product:
     """Fill in the template data a legacy variant was stored without (#2291).
 
-    Variants made before #2291 have no pricing rows, so catalogue conversion
-    refuses them, and a variant generated from a principal-restricted template
-    was stored with no ``allowed_principal_ids``, so the access filter treated
-    it as public. Legacy variants also carry template-only booking targeting
-    while their activation key names the audience; fill that targeting too.
-    Only missing values are filled: a variant that already holds its own pricing,
-    its own ACL, or already targets its activation key keeps it.
+    Preserve negotiated pricing and seller inventory. Visibility follows the
+    current template when the catalogue is read, even without fresh signals.
 
     Calls that find something to fill re-read the variant under a row lock
     (``ProductRepository.lock_for_pricing_repair``) before writing, so two app
@@ -423,8 +317,6 @@ def repair_variant_from_template(
         variant.activation_key, targeting_key_ids, axe_include_key
     ):
         return variant
-    template_acl = template.allowed_principal_ids or []
-    needs_acl = not variant.allowed_principal_ids and bool(template_acl)
     template_channels: list[str] = getattr(template, "channels", None) or []
     needs_channels = not getattr(variant, "channels", None) and bool(template_channels)
     needs_targeting, _ = _variant_targeting_needs_repair(variant, template, targeting_key_ids, axe_include_key)
@@ -434,13 +326,11 @@ def repair_variant_from_template(
         and not _has_gam_inventory(variant.implementation_config)
         and _has_gam_inventory(template_inventory)
     )
-    if not needs_acl and not needs_channels and variant.pricing_options and not needs_targeting and not needs_inventory:
+    if not needs_channels and variant.pricing_options and not needs_targeting and not needs_inventory:
         return variant
     locked = products.lock_for_pricing_repair(variant.product_id)
     if locked is None:
         return variant
-    if needs_acl and not locked.allowed_principal_ids:
-        locked.allowed_principal_ids = list(template_acl)
     if needs_channels and not getattr(locked, "channels", None):
         locked.channels = list(template_channels)
     if (
@@ -466,16 +356,42 @@ def _pricing_options_from_template(template: Product, variant_id: str) -> list[P
             tenant_id=template.tenant_id,
             product_id=variant_id,
             pricing_option_id=option.pricing_option_id,
-            pricing_model=option.pricing_model,
-            rate=option.rate,
-            currency=option.currency,
-            is_fixed=option.is_fixed,
-            price_guidance=option.price_guidance,
-            parameters=option.parameters,
-            min_spend_per_package=option.min_spend_per_package,
+            **pricing_option_terms(option),
         )
         for option in template.pricing_options
     ]
+
+
+# Identity, lifecycle, access and the effective profile data are handled explicitly.
+_VARIANT_OWNED_COLUMNS = frozenset(
+    {
+        "tenant_id",
+        "product_id",
+        "format_ids",
+        "format_options",
+        "inventory_profile_id",
+        "implementation_config",
+        "name",
+        "description",
+        "allowed_principal_ids",
+        "is_custom",
+        "is_dynamic",
+        "is_dynamic_variant",
+        "parent_product_id",
+        "activation_key",
+        "signal_metadata",
+        "last_synced_at",
+        "expires_at",
+        "archived_at",
+        "created_at",
+        "updated_at",
+        "signals_agent_ids",
+        "max_signals",
+        "variant_ttl_days",
+        "variant_name_template",
+        "variant_description_template",
+    }
+)
 
 
 def create_variant_from_template(
@@ -500,111 +416,60 @@ def create_variant_from_template(
     Returns:
         New Product variant
     """
-    # HAZARD, named rather than counted: THIS DICT IS AN ENUMERATION, so a column missing
-    # from it is missing from every variant ever generated, silently and with nothing raised.
-    # The comment above it used to say "Copy ALL fields from template", which was not true of
-    # the code and is the reason the canonical format arm below went unnoticed.
-    #
-    # It is not a hypothetical and it is not fixed by this one addition. The derivation that
-    # settles it -- walk this literal's keys against ``Product.__table__.columns`` -- reports
-    # eleven further omissions, and ONE OF THEM WIDENS AUTHORIZATION rather than merely losing
-    # data: dropping ``allowed_principal_ids`` turns a principal restriction into visibility
-    # for every principal of the tenant (measured on this function, salesagent-tq42j; a second
-    # one, ``property_ids``, went with that column in revision e2af0c242a7f, since every
-    # product's publishers now live in the copied ``publisher_selections``).
-    #
-    # The right shape is to DERIVE the copied set from the table and pin an exception set
-    # naming each column a variant must not inherit, so a new column is inherited by default
-    # and an exclusion is a recorded decision -- the precedent is
-    # ``tests/helpers/media_buy_row_stubs.stub_package_row``. That is deliberately NOT done
-    # here: it would begin propagating those two authorization columns, which is a
-    # security-relevant behaviour change needing its own grading, and this change's instrument
-    # grades an adapter's vendor payload. Do not add another name here without asking whether
-    # the enumeration itself is what should go.
+    name = customize_name(template.name, signal, activation_key, template.variant_name_template)
+    limit = Product.name.property.columns[0].type.length
+    if len(name) > limit:
+        raise VariantNameTooLong(f"Generated name exceeds {limit} characters")
+
+    # Keep the effective profile snapshot used for GAM booking, including
+    # its publisher selectors. A variant does not retain a live profile link.
     contract = template.format_contract
-    variant_data = {
-        "tenant_id": template.tenant_id,
-        "product_id": variant_id,
-        "name": customize_name(template.name, signal, activation_key, template.variant_name_template),
-        "description": customize_description(
+    variant = Product(
+        **mapped_column_values(template, _VARIANT_OWNED_COLUMNS),
+        tenant_id=template.tenant_id,
+        product_id=variant_id,
+        name=name,
+        description=customize_description(
             template.description, signal, activation_key, brief, template.variant_description_template
         ),
-        # BOTH format arms, because a variant that carries neither is unservable.
-        # ``core/product.json``: "Products MUST carry format_ids, format_options, or both
-        # during the 3.x migration window", and a variant is a product the buyer sees in
-        # ``get_products`` like any other. This copied only the deprecated arm, so a
-        # canonically-authored template -- format_options set, format_ids NULL, which is the
-        # shape the same sentence tells new products to author ("Do not author a new product
-        # from format_ids alone") -- generated variants satisfying no branch of that anyOf.
-        # Legacy templates were unaffected, which is why it went unseen (salesagent-ki6a4).
-        #
-        # Copied from the template's CONTRACT (``Product.format_contract``), not its own
-        # columns: a template linked to an inventory profile is served the profile's
-        # declarations, and the variant does not carry the link, so copying the template's
-        # own arms handed the variant a contract the template never offered. A canonical
-        # contract is copied as its declarations alone; its legacy projection is derived
-        # from them, so storing it beside them would be a second authored catalog.
-        "format_ids": None if contract.format_options else (list(contract.format_ids) or None),
-        # A publisher-backed declaration is stored as its key alone, as on every product, and
-        # served as the publisher's current entry (``publisher_format_catalog``).
-        "format_options": [stored_declaration(d) for d in contract.format_options] if contract.format_options else None,
-        "targeting_template": template.targeting_template,
-        "delivery_type": template.delivery_type,
-        "measurement": template.measurement,
-        "creative_policy": template.creative_policy,
-        "price_guidance": template.price_guidance,
-        "is_custom": False,  # Variants are generated, not custom
-        "countries": template.countries,
-        # A template that declares channels (for example only `ctv`) restricts what the
-        # variant can serve; without this copy the variant looks undeclared and the
-        # get_products channel filter falls back to the adapter's default channels.
-        "channels": list(template.channels) if template.channels else None,
-        # The policies the template enforces hold for every variant; without them a
-        # get_products required_policies filter drops the variant (core/product.json).
-        "enforced_policies": template.enforced_policies,
-        # The template's EFFECTIVE config, not its raw column: a template linked to an
-        # inventory profile keeps its ad units/placements in the profile and the variant
-        # does not carry the profile link, so the raw config would generate a variant with
-        # no inventory that the GAM booking path rejects (#2291). The signal's activation
-        # key is ANDed into the booking targeting, so a variant targets its own audience.
-        "implementation_config": merge_activation_key_targeting(
+        format_ids=None if contract.format_options else deepcopy(list(contract.format_ids) or None),
+        format_options=[stored_declaration(d) for d in contract.format_options] if contract.format_options else None,
+        implementation_config=merge_activation_key_targeting(
             template.effective_implementation_config,
             activation_key,
             targeting_key_ids,
             axe_include_key,
         ),
-        "publisher_selections": ProductPublisherSelection.from_selectors(
+        publisher_selections=ProductPublisherSelection.from_selectors(
             template.tenant_id, template.stored_publisher_properties
         ),
-        # The variant is served under the template's principal restriction: without
-        # this copy a restricted template's variant is public to every buyer.
-        "allowed_principal_ids": list(template.allowed_principal_ids) if template.allowed_principal_ids else None,
-        # A product needs at least one pricing option to convert to the AdCP schema
-        # (core/product.json); a variant with none failed conversion downstream (#2291).
-        "pricing_options": _pricing_options_from_template(template, variant_id),
-        "delivery_measurement": template.delivery_measurement,
-        "product_card": template.product_card,
-        "product_card_detailed": template.product_card_detailed,
-        "placements": template.placements,
-        "reporting_capabilities": template.reporting_capabilities,
-        # Variant-specific fields
-        "is_dynamic": False,  # Variant is not a template
-        "is_dynamic_variant": True,
-        "parent_product_id": template.product_id,
-        "activation_key": activation_key,
-        "signal_metadata": {
-            "signal_agent_segment_id": signal.get("signal_agent_segment_id"),
-            "name": signal.get("name"),
-            "description": signal.get("description"),
-            "data_provider": signal.get("data_provider"),
-            "coverage_percentage": signal.get("coverage_percentage"),
+        pricing_options=_pricing_options_from_template(template, variant_id),
+        is_custom=False,
+        is_dynamic=False,
+        is_dynamic_variant=True,
+        parent_product_id=template.product_id,
+        activation_key=deepcopy(activation_key),
+        signal_metadata={
+            key: deepcopy(signal.get(key))
+            for key in (
+                "signal_agent_segment_id",
+                "name",
+                "description",
+                "data_provider",
+                "coverage_percentage",
+            )
         },
-        "last_synced_at": datetime.now(UTC),
-        # Expiration
-        "expires_at": datetime.now(UTC) + timedelta(days=template.variant_ttl_days or 30),
-    }
+    )
+    _refresh_lifecycle(variant, template)
+    return variant
 
-    return Product(**variant_data)
+
+def _refresh_lifecycle(variant: Product, template: Product) -> None:
+    now = datetime.now(UTC)
+    variant.last_synced_at = now
+    expires_at = now + timedelta(days=template.variant_ttl_days or 30)
+    if not variant.expires_at or variant.expires_at < expires_at:
+        variant.expires_at = expires_at
 
 
 def customize_name(

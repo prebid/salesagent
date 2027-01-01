@@ -142,3 +142,33 @@ Feature: Pricing options a seller stores are announced to buyers on the wire
       | a fixed "cpa" pricing option at 25.00 "USD" with parameters none                |
       | a fixed "cpa" pricing option at 25.00 "USD" with parameters {"event_type": "teleport"} |
       | a fixed "time" pricing option at 100.00 "USD" with parameters none              |
+
+  @T-UC-GET-PRODUCTS-dynamic-refusal @pricing_option_announcement @requires_db
+  Scenario Outline: A rejected variant does not discard other inventory
+    Given a refused <case> before a bookable signal variant
+    When the buyer requests products
+    Then only the healthy variant and static inventory survive the refusal alongside the templates
+
+    Examples:
+      | case             |
+      | long name        |
+      | channel          |
+      | publisher format |
+
+  @T-UC-GET-PRODUCTS-dynamic-changed-access @pricing_option_announcement @requires_db
+  Scenario: A stale variant grant cannot override the current template restriction
+    Given a saved variant with missing pricing and changed template access
+    When the buyer requests products
+    Then the buyer sees only the static control
+
+  @T-UC-GET-PRODUCTS-dynamic-open-access @pricing_option_announcement @requires_db
+  Scenario: Opening a template exposes its repaired variant without a matching signal
+    Given a saved variant with missing pricing and open template access
+    When the buyer requests products
+    Then the buyer receives the dynamic variant "tmpl_dyn_1__variant_79bce2c0" with the pricing option "cpm_usd_fixed"
+
+  @T-UC-GET-PRODUCTS-dynamic-contract @pricing_option_announcement @requires_db
+  Scenario: A matching refresh preserves the saved price for the current buyer
+    Given a saved variant with negotiated pricing and restricted template access
+    When the buyer requests products
+    Then the saved variant keeps only its negotiated price
