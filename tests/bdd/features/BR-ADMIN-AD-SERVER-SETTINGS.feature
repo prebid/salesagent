@@ -695,17 +695,18 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
     And the JSON answer is that tenant's completed orders sync job, triggered by "admin_ui", as the status route answers it
 
   # A full sync runs the inventory sync and then the orders sync, and its recorded job's summary
-  # carries what the orders sync read: the orders and line items the ad server holds, each stored
-  # for the order reads. The stand-in network holds one order with one line item. Graded in process
-  # only: nothing can make the configured network hold a given order (hold_gam_order).
+  # carries what the orders sync read, with each order's line item count. Every order and line item
+  # the ad server holds is stored for the order reads, with the fields GAM holds for it. On e2e the
+  # order is booked on the configured network, which GAM gives its own ids and which holds other
+  # orders too, so the order and its line item are graded by themselves, never a network-wide count.
   @T-ADMIN-ADSETTINGS-037 @json @sync-api @gam
   Scenario: A full sync's recorded job carries the orders the ad server returned
     Given another tenant of this seller, on Google Ad Manager on a network its credentials reach
     And that tenant's network holds order "7100001" with line item "7200001"
     When the sync API runs that tenant's full sync to completion
     Then the page returns status 200
-    And the JSON answer is that tenant's completed full sync job, its orders summary counting 1 order and 1 line item
-    And the sync API answers that tenant's stored order "7100001" with the one line item "7200001"
+    And the JSON answer is that tenant's completed full sync job, its orders summary counting 1 line item of order "7100001"
+    And the sync API answers that tenant's stored order "7100001" and its one line item as the network holds them
 
   # A tenant's public landing page, at the host it declares, shows the pending page until its ad
   # server is configured: for Google Ad Manager, a network code AND a credential. A tenant whose

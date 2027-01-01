@@ -13,7 +13,7 @@ fixture supplies the address; both arrive as arguments.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -87,12 +87,45 @@ _NO_GAM_OAUTH_CLIENT_ON_E2E = e2e_unsupported(
 #: answer only when it has finished), so it takes longer than a page's request.
 ORDERS_SYNC_READ_TIMEOUT = 600.0
 
-#: Why the stand-in network's orders have no live-server realization: the configured network is
-#: Google's, and no setting or route makes it hold a given order.
-_NO_ORDER_SEEDING_ON_E2E = e2e_unsupported(
-    "the live server syncs the configured GAM network, and nothing can make that network hold a "
-    "given order and line item; the stored order is graded in process, on the stand-in network"
-)
+
+def _as_the_sync_api_answers(order: Any, line_items: Sequence[Any]) -> dict[str, Any]:
+    """GAM's *order* and its *line_items*, as the sync API answers the order an orders sync stored.
+
+    The fields a sync copies from GAM, by the names the order route answers them under, with
+    GAM's ids as the text the route answers. *order* and *line_items* are GAM's objects: the
+    stand-in's, or the configured network's as Google answered them.
+    """
+    return {
+        "order_id": str(order["id"]),
+        "name": order["name"],
+        "advertiser_id": str(order["advertiserId"]),
+        "status": order["status"],
+        "line_items": [
+            {
+                "line_item_id": str(item["id"]),
+                "name": item["name"],
+                "status": item["status"],
+                "line_item_type": item["lineItemType"],
+            }
+            for item in line_items
+        ],
+    }
+
+
+def _hold_on_the_configured_network(self: AdminAccountEnv, *, order_id: str, line_item_id: str) -> dict[str, Any]:
+    """``hold_gam_order`` on e2e: the order and its line item are booked on the configured network.
+
+    The live server's tenant is onboarded to that network (:meth:`onboard_gam_on_a_network_it_reaches`).
+    The network gives the order and the line item its own ids; the answer carries them, as the
+    network holds the two objects once booked. The scenario's orders are archived as the env exits.
+    """
+    from tests.harness.gam_network import ConfiguredGamNetwork, configured_network
+
+    network = ConfiguredGamNetwork(configured_network())
+    self._in_process_cleanups.callback(network.archive)
+    network.book(order_id=order_id, line_items=[(line_item_id, (300, 250))])
+    return _as_the_sync_api_answers(*network.order(order_id))
+
 
 #: What Google answers the network lookup of a service-account key for a network that key
 #: cannot reach, as the stand-in network's keywords (``stub_gam_client``).
@@ -1440,21 +1473,29 @@ class AdminAccountEnv(AdServerRecordMixin):
             timeout=ORDERS_SYNC_READ_TIMEOUT,
         )
 
-    @realize_e2e(_NO_ORDER_SEEDING_ON_E2E)
-    def hold_gam_order(self, *, order_id: str, line_item_id: str) -> None:
-        """The stand-in network holds the approved order *order_id*, with the one standard line item *line_item_id*."""
+    @realize_e2e(_hold_on_the_configured_network)
+    def hold_gam_order(self, *, order_id: str, line_item_id: str) -> dict[str, Any]:
+        """The tenant's network holds an order of its advertiser, named *order_id*, with one line item, *line_item_id*.
+
+        Answered as the sync API answers that order once an orders sync stored it
+        (:func:`_as_the_sync_api_answers`). In process the stand-in network holds the approved
+        order *order_id*, with the one standard line item *line_item_id*.
+        """
         from tests.helpers.gam_client import SoapObject
 
-        self._gam_stand_in.orders.append(SoapObject(id=int(order_id), name=f"Order {order_id}", status="APPROVED"))
-        self._gam_stand_in.line_items.append(
-            SoapObject(
-                id=int(line_item_id),
-                orderId=int(order_id),
-                name=f"Line item {line_item_id}",
-                status="READY",
-                lineItemType="STANDARD",
-            )
+        order = SoapObject(
+            id=int(order_id), name=f"Order {order_id}", advertiserId=int(STAND_IN_ADVERTISER_ID), status="APPROVED"
         )
+        line_item = SoapObject(
+            id=int(line_item_id),
+            orderId=int(order_id),
+            name=f"Line item {line_item_id}",
+            status="READY",
+            lineItemType="STANDARD",
+        )
+        self._gam_stand_in.orders.append(order)
+        self._gam_stand_in.line_items.append(line_item)
+        return _as_the_sync_api_answers(order, [line_item])
 
     def sync_orders_by_api(self, tenant_id: str, *, timeout: float = 60) -> AdminResponse:
         """POST the sync API's orders sync for *tenant_id*, as its scripted callers do, waiting *timeout* seconds."""
