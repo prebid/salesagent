@@ -9,29 +9,22 @@ What counts as a line-number reference (in running text and in fenced code alike
 reference inside a code comment goes stale the same way):
 
 - a file path with a line or a range: ``src/core/tools/media_buy_create.py:2331``,
-  ``tests/harness/_realize.py:94-105``
+  ``tests/harness/_realize.py:94-105``, ``Makefile:15-31``, ``list_creative_formats.mdx:654``
 - a line or a range in code font after a path: ``:992``, ``:4104-4135``
 - a GitHub line anchor on a branch URL: ``/blob/main/...#L120``
 - the same in words: ``line 54``, ``lines 2488, 2514-2518``
 
-What does not: a permalink pinned to a commit SHA (``/blob/<40 hex>/...#L12``), which does
-not move; a host and port (``localhost:8000``) or a URL port; a time (``10:04:10``); anything
-else with no file extension before the colon. A port alone in code font (``:8000``) reads
-exactly like a line, so a page writes it with its host or in words: port 8000.
+Permalinks pinned to a commit SHA (``/blob/<40 hex>/...#L12``), host and port pairs
+(``localhost:8000``) and times (``10:04:10``) are allowed. A port alone in code font
+(``:8000``) reads exactly like a line, so write it with its host or in words (port 8000).
 
-The scan covers the living pages: ``docs/``, the Markdown at the repository root, every
+The scan covers Markdown and MDX under ``docs/`` and at the repository root, every
 ``CLAUDE.md`` under ``src/`` and ``tests/``, every ``README.md`` under ``tests/``, and the
 rules, skills and agents under ``.claude/``. Dated records are not scanned: they describe the
 code at the moment they were written, so their line numbers are right for the commit they
 cite. The scan never reaches ``archive/`` or the rest of ``.claude/``; the records inside the
 scanned areas are ``DATED_RECORD_DIRS`` and ``DATED_RECORD_FILES``, the one list of them --
 no second copy lives anywhere else.
-
-Pages that cannot be fixed yet are held in ``BASELINE``, per page, and the counts may only
-shrink: a page's count rising fails, a page outside the baseline gaining a reference fails,
-and an entry above its page's count, or for a page that is gone, fails too, so every fix
-lowers it. A baselined page carries ``FIXME_MARKER`` in an HTML comment at its top for as
-long as it is in the baseline, and no longer.
 """
 
 from __future__ import annotations
@@ -41,24 +34,17 @@ from pathlib import Path, PurePosixPath
 
 import pytest
 
-from tests.unit._architecture_helpers import (
-    REPO_ROOT,
-    assert_violations_match_allowlist,
-    format_failure,
-    iter_git_tracked_files,
-    rel,
-)
-from tests.unit._per_file_cap_guard import assert_capped_files_still_exist, assert_caps_only_shrink
+from tests.unit._architecture_helpers import REPO_ROOT, format_failure, iter_git_tracked_files, rel
 from tests.utils.derived_population import assert_derived_population
 
-_EXTENSIONS = "py|pyi|js|ts|html|j2|toml|ya?ml|ini|cfg|conf|template|sh|feature|sql|json|md|txt|c4"
+_EXTENSIONS = "py|pyi|js|ts|html|j2|toml|ya?ml|ini|cfg|conf|template|sh|feature|sql|json|mdx?|txt|c4"
 
-# One alternation, four forms. A host and port, a time and a bare ``name:1`` have no listed
-# extension before the colon, so the first form never reaches them.
+# Match Makefile as a complete basename. Allowing any extensionless name would flag host:port.
+_MAKEFILE = r"(?<![\w.-])(?:[A-Za-z0-9_./-]*/)?Makefile"
 LINE_REFERENCE = re.compile(
     "|".join(
         (
-            rf"[A-Za-z0-9_./-]+\.(?:{_EXTENSIONS}):[0-9]+(?:-[0-9]+)?",
+            rf"(?:[A-Za-z0-9_./-]+\.(?:{_EXTENSIONS})|{_MAKEFILE}):[0-9]+(?:-[0-9]+)?",
             r"`:[0-9]+(?:-[0-9]+)?`",
             # Branch names only. A 40-hex SHA is not one of them, so a pinned permalink never matches.
             r"/blob/(?:main|master|develop)/[^ )]*#L[0-9]+",
@@ -90,27 +76,10 @@ FIX_HINT = (
     "with its host (localhost:8000) or in words (port 8000)."
 )
 
-#: The issue that tracks the pages in ``BASELINE``. Each of them carries this marker in an
-#: HTML comment at its top while it is baselined.
-FIXME_MARKER = "FIXME(#2613)"
-
-# FIXME(#2613): these pages predate the guard. Fix a page's references and lower its count in
-# the same change; at zero, delete the entry and the page's FIXME comment.
-#: Reference counts per page that the guard tolerates today. Counts only go down.
-BASELINE: dict[str, int] = {
-    "docs/design/bdd-harness-architecture.md": 84,
-    "docs/design/error-architecture.md": 60,
-    "docs/design/sdk-type-generation.md": 60,
-    "docs/design/webhook-testing-architecture.md": 121,
-    "docs/development/a2a-mcp-agent-flows.md": 37,
-    "docs/development/request-lifecycle.md": 92,
-    "docs/test-debt-bdd-strict-markers.md": 39,
-}
-
 
 def is_living_doc(path: str) -> bool:
-    """Is the repo-relative *path* a Markdown page the guard scans?"""
-    if not path.endswith(".md") or path in DATED_RECORD_FILES or path.startswith(DATED_RECORD_DIRS):
+    """Is the repo-relative *path* a Markdown or MDX page the guard scans?"""
+    if not path.endswith((".md", ".mdx")) or path in DATED_RECORD_FILES or path.startswith(DATED_RECORD_DIRS):
         return False
     parts = PurePosixPath(path).parts
     name = parts[-1]
@@ -135,30 +104,6 @@ def find_references(text: str) -> list[tuple[int, str]]:
     ]
 
 
-def reference_lines(path: Path) -> list[int]:
-    """The line in the page of each reference in *path*: the per-site shape the shared cap helpers count."""
-    return [lineno for lineno, _ in find_references(path.read_text(encoding="utf-8"))]
-
-
-def references_by_page() -> dict[str, list[tuple[int, str]]]:
-    """Line-number references per living page, for the pages that hold any."""
-    found: dict[str, list[tuple[int, str]]] = {}
-    for path in living_doc_paths():
-        if refs := find_references(path.read_text(encoding="utf-8")):
-            found[rel(path)] = refs
-    return found
-
-
-def over_baseline(found: dict[str, list[tuple[int, str]]], baseline: dict[str, int]) -> list[str]:
-    """Each page holding more references than *baseline* allows, followed by every reference it holds."""
-    report: list[str] = []
-    for page, refs in sorted(found.items()):
-        if len(refs) > (allowed := baseline.get(page, 0)):
-            report.append(f"{page} holds {len(refs)} line-number reference(s); BASELINE allows {allowed}:")
-            report.extend(f"    {page}:{lineno}: {text}" for lineno, text in refs)
-    return report
-
-
 @pytest.mark.arch_guard
 @pytest.mark.parametrize(
     "text",
@@ -166,6 +111,10 @@ def over_baseline(found: dict[str, list[tuple[int, str]]], baseline: dict[str, i
         "src/core/tools/media_buy_create.py:2331",
         "tests/harness/_realize.py:94-105",
         "BR-ADMIN-ACCOUNTS.feature:13-15",
+        "Run `make quality-ci` (Makefile:15-31)",
+        "See `tools/Makefile:8`",
+        "v3.1.1:docs/creative/task-reference/list_creative_formats.mdx:654",
+        "See `reference.mdx:10-13`",
         "see `tests/unit/test_architecture_bdd_wire_discipline.py` (`:992` onward)",
         "the AdCP branch uses (`tests/bdd/conftest.py`, `:4104-4135`)",
         "https://github.com/prebid/salesagent/blob/main/src/app.py#L120",
@@ -192,6 +141,10 @@ def test_detector_catches_a_line_number_reference(text: str) -> None:
         "nginx terminates TLS on port 8443",
         "logged at 10:04:10 and again at 10:04:11",
         "src/core/tools/media_buy_create.py names the controller",
+        "See the `quality-ci` target in `Makefile`",
+        "See Error Handling in `list_creative_formats.mdx`",
+        "NotMakefile:12",
+        "host-Makefile:8000",
         "`tests/unit/test_architecture_bdd_wire_discipline.py` bans that key",
         "a 4,000-line conftest, a line-length of 120, and a pipeline 3 stages deep",
         "key: value",
@@ -203,8 +156,8 @@ def test_detector_passes_a_permitted_form(text: str) -> None:
 
 @pytest.mark.arch_guard
 def test_detector_reports_the_line_in_the_page_and_the_matched_text() -> None:
-    page = "first\nsecond cites src/app.py:12 and `:34`\nthird"
-    assert find_references(page) == [(2, "src/app.py:12"), (2, "`:34`")]
+    page = "first\nsecond cites src/app.py:12 and `:34`\n```sh\n# See tools/Makefile:5-9 and guide.mdx:42\n```"
+    assert find_references(page) == [(2, "src/app.py:12"), (2, "`:34`"), (4, "tools/Makefile:5-9"), (4, "guide.mdx:42")]
 
 
 @pytest.mark.arch_guard
@@ -216,6 +169,7 @@ def test_detector_reports_the_line_in_the_page_and_the_matched_text() -> None:
         "SOURCE.md",
         "docs/development/request-lifecycle.md",
         "docs/design/error-architecture.md",
+        "docs/development/guide.mdx",
         "src/core/tools/CLAUDE.md",
         "tests/CLAUDE.md",
         "tests/unit/CLAUDE.md",
@@ -238,6 +192,7 @@ def test_living_doc_is_scanned(path: str) -> None:
         ".claude/reports/audit.md",
         ".claude/merge-review/main.md",
         "docs/reports/coverage.md",
+        "docs/reports/coverage.mdx",
         "docs/audits/epic-8qela-triage.md",
         "docs/releases/v1.md",
         "docs/decisions/0001.md",
@@ -270,51 +225,12 @@ def test_the_scan_reads_a_real_population() -> None:
 
 
 @pytest.mark.arch_guard
-def test_over_baseline_fails_a_new_page_and_a_rise_but_not_a_page_within_its_count() -> None:
-    found = {"docs/a.md": [(3, "x.py:1")], "docs/b.md": [(1, "x.py:1"), (2, "`:2`")]}
-    assert over_baseline(found, {"docs/a.md": 1, "docs/b.md": 2}) == []
-    assert over_baseline(found, {"docs/b.md": 2}) == [
-        "docs/a.md holds 1 line-number reference(s); BASELINE allows 0:",
-        "    docs/a.md:3: x.py:1",
-    ]
-    assert over_baseline(found, {"docs/a.md": 1, "docs/b.md": 1})[0].startswith("docs/b.md holds 2")
-
-
-@pytest.mark.arch_guard
-def test_a_lowered_count_and_a_deleted_page_fail_their_baseline_entries(tmp_path: Path) -> None:
-    (tmp_path / "page.md").write_text("cites `src/app.py:12`\n", encoding="utf-8")
-    with pytest.raises(AssertionError, match="lower cap to 1"):
-        assert_caps_only_shrink({"page.md": 2}, reference_lines, repo_root=tmp_path)
-    with pytest.raises(AssertionError, match="gone.md"):
-        assert_capped_files_still_exist({"gone.md": 1}, "BASELINE", repo_root=tmp_path)
-
-
-@pytest.mark.arch_guard
 def test_no_living_doc_gains_a_line_number_reference() -> None:
-    report = over_baseline(references_by_page(), BASELINE)
-    assert not report, format_failure(
-        summary="Living documentation names code by line number:", violations=report, fix_hint=FIX_HINT
-    )
-
-
-@pytest.mark.arch_guard
-def test_the_baseline_only_shrinks() -> None:
-    """An entry above its page's count is room a new reference would land in unnoticed."""
-    assert_caps_only_shrink(BASELINE, reference_lines, repo_root=REPO_ROOT)
-
-
-@pytest.mark.arch_guard
-def test_every_baseline_entry_is_a_living_page_that_still_needs_one() -> None:
-    assert_capped_files_still_exist(BASELINE, "BASELINE", repo_root=REPO_ROOT)
-    misplaced = sorted(page for page, allowed in BASELINE.items() if allowed < 1 or not is_living_doc(page))
-    assert not misplaced, f"BASELINE entries at zero or for a page the guard does not scan; delete them: {misplaced}"
-
-
-@pytest.mark.arch_guard
-def test_a_page_carries_the_fixme_exactly_while_it_is_baselined() -> None:
-    marked = {rel(path) for path in living_doc_paths() if FIXME_MARKER in path.read_text(encoding="utf-8")}
-    assert_violations_match_allowlist(
-        marked,
-        set(BASELINE),
-        fix_hint=f"A baselined page opens with <!-- {FIXME_MARKER}: ... -->; delete the comment with its entry.",
+    violations = [
+        f"{rel(path)}:{lineno}: {text}"
+        for path in living_doc_paths()
+        for lineno, text in find_references(path.read_text(encoding="utf-8"))
+    ]
+    assert not violations, format_failure(
+        summary="Living documentation names code by line number:", violations=violations, fix_hint=FIX_HINT
     )
