@@ -227,7 +227,9 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
   # The booking's approval runs only on a stored buy. A create that books its order and then
   # cannot store the buy rolls back, so the seller neither asks GAM to approve that order nor
   # tells the buyer anything about its approval. GAM would refuse the approval if asked, which
-  # would send the failed approval webhook. On e2e the configured network numbers its own orders.
+  # would send the failed approval webhook. The create answers a failure it did not classify
+  # after the ad server booked as SERVICE_UNAVAILABLE (create_media_buy's catch-all raises
+  # AdCPAdapterError). On e2e the configured network numbers its own orders.
   @T-UC-002-local-gam-order-approval-not-asked-on-rollback @extension
   Scenario: A create that books its GAM order but cannot store the buy asks no approval and sends no approval webhook
     Given a valid create_media_buy request
@@ -237,7 +239,7 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     And Google Ad Manager refuses the first approval of an order with "OrderActionError.CANNOT_APPROVE_COMPANY_CREDIT_STATUS_NOT_ACTIVE"
     And the seller already stores a buy under "9100001", the id Google Ad Manager gives its next order
     When the Buyer Agent sends the create_media_buy request
-    Then the operation should fail with error code "INTERNAL_ERROR"
+    Then the operation should fail with error code "SERVICE_UNAVAILABLE"
     And Google Ad Manager created one order, "9100001"
     And Google Ad Manager was asked to approve no order
     And the buyer was told nothing by webhook about the approval of an order
