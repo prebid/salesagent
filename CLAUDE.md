@@ -474,8 +474,8 @@ adapter from the tenant's `adapter_config` record, the one source for which ad s
 book products, and `BuyAdapters` asks `get_adapter` for each product and groups the buys by the adapter
 they got (`BuyAdapters(identity, uow).of(buys)`, the rows the caller read on that unit, and `.for_products(products)` for a
 buy being created, each answering the groups and the buys no adapter reaches). The identity is resolved once
-and passed: a request has its own, and work on a stored buy with no request acts as the buy's owner
-(`BuyAdapters.as_owner(owner)`). A tenant id gives ALL its connections, never one:
+and passed: a request has its own, and work on a stored buy with no request names the buy by its id and acts as
+its owner (`BuyAdapters.as_owner(tenant_id, media_buy_id)`). A tenant id gives ALL its connections, never one:
 `seller_connections(tenant_id)` for a seller-wide answer (a union over them), `configured_connections(tenant_id)`
 for seller work, each connection's `seller_adapter()` acting for no buyer, and `route_connection(tenant_id)` for an
 operator route that works on one connection (it raises rather than pick one of several, and refuses a connection that is

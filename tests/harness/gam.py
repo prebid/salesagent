@@ -332,8 +332,8 @@ def _read_back_what_the_network_holds(self: Any, service: str, method: str) -> l
     return _read_back_from_the_configured_network(self, service, method)
 
 
-def stand_in_quota_wait() -> Any:
-    """Near-zero waits for a GAM call the stand-in refuses for quota, room for exactly one.
+def stand_in_retry_wait() -> Any:
+    """Near-zero waits for a GAM call the stand-in refuses with a reason GAM asks to wait out, room for one.
 
     The first wait is 0.5 to 1.5 ms (1 ms, jittered) and the budget 1.5 ms, so the second
     wait never fits: a call the stand-in keeps refusing with ``QuotaError.EXCEEDED_QUOTA``
@@ -400,9 +400,9 @@ class GamSellerMixin:
         The adapter's, a health check's, the approval and sync services': one scenario has
         one GAM network. A seller whose scenario states no report reads a finished, empty one.
         *network_answers* are ``stub_gam_client``'s keywords. A quota refusal the stand-in
-        states is retried as a real one is (``retry_on_quota``), once (``stand_in_quota_wait``).
+        states is retried as a real one is (``retry_while_gam_asks_to_wait``), once (``stand_in_retry_wait``).
         """
-        self._guard("gam quota wait", stand_in_quota_wait().undo)
+        self._guard("gam quota wait", stand_in_retry_wait().undo)
         self.mock["gam_client"].return_value = stub_gam_client(**network_answers)
         self.serve_gam_report_rows(())
 
@@ -933,7 +933,10 @@ class GamSellerMixin:
         return Counter(lookups + calls)
 
     @realize_e2e(
-        e2e_unsupported("a real network keeps no record of the calls it answered, only of the state they left")
+        e2e_unsupported(
+            "a real GAM network keeps no record of the requests it served, so a refused or read-only call "
+            "leaves nothing to read back"
+        )
     )
     def gam_requests_since_sale(self) -> list[str]:
         """What the seller asked of the stand-in GAM network after :meth:`sell_through_gam` made it a GAM seller.
@@ -1043,15 +1046,32 @@ class GamSellerMixin:
         )
         return self._gam_network
 
-    def _recorded_creative_ids(self) -> list[str]:
-        """The GAM ids the seller recorded on the tenant's creatives (``ad_server_creative_id``), read off the server's database."""
+    def _stored_creatives(self) -> list[Any]:
+        """The tenant's creative rows as the seller stored them, read off the server's database."""
         from sqlalchemy import select
 
         from src.core.database.models import Creative
 
         self._session.expire_all()
-        creatives = self._session.scalars(select(Creative).filter_by(tenant_id=self._tenant_id)).all()
-        return [str(c.data["ad_server_creative_id"]) for c in creatives if c.data.get("ad_server_creative_id")]
+        return list(self._session.scalars(select(Creative).filter_by(tenant_id=self._tenant_id)).all())
+
+    def _recorded_creative_ids(self) -> list[str]:
+        """The GAM ids the seller recorded on the tenant's creatives (``ad_server_creative_id``), read off the server's database."""
+        return [
+            str(c.data["ad_server_creative_id"])
+            for c in self._stored_creatives()
+            if c.data.get("ad_server_creative_id")
+        ]
+
+    def stored_creative(self, creative_id: str) -> tuple[str, str | None]:
+        """The status the seller stored for *creative_id*, and the GAM id it recorded for it (None if none).
+
+        Read off the server's database. A push GAM took records GAM's id there
+        (``ad_server_creative_id``); a push refused before GAM was asked records none.
+        """
+        (creative,) = [c for c in self._stored_creatives() if c.creative_id == creative_id]
+        gam_id = creative.data.get("ad_server_creative_id")
+        return creative.status, None if gam_id is None else str(gam_id)
 
     def package_line_item_ids(self) -> list[str | None]:
         """The GAM line item id each package of the tenant's one media buy recorded, in the request's package order.

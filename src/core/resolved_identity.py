@@ -599,26 +599,39 @@ def _resolve_identity(
     )
 
 
-def identity_of(tenant_id: str, principal_id: str, account_id: str) -> AccountIdentity:
-    """Resolution from STORED ids, for server-initiated work. Not for requests.
+def identity_of(tenant_id: str, media_buy_id: str) -> AccountIdentity:
+    """Resolution from a stored buy's owner, for server-initiated work. Not for requests.
 
     A request is resolved by ``_resolve_identity``: the host names the tenant and the
     token names the principal inside it. Some work on a stored buy runs with no request at
     all -- executing it after a human approved it, pushing a creative the seller approved, the
     operations page's metrics, the scheduled delivery report -- and acts on behalf of the
-    row's owner, ON THE ROW'S ACCOUNT. The row carries the same facts the request path
-    derives, as ``tenant_id``, ``principal_id`` and ``account_id``, so this is the same
-    resolution with those ids as its input: load the tenant, load the principal inside it,
-    and load the account through the same access-checked lookup a request goes through. It
-    lives here because this module is the one place an identity is constructed. A row
-    whose tenant or principal is missing is broken seller data, not an authentication
-    outcome, and so is one with no account (``repositories.media_buy.stored_account_of``).
+    buy's owner, ON THE BUY'S ACCOUNT. The buy *media_buy_id* carries the same facts the
+    request path derives, so this is the same resolution with those ids as its input: read
+    the owner off the buy, load the tenant, load the principal inside it, and load the account
+    through the same access-checked lookup a request goes through. It lives here because this
+    module is the one place an identity is constructed. A buy whose tenant or principal is
+    missing is broken seller data, not an authentication outcome.
 
-    Called ONCE, where such a run starts, with no unit of work open (it opens sessions of its
-    own, #1644), and passed from there. Work a request started has the request's identity.
+    The buy is named by its id, so no caller reads a buy only to learn its owner. Called ONCE,
+    where such a run starts, with no unit of work open: the owner is read in a unit that closes
+    before the tenant, principal and account are loaded in sessions of their own (#1644).
+
+    Raises:
+        AdCPMediaBuyNotFoundError: The tenant holds no buy *media_buy_id*.
+        AdCPConfigurationError: The buy's tenant or principal does not load.
     """
     from src.core.auth_utils import get_principal_by_id
-    from src.core.exceptions import AdCPConfigurationError
+    from src.core.database.repositories import MediaBuyUoW
+    from src.core.errors.details import EntityRefDetails
+    from src.core.exceptions import AdCPConfigurationError, AdCPMediaBuyNotFoundError
+
+    with MediaBuyUoW(tenant_id) as uow:
+        assert uow.media_buys is not None
+        buy = uow.media_buys.get_by_id(media_buy_id)
+        if buy is None:
+            raise AdCPMediaBuyNotFoundError(details=EntityRefDetails(media_buy_id=media_buy_id))
+        principal_id, account_id = buy.principal_id, buy.account_id
 
     tenant = TenantContext.load(tenant_id)
     if tenant is None:

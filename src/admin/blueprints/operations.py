@@ -226,8 +226,10 @@ def media_buy_detail(tenant_id, media_buy_id):
 def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any] | None, str | None]:
     """The operations page's delivery metrics for an active or completed buy, or the code that refused them.
 
-    Read as the buy's owner, through the adapter of the buy's products. The page has no buyer's
-    request, so the owner is resolved here, once. A buy that is refused (its owner does not resolve, or its products are gone) answers
+    Read as the buy's owner on the buy's own account, through the adapter of the buy's ad-server
+    connection, so a buy on a sandbox account is read from the simulating adapter, never a live ad
+    server (sandbox.mdx 3.2.7 :232). The page has no buyer's request, so the owner is resolved here,
+    once. A buy that is refused (its owner does not resolve, or its products are gone) answers
     that refusal's code, shown where the metrics would be. Any other failure is logged and the
     page renders without metrics.
     """
@@ -235,7 +237,6 @@ def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any]
 
     from src.core.database.repositories.uow import MediaBuyUoW
     from src.core.exceptions import AdCPSalesAgentError
-    from src.core.resolved_identity import identity_of
     from src.core.schemas import ReportingPeriod
 
     with best_effort(f"Could not fetch delivery metrics for media buy {media_buy_id}"):
@@ -247,12 +248,7 @@ def _delivery_metrics(tenant_id: str, media_buy_id: str) -> tuple[dict[str, Any]
                     return None, None
                 # A date at runtime; the model annotates the column with SQLAlchemy's ``Date`` type.
                 buy_start: Any = buy.start_date
-                owner = buy.principal_id
-                owner_account = buy.account_id
-            identity = identity_of(tenant_id, owner, owner_account)
-            with MediaBuyUoW(tenant_id) as uow:
-                assert uow.media_buys is not None
-                adapter = BuyAdapters(identity, uow).of(uow.media_buys.get_by_ids([media_buy_id])).one().adapter
+            adapter = BuyAdapters.as_owner(tenant_id, media_buy_id).adapter
         except AdCPSalesAgentError as refusal:
             logger.warning(f"Delivery metrics for media buy {media_buy_id} refused: {refusal!r}")
             return None, refusal.error_code

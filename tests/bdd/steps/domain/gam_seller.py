@@ -419,6 +419,18 @@ def given_gam_reported_nothing(ctx: dict, advertiser_id: str) -> None:
 
 
 @given(
+    parsers.parse('the seller reports delivery from Google Ad Manager for the buyer\'s advertiser "{advertiser_id}"')
+)
+def given_gam_reports_delivery(ctx: dict, advertiser_id: str) -> None:
+    """The tenant sells through GAM, for the buyer's advertiser, and GAM's report holds what its network has.
+
+    In process the stand-in network has served no report; on e2e the configured network
+    answers with what it holds.
+    """
+    ctx["env"].sell_through_gam(advertiser_id=advertiser_id, products=())
+
+
+@given(
     parsers.parse(
         "the seller reports delivery from Google Ad Manager, which fails the report job "
         'for the buyer\'s advertiser "{advertiser_id}"'
@@ -1319,11 +1331,76 @@ def then_gam_was_asked_nothing(ctx: dict) -> None:
     assert requests == [], f"expected the seller to ask GAM nothing; it asked {requests}"
 
 
+@then(
+    parsers.re(
+        r"Google Ad Manager read delivery for (?P<gam_ids>\[[^\]]*\]) and the simulator for "
+        r'(?P<sim_ids>\[[^\]]*\]), each acting for the owner of media buy "(?P<owner_buy>[^"]+)" on no account$'
+    )
+)
+def then_delivery_read_by_adapter(ctx: dict, gam_ids: str, sim_ids: str, owner_buy: str) -> None:
+    """The adapters the read built, the buys each was asked about, and the one identity they acted for.
+
+    Read from the factory's construction seam (``DeliveryReader``): each adapter built for the read
+    records the identity it was built for and every buy whose delivery it was asked for. The read
+    names no account, so every adapter acts for the buyer with no account; a buy the buyer cannot
+    reach is asked of no adapter.
+    """
+    from src.adapters import gam, mock
+    from src.core.database.models import MediaBuy
+
+    env = ctx["env"]
+    readers = [reader for reader in env.mock["adapter"].delivery_readers if reader.media_buy_ids]
+    names = {gam.Adapter: "gam", mock.Adapter: "simulator"}
+    read = sorted((names.get(r.adapter_class, repr(r.adapter_class)), sorted(r.media_buy_ids)) for r in readers)
+    expected = sorted(
+        (name, sorted(ids)) for name, ids in (("gam", json.loads(gam_ids)), ("simulator", json.loads(sim_ids))) if ids
+    )
+    assert read == expected, f"expected the adapters to read {expected}; they read {read}"
+    owner = env.get_one(MediaBuy, media_buy_id=owner_buy).principal_id
+    identities = sorted({(r.principal_id, r.account_id) for r in readers}, key=repr)
+    assert identities == [(owner, None)], f"expected every adapter to act for {owner} on no account; got {identities}"
+
+
+@then(
+    parsers.parse(
+        "Google Ad Manager was asked to run {count:d} delivery reports, "
+        'each for the buyer\'s advertiser "{advertiser_id}"'
+    )
+)
+def then_gam_ran_delivery_reports(ctx: dict, count: int, advertiser_id: str) -> None:
+    """GAM's report service ran exactly *count* report jobs, each filtered to the buyer's *advertiser_id*.
+
+    The seller reads one buy's delivery from GAM with one report job for the buyer's advertiser
+    (``GAMReportingService.get_reporting_data``), so the jobs count the buys whose read reached GAM.
+    """
+    filters = [
+        job["reportQuery"]["statement"]["values"]
+        for (job,) in ctx["env"].gam_actions_performed("ReportService", "runReportJob")
+    ]
+    advertisers = [
+        [bound["value"]["value"] for bound in values if bound["key"] == "advertiserId"] for values in filters
+    ]
+    assert advertisers == [[advertiser_id]] * count, (
+        f"expected GAM to run {count} report jobs for advertiser {advertiser_id}; it ran them for {advertisers}"
+    )
+
+
 @then("Google Ad Manager created no creative")
 def then_gam_created_no_creative(ctx: dict) -> None:
     """Nothing reached GAM's CreativeService."""
     created = _creatives_created(ctx)
     assert created == [], f"expected GAM to create no creative; it created {created}"
+
+
+@then(
+    parsers.parse('creative "{creative_id}" is stored as approved, with no Google Ad Manager creative recorded for it')
+)
+def then_creative_stored_approved_unrecorded(ctx: dict, creative_id: str) -> None:
+    """The seller's approval stands, and no push recorded a GAM id on the creative (``stored_creative``)."""
+    stored = ctx["env"].stored_creative(creative_id)
+    assert stored == ("approved", None), (
+        f"expected creative {creative_id!r} stored as approved with no GAM id recorded; it is stored as {stored!r}"
+    )
 
 
 def _licas_created(ctx: dict) -> list[Any]:

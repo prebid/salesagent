@@ -368,10 +368,11 @@ class LimitSettings(BaseSettings):
     media_buy_status_check_interval: int = 60
     adcp_outbound_allow_private: bool = False
     adcp_outbound_backoff_base_seconds: float = Field(default=1.0, gt=0)
-    # The first wait before calling GAM again after QuotaError.EXCEEDED_QUOTA; it doubles
-    # on each further refusal (``retry_on_quota``). 5 s is Google's advice for that fault.
+    # The first wait before calling GAM again after a refusal GAM asks to wait out
+    # (QuotaError.EXCEEDED_QUOTA, CommonError.CONCURRENT_MODIFICATION); it doubles on each
+    # further refusal (``retry_while_gam_asks_to_wait``). 5 s is Google's advice for quota.
     gam_quota_backoff_base_seconds: float = Field(default=5.0, gt=0)
-    # The most one GAM call waits in total while GAM refuses it for quota. A buyer's request
+    # The most one GAM call waits in total while GAM asks it to wait. A buyer's request
     # can make several GAM calls, so this stays well under a client's request timeout.
     gam_quota_retry_budget_seconds: float = Field(default=20.0, gt=0)
     adcp_webhook_delivery_timeout_seconds: float = Field(default=10.0, gt=0)
@@ -779,7 +780,7 @@ class Settings:
 
     @property
     def mock_adapter_counts_as_configured(self) -> bool:
-        """The setup checklist treats the mock adapter as a configured ad server."""
+        """The mock adapter's settings count as configured (``mock.Settings.is_configured``)."""
         return self.testing.adcp_testing
 
     @property

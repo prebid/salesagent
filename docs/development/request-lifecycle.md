@@ -454,20 +454,17 @@ record a failure writes. It is not a field on any identity, and nothing under
 ### Server-initiated work: `identity_of`
 
 Some work runs with no request at all: executing a media buy after a human
-approved it (`src/core/tools/media_buy_create.py:1180`, `:1498`), the delivery
-reporting path (`src/core/tools/media_buy_delivery.py:163`), and an admin
-operations view (`src/admin/blueprints/operations.py:133`). They act on behalf
-of the stored row's owner, and the row carries the same facts the request path
-derives: `tenant_id`, `principal_id`, and sometimes `account_id`.
+approved it, the push of a creative the seller approved, the operations page's
+delivery figures, and the scheduled delivery report. It acts on behalf of the
+stored buy's owner, on the buy's account.
 
-`identity_of(tenant_id, principal_id, account_id=None)`
-(`resolved_identity.py:415-451`) is the same resolution with those ids as its
-input: load the tenant, load the principal inside it, and, when the row names an
-account, load it through the same access-checked lookup a request goes through,
-returning an `AccountIdentity`; otherwise a `ResolvedIdentity`. Overloads make
-the return type static. A missing tenant or principal there is broken seller
-data (`AdCPConfigurationError`), not an authentication outcome. No transport
-calls it.
+`identity_of(tenant_id, media_buy_id)` (`src/core/resolved_identity.py`) is the
+same resolution with the buy's ids as its input: read the owner and account off
+the buy in a unit of work that closes, load the tenant, load the principal
+inside it, and load the account through the same access-checked lookup a
+request goes through, returning an `AccountIdentity`. A missing tenant or
+principal there is broken seller data (`AdCPConfigurationError`), not an
+authentication outcome. No transport calls it.
 
 ### The account the request names
 

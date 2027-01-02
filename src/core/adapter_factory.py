@@ -120,17 +120,18 @@ class UnreadableSettingsError(TenantNotConfiguredError):
 SELLER_REFUSALS = (TenantNotConfiguredError, OperatorRefusal)
 
 
-def get_adapter(identity: ResolvedIdentity, product: Product) -> Adapter:
+def get_adapter(identity: ResolvedIdentity, product: Product, *, sandbox: bool | None = None) -> Adapter:
     """The adapter that serves *product*, acting for *identity*: the one way to one adapter.
 
     Reads the product's connection through the product's own relationships, on the session the
     product was loaded on, so it opens no session of its own: a caller holding a unit of work
     loads the product through that unit and calls this while the unit is open (#1644, #2647).
+    *sandbox* is as :meth:`AdServerConnection.adapter` takes it.
 
     Raises:
         TenantNotConfiguredError: The product's connection is refused (:meth:`AdServerConnection._of`).
     """
-    return AdServerConnection.of_product(product).adapter(identity)
+    return AdServerConnection.of_product(product).adapter(identity, sandbox=sandbox)
 
 
 @dataclass(frozen=True)
@@ -179,9 +180,13 @@ class AdServerConnection:
         """
         return cls._of(tenant_id, unsaved_record(tenant_id, adapter_id_of(settings), settings))
 
-    def adapter(self, identity: PublicIdentity) -> Adapter:
-        """The adapter of this connection, acting for *identity*: a buyer, or the seller itself."""
-        return _build(identity, self._config)
+    def adapter(self, identity: PublicIdentity, *, sandbox: bool | None = None) -> Adapter:
+        """The adapter of this connection, acting for *identity*: a buyer, or the seller itself.
+
+        *sandbox* is the account the work is on, when that is a stored buy's own
+        (:class:`BuyAdapters`); otherwise the request's account decides.
+        """
+        return _build(identity, self._config, sandbox=identity.in_sandbox if sandbox is None else sandbox)
 
     def seller_adapter(self) -> Adapter:
         """The adapter of this connection acting for the seller itself, for work no buyer asked for.
@@ -505,13 +510,25 @@ def inventory_syncing_sellers() -> Sellers:
     return seller_ad_servers_doing(lambda capabilities: capabilities.supports_inventory_sync)
 
 
+def connections_configured(connections: Iterable[AdServerConnection]) -> bool:
+    """Whether every one of a seller's *connections* is configured: THE readiness rule.
+
+    The setup gate asks it through :func:`seller_configured`, and the setup checklist of the
+    connections it already holds (``Sellers.connections``).
+
+    Raises:
+        UnreadableSettingsError: A connection's settings do not validate.
+    """
+    return all(connection.configured for connection in connections)
+
+
 def seller_configured(tenant_id: str) -> bool:
     """Whether every ad-server connection of the seller is configured: the seller-wide readiness answer.
 
     Raises:
         TenantNotConfiguredError: As :func:`seller_connections`, and when settings do not validate.
     """
-    return all(connection.configured for connection in seller_connections(tenant_id))
+    return connections_configured(seller_connections(tenant_id))
 
 
 def seller_inventory_sync(tenant_id: str) -> InventorySync:
@@ -612,23 +629,60 @@ class BuyAdapters:
 
     A buy has no adapter of its own. Its packages book products, each product gets its adapter
     from :func:`get_adapter`, and :func:`_grouped` groups the buys by the adapter they got (the
-    product's connection key). One identity per call:
+    product's connection key, and whether the work is on a sandbox account). One identity per call:
 
     :meth:`of` takes the stored buy rows the caller read and :meth:`for_products` the products of a
     buy being created, on the caller's open unit of work, whose session loads the packages, the
     products and the record each is read through (#1644, #2647). The adapters outlive the unit: an
     adapter holds no session.
 
-    The identity is the caller's, and this class resolves none. A buyer's request has its own. Work
-    on a stored buy with no request (the approval, the push after a creative's approval, the
-    operations page) resolves the buy's owner once where it starts (``identity_of``), with nothing
-    open, and passes it here. A sandbox account is decided by that identity.
+    The identity is the caller's. A buyer's request has its own. Work on a stored buy with no
+    request (the approval, the push after a creative's approval) acts as the buy's owner, resolved
+    once where the work starts from the buy's id (:meth:`as_owner`). A flow on one stored buy for a
+    request asks :meth:`stored`.
     """
 
     def __init__(self, identity: ResolvedIdentity, uow: MediaBuyUoW | AdminCreativeUoW):
         assert uow.media_buys is not None and uow.products is not None, "BuyAdapters needs an open unit of work"
         self._identity = identity
         self._uow = uow
+
+    @classmethod
+    def stored(cls, identity: ResolvedIdentity, media_buy_id: str) -> BuyGroup:
+        """The one group of work on the stored buy *media_buy_id*, acting for *identity*.
+
+        The entry for a flow on one stored buy that a request started. It reads the buy in a unit
+        of its own, so call it with none open, after the identity was resolved with none open
+        (#1644). The adapter outlives the unit.
+
+        Raises:
+            AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server
+                (:meth:`StoredBuys.one`).
+            AdCPInternalError: The buy reached more than one ad-server connection.
+            AdCPConfigurationError: Its connection's adapter cannot be built.
+        """
+        # Call-time import: tests patch src.core.database.repositories.MediaBuyUoW.
+        from src.core.database.repositories import MediaBuyUoW
+
+        with MediaBuyUoW(identity.tenant_id) as uow:
+            assert uow.media_buys is not None
+            return cls(identity, uow).of(uow.media_buys.get_by_ids([media_buy_id])).one()
+
+    @classmethod
+    def as_owner(cls, tenant_id: str, media_buy_id: str) -> BuyGroup:
+        """The one group of work on the stored buy *media_buy_id*, acting for its owner on its account.
+
+        For work on a stored buy that no request started (the approval, the push after a
+        creative's approval). The caller names the buy and reads nothing: the owner is read and
+        resolved once (:func:`~src.core.resolved_identity.identity_of`), and the buy grouped in a
+        unit that opens after that one closed, so call it with none open (#1644).
+
+        Raises:
+            As :meth:`stored` and :func:`~src.core.resolved_identity.identity_of`.
+        """
+        from src.core.resolved_identity import identity_of
+
+        return cls.stored(identity_of(tenant_id, media_buy_id), media_buy_id)
 
     def of(self, buys: Sequence[MediaBuy]) -> StoredBuys:
         """The stored *buys*, grouped by the products their packages book, acting for this caller.
@@ -657,14 +711,18 @@ class BuyAdapters:
                 sorted({pid for ids in product_ids_of.values() for pid in ids})
             )
         }
-        rows: list[tuple[str | None, Product]] = []
+        # A stored buy's own account decides sandbox, whatever account the request names: a read
+        # naming none reaches buys on every account (sandbox.mdx 3.2.7 :11 "Sandbox is
+        # account-level, not per-request").
+        sandbox_of = {buy.media_buy_id: bool(buy.account.sandbox) for buy in buys}
+        rows: list[tuple[str | None, Product, bool]] = []
         unreached: list[UnreachedBuy] = []
         for media_buy_id, product_ids in product_ids_of.items():
             products = [held[product_id] for product_id in product_ids if product_id in held]
             if not products:
                 unreached.append(UnreachedBuy(media_buy_id, UnreachedCause.NO_PRODUCT_HELD))
                 continue
-            rows.extend((media_buy_id, product) for product in products)
+            rows.extend((media_buy_id, product, sandbox_of[media_buy_id]) for product in products)
         return StoredBuys(
             groups=_grouped(self._identity, rows), unreached=tuple(unreached), requested=tuple(product_ids_of)
         )
@@ -675,30 +733,32 @@ class BuyAdapters:
         Raises:
             AdCPConfigurationError: A connection's adapter cannot be built.
         """
-        return StoredBuys(groups=_grouped(self._identity, ((None, product) for product in products)))
+        sandbox = self._identity.in_sandbox
+        return StoredBuys(groups=_grouped(self._identity, ((None, product, sandbox) for product in products)))
 
 
-def _grouped(identity: ResolvedIdentity, rows: Iterable[tuple[str | None, Product]]) -> tuple[BuyGroup, ...]:
-    """Group (media_buy_id, product) rows by the adapter each product gets, acting for *identity*.
+def _grouped(identity: ResolvedIdentity, rows: Iterable[tuple[str | None, Product, bool]]) -> tuple[BuyGroup, ...]:
+    """Group (media_buy_id, product, sandbox) rows by the adapter each product gets, acting for *identity*.
 
-    Each product's adapter is :func:`get_adapter`'s, decided by the product's connection key, so
-    the rows are grouped by that key, and :func:`get_adapter` is asked once per group: a read over
-    many buys on one connection builds one ad-server client. A buy whose products span keys lands
-    in each key's group (#2483 books it across them). A row with no buy id (a buy being created)
-    adds no id.
+    Each product's adapter is :func:`get_adapter`'s, decided by the product's connection key and
+    the sandbox the work is on, so the rows are grouped by that pair, and :func:`get_adapter` is
+    asked once per group: a read over many buys on one connection builds one ad-server client. Buys
+    on a sandbox account and on a live one under one key are two groups: the simulator answers the
+    first, the ad server the second. A buy whose products span keys lands in each key's group
+    (#2483 books it across them). A row with no buy id (a buy being created) adds no id.
     """
-    adapters: dict[ConnectionKey, Adapter] = {}
-    buys: dict[ConnectionKey, dict[str, None]] = {}
-    for media_buy_id, product in rows:
-        key = _key(product)
-        if key not in adapters:
-            adapters[key] = get_adapter(identity, product)
-            buys[key] = {}
+    adapters: dict[tuple[ConnectionKey, bool], Adapter] = {}
+    buys: dict[tuple[ConnectionKey, bool], dict[str, None]] = {}
+    for media_buy_id, product, sandbox in rows:
+        group = (_key(product), sandbox)
+        if group not in adapters:
+            adapters[group] = get_adapter(identity, product, sandbox=sandbox)
+            buys[group] = {}
         if media_buy_id is not None:
-            buys[key][media_buy_id] = None
+            buys[group][media_buy_id] = None
     return tuple(
-        BuyGroup(key=key, identity=identity, adapter=adapter, media_buy_ids=tuple(buys[key]))
-        for key, adapter in adapters.items()
+        BuyGroup(key=key, identity=identity, adapter=adapter, media_buy_ids=tuple(buys[key, sandbox]))
+        for (key, sandbox), adapter in adapters.items()
     )
 
 
@@ -707,12 +767,14 @@ def _key(product: Product) -> ConnectionKey:
     return ConnectionKey(product.tenant_id)
 
 
-def _build(identity: PublicIdentity, config: AdapterConfig) -> Adapter:
+def _build(identity: PublicIdentity, config: AdapterConfig, *, sandbox: bool) -> Adapter:
     """The one constructor: the adapter *config* names, acting for *identity*.
 
-    THE ACCOUNT DECIDES FIRST. A request naming a SANDBOX account is answered by the simulating
+    THE ACCOUNT DECIDES FIRST. Work on a SANDBOX account (*sandbox*) is answered by the simulating
     adapter whatever ad server the record names, and the short-circuit sits above every
     adapter's construction, so a sandbox account cannot reach a live ad server by construction.
+    The account is a stored buy's own for work on it, and the request's for a buy being created
+    and for seller-wide work (:meth:`AdServerConnection.adapter`).
     Pinned AdCP ``docs/media-buy/advanced-topics/sandbox.mdx`` (3.2.7):
 
     * :11 "Sandbox is account-level, not per-request. Once a request references a sandbox
@@ -733,9 +795,9 @@ def _build(identity: PublicIdentity, config: AdapterConfig) -> Adapter:
         AdCPConfigurationError: The record's settings do not validate.
     """
     module = _module(config)
-    if identity.in_sandbox:
+    if sandbox:
         logger.info(
-            "[ADAPTER_SELECT] the request names a sandbox account: answering with the simulating "
+            "[ADAPTER_SELECT] the work is on a sandbox account: answering with the simulating "
             "adapter instead of the tenant's configured %r",
             config.adapter_type,
         )
