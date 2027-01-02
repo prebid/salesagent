@@ -660,6 +660,7 @@ def _fetch_creative_approvals(
     assignment_stmt = select(CreativeAssignment).where(
         CreativeAssignment.tenant_id == tenant_id,
         CreativeAssignment.media_buy_id.in_(media_buy_ids),
+        CreativeAssignment.current(),
     )
     assignments: Sequence[CreativeAssignment] = session.scalars(assignment_stmt).all()
 

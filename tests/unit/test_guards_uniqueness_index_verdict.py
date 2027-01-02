@@ -316,11 +316,14 @@ def test_every_precheck_handles_the_index_verdict():
 #: separately declared and separately enforced.
 EXPECTED_DECLARED_TUPLES = 20
 EXPECTED_DECLARED_MODELS = 17
-EXPECTED_FORM_COUNTS = {"unique-constraint": 12, "unique-index": 5, "column-unique": 3}
+EXPECTED_FORM_COUNTS = {"unique-constraint": 11, "unique-index": 6, "column-unique": 3}
 
 #: Excluded, never truncated — the column subset these name is NOT unique in the DB.
+#: ``uq_creative_assignment_current`` is unique among the assignments in force only: removed
+#: ones are archived beside them (``creative_assignments.removed_at``).
 EXPECTED_UNUSABLE = {
     ("Account", "uq_accounts_natural_key"),
+    ("CreativeAssignment", "uq_creative_assignment_current"),
     ("MediaBuy", "idx_media_buys_idempotency_key"),
 }
 

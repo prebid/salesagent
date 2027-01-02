@@ -13,6 +13,7 @@ from typing import Any
 from src.core.errors.details import ErrorProblem
 from src.core.exceptions import AdCPSalesAgentError, problems_refusal
 from src.core.schemas import AssetStatus
+from src.core.stored_package import StoredPackage
 from src.core.traffic_carrier import AdapterCreativeAsset, PackageAssignmentDict, creative_requires_upload
 
 from ..creative_plan import (
@@ -184,7 +185,7 @@ class GAMCreativesManager:
 
                 assert gam_creative_id is not None, "an uploaded or reused creative has a GAM id"
                 # Associate creative with line items (includes placement targeting if configured)
-                self._associate_creative_with_line_items(
+                turned_off = self._associate_creative_with_line_items(
                     gam_creative_id,
                     asset,
                     lica_service,
@@ -195,10 +196,7 @@ class GAMCreativesManager:
                         plans, None if asset.get("platform_creative_id") else plan.creative["size"]
                     ),
                 )
-                # Content that changed was held from serving while it was under review
-                # (``set_creative_serving``); its approval is what this push carries.
-                if asset.get("platform_creative_outdated"):
-                    self.set_creative_serving(str(gam_creative_id), serving=True)
+                self._serve_after_push(str(gam_creative_id), asset, turned_off)
 
                 created_asset_statuses.append(_approved(asset["creative_id"], str(gam_creative_id)))
 
@@ -294,6 +292,20 @@ class GAMCreativesManager:
             by_line_item[line_item_id] = [] if sizes == [creative_size] else sizes
         return by_line_item
 
+    def _serve_after_push(self, gam_creative_id: str, asset: AdapterCreativeAsset, turned_off: Sequence[str]) -> None:
+        """Turn on what the push makes servable again.
+
+        Content that changed was held from serving on every association while it was under
+        review (``set_creative_serving``); its approval is what this push carries. Otherwise an
+        association turned off when its assignment was removed serves again once the creative
+        is assigned to that line item again (*turned_off*).
+        """
+        if asset.get("platform_creative_outdated"):
+            self.set_creative_serving(gam_creative_id, serving=True)
+            return
+        for line_item_id in turned_off:
+            self._set_associations_serving(gam_creative_id, line_item_id, serving=True)
+
     def set_creative_serving(self, gam_creative_id: str, *, serving: bool) -> None:
         """Activate or deactivate every line item creative association of a GAM creative.
 
@@ -305,15 +317,39 @@ class GAMCreativesManager:
         tried this against real GAM. Ceiling: one page of the statement builder's default
         limit (500) associations.
         """
+        self._set_associations_serving(gam_creative_id, None, serving=serving)
+
+    def set_creative_serving_on_packages(
+        self, gam_creative_id: str, packages: Sequence[StoredPackage], /, *, serving: bool
+    ) -> None:
+        """Activate or deactivate a GAM creative's association with each package's line item, and no other.
+
+        The statement names the creative and the package's line item, so the creative's other
+        associations keep their status. A package with no line item has no association.
+        """
+        for package in packages:
+            if package.platform_line_item_id is not None:
+                self._set_associations_serving(gam_creative_id, package.platform_line_item_id, serving=serving)
+
+    def _set_associations_serving(self, gam_creative_id: str, line_item_id: str | None, *, serving: bool) -> None:
+        """Apply the serving action to the creative's associations, on *line_item_id* alone when given."""
         lica_service = self.client_manager.get_service("LineItemCreativeAssociationService")
         statement = (
             self.client_manager.get_statement_builder()
-            .Where("creativeId = :creativeId")
+            .Where(
+                "creativeId = :creativeId"
+                if line_item_id is None
+                else "creativeId = :creativeId AND lineItemId = :lineItemId"
+            )
             .WithBindVariable("creativeId", int(gam_creative_id))
         )
+        if line_item_id is not None:
+            statement = statement.WithBindVariable("lineItemId", int(line_item_id))
         action = "ActivateLineItemCreativeAssociations" if serving else "DeactivateLineItemCreativeAssociations"
         lica_service.performLineItemCreativeAssociationAction({"xsi_type": action}, statement.ToStatement())
-        logger.info(f"{action} for GAM creative {gam_creative_id}")
+        logger.info(
+            f"{action} for GAM creative {gam_creative_id}" + (f" on line item {line_item_id}" if line_item_id else "")
+        )
 
     def _get_line_item_placeholders(self, media_buy_id: str, line_item_service) -> dict[str, list]:
         """The creative placeholders of each line item in an order, keyed by line item id.
@@ -404,6 +440,31 @@ class GAMCreativesManager:
                 # Weights will still be set on LICAs even if rotation type update fails
                 logger.error(f"Failed to update rotation type for line item {line_item_id}: {e}", exc_info=True)
 
+    def _held_associations(self, gam_creative_id: str, asset: AdapterCreativeAsset, lica_service) -> dict[str, str]:
+        """The line items GAM already holds the creative on, each with its association's status.
+
+        A creative GAM held before this push may already be on some of the line items: GAM is
+        asked, and only the missing associations are created. The statement names the creative
+        and the line item is matched as a string, because GAM ids arrive as numbers or strings.
+        An association GAM reports with no status is ACTIVE, as GAM creates it. Ceiling: one page,
+        the statement builder's default limit (500). An association past it is not seen, its
+        create is sent again, and the asset comes back failed; a creative on more line items
+        than that needs paging.
+        """
+        if not asset.get("platform_creative_id"):
+            return {}
+        statement = (
+            self.client_manager.get_statement_builder()
+            .Where("creativeId = :creativeId")
+            .WithBindVariable("creativeId", int(gam_creative_id))
+        )
+        page = lica_service.getLineItemCreativeAssociationsByStatement(statement.ToStatement())
+        return {
+            str(a["lineItemId"]): a["status"] if "status" in a else "ACTIVE"
+            for a in getattr(page, "results", None) or []
+            if str(a["creativeId"]) == str(gam_creative_id)
+        }
+
     def _associate_creative_with_line_items(
         self,
         gam_creative_id: str,
@@ -411,8 +472,11 @@ class GAMCreativesManager:
         lica_service,
         placement_targeting_map: dict[str, str] | None = None,
         lica_sizes: dict[str, list[dict[str, int]]] | None = None,
-    ) -> None:
+    ) -> list[str]:
         """Associate creative with those of its assigned line items it is not on yet.
+
+        Returns the assigned line items whose association GAM holds as inactive, which the
+        push turns on again.
 
         Supports creative rotation weights. When weights differ from the default (100),
         the weight is passed to GAM's manualCreativeRotationWeight field for MANUAL rotation.
@@ -431,26 +495,14 @@ class GAMCreativesManager:
                 "Overrides the value set for Creative.size" (Ad Manager API v202608). A line
                 item with none states none.
         """
-        # A creative GAM held before this call may already be on some of these line items:
-        # GAM is asked, and only the missing associations are created. The statement names
-        # the creative and the line item is matched here, as strings, because GAM ids arrive
-        # as numbers or strings. Ceiling: one page, the statement builder's default limit
-        # (500). An association past it is not seen, its create is sent again, and the asset
-        # comes back failed; a creative on more line items than that needs paging. An
-        # inactive association counts as held.
-        held: set[tuple[str, str]] = set()
-        if asset.get("platform_creative_id"):
-            statement = (
-                self.client_manager.get_statement_builder()
-                .Where("creativeId = :creativeId")
-                .WithBindVariable("creativeId", int(gam_creative_id))
-            )
-            page = lica_service.getLineItemCreativeAssociationsByStatement(statement.ToStatement())
-            held = {(str(a["creativeId"]), str(a["lineItemId"])) for a in getattr(page, "results", None) or []}
+        held = self._held_associations(gam_creative_id, asset, lica_service)
 
+        turned_off: list[str] = []
         for line_item_id, weight in _line_item_weights(asset.get("package_assignments", [])):
-            if (str(gam_creative_id), line_item_id) in held:
+            if line_item_id in held:
                 logger.info(f"Creative {gam_creative_id} is already on line item {line_item_id}")
+                if held[line_item_id] == "INACTIVE":
+                    turned_off.append(line_item_id)
                 continue
 
             targeting_name, first_placement_id = _placement_targeting_name(asset, placement_targeting_map)
@@ -485,3 +537,4 @@ class GAMCreativesManager:
             except Exception as e:
                 logger.error(f"Failed to associate creative {gam_creative_id} with line item {line_item_id}: {e}")
                 raise
+        return turned_off

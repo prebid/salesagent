@@ -151,6 +151,7 @@ def media_buy_detail(tenant_id, media_buy_id):
             .join(Creative, CreativeAssignment.creative_id == Creative.creative_id)
             .filter(CreativeAssignment.media_buy_id == media_buy_id)
             .filter(CreativeAssignment.tenant_id == tenant_id)
+            .filter(CreativeAssignment.current())
             .order_by(CreativeAssignment.package_id, CreativeAssignment.created_at)
         )
         assignment_results = db_session.execute(stmt).all()

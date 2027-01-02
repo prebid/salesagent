@@ -535,38 +535,43 @@ class TestAssignmentRepoCreate:
         assert result.weight == 100
 
 
-class TestAssignmentRepoDelete:
-    """delete() — removes assignment by ID."""
+class TestAssignmentRepoRemove:
+    """remove() archives an assignment; the package's current creatives exclude it, its history keeps it."""
 
-    def test_deletes_existing(self, integration_db):
-        """Covers: UC-006-DELETE-MISSING-01 — returns True when found and deleted."""
+    def test_removed_assignment_is_archived_and_a_reassignment_is_a_new_row(self, integration_db):
+        """Internal: ASSIGN-REMOVE-01 — removing stamps removed_at; assigning again adds a row.
+
+        update_media_buy.mdx (v3.2.7) remove_creative omits the creative from the package's
+        replacement payload. The removed period stays recorded, so a creative assigned again
+        has one archived row and one current row, which the partial unique index on the
+        current assignments allows.
+        """
         with _RepoEnv() as env:
             tenant = TenantFactory(tenant_id="test_tenant")
             principal = PrincipalFactory(tenant=tenant, principal_id="p1")
-            creative = CreativeFactory(tenant=tenant, principal=principal, creative_id="c1")
+            CreativeFactory(tenant=tenant, principal=principal, creative_id="c1")
             media_buy = MediaBuyFactory(tenant=tenant, principal=principal)
             pkg = MediaPackageFactory(media_buy=media_buy)
-            assignment = CreativeAssignmentFactory(
-                tenant_id=tenant.tenant_id,
-                creative_id=creative.creative_id,
-                principal_id=principal.principal_id,
-                media_buy_id=media_buy.media_buy_id,
-                package_id=pkg.package_id,
+
+            session = env.get_session()
+            repo = CreativeAssignmentRepository(session, "test_tenant")
+            first = repo.create(
+                media_buy_id=media_buy.media_buy_id, package_id=pkg.package_id, creative_id="c1", principal_id="p1"
             )
-            aid = assignment.assignment_id
+            session.flush()
+            repo.remove(first)
+            session.flush()
+            current_after_removal = repo.get_by_media_buy_and_package(media_buy.media_buy_id, pkg.package_id)
+            second = repo.create(
+                media_buy_id=media_buy.media_buy_id, package_id=pkg.package_id, creative_id="c1", principal_id="p1"
+            )
+            session.flush()
+            current = repo.get_by_media_buy_and_package(media_buy.media_buy_id, pkg.package_id)
+            history = repo.package_history(media_buy.media_buy_id, pkg.package_id)
 
-            session = env.get_session()
-            repo = CreativeAssignmentRepository(session, "test_tenant")
-            result = repo.delete(aid)
-
-        assert result is True
-
-    def test_returns_false_when_not_found(self, integration_db):
-        """Internal: ASSIGN-DELETE-02 — returns False when not found."""
-        with _RepoEnv() as env:
-            TenantFactory(tenant_id="test_tenant")
-            session = env.get_session()
-            repo = CreativeAssignmentRepository(session, "test_tenant")
-            result = repo.delete("nonexistent")
-
-        assert result is False
+        assert current_after_removal == []
+        assert [a.assignment_id for a in current] == [second.assignment_id]
+        assert [(a.assignment_id, a.removed_at is not None) for a in history] == [
+            (first.assignment_id, True),
+            (second.assignment_id, False),
+        ]

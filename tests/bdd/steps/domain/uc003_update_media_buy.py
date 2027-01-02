@@ -1533,6 +1533,7 @@ def then_package_has_creative_assignments(ctx: dict, package_id: str, expected_i
             select(CreativeAssignment).filter_by(
                 media_buy_id=mb.media_buy_id,
                 package_id=real_pkg_id,
+                removed_at=None,
                 tenant_id=tenant.tenant_id,
             )
         ).all()
@@ -1554,10 +1555,13 @@ def then_package_has_creative_assignments(ctx: dict, package_id: str, expected_i
 
 @then(parsers.parse("the old assignments [{old_ids}] should be removed"))
 def then_old_assignments_removed(ctx: dict, old_ids: str) -> None:
-    """Assert the old creative assignments are no longer present on the package.
+    """Assert the old creative assignments are no longer in force on the package, and are archived.
 
     Complements the 'should have creative assignments' step by explicitly
-    verifying the old IDs were removed, not just that new ones were added.
+    verifying the old IDs were removed, not just that new ones were added. A removed
+    assignment is archived with the time it was removed, never deleted. The columns are read
+    as values, so an assignment the env's session loaded before the update is read as the
+    update left it.
     """
     from sqlalchemy import select
 
@@ -1570,20 +1574,25 @@ def then_old_assignments_removed(ctx: dict, old_ids: str) -> None:
     assert pkg_obj is not None, "No existing_package in ctx — cannot verify old assignments removed"
 
     with db_session(ctx) as session:
-        assignments = session.scalars(
-            select(CreativeAssignment).filter_by(
+        rows = session.execute(
+            select(CreativeAssignment.creative_id, CreativeAssignment.removed_at).filter_by(
                 media_buy_id=mb.media_buy_id,
                 package_id=pkg_obj.package_id,
                 tenant_id=tenant.tenant_id,
             )
         ).all()
-        actual_ids = {a.creative_id for a in assignments}
+        current_ids = {creative_id for creative_id, removed_at in rows if removed_at is None}
+        archived_ids = {creative_id for creative_id, removed_at in rows if removed_at is not None}
 
     removed_ids = {cid.strip() for cid in old_ids.split(",")}
-    still_present = removed_ids & actual_ids
+    still_present = removed_ids & current_ids
     assert not still_present, (
         f"Old creative assignments should be removed but still present: {sorted(still_present)}. "
-        f"Current assignments: {sorted(actual_ids)}"
+        f"Current assignments: {sorted(current_ids)}"
+    )
+    assert removed_ids <= archived_ids, (
+        f"Removed creative assignments should stay recorded with their removal time: "
+        f"{sorted(removed_ids - archived_ids)} are not in the package's history {sorted(archived_ids)}"
     )
 
 

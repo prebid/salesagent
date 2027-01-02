@@ -500,11 +500,19 @@ def _requested_actions(req: UpdateMediaBuyRequest) -> list[str]:
 
 
 def _replace_package_assignments(
-    uow: "MediaBuyUoW", media_buy_id: str, package_id: str, keep: set[str], *, inline: bool = False
+    uow: "MediaBuyUoW",
+    identity: AccountIdentity,
+    media_buy_id: str,
+    package_id: str,
+    keep: set[str],
+    *,
+    inline: bool = False,
 ) -> set[str]:
-    """Drop each assignment of *package_id* that *keep* does not name, within the set replaced.
+    """Remove each assignment of *package_id* that *keep* does not name, within the set replaced.
 
-    Returns the creative ids the package was assigned before the drop. The three package
+    A removed assignment is archived (``CreativeAssignmentRepository.remove`` stamps
+    ``removed_at``), never deleted, so what the creative delivered on the package stays
+    answerable. Returns the creative ids the package was assigned before the drop. The three package
     fields that set a package's creatives each REPLACE a set (package-update.json):
     ``creative_ids`` and ``creative_assignments`` ("Replace creative assignments for this
     package ... Uses replacement semantics") replace every assignment; the inline
@@ -515,16 +523,48 @@ def _replace_package_assignments(
     an assignment". So the inline replacement leaves a library assignment in place, and
     marks the rows it keeps as inline, the ones the sync just created among them. One drop
     rule for all three, so a fix to it cannot reach one field and miss another.
+
+    A dropped creative the ad server holds stops serving on the package's line item once this
+    unit commits (:func:`~src.core.tools.media_buy_create.stop_creative_on_package`):
+    update_media_buy.mdx (v3.2.7) names the removal ``remove_creative``, "Creative omitted from
+    ``packages[].creatives[]`` and/or ``packages[].creative_assignments`` on a replacement
+    payload".
     """
     assert uow.assignments is not None
+    assert uow.creatives is not None
+    assert uow.media_buys is not None
     existing = uow.assignments.get_by_media_buy_and_package(media_buy_id, package_id)
     for assignment in existing:
         if assignment.creative_id in keep:
             if inline:
                 assignment.inline = True
         elif assignment.inline or not inline:
-            uow.assignments.delete_row(assignment)
+            uow.assignments.remove(assignment)
+            creative = uow.creatives.get_by_id(assignment.creative_id, assignment.principal_id)
+            ad_server_creative_id = (creative.data or {}).get("ad_server_creative_id") if creative else None
+            if ad_server_creative_id:
+                _stop_at_ad_server_after_commit(uow, identity, media_buy_id, package_id, str(ad_server_creative_id))
     return {assignment.creative_id for assignment in existing}
+
+
+def _stop_at_ad_server_after_commit(
+    uow: "MediaBuyUoW", identity: AccountIdentity, media_buy_id: str, package_id: str, ad_server_creative_id: str
+) -> None:
+    """Queue the ad server stop of a removed assignment for when this update commits."""
+    assert uow.media_buys is not None
+
+    def _stop() -> None:
+        from src.core.tools.media_buy_create import stop_creative_on_package
+
+        # structural-guard: nested-unit-of-work - after_commit runs this once the unit that committed has closed
+        stop_creative_on_package(
+            identity=identity,
+            media_buy_id=media_buy_id,
+            package_id=package_id,
+            ad_server_creative_id=ad_server_creative_id,
+        )
+
+    uow.media_buys.after_commit(_stop, label="removed_assignment_ad_server_stop")
 
 
 def _patched_overlay(package: MediaPackage | None, overlay: TargetingInput) -> TargetingInput:
@@ -1274,7 +1314,7 @@ def _update_media_buy_impl(
                         # Replace: drop the assignments not requested, then add the new ones.
                         requested_ids = set(pkg_update.creative_ids)
                         existing_creative_ids = _replace_package_assignments(
-                            uow, actual_media_buy_id, pkg_update.package_id, requested_ids
+                            uow, identity, actual_media_buy_id, pkg_update.package_id, requested_ids
                         )
                         added_ids = requested_ids - existing_creative_ids
 
@@ -1413,6 +1453,7 @@ def _update_media_buy_impl(
                         # creative_ids / creative_assignments set -- are left as they are.
                         _replace_package_assignments(
                             uow,
+                            identity,
                             inline_media_buy_id,
                             pkg_update.package_id,
                             {c.creative_id for c in pkg_update.creatives},
@@ -1495,6 +1536,7 @@ def _update_media_buy_impl(
                         # in the new list, matching the creative_ids handler pattern.
                         _replace_package_assignments(
                             uow,
+                            identity,
                             actual_media_buy_id,
                             pkg_update.package_id,
                             {ca.creative_id for ca in pkg_update.creative_assignments},

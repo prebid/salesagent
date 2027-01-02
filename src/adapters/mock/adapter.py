@@ -124,8 +124,9 @@ class _SimulatedCreativesManager:
     """The simulator's creative service: what core asks of an ad server's creative manager.
 
     Core pushes a creative to a booked order through ``adapter.creative_trafficker`` (the
-    seller's approval of a buy or of a creative) and holds one through
-    ``set_creative_serving``. A sandbox account is answered by this simulator whatever ad
+    seller's approval of a buy or of a creative), holds one through ``set_creative_serving``,
+    and stops one on a package it was removed from through ``set_creative_serving_on_packages``.
+    A sandbox account is answered by this simulator whatever ad
     server the seller runs (``adapter_factory._build``), and sandbox.mdx (v3.2.7) :235 asks
     for "realistic response shapes with simulated data", so when that ad server traffics
     creatives the simulator answers both: the upload through its own
@@ -146,6 +147,12 @@ class _SimulatedCreativesManager:
 
     def set_creative_serving(self, ad_server_creative_id: str, *, serving: bool) -> None:
         self._adapter.log(f"Simulated: creative {ad_server_creative_id} serving set to {serving}")
+
+    def set_creative_serving_on_packages(
+        self, ad_server_creative_id: str, packages: Sequence[StoredPackage], /, *, serving: bool
+    ) -> None:
+        package_ids = ", ".join(package.package_id for package in packages)
+        self._adapter.log(f"Simulated: creative {ad_server_creative_id} serving set to {serving} on {package_ids}")
 
 
 class Adapter(AdServerAdapter[Settings]):

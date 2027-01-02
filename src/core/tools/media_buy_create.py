@@ -1369,7 +1369,9 @@ def execute_approved_media_buy(
             from src.core.database.models import CreativeAssignment
 
             # Get all creative assignments for this media buy
-            stmt_assignments = select(CreativeAssignment).filter_by(media_buy_id=media_buy_id)
+            stmt_assignments = (
+                select(CreativeAssignment).filter_by(media_buy_id=media_buy_id).where(CreativeAssignment.current())
+            )
             assignments = session.scalars(stmt_assignments).all()
 
             if assignments:
@@ -1571,14 +1573,14 @@ def execute_approved_media_buy(
 def _creative_trafficker(adapter: Adapter, *, skip_unavailable_as: str | None = None) -> "CreativeTrafficker | None":
     """The service that takes creatives onto *adapter*'s booked orders, or None when it takes none.
 
-    The one place core decides creative trafficking, for the approval's upload, the push and
-    the hold. An ad server that takes no creatives onto its orders (the mock) answers
-    None, and the caller has nothing to do. A sandbox account's simulator carries the fact of
-    the ad server it stands in for (``adapter_factory._build``).
+    The one place core decides creative trafficking, for the approval's upload, the push, the
+    hold and the stop of a removed assignment. An ad server that takes no creatives onto its
+    orders (the mock) answers None, and the caller has nothing to do. A sandbox account's
+    simulator carries the fact of the ad server it stands in for (``adapter_factory._build``).
 
     An ad server that takes creatives through an adapter that cannot upload them (GAM with no
     advertiser) is refused, for the push, which reports it to the seller. A caller that goes on
-    without the upload (the approval, as on main, and the hold) names its work in
+    without the upload (the approval, as on main, the hold and the stop) names its work in
     *skip_unavailable_as*: the refusal is logged under that label and answered as None.
 
     Raises:
@@ -1881,6 +1883,51 @@ def hold_creative_at_ad_server(*, identity: AccountIdentity, creative_id: str, a
     except Exception as e:
         logger.error(
             log_safe(f"[HOLD] Ad server creative {ad_server_creative_id} not held from serving during review: {e}"),
+            exc_info=True,
+        )
+
+
+def stop_creative_on_package(
+    *, identity: AccountIdentity, media_buy_id: str, package_id: str, ad_server_creative_id: str
+) -> None:
+    """Stop the ad server serving a creative on the package it was removed from, and nowhere else.
+
+    update_media_buy.mdx (v3.2.7) ``remove_creative``: "Creative omitted from
+    ``packages[].creatives[]`` and/or ``packages[].creative_assignments`` on a replacement
+    payload". The creative's other packages keep serving it. Runs once the update has committed
+    and nothing of it is open; a failure is logged, because the update has already been
+    answered. The buy reaches its ad server through its products' adapters (:class:`BuyAdapters`)
+    for the request's *identity*, so a request on a sandbox account reaches the simulator
+    (sandbox.mdx 3.2.7 :232). A re-assignment's push serves the creative there again.
+    """
+    from src.core.database.repositories.uow import MediaBuyUoW
+
+    try:
+        with MediaBuyUoW(identity.tenant_id) as uow:
+            assert uow.media_buys is not None
+            buy = uow.media_buys.get_by_id_or_raise(media_buy_id)
+            package = next(p for p in uow.media_buys.get_stored_packages(media_buy_id) if p.package_id == package_id)
+            stored = BuyAdapters(identity, uow).of([buy])
+        for unreached in stored.unreached:
+            logger.warning(
+                log_safe(
+                    f"[UNASSIGN] Ad server creative {ad_server_creative_id} not stopped on package {package_id} "
+                    f"of media buy {unreached.media_buy_id}: {unreached.cause}"
+                )
+            )
+        for group in stored.groups:
+            trafficker = _creative_trafficker(
+                group.adapter,
+                skip_unavailable_as=f"[UNASSIGN] Ad server creative {ad_server_creative_id} not stopped",
+            )
+            if trafficker is not None:
+                trafficker.set_creative_serving_on_packages(ad_server_creative_id, [package], serving=False)
+    except Exception as e:
+        logger.error(
+            log_safe(
+                f"[UNASSIGN] Ad server creative {ad_server_creative_id} not stopped on package {package_id} "
+                f"of media buy {media_buy_id}: {e}"
+            ),
             exc_info=True,
         )
 
