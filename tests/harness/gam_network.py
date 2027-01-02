@@ -225,6 +225,15 @@ class ConfiguredGamNetwork:
         (network_id,) = [network for network, named in self._scenario_ids.items() if named == scenario_id]
         return network_id
 
+    def order(self, scenario_id: str) -> tuple[Any, list[Any]]:
+        """The order the scenario named *scenario_id*, and its line items, as the network holds them now.
+
+        GAM's own objects, under the network's ids.
+        """
+        network_id = self.network_id(scenario_id)
+        (order,) = self._select("OrderService", "getOrdersByStatement", f"id = {int(network_id)}")
+        return order, self._line_items([network_id])
+
     def line_item(self, scenario_id: str) -> dict[str, Any]:
         """The line item the scenario named *scenario_id*, as the network holds it now."""
         network_id = self.network_id(scenario_id)

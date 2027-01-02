@@ -198,7 +198,7 @@ class CreativeTrafficker(Protocol):
 
 
 class InventorySync(Protocol):
-    """Reads the ad server's inventory into the seller's store, each call as one recorded sync job.
+    """Reads the ad server's inventory and orders into the seller's store, each call as one recorded sync job.
 
     Each method returns the id of the sync job it recorded, which the caller reads back for the
     job's status and summary. The arguments are keyword-only, so a limit cannot reach another
@@ -206,18 +206,26 @@ class InventorySync(Protocol):
     inventory models of the products-and-inventory step.
     """
 
-    def full(self, *, force: bool, custom_targeting_limit: int) -> str:
+    def full(self, *, force: bool) -> str:
         """The inventory and the orders; *force* runs it although a sync ran today."""
         ...
 
-    def inventory(self, *, force: bool, custom_targeting_limit: int) -> str:
+    def inventory(self, *, force: bool) -> str:
         """The inventory: ad units, placements, labels, custom targeting keys, audience segments."""
         ...
 
     def selective(
         self, *, kinds: Sequence[str], custom_targeting_limit: int, audience_segment_limit: int | None
     ) -> str:
-        """Only the inventory *kinds* named, each fetched in full up to its limit."""
+        """Only the inventory *kinds* named, each fetched in full up to its limit.
+
+        The only sync that fetches custom targeting values or bounds audience segments, so the only
+        one that takes the limits.
+        """
+        ...
+
+    def orders(self, *, triggered_by: str, triggered_by_id: str) -> str:
+        """The orders and their line items; the job records who asked (*triggered_by*, *triggered_by_id*)."""
         ...
 
 

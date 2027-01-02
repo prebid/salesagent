@@ -13,7 +13,7 @@ fixture supplies the address; both arrive as arguments.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -81,6 +81,51 @@ _NO_GAM_OAUTH_CLIENT_ON_E2E = e2e_unsupported(
     "either, and googleads exchanges a refresh token at Google's fixed token endpoint, so no "
     "stand-in can answer that exchange"
 )
+
+#: Seconds the live server has to answer an orders sync, or a full sync, which runs one. The sync
+#: reads every order and line item on the configured network inside the request (the sync routes
+#: answer only when it has finished), so it takes longer than a page's request.
+ORDERS_SYNC_READ_TIMEOUT = 600.0
+
+
+def _as_the_sync_api_answers(order: Any, line_items: Sequence[Any]) -> dict[str, Any]:
+    """GAM's *order* and its *line_items*, as the sync API answers the order an orders sync stored.
+
+    The fields a sync copies from GAM, by the names the order route answers them under, with
+    GAM's ids as the text the route answers. *order* and *line_items* are GAM's objects: the
+    stand-in's, or the configured network's as Google answered them.
+    """
+    return {
+        "order_id": str(order["id"]),
+        "name": order["name"],
+        "advertiser_id": str(order["advertiserId"]),
+        "status": order["status"],
+        "line_items": [
+            {
+                "line_item_id": str(item["id"]),
+                "name": item["name"],
+                "status": item["status"],
+                "line_item_type": item["lineItemType"],
+            }
+            for item in line_items
+        ],
+    }
+
+
+def _hold_on_the_configured_network(self: AdminAccountEnv, *, order_id: str, line_item_id: str) -> dict[str, Any]:
+    """``hold_gam_order`` on e2e: the order and its line item are booked on the configured network.
+
+    The live server's tenant is onboarded to that network (:meth:`onboard_gam_on_a_network_it_reaches`).
+    The network gives the order and the line item its own ids; the answer carries them, as the
+    network holds the two objects once booked. The scenario's orders are archived as the env exits.
+    """
+    from tests.harness.gam_network import ConfiguredGamNetwork, configured_network
+
+    network = ConfiguredGamNetwork(configured_network())
+    self._in_process_cleanups.callback(network.archive)
+    network.book(order_id=order_id, line_items=[(line_item_id, (300, 250))])
+    return _as_the_sync_api_answers(*network.order(order_id))
+
 
 #: What Google answers the network lookup of a service-account key for a network that key
 #: cannot reach, as the stand-in network's keywords (``stub_gam_client``).
@@ -414,9 +459,11 @@ class AdminAccountEnv(AdServerRecordMixin):
 
     def start_inventory_sync(self) -> AdminResponse:
         """POST an inventory sync, as the settings page's sync button does with fetch()."""
-        return self.client.request(
-            "post", f"/api/tenant/{self._tenant_id}/inventory/sync", json={"mode": "incremental"}
-        )
+        return self.start_inventory_sync_of(self._tenant_id, {"mode": "incremental"})
+
+    def start_inventory_sync_of(self, tenant_id: str, body: dict[str, Any]) -> AdminResponse:
+        """POST *body* to the inventory page's sync of *tenant_id*, as its scripts do with fetch()."""
+        return self.client.request("post", f"/api/tenant/{tenant_id}/inventory/sync", json=body)
 
     def start_inventory_sync_as_script(self, tenant_id: str, accept: str | None) -> AdminResponse:
         """POST an inventory sync of *tenant_id* as a script does: no body, and *accept* (``None``: no ``Accept``)."""
@@ -1388,6 +1435,12 @@ class AdminAccountEnv(AdServerRecordMixin):
             "post", f"/api/sync/trigger/{tenant_id}", json=body, headers={"X-API-Key": self._stored_api_key("api_key")}
         )
 
+    def sync_history_by_api(self, tenant_id: str) -> AdminResponse:
+        """GET the sync API's history of *tenant_id*: the sync jobs recorded for it, newest first."""
+        return self.client.request(
+            "get", f"/api/sync/history/{tenant_id}", headers={"X-API-Key": self._stored_api_key("api_key")}
+        )
+
     def sync_tenants_by_api(self) -> AdminResponse:
         """GET the sync API's list of the tenants it syncs, as its scripted callers do."""
         return self.client.request("get", "/api/sync/tenants", headers={"X-API-Key": self._stored_api_key("api_key")})
@@ -1396,18 +1449,75 @@ class AdminAccountEnv(AdServerRecordMixin):
         """GET the sync API's statistics, whose ``stale_tenants`` lists the tenants due a sync."""
         return self.client.request("get", "/api/sync/stats", headers={"X-API-Key": self._stored_api_key("api_key")})
 
-    def sync_orders_by_api(self, tenant_id: str) -> AdminResponse:
-        """POST the sync API's orders sync for *tenant_id*, as its scripted callers do."""
+    def complete_orders_sync(self, tenant_id: str, *, by_sync_api: bool) -> AdminResponse:
+        """*tenant_id*'s orders sync, run to completion on its network: by the sync API, or by the orders
+        browser's script. The answer is waited for as long as a sync takes (``ORDERS_SYNC_READ_TIMEOUT``)."""
+        if by_sync_api:
+            return self.sync_orders_by_api(tenant_id, timeout=ORDERS_SYNC_READ_TIMEOUT)
+        return self.client.request(
+            "post",
+            f"/api/tenant/{tenant_id}/sync/orders",
+            json={},
+            headers={"Accept": "*/*"},
+            timeout=ORDERS_SYNC_READ_TIMEOUT,
+        )
+
+    def complete_full_sync(self, tenant_id: str) -> AdminResponse:
+        """*tenant_id*'s full sync, the inventory and then the orders, run to completion by the sync API.
+        The answer is waited for as long as a sync takes (``ORDERS_SYNC_READ_TIMEOUT``)."""
+        return self.client.request(
+            "post",
+            f"/api/sync/trigger/{tenant_id}",
+            json={"sync_type": "full", "force": True},
+            headers={"X-API-Key": self._stored_api_key("api_key")},
+            timeout=ORDERS_SYNC_READ_TIMEOUT,
+        )
+
+    @realize_e2e(_hold_on_the_configured_network)
+    def hold_gam_order(self, *, order_id: str, line_item_id: str) -> dict[str, Any]:
+        """The tenant's network holds an order of its advertiser, named *order_id*, with one line item, *line_item_id*.
+
+        Answered as the sync API answers that order once an orders sync stored it
+        (:func:`_as_the_sync_api_answers`). In process the stand-in network holds the approved
+        order *order_id*, with the one standard line item *line_item_id*.
+        """
+        from tests.helpers.gam_client import SoapObject
+
+        order = SoapObject(
+            id=int(order_id), name=f"Order {order_id}", advertiserId=int(STAND_IN_ADVERTISER_ID), status="APPROVED"
+        )
+        line_item = SoapObject(
+            id=int(line_item_id),
+            orderId=int(order_id),
+            name=f"Line item {line_item_id}",
+            status="READY",
+            lineItemType="STANDARD",
+        )
+        self._gam_stand_in.orders.append(order)
+        self._gam_stand_in.line_items.append(line_item)
+        return _as_the_sync_api_answers(order, [line_item])
+
+    def sync_orders_by_api(self, tenant_id: str, *, timeout: float = 60) -> AdminResponse:
+        """POST the sync API's orders sync for *tenant_id*, as its scripted callers do, waiting *timeout* seconds."""
         return self.client.request(
             "post",
             f"/api/sync/tenant/{tenant_id}/orders/sync",
             json={},
             headers={"X-API-Key": self._stored_api_key("api_key")},
+            timeout=timeout,
         )
 
     def open_page(self, path: str) -> AdminResponse:
         """GET *path* as a browser opens a page from its address bar, so it names no page to go back to."""
         return self.client.request("get", path)
+
+    def order_by_api(self, tenant_id: str, order_id: str) -> AdminResponse:
+        """GET the stored order *order_id* of *tenant_id*, with its stored line items, from the sync API."""
+        return self.client.request(
+            "get",
+            f"/api/sync/tenant/{tenant_id}/orders/{order_id}",
+            headers={"X-API-Key": self._stored_api_key("api_key")},
+        )
 
     def sync_status_by_api(self, sync_id: str) -> AdminResponse:
         """GET the sync job *sync_id* from the sync API's status route."""

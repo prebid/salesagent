@@ -104,7 +104,7 @@ Feature: BR-ADMIN-UNEXPECTED-ERRORS Unexpected failures in the admin app
       | order_name_template | order_name_template: Template has unbalanced braces |
 
   # A sync's failure is written in a unit of work of its own (src/services/sync_jobs.py
-  # recording_failure), after the unit whose write the database refused has rolled back and
+  # recording_job_failure), after the unit whose write the database refused has rolled back and
   # closed. Left running, the job refused every later sync that day.
   @T-ADMIN-FAULT-007 @json
   Scenario: A sync whose database write fails is recorded as failed, with the reference it answered
