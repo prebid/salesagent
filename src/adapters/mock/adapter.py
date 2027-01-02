@@ -1535,7 +1535,14 @@ class Adapter(AdServerAdapter[Settings]):
         """
         # The ad server's own record of the call, written before the work can raise, as create's is.
         self._record_call(
-            "update_media_buy", {"media_buy_id": media_buy_id, "action": action, "package_id": package_id}
+            "update_media_buy",
+            {
+                "media_buy_id": media_buy_id,
+                "action": action,
+                "package_id": package_id,
+                "budget": budget,
+                "packages": sorted(package.package_id for package in packages),
+            },
         )
         # Check DB-driven test_behavior (injected by BDD Given steps for E2E)
         self._raise_injected_failure("fail_on_update", update_action=action)
