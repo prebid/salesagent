@@ -1177,6 +1177,10 @@ class LocalOriginMixin:
 
     _origin: LocalOrigin
 
+    # The origin is what these envs grade, so a dispatch returns only after the delivery its
+    # request started has reached it (tests/harness/background_tasks.py).
+    SETTLES_BACKGROUND_TASKS = True
+
     @property
     def origin(self) -> LocalOrigin:
         """The in-process local origin -- IN-PROCESS ONLY, and it says so.
