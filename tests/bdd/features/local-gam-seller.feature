@@ -230,23 +230,33 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
       | drops the connection |
 
   # An order GAM still cannot approve when the seller's approval has asked as often as it asks
-  # (NO_FORECAST_YET each time) fails the approval as an ad-server outage, SERVICE_UNAVAILABLE,
-  # transient: approving the buy again later may succeed (enums/error-code.json @ 3.2.7:
-  # "Seller service is temporarily unavailable. Retry with exponential backoff. Recovery:
-  # transient."). No background approval asks again. Ungraded by the storyboard runner. On e2e the
-  # configured network answers for itself.
+  # fails the approval as an ad-server outage, SERVICE_UNAVAILABLE, transient: approving the buy
+  # again later may succeed (enums/error-code.json @ 3.2.7: "Seller service is temporarily
+  # unavailable. Retry with exponential backoff. Recovery: transient."). Each reason is one GAM
+  # may clear: NO_FORECAST_YET, and the two the GAM client itself waits out first, quota
+  # (QuotaError.EXCEEDED_QUOTA) and contention (CommonError.CONCURRENT_MODIFICATION), which
+  # refuse every retry of every ask here. Once the client's waits run out, the approval still
+  # reads them as not yet, never as a refusal (MEDIA_BUY_REJECTED, terminal). No background
+  # approval asks again. Ungraded by the storyboard runner. On e2e the configured network answers
+  # for itself.
   @T-UC-002-local-gam-order-approval-not-ready-on-approval @extension
-  Scenario: A held buy whose GAM order Google Ad Manager cannot approve yet fails the seller's approval as transient once its asks run out
+  Scenario Outline: A held buy whose GAM order Google Ad Manager cannot approve yet fails the seller's approval as transient once its asks run out - <reason>
     Given a valid create_media_buy request
     And the account exists and is active
     And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
     And the tenant requires manual approval
-    And Google Ad Manager refuses every approval of an order the seller's approval asks for with "ForecastError.NO_FORECAST_YET"
+    And Google Ad Manager refuses every approval of an order the seller's approval asks for with "<reason>"
     When the Buyer Agent sends the create_media_buy request
     Then the response status should be "submitted"
     When the seller approves the media buy
     Then the seller's approval fails with error code "SERVICE_UNAVAILABLE", recovery "transient"
     And the seller started no background approval of the order
+
+    Examples:
+      | reason                              |
+      | ForecastError.NO_FORECAST_YET       |
+      | QuotaError.EXCEEDED_QUOTA           |
+      | CommonError.CONCURRENT_MODIFICATION |
 
   # The buy is booked when it is created and held for the creative under review. The approved
   # creative is created in GAM and placed on the line item at create, once (#2378). Approving

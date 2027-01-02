@@ -28,7 +28,7 @@ from src.admin.form_validation import (
 )
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.admin.utils.operator_errors import flash_refusal
+from src.admin.utils.operator_errors import redisplay_refused_form
 from src.core.adapter_factory import Adapter, stored_connection
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -1285,10 +1285,12 @@ def add_product(tenant_id):
                 return redirect(url_for("products.list_products", tenant_id=tenant_id))
         except (InvalidFormInput, FormatOptionsOutsideCommonIntersection) as refusal:
             # Caught here only to render the form again with what the operator typed (the
-            # GAM form shows it); the error handler would go back to an empty form. The
-            # session closed without a commit, so nothing the refused form built is stored.
-            flash_refusal(refusal)
-            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+            # GAM form shows it), answered with the refusal's status; the error handler would
+            # go back to an empty form. The session closed without a commit, so nothing the
+            # refused form built is stored.
+            return redisplay_refused_form(
+                refusal, lambda: _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+            )
 
     # GET request - show adapter-specific form (use helper with no form_data)
     return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None)
