@@ -68,7 +68,7 @@ class AuditLogRepository:
         stmt = select(func.count()).select_from(self._of(operation, media_buy_id, principal_id).subquery())
         return self.session.scalar(stmt) or 0
 
-    def _of(self, operation: str, media_buy_id: str | None, principal_id: str | None) -> Select[tuple[AuditLog]]:
+    def _of(self, operation: str, media_buy_id: str | None, principal_id: str | None) -> Select[AuditLog]:
         stmt = select(AuditLog).filter_by(tenant_id=self.tenant_id, operation=operation)
         if media_buy_id:
             stmt = stmt.where(AuditLog.details["media_buy_id"].astext == media_buy_id)

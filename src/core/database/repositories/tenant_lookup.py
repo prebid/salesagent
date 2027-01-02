@@ -145,7 +145,7 @@ class TenantLookupRepository:
 
     # ── Listings ────────────────────────────────────────────────────────────
 
-    def listing(self) -> Sequence[Row[Any]]:
+    def listing(self) -> Sequence[Row[*tuple[Any, ...]]]:
         """Every tenant, newest first, with the ad server its record names (``adapter_type``, ``None`` with no record).
 
         ``adapter_config`` is keyed by tenant_id, so the left join keeps one row per tenant.
