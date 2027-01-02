@@ -197,6 +197,43 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | mock              | no ad-server configuration                                     |
       | google_ad_manager | Google Ad Manager's line-item defaults and a 300x250 placeholder |
 
+  # A product is stored only with a configuration its seller's ad server can book: the save asks
+  # the ad server the question create_media_buy asks before booking (validate_product_config), so
+  # no buyer meets a stored configuration the ad server refuses (@T-UC-002-local-gam-product-config-refused).
+  # Google Ad Manager books a line item at a priority from 1 to 16.
+  @T-ADMIN-ADSETTINGS-041
+  Scenario: A product saved with a configuration its seller's ad server cannot book is refused, and not stored
+    Given the seller holds a verified property of publisher "refused-config-psatest.com"
+    And the seller runs the "google_ad_manager" ad server
+    When the operator submits the add product form for "refused-config-psatest.com:all_inventory" with:
+      | field      | value                |
+      | product_id | bdd_refused_config   |
+      | name       | Refused Config Probe |
+      | priority   | 99                   |
+    Then the page returns status 200
+    And the page shows the "InvalidFormInput" refusal
+    And the page contains "priority must be an integer between 1 and 16"
+    And no product "bdd_refused_config" is stored
+
+  # An edited product with no configuration starts from the configuration its seller's ad server
+  # seeds, from the formats the product is served (Product.format_contract): both lists, so a
+  # product authored before format_options[] seeds the sizes its legacy format_ids state, and a
+  # product linked to an inventory profile seeds the profile's. Google Ad Manager seeds a creative
+  # placeholder per size; with only format_options[] read it would seed its 300x250 fallback. The
+  # profile-linked product's own legacy format states 300x250, so seeding from the product rather
+  # than its profile fails too. The edit form carries the product's profile, as its page does.
+  @T-ADMIN-ADSETTINGS-049
+  Scenario Outline: An edited product with only legacy formats and no configuration is stored with the sizes those formats state - <source>
+    Given the seller runs the "google_ad_manager" ad server
+    And the seller has a product "bdd_legacy_sized" <formats>, with no ad-server configuration
+    When the operator saves product "bdd_legacy_sized" through its edit form
+    Then product "bdd_legacy_sized" is stored with Google Ad Manager's line-item defaults and a 970x250 placeholder
+
+    Examples:
+      | source            | formats                                                                                   |
+      | its own formats   | whose only format is the legacy "display_image" at 970x250                               |
+      | inventory profile | linked to an inventory profile whose only format is the legacy "display_image" at 970x250 |
+
   # A tenant gets its ad server the way an existing tenant changes it: every route that creates one
   # stores the posted settings through the adapter's own Settings, which say what a value may be.
   # Google Ad Manager's ids are numbers, and an API caller may send one as a number.

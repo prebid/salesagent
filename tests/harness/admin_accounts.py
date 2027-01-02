@@ -783,6 +783,13 @@ class AdminAccountEnv(AdServerRecordMixin):
         with self._seeding() as (_, tenant):
             ProductFactory(tenant=tenant, product_id=product_id, inventory_profile_id=row_id)
 
+    def seed_legacy_inventory_profile(self, format_ids: list[dict[str, Any]]) -> int:
+        """Store an inventory profile of this tenant whose only formats are the legacy *format_ids*; its row id."""
+        from tests.factories import InventoryProfileFactory
+
+        with self._seeding() as (_, tenant):
+            return InventoryProfileFactory(tenant=tenant, format_ids=format_ids, format_options=None).id
+
     def seed_product(self, product_id: str, *, tenant_id: str, **columns: Any) -> None:
         """Store a product *product_id* of *tenant_id* with one fixed CPM pricing option, as its edit form shows it.
 
@@ -1639,13 +1646,13 @@ class AdminAccountEnv(AdServerRecordMixin):
         """
         from unittest.mock import patch
 
-        from tests.harness.gam import GAM_CLIENT_PATCH, stand_in_quota_wait
+        from tests.harness.gam import GAM_CLIENT_PATCH, stand_in_retry_wait
         from tests.helpers.gam_client import stub_gam_client
 
         client = stub_gam_client(**network_answers)
         self._gam_stand_in = client
         self._in_process_cleanups.enter_context(patch(GAM_CLIENT_PATCH["gam_client"], return_value=client))
-        self._in_process_cleanups.callback(stand_in_quota_wait().undo)
+        self._in_process_cleanups.callback(stand_in_retry_wait().undo)
 
     @realize_e2e(
         e2e_unsupported(

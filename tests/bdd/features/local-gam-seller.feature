@@ -28,7 +28,13 @@
 # the request ... If it fails again, try increasing the wait time" (QuotaError.Reason, Ad
 # Manager API). The waits for one call have a budget; the stand-in's budget leaves room for
 # exactly one retry, so a network that keeps refusing is asked twice. Any other QuotaError
-# reason is not a per-second limit, and the seller answers it without asking again.
+# reason is not a per-second limit, and the seller answers it without asking again. A
+# refusal for CommonError.CONCURRENT_MODIFICATION is made again on the same schedule:
+# "Indicates that another request attempted to update the same data in the same network at
+# about the same time." and "Please wait and try the request again." (CommonError.Reason, Ad
+# Manager API v202608). A network that keeps refusing for it is answered with CONFLICT,
+# "Concurrent modification detected. ... Recovery: transient" (enums/error-code.json, AdCP
+# 3.2.7), as one that keeps refusing for quota is answered with RATE_LIMITED.
 #
 # It also grades the refusals the seller's own GAM product configuration causes before
 # anything is written to GAM. A native_style_id or custom_targeting_keys GAM cannot take
@@ -68,14 +74,19 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     And the buyer holds a media buy booked in Google Ad Manager as one order, for advertiser "3000001", trafficked by "2000002"
 
   @T-UC-002-local-gam-trafficker-lookup-refused @extension
-  Scenario: A seller that set no trafficker, whose network refuses to name its user for quota, books nothing, and the buyer reads RATE_LIMITED
+  Scenario Outline: A seller that set no trafficker, whose network keeps refusing to name its user with a reason GAM asks to wait out, books nothing, and the buyer reads the reason's code - <reason>
     Given a valid create_media_buy request
     And the account exists and is active
-    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that refuses to name the user it signs in as with "QuotaError.EXCEEDED_QUOTA"
+    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that refuses to name the user it signs in as with "<reason>"
     When the Buyer Agent sends the create_media_buy request
-    Then the response contains error code RATE_LIMITED
+    Then the response contains error code <code>
     And Google Ad Manager received no order and no line item
     And Google Ad Manager was asked twice for the user it signs in as
+
+    Examples:
+      | reason                              | code         |
+      | QuotaError.EXCEEDED_QUOTA           | RATE_LIMITED |
+      | CommonError.CONCURRENT_MODIFICATION | CONFLICT     |
 
   # A stored key google-auth cannot build credentials from is the seller's configuration, as a
   # key that is not JSON is: CONFIGURATION_ERROR (compliance-error-codes.mdx), never an internal
@@ -91,15 +102,20 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Then the response contains error code CONFIGURATION_ERROR
     And Google Ad Manager received no order and no line item
 
-  @T-UC-002-local-gam-trafficker-lookup-quota-retried @extension
-  Scenario: A seller whose network refuses to name its user for quota once asks again, and books the buy
+  @T-UC-002-local-gam-trafficker-lookup-wait-retried @extension
+  Scenario Outline: A seller whose network refuses to name its user once with a reason GAM asks to wait out asks again, and books the buy - <reason>
     Given a valid create_media_buy request
     And the account exists and is active
-    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that refuses to name the user it signs in as with "QuotaError.EXCEEDED_QUOTA" once
+    And the seller sells through Google Ad Manager with no trafficker set on ad unit "4000001", and the buyer is its advertiser "3000001", on a network that refuses to name the user it signs in as with "<reason>" once
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
     And the buyer holds a media buy booked in Google Ad Manager as one order, for advertiser "3000001", trafficked by "2000009"
     And Google Ad Manager was asked twice for the user it signs in as
+
+    Examples:
+      | reason                              |
+      | QuotaError.EXCEEDED_QUOTA           |
+      | CommonError.CONCURRENT_MODIFICATION |
 
   # REPORT_JOB_LIMIT counts a network's running report jobs; a wait of seconds does not clear
   # it. The stand-in refuses the user lookup with it only to state a QuotaError reason that
@@ -287,6 +303,23 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     When the seller approves the media buy
     Then the seller's approval fails with error code "CONFIGURATION_ERROR" naming field "custom_targeting_keys"
     And the media buy still awaits approval
+    And Google Ad Manager received no order and no line item
+
+  # Before booking, the seller asks its ad server whether it can book each product's stored
+  # configuration (validate_product_config). GAM books a line item only at a priority from 1
+  # to 16, so a stored priority of 99 is one it refuses. The configuration is the seller's,
+  # which the buyer can neither see nor change: CONFIGURATION_ERROR, "the buyer cannot fix it,
+  # retrying will not help ... Recovery: terminal" (enums/error-code.json enumDescriptions @
+  # 3.2.7; docs/snippets/compliance-error-codes.mdx § CONFIGURATION_ERROR), naming the stored
+  # field. Ungraded at 3.2.7: no storyboard under dist/compliance/3.2.7/ grades it.
+  @T-UC-002-local-gam-product-config-refused @extension
+  Scenario: A product whose stored configuration GAM cannot book refuses the buy, and nothing is written to GAM
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001", with product settings '{"priority": 99}'
+    When the Buyer Agent sends the create_media_buy request
+    Then the request is refused on the wire with code "CONFIGURATION_ERROR" recovery "terminal" naming field "implementation_config"
+    And no media buy is persisted for the tenant
     And Google Ad Manager received no order and no line item
 
   # The pre-booking check computes every package's placeholders, also for a package that names

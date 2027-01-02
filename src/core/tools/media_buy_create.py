@@ -891,7 +891,7 @@ def _mark_approval_failed(
 
 
 def _stored_error(field: str | None, cause: BaseException | None = None, **entity: str) -> AdCPPersistedStateError:
-    """A stored buy or package the approval cannot replay: which one (*entity*), the stored *field* at fault, the *cause*.
+    """A stored row the create or the approval cannot use: which one (*entity*), the stored *field* at fault, the *cause*.
 
     CONFIGURATION_ERROR, a seller-side store defect the buyer can neither supply nor correct:
     the shape ``media_buy_delivery`` refuses a package's missing pricing terms with.
@@ -3404,10 +3404,12 @@ async def _create_media_buy_impl(
         products_in_buy = [p for p in catalog if p.product_id in product_ids]
 
         # Each product's configuration for the ad server: defaults the ad server fills in for a
-        # product with none (persisted), then its check of what the product books with.
-        config_errors = []
+        # product with none, then its check of what the product books with. The defaults are
+        # stored once the ad server accepts them, so a stored configuration is one it accepted.
         for schema_product in products_in_buy:
-            if not schema_product.implementation_config:
+            config = schema_product.implementation_config
+            seeded = False
+            if not config:
                 # delivery_type is a plain DeliveryType enum; normalize to its value
                 # ('guaranteed'/'non_guaranteed') so the ad server's equality check selects the
                 # right config branch (str(enum) would yield 'DeliveryType.guaranteed' and
@@ -3423,29 +3425,30 @@ async def _create_media_buy_impl(
                         f"Product '{schema_product.name}' ({schema_product.product_id}) has no ad server "
                         f"configuration. Auto-generating defaults based on product type."
                     )
-                    schema_product.implementation_config = defaults
+                    config, seeded = defaults, True
 
-                    # Persist the auto-generated config to database
-                    with MediaBuyUoW(tenant.tenant_id) as config_uow:
-                        # FIXME(#1119): product update should use ProductRepository
-                        assert config_uow.session is not None
-                        product_stmt = select(ModelProduct).filter_by(product_id=schema_product.product_id)
-                        db_product = config_uow.session.scalars(product_stmt).first()
-                        if db_product:
-                            db_product.implementation_config = schema_product.implementation_config
-                            # UoW auto-commits on clean exit
-                            logger.info(f"Saved auto-generated config for product {schema_product.product_id}")
-
-            # Validate the config (whether existing or auto-generated)
-            is_valid, error_msg = adapter.validate_product_config(schema_product.implementation_config or {})
+            # The configuration is the seller's, which the buyer can neither see nor change, so a
+            # configuration the ad server refuses is CONFIGURATION_ERROR naming the product
+            # (error-code.json enumDescriptions at the pinned spec: "the buyer cannot fix it,
+            # retrying will not help"). The ad server's reason is for the operator's log.
+            is_valid, reason = adapter.validate_product_config(config or {})
             if not is_valid:
-                config_errors.append(
-                    f"Product '{schema_product.name}' ({schema_product.product_id}) has invalid ad server "
-                    f"configuration: {error_msg or 'Unknown error'}"
+                logger.error(
+                    f"Product {schema_product.product_id} has a configuration its ad server cannot book: {reason}"
                 )
+                raise _stored_error("implementation_config", product_id=schema_product.product_id)
 
-        if config_errors:
-            raise AdCPValidationError(details=ValidationDetails(reasons=config_errors))
+            if seeded:
+                schema_product.implementation_config = config
+                with MediaBuyUoW(tenant.tenant_id) as config_uow:
+                    # FIXME(#1119): product update should use ProductRepository
+                    assert config_uow.session is not None
+                    product_stmt = select(ModelProduct).filter_by(product_id=schema_product.product_id)
+                    db_product = config_uow.session.scalars(product_stmt).first()
+                    if db_product:
+                        db_product.implementation_config = config
+                        # UoW auto-commits on clean exit
+                        logger.info(f"Saved auto-generated config for product {schema_product.product_id}")
 
         product_auto_create = all(
             p.implementation_config.get("auto_create_enabled", True) if p.implementation_config else True
