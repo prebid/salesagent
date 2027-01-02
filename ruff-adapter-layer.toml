@@ -1,0 +1,24 @@
+# LAYER import ban: an adapter (src/adapters/) never imports the adapter factory.
+#
+# Run as its own line in `make quality` and `make quality-ci`, beside ruff-layers.toml:
+#
+#     uv run ruff check --config ruff-adapter-layer.toml --ignore-noqa --no-respect-gitignore src/adapters/
+#
+# WHY. The factory imports every adapter (src.adapters' registry), so an adapter that imports
+# the factory closes a cycle, and the import has to sit inside a function to dodge it, where no
+# import check sees it. The factory turns a tenant into its connections and settings; an adapter
+# is built from typed settings and never reads a tenant back (#2523). Host code reads the
+# settings from the factory (``route_connection(tenant_id).settings_of(gam)``)
+# and hands them to the adapter module's own constructor (``GAMClientManager.for_settings``).
+#
+# A separate config from ruff-layers.toml because ruff exempts a whole rule per path, and that
+# config bans src.adapters, which an adapter imports. TID251 flags the module however it is
+# imported: at the top, inside a function, under TYPE_CHECKING, or as `from src.core import
+# adapter_factory`. It runs with --ignore-noqa, so an inline `# noqa: TID251` silences nothing.
+# There is no exemption.
+
+[lint]
+select = ["TID251"]
+
+[lint.flake8-tidy-imports.banned-api]
+"src.core.adapter_factory".msg = "an adapter never imports the adapter factory; take the settings the factory read as an argument"

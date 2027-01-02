@@ -135,9 +135,7 @@ def read_creative_to_traffic(
         option_sizes=option_sizes,
         option_size_ranges=option_size_ranges,
         clickthrough_url=(
-            None
-            if isinstance(representation, PairedRedirectRepresentation)
-            else extract_click_url(data, format_spec, apply_macro_substitution=False)
+            None if isinstance(representation, PairedRedirectRepresentation) else extract_click_url(data, format_spec)
         ),
         impression_tracker_urls=(impression_tracker,) if impression_tracker else (),
     )

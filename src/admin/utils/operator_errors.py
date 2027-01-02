@@ -3,7 +3,8 @@
 :func:`register_error_handler` installs the app-wide answer for any exception a
 route lets escape, so routes do not catch exceptions to build error responses.
 An expected :class:`~src.core.operator_errors.OperatorRefusal` is answered with
-its class's ``MESSAGE``; a :class:`~src.core.operator_errors.RecordedFailure`
+its class's ``MESSAGE`` (the factory's refusals of a seller's ad server are answered by their
+operator faces, ``seller_refusal``); a :class:`~src.core.operator_errors.RecordedFailure`
 with the text it already carries; anything else with the fixed text and log
 reference of :func:`src.core.operator_errors.safe_error_message`.
 """
@@ -11,13 +12,14 @@ reference of :func:`src.core.operator_errors.safe_error_message`.
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 
-from flask import Flask, flash, g, redirect, render_template, request
+from flask import Flask, flash, g, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from werkzeug.exceptions import HTTPException
 
 from src.admin.csrf import request_origin
 from src.admin.utils.helpers import caller_reads_json, json_failure, local_path
-from src.core.operator_errors import OperatorRefusal, RecordedFailure, safe_error_message
+from src.core.adapter_factory import TenantNotConfiguredError
+from src.core.operator_errors import AdServerNotConfigured, OperatorRefusal, RecordedFailure, safe_error_message
 
 __all__ = ["flash_refusal", "register_error_handler"]
 
@@ -86,6 +88,29 @@ def _answer(
     return redirect(back)
 
 
+def _seller_connection_refusal(e: TenantNotConfiguredError) -> OperatorRefusal:
+    """A page that needs the seller's ad server, for a seller whose record the factory refuses.
+
+    The factory's refusal, as the operator's, one per record state (``seller_refusal``). The error
+    page links back to the tenant's ad-server settings, where the record can be repaired.
+    """
+    from src.core.adapter_factory import seller_refusal
+
+    _link_back_to_ad_server_settings((request.view_args or {}).get("tenant_id") or e.tenant_id)
+    return seller_refusal(e)
+
+
+def _link_back_to_ad_server_settings(tenant_id: str | None) -> None:
+    """The error page links back to the tenant's ad-server settings, where the operator fixes the ad server.
+
+    Only a browser gets the error page (:func:`_answer`). A JSON caller, such as the sync API,
+    gets no link, so none is built: an app serving that API alone has no settings page to
+    name.
+    """
+    if tenant_id and not caller_reads_json():
+        g.error_page_back_url = url_for("tenants.tenant_settings", tenant_id=tenant_id, section="adapter")
+
+
 def handle_unexpected_error(e: Exception) -> ResponseReturnValue:
     """The admin app's answer to any exception a route lets escape.
 
@@ -102,6 +127,11 @@ def handle_unexpected_error(e: Exception) -> ResponseReturnValue:
         if e.response is None and e.code is not None and e.code >= 400 and caller_reads_json():
             return json_failure(e.name, e.code)
         return e
+    if isinstance(e, TenantNotConfiguredError):
+        e = _seller_connection_refusal(e)
+    elif isinstance(e, AdServerNotConfigured):
+        # Its message sends the operator to the ad-server settings; the error page links there.
+        _link_back_to_ad_server_settings((request.view_args or {}).get("tenant_id"))
     if isinstance(e, OperatorRefusal):
         logger.info("Operator refusal: %s", e)
         return _answer(e.MESSAGE, type(e).STATUS, e.response_fields(), e.details())

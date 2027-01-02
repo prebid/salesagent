@@ -79,7 +79,9 @@ def test_a_ui_created_tenants_card_publishes_its_stored_origin(authenticated_adm
 
     response = authenticated_admin_session.post(
         "/create_tenant",
-        data={"name": "Mandatory Vhost", "subdomain": "mandatory_vhost", "virtual_host": ORIGIN},
+        # The card is served only for a seller with an ad server (a seller without one is
+        # refused CONFIGURATION_ERROR everywhere), so the form chooses one.
+        data={"name": "Mandatory Vhost", "subdomain": "mandatory_vhost", "virtual_host": ORIGIN, "ad_server": "mock"},
         follow_redirects=False,
     )
     assert response.status_code in (200, 302), response.data[:500]

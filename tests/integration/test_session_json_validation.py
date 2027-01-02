@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 
 import pytest
+from pydantic import ValidationError
 from sqlalchemy import select
 
 # Import our new utilities
@@ -164,15 +165,14 @@ class TestJSONValidation:
         with pytest.raises(ValidationError, match="String should have at least 1 character"):
             CommentModel(user="", text="test")
 
-    def test_platform_mapping_validation(self):
-        """Test platform mapping validation."""
-        # Valid - at least one platform
-        mapping = PlatformMappingModel(google_ad_manager={"advertiser_id": "123"}, mock={"test": True})
-        assert mapping.google_ad_manager == {"advertiser_id": "123"}
-
-        # Invalid - no platforms
-        with pytest.raises(ValueError, match="At least one platform mapping"):
-            PlatformMappingModel()
+    @pytest.mark.parametrize("mappings", [{}, {"mock": {}}], ids=["no-ad-server", "an-empty-mapping"])
+    def test_platform_mappings_name_at_least_one_ad_server_and_none_empty(self, mappings):
+        """A principal is mapped to at least one ad server, under whatever id its adapter has."""
+        assert PlatformMappingModel.model_validate({"any_adapter_id": {"advertiser_id": "123"}}).root == {
+            "any_adapter_id": {"advertiser_id": "123"}
+        }
+        with pytest.raises(ValidationError):
+            PlatformMappingModel.model_validate(mappings)
 
     def test_ensure_json_helpers(self):
         """Test JSON helper functions."""
@@ -260,7 +260,6 @@ class TestJSONValidation:
                 name="Test Tenant",
                 subdomain="test",
                 virtual_host="workflow-comments.adcp.test",
-                ad_server="mock",
                 is_active=True,
             )
             session.add(tenant)

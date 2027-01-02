@@ -41,6 +41,7 @@ from tests.harness.creative_sync import RealRegistryCreativeSyncEnv
 from tests.helpers.credentials import credential_headers
 from tests.helpers.envelope_assertions import raises_adcp
 from tests.utils.database_helpers import create_tenant_with_timestamps, seed_buyer_account
+from tests.utils.tenant_setup import seed_ad_server_record
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -163,10 +164,11 @@ class TestCrossPrincipalIsolation:
                 name="Isolation Test Tenant",
                 subdomain="iso-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)
+            session.flush()
+            seed_ad_server_record(session, tenant)
             session.add(
                 CurrencyLimit(
                     tenant_id=self.TENANT_ID,
@@ -398,10 +400,11 @@ class TestBatchSync:
                 name="Batch Test Tenant",
                 subdomain="batch-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)
+            session.flush()
+            seed_ad_server_record(session, tenant)
             session.add(
                 CurrencyLimit(
                     tenant_id=self.TENANT_ID,
@@ -524,10 +527,11 @@ class TestFormatCompatibility:
                 name="Format Compat Tenant",
                 subdomain="fmt-compat-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)
+            session.flush()
+            seed_ad_server_record(session, tenant)
             session.add(
                 CurrencyLimit(
                     tenant_id=self.TENANT_ID,
@@ -660,10 +664,11 @@ class TestMediaBuyStatusTransition:
                 name="MB Status Tenant",
                 subdomain="mb-status-test",
                 is_active=True,
-                ad_server="mock",
                 approval_mode="auto-approve",
             )
             session.add(tenant)
+            session.flush()
+            seed_ad_server_record(session, tenant)
             session.add(
                 CurrencyLimit(
                     tenant_id=self.TENANT_ID,

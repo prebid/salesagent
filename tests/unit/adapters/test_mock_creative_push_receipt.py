@@ -21,7 +21,7 @@ from typing import Any
 from unittest.mock import MagicMock
 
 from src.adapters import mock
-from src.core.schemas import Principal
+from tests.factories.principal import PrincipalFactory
 
 #: A click destination is the field under test precisely because no response carries it.
 CLICK_URL = "https://advertiser.example.com/landing"
@@ -29,11 +29,10 @@ CLICK_URL = "https://advertiser.example.com/landing"
 
 def _adapter() -> mock.Adapter:
     adapter = mock.Adapter(
-        config={},
-        principal=Principal(principal_id="principal_test", name="Test Principal", platform_mappings={}),
-        tenant_id="tenant_test",
-        order_name_template=None,
-        tenant_ai_config=None,
+        mock.Settings(),
+        PrincipalFactory.make_identity(
+            principal_id="principal_test", tenant_id="tenant_test", platform_mappings={"mock": {}}
+        ),
     )
     # Shadow the CLASS-level registry with an instance dict: _media_buys is declared on
     # mock.Adapter itself, so mutating the inherited object would leak into every other test
@@ -84,7 +83,7 @@ class TestCreativePushReceipt:
 
         adapter.audit_logger.log_operation.assert_called_once_with(
             operation="add_creative_assets",
-            principal_name="Test Principal",
+            principal_name="Test Advertiser principal_test",
             principal_id="principal_test",
             adapter_id="unknown",
             success=True,

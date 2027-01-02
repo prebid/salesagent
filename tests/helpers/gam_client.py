@@ -40,6 +40,7 @@ from src.adapters.gam.utils.formatters import format_datetime_for_gam
 from src.core.schemas import Principal
 from src.core.security.egress.response import OutboundResult
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativeToTraffic, TagUrlRepresentation, TrafficSize
+from tests.helpers.gam_credentials import encrypted_with_another_key
 
 
 class SoapObject(dict):
@@ -162,6 +163,10 @@ STAND_IN_NETWORK_TIME_ZONE = "America/Los_Angeles"
 #: The GAM user the stand-in client signs in as when a test states none.
 STAND_IN_CURRENT_USER_ID = "2000009"
 
+#: The network the stand-in client answers as: its ``Network.networkCode``. The stand-in answers
+#: to any network code a client is built with; this is the one it reports.
+STAND_IN_NETWORK_CODE = "21700001"
+
 
 def gam_fault(reason: str) -> GoogleAdsServerFault:
     """What googleads raises for a SOAP fault: GAM's ``[<reason> @ ]`` text, for an ``ApiError`` reason."""
@@ -193,6 +198,7 @@ def stub_gam_client(
     ad_units_fault: str | None = None,
     custom_targeting_values: dict[tuple[int, str], int] | None = None,
     all_networks: tuple[SoapObject, ...] = (),
+    companies: tuple[SoapObject, ...] = (),
 ) -> MagicMock:
     """An ``AdManagerClient`` stand-in: one recorded GAM network.
 
@@ -207,16 +213,21 @@ def stub_gam_client(
       given an id, so a test states every value its targeting resolves.
 
     * ``NetworkService.getCurrentNetwork`` answers a network whose ``timeZone`` is
-      ``network_time_zone``. Any other network field raises ``AttributeError``, so a new
-      reader of the network record fails loudly instead of reading a ``MagicMock``. Given
+      ``network_time_zone``, with the ``id``, ``displayName`` and ``networkCode``
+      (:data:`STAND_IN_NETWORK_CODE`) a connection test reports. Any other network field raises
+      ``AttributeError``, so a new reader of the network record fails loudly instead of reading
+      a ``MagicMock``. Given
       ``network_fault``, an ``ApiError`` reason such as ``"QuotaError.EXCEEDED_QUOTA"``, it
       refuses instead, raising ``gam_fault``.
     * ``NetworkService.getAllNetworks`` answers ``all_networks``, the networks an OAuth
       user's token reaches.
     * ``UserService.getCurrentUser`` answers a Zeep value (item/attribute access, no ``.get``),
-      whose ``id`` is ``current_user_id``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
+      whose ``id`` is ``current_user_id``, with a ``name`` and an ``email``. Given ``current_user_fault``, an ``ApiError`` reason, it refuses
       instead, raising ``gam_fault``: every time, or the first ``current_user_refusals`` times and
       then answers.
+    * ``CompanyService.getCompaniesByStatement`` answers ``companies``, all of them on one page
+      (``totalResultSetSize`` is their number). Ceiling: it evaluates no PQL, so a type or name
+      filter is not applied.
     * ``InventoryService.getAdUnitsByStatement``, given ``ad_units_fault``, an ``ApiError`` reason,
       refuses with ``gam_fault``. Without it the service is an unconfigured stand-in.
     * ``LineItemService.getLineItemsByStatement`` answers the line items the network holds,
@@ -261,16 +272,18 @@ def stub_gam_client(
     * ``getLineItemsByStatement`` and ``getLineItemCreativeAssociationsByStatement`` answer
       every line item and every association the network holds; they do not evaluate PQL.
     * A test must not drive the adapter's background approval path
-      (``google_ad_manager.py`` starts it when the in-request approval fails): its daemon
+      (``gam/adapter.py`` starts it when the in-request approval fails): its daemon
       thread polls for minutes and can construct a client after the test has released the
       patch. The ``numChanges: 1`` answer keeps the in-request approval on its success
       branch, so the thread is not started.
     """
     ids = itertools.count(9000001)
     created: dict[tuple[str, str], list[SoapObject]] = {}
-    current_user = xsd.ComplexType(xsd.Sequence([xsd.Element("id", xsd.Long()), xsd.Element("name", xsd.String())]))(
-        id=int(current_user_id), name="Stand-in trafficker"
-    )
+    current_user = xsd.ComplexType(
+        xsd.Sequence(
+            [xsd.Element("id", xsd.Long()), xsd.Element("name", xsd.String()), xsd.Element("email", xsd.String())]
+        )
+    )(id=int(current_user_id), name="Stand-in trafficker", email="trafficker@stand-in.example")
     client = MagicMock()
     client.line_items = list(line_items)
     client.refused_line_items = {}
@@ -325,13 +338,23 @@ def stub_gam_client(
         "OrderService": MagicMock(performOrderAction=MagicMock(side_effect=_order_action)),
         "NetworkService": MagicMock(
             getCurrentNetwork=MagicMock(
-                return_value=SoapObject(timeZone=network_time_zone),
+                return_value=SoapObject(
+                    id=4217,
+                    displayName="Stand-in network",
+                    networkCode=STAND_IN_NETWORK_CODE,
+                    timeZone=network_time_zone,
+                ),
                 side_effect=None if network_fault is None else gam_fault(network_fault),
             ),
             getAllNetworks=MagicMock(return_value=list(all_networks)),
         ),
         "UserService": MagicMock(
             getCurrentUser=MagicMock(side_effect=_refusing(current_user_fault, current_user_refusals, current_user))
+        ),
+        "CompanyService": MagicMock(
+            getCompaniesByStatement=MagicMock(
+                side_effect=lambda *_args: SoapObject(results=list(companies), totalResultSetSize=len(companies))
+            )
         ),
         "CustomTargetingService": MagicMock(
             getCustomTargetingValuesByStatement=MagicMock(
@@ -395,6 +418,8 @@ def stub_gam_client(
 
     client.GetService.side_effect = lambda name, *_args, **_kwargs: services.setdefault(name, MagicMock())
     client.created_objects = created
+    # Each service by name, so a reader can see the calls on one without asking for it again.
+    client.services = services
     return client
 
 
@@ -407,12 +432,16 @@ def stub_gam_client_manager(
 
     ``get_client()`` returns the client and ``get_service(name)`` resolves through its
     ``GetService``, so both of the adapter's access paths reach the same per-service
-    stand-ins.
+    stand-ins. ``get_statement_builder()`` is Google's own ``StatementBuilder``, so the
+    stand-ins receive the PQL statement production sends.
     """
+    from googleads import ad_manager
+
     client = stub_gam_client(line_items=line_items, custom_targeting_values=custom_targeting_values)
     client_manager = MagicMock()
     client_manager.get_client.return_value = client
     client_manager.get_service.side_effect = client.GetService
+    client_manager.get_statement_builder.side_effect = ad_manager.StatementBuilder
     return client_manager
 
 
@@ -496,32 +525,35 @@ def build_gam_adapter(
     client_manager: MagicMock,
     *,
     principal: Principal | None = None,
-    config: dict[str, Any] | None = None,
+    settings: gam.Settings | None = None,
     tenant_id: str = "test_tenant",
 ) -> gam.Adapter:
     """The real GAM adapter, built over ``client_manager`` in place of the GAM client.
 
-    By default the principal is mapped to GAM advertiser 123 and the config names network
+    By default the principal is mapped to GAM advertiser 123 and the settings name network
     123456 and trafficker ``trafficker_123``; a test passes only what it needs to differ.
-    The advertiser is the principal's ``google_ad_manager`` mapping, as production reads it.
+    The advertiser is the principal's ``google_ad_manager`` mapping, as production reads it,
+    and the identity is the one ``PrincipalFactory`` builds for that principal.
     """
+    from src.adapters.gam.settings import OAuth
+    from tests.factories.principal import PrincipalFactory
+
     principal = principal or Principal(
         principal_id="test_principal",
         name="Test Principal",
         platform_mappings={"google_ad_manager": {"advertiser_id": "123"}},
     )
-    config = config or {
-        "network_code": "123456",
-        "service_account_key_file": "/path/to/key.json",
-        "trafficker_id": "trafficker_123",
-    }
+    settings = settings or gam.Settings(
+        network_code="123456",
+        trafficker_id="trafficker_123",
+        # Never decrypted: the client manager stands in for the one that would sign in with it,
+        # so the token is ciphertext under a key of its own and needs no ENCRYPTION_KEY.
+        auth=OAuth(refresh_token=encrypted_with_another_key("stand-in")),
+    )
+    identity = PrincipalFactory.make_identity(
+        principal_id=principal.principal_id,
+        tenant_id=tenant_id,
+        platform_mappings=dict(principal.platform_mappings),
+    )
     with patch("src.adapters.gam.adapter.GAMClientManager", return_value=client_manager):
-        return gam.Adapter(
-            config=config,
-            principal=principal,
-            network_code=config["network_code"],
-            advertiser_id=principal.platform_mappings["google_ad_manager"]["advertiser_id"],
-            trafficker_id=config["trafficker_id"],
-            tenant_id=tenant_id,
-            tenant_ai_config=None,
-        )
+        return gam.Adapter(settings, identity)

@@ -204,7 +204,7 @@ def _process_assignments(
     joined caller's decision.
 
     *identity* is the sync's caller: a package is found only on that principal's buys on the
-    account the request names.
+    account the request names, and the push that follows the commit runs as it.
 
     Returns:
         List of ``CreativeAssignment`` schema objects created or updated.
@@ -456,14 +456,18 @@ def _process_assignments(
             rolls back and never gets here. When update_media_buy is the caller (inline
             creatives), this unit is its unit joined, so this runs once that unit has committed.
             """
-            from src.core.helpers.adapter_helpers import get_adapter_class_for_tenant
             from src.core.tools.media_buy_create import push_creative_to_existing_buy
 
-            if not get_adapter_class_for_tenant(identity.tenant).capabilities.supports_creative_trafficking:
-                return
+            # Read with nothing open: the unit that wrote the assignments has committed. Each push
+            # reaches its buy's adapter through the buy's products, and that adapter's capability
+            # is the gate: an ad server that takes no creatives onto its orders is asked nothing,
+            # a sandbox buy's simulator included (adapter_factory._build). A seller with no ad
+            # server was refused before anything was written: sync_creatives resolves the
+            # creatives' formats against the seller's ad server first (adapter_served_creative_formats).
             for (creative_id, media_buy_id), package_ids in ad_server_pushes.items():
                 # structural-guard: nested-unit-of-work - after_commit runs this once the unit that committed has closed
                 failure = push_creative_to_existing_buy(
+                    identity=identity,
                     creative_id=creative_id,
                     media_buy_id=media_buy_id,
                     tenant_id=identity.tenant_id,
@@ -479,7 +483,9 @@ def _process_assignments(
                 errors = assignment_errors_by_creative[creative_id]
                 for package_id in package_ids:
                     assigned.remove(package_id)
-                    errors[package_id] = f"The ad server did not accept creative {creative_id} for package {package_id}"
+                    # One wording for both causes: the ad server refused the creative, or the
+                    # seller refused before asking it (the buy reaches no ad server).
+                    errors[package_id] = f"Creative {creative_id} was not trafficked for package {package_id}"
                 index = next(i for i, r in enumerate(results) if r.creative_id == creative_id)
                 cause = failure.error or AdCPValidationError(details=ValidationDetails(creative_id=creative_id))
                 if creative_id in referenced_only and not assigned and not cause.envelope_only:

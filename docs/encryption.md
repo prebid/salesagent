@@ -6,8 +6,8 @@ This document describes the encryption system used to protect sensitive data in 
 
 The system uses **Fernet symmetric encryption** (from the `cryptography` library) to encrypt sensitive API keys stored in the database. Currently, this includes:
 - Tenant Gemini API keys (`tenants.gemini_api_key`)
-- GAM service account JSON (`adapter_config.gam_service_account_json`)
-- GAM OAuth refresh tokens (`adapter_config.gam_refresh_token`, encrypted from revision `9fdf18a56063`)
+- GAM's credential, its service account key or OAuth refresh token, held as a `Secret` in GAM's
+  settings (`adapter_config.config_json`; `src/adapters/gam/settings.py`)
 
 ## Architecture
 
@@ -25,6 +25,8 @@ Database → Base64 Encoded Ciphertext → Fernet.decrypt() → Plaintext API Ke
    - `decrypt_api_key(ciphertext: str) -> str`: Decrypts an encrypted API key
    - `is_encrypted(value: str) -> bool`: Checks if a value is encrypted
    - `generate_encryption_key() -> str`: Generates a new Fernet key
+   - `Secret`: a value stored as its ciphertext in a settings document; `Secret.encrypt(value)`
+     builds one, and `reveal()` decrypts it where it is used
 
 2. **Tenant Model Property** (`src/core/database/models.py`)
    - `Tenant.gemini_api_key`: Transparent property that encrypts on set, decrypts on get

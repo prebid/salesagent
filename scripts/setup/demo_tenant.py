@@ -53,12 +53,11 @@ DEMO_PRODUCTS: tuple[ProductSpec, ...] = (
 
 
 def demo_setup(virtual_host: str) -> TenantSetup:
-    """The demo tenant served at *virtual_host*: id ``demo``, mock adapter, auto-approved formats."""
+    """The demo tenant served at *virtual_host*: id ``demo``, auto-approved formats."""
     return TenantSetup(
         name="Demo Sales Agent",
         virtual_host=virtual_host,
         tenant_id=DEMO_TENANT_ID,
-        adapter=mock.ID,
         human_review_required=False,
         advertising_policy=unchecked_advertising_policy(),
     )
@@ -70,7 +69,7 @@ def provision_demo(virtual_host: str) -> CreatedTenant | None:
     The write is :func:`src.services.tenant_provisioning.provision_demo`'s, in one transaction.
     """
     catalogue = DemoCatalogue(publisher_domain=DEMO_PUBLISHER, publisher_name="Demo Publisher", products=DEMO_PRODUCTS)
-    return provision_demo_tenant(demo_setup(virtual_host), catalogue)
+    return provision_demo_tenant(demo_setup(virtual_host), mock.Settings(), catalogue)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -92,7 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     if created is None:
         print("Already set up: the database holds a tenant. The demo tenant was not created.")
         return 0
-    print_created(demo_setup(args.virtual_host), created)
+    print_created(demo_setup(args.virtual_host), created, adapter_id=mock.ID)
     print(f"Sample catalogue: {len(DEMO_PRODUCTS)} products selling {DEMO_PUBLISHER}.")
     return 0
 

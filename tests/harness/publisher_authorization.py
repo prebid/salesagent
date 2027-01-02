@@ -36,6 +36,7 @@ from src.core.database.models import Publisher, PublisherFormatOption, Publisher
 from src.core.http_utils import canonical_publisher_domain
 from tests.harness._base import PUBLISHER_FILES_DIR as PUBLISHER_FILES_DIR
 from tests.harness._base import IntegrationEnv
+from tests.harness._mixins import AdServerRecordMixin
 from tests.harness.admin_client import NO_BROWSER_HEADERS, AdminClient, AdminOperatorMixin, AdminResponse
 from tests.helpers.admin_session import user_session_payload
 from tests.utils.database_helpers import tenant_rows
@@ -296,7 +297,7 @@ class PublisherAdagentsMixin:
         formats.append(declaration)
 
 
-class PublisherAuthorizationEnv(AdminOperatorMixin, PublisherAdagentsMixin, IntegrationEnv):
+class PublisherAuthorizationEnv(AdServerRecordMixin, AdminOperatorMixin, PublisherAdagentsMixin, IntegrationEnv):
     """Drive the operator's publisher routes, and read what they wrote."""
 
     # ── who sends the operator's requests ─────────────────────────────────
@@ -329,9 +330,7 @@ class PublisherAuthorizationEnv(AdminOperatorMixin, PublisherAdagentsMixin, Inte
         tenant, _principal = self.setup_default_data()
         return self.admin_client(tenant.tenant_id)
 
-    def run_ad_server(self, adapter_type: str) -> None:
-        """Give the tenant an adapter configuration of *adapter_type*."""
-        from tests.factories import AdapterConfigFactory
-
-        tenant, _principal = self.setup_default_data()
-        AdapterConfigFactory(tenant=tenant, adapter_type=adapter_type)
+    def run_ad_server(self, adapter_type: str, settings: Any = None) -> None:
+        """Give the tenant an adapter configuration of *adapter_type*, restored when the env exits."""
+        self.setup_default_data()
+        super().run_ad_server(adapter_type, settings)

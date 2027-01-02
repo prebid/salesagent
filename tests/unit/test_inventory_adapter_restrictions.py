@@ -6,7 +6,7 @@ Per development guidelines:
 - Non-GAM adapters should get clear error messages, not confusing GAM-specific messages
 """
 
-from unittest.mock import MagicMock
+from tests.factories.principal import PrincipalFactory
 
 
 class TestInventoryAdapterRestrictions:
@@ -26,7 +26,12 @@ class TestInventoryAdapterRestrictions:
 
         # Create mock adapter
         adapter = mock.Adapter(
-            config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id="test_tenant",
+                platform_mappings=principal.platform_mappings,
+            ),
         )
 
         # Get available inventory
@@ -67,7 +72,12 @@ class TestInventoryAdapterRestrictions:
             platform_mappings={},
         )
         adapter = mock.Adapter(
-            config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id="test_tenant",
+                platform_mappings=principal.platform_mappings,
+            ),
         )
 
         start_time = datetime.now(UTC) + timedelta(days=1)
@@ -102,39 +112,3 @@ class TestInventoryAdapterRestrictions:
             creatives_by_package={},
         )
         assert errors == [], f"Expected no validation errors, got: {errors}"
-
-    def test_inventory_browser_checks_adapter_type(self):
-        """Test that inventory_browser function checks adapter type before proceeding."""
-        from unittest.mock import MagicMock
-
-        # Test the logic directly without Flask routing complexity
-        mock_tenant = MagicMock()
-        mock_tenant.tenant_id = "test_tenant"
-        mock_tenant.name = "Test Tenant"
-        mock_tenant.ad_server = "mock"
-
-        # For mock adapter, should redirect
-        adapter_type = mock_tenant.ad_server or "mock"
-        assert adapter_type != "google_ad_manager"
-
-        # For GAM adapter, should allow access
-        mock_tenant.ad_server = "google_ad_manager"
-        adapter_type = mock_tenant.ad_server or "mock"
-        assert adapter_type == "google_ad_manager"
-
-    def test_sync_inventory_checks_adapter_type(self):
-        """Test that sync_inventory function checks adapter type before syncing."""
-        # Test the logic directly without Flask routing complexity
-        mock_tenant = MagicMock()
-        mock_tenant.tenant_id = "test_tenant"
-        mock_tenant.name = "Test Tenant"
-        mock_tenant.ad_server = "mock"
-
-        # For mock adapter, should reject
-        adapter_type = mock_tenant.ad_server or "mock"
-        assert adapter_type != "google_ad_manager"
-
-        # For GAM adapter, should allow
-        mock_tenant.ad_server = "google_ad_manager"
-        adapter_type = mock_tenant.ad_server or "mock"
-        assert adapter_type == "google_ad_manager"

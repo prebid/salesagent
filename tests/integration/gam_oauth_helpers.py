@@ -53,12 +53,16 @@ def point_google_token_url_at(origin, monkeypatch) -> None:
 
 def persisted(session, tenant_id: str) -> tuple[str, bool, str | None]:
     """The persisted adapter type, row existence and refresh token for one tenant."""
+    from src.adapters import gam
+    from src.adapters.gam.settings import OAuth
+    from src.core.adapter_factory import stored_settings
     from src.core.database.models import AdapterConfig, Tenant
 
     session.expire_all()
     adapter_config = session.get(AdapterConfig, tenant_id)
+    auth = stored_settings(adapter_config).auth if adapter_config and adapter_config.adapter_type == gam.ID else None
     return (
-        session.get(Tenant, tenant_id).ad_server,
+        session.get(Tenant, tenant_id).adapter_type,
         adapter_config is not None,
-        adapter_config.gam_refresh_token if adapter_config else None,
+        auth.refresh_token.reveal() if isinstance(auth, OAuth) else None,
     )

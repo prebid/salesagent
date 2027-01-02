@@ -243,6 +243,28 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
       | before start   | pending_start | left   |
       | paused package | active        | paused |
 
+  # The push of a creative assigned to a buy that reaches no ad server, because the buy's product
+  # was deleted. The push is refused and the ad server is asked nothing. The assignment committed
+  # before the push, so the request does not fail: sync-creatives-response.json (v3.2.7) :140-146,
+  # "Assignment errors by package ID", reports the package. A deleted product is the seller's
+  # configuration, CONFIGURATION_ERROR, which reaches no entry (see
+  # @T-UC-006-local-gam-refused-assignment-resent), so the package's assignment_errors message is
+  # the whole report. Interim, as on main for every push failure (#2381): the assignment row is
+  # written before the push and kept, so list_creatives reads it back; the refusal moves ahead of
+  # the write when the run re-checks the buy per task (#2903, #2904). Every Then reads the wire
+  # or the GAM network, so it runs on every transport.
+  @T-UC-006-local-gam-push-to-unreached-buy-refused
+  Scenario: A creative assigned to a buy whose product was deleted is reported in assignment_errors, and GAM creates no creative
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000020" in status "pending_start" whose package "pkg-unreached" is line item "5000020" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}, {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_html"}]}'
+    And the seller deletes the product of package "pkg-unreached"
+    And the buyer holds an approved 300x250 HTML creative "cr-html" with markup "<div>Example ad</div>", recorded with the creative agent's preview link "https://preview.example.com/cr-html" as its URL
+    When the Buyer Agent references library creative "cr-html", without resending it, assigned to package "pkg-unreached"
+    Then creative "cr-html" reports package "pkg-unreached" in assignment_errors and not in assigned_to
+    And the creatives entry for "cr-html" has action "unchanged"
+    And the creatives entry for "cr-html" omits the "errors" field
+    And Google Ad Manager created no creative
+    And list_creatives reports creative "cr-html" assigned to package "pkg-unreached" of the buy it booked
+
   # A request reaches only the buys of the account it names. docs/building/by-layer/L1/security.mdx
   # (v3.2.7) :280: "Every piece of state — media buys, creatives, idempotency cache entries,
   # session IDs, governance tokens — is scoped to the account that owns it", and "the `account` on

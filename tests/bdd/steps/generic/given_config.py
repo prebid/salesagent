@@ -58,6 +58,26 @@ def given_ad_server(ctx: dict, adapter_type: str) -> None:
     ctx["env"].run_ad_server(adapter_type)
 
 
+@given("the tenant has no ad server configuration")
+def given_no_ad_server(ctx: dict) -> None:
+    """The tenant has no ``adapter_config`` record: its operator has chosen no ad server.
+
+    Generic for the reason :func:`given_ad_server` is: the sentence is about the tenant, and the
+    admin console and the adapter factory both ask it. Each env removes the record its own way.
+    """
+    ctx["env"].remove_ad_server_record()
+
+
+@given("the tenant's stored ad-server settings do not validate")
+def given_unreadable_ad_server_settings(ctx: dict) -> None:
+    """The tenant runs GAM, with a stored settings document GAM's ``Settings`` refuse.
+
+    Generic for the reason :func:`given_ad_server` is: the record is the tenant's, and each env
+    writes it (``AdServerRecordMixin.store_unreadable_settings``).
+    """
+    ctx["env"].store_unreadable_settings()
+
+
 def _add_format(ctx: dict, fmt: object) -> None:
     """Add a format to the registry.
 

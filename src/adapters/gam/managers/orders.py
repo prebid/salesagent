@@ -930,7 +930,7 @@ class GAMOrdersManager:
                     f"\n  - 'targeted_ad_unit_ids': ['your_ad_unit_id'] (list of GAM ad unit IDs)"
                     f"\n  - 'targeted_placement_ids': ['your_placement_id'] (list of GAM placement IDs)"
                     f"\n\nYou can find ad unit IDs in GAM Admin UI → Inventory → Ad Units"
-                    f"\n\nFor testing, you can use Mock adapter instead of GAM (set ad_server='mock' on tenant)."
+                    f"\n\nFor testing, you can use Mock adapter instead of GAM (set adapter_type='mock' on the tenant's adapter_config record)."
                 )
                 log(f"[red]Error: {error_msg}[/red]")
                 raise AdCPConfigurationError()

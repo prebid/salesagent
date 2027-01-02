@@ -17,6 +17,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from unittest.mock import MagicMock
 
+from src.adapters import gam, mock
+from src.adapters.base import AdapterCapabilities
 from src.core.schemas import (
     CreateMediaBuyRequest,
     CreateMediaBuySuccess,
@@ -40,6 +42,12 @@ _REVISION = 1
 # ---------------------------------------------------------------------------
 
 
+class _CompilingAdapter(mock.Adapter):
+    """An adapter that compiles property_list into its own targeting."""
+
+    capabilities = AdapterCapabilities(supports_property_list_filtering=True)
+
+
 class TestSupportsPropertyListFiltering:
     """``supports_property_list_filtering`` is the single source of truth for
     "does the bound adapter compile property_list?" Both the capabilities
@@ -49,33 +57,17 @@ class TestSupportsPropertyListFiltering:
         """Without an adapter we can't compile anything — return False."""
         assert supports_property_list_filtering(None) is False
 
-    def test_adapter_without_attr_returns_false(self):
-        """Adapters that have not declared the ClassVar default to False —
-        the spec-honest "off until you say otherwise" stance."""
+    def test_registered_adapters_declare_it_off(self):
+        """No registered adapter compiles property_list yet: each declares the
+        capability off — the spec-honest "off until you say otherwise" stance."""
+        assert supports_property_list_filtering(gam.Adapter) is False
+        assert supports_property_list_filtering(mock.Adapter) is False
 
-        class _BareAdapter:
-            pass
-
-        assert supports_property_list_filtering(_BareAdapter()) is False
-
-    def test_adapter_with_true_classvar_returns_true(self):
-        """An adapter that sets ``supports_property_list_filtering = True``
-        on its class flips the helper. This is the contract Kevel (#1314)
-        and any future compiling adapter satisfy."""
-
-        class _CompilingAdapter:
-            supports_property_list_filtering = True
-
-        assert supports_property_list_filtering(_CompilingAdapter()) is True
-
-    def test_adapter_with_false_classvar_returns_false(self):
-        """Explicit False is the same as the default — keeps the contract
-        from depending on truthiness of a missing attribute."""
-
-        class _NonCompilingAdapter:
-            supports_property_list_filtering = False
-
-        assert supports_property_list_filtering(_NonCompilingAdapter()) is False
+    def test_adapter_declaring_the_capability_returns_true(self):
+        """An adapter whose capabilities declare
+        ``supports_property_list_filtering=True`` flips the helper. This is the
+        contract Kevel (#1314) and any future compiling adapter satisfy."""
+        assert supports_property_list_filtering(_CompilingAdapter) is True
 
 
 # ---------------------------------------------------------------------------
@@ -349,9 +341,6 @@ class TestAdvisoryComputedOnFreshCreate:
         """
         from tests.helpers.adcp_factories import create_test_package_request
 
-        class _CompilingAdapter:
-            supports_property_list_filtering = True
-
         req = CreateMediaBuyRequest(
             account={"account_id": "acct_test"},
             brand={"domain": "testbrand.com"},
@@ -374,6 +363,6 @@ class TestAdvisoryComputedOnFreshCreate:
         )
         advisories = build_property_list_unsupported_advisories(
             req.packages,
-            supports_property_list_filtering(_CompilingAdapter()),
+            supports_property_list_filtering(_CompilingAdapter),
         )
         assert advisories == []

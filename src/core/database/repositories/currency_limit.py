@@ -34,3 +34,7 @@ class CurrencyLimitRepository:
             currency_code=currency_code,
         )
         return self._session.scalars(stmt).first()
+
+    def currency_codes(self) -> list[str]:
+        """The codes of the tenant's currency limits: the currencies its products may price in."""
+        return list(self._session.scalars(select(CurrencyLimit.currency_code).filter_by(tenant_id=self._tenant_id)))

@@ -14,10 +14,14 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import text
 
-from src.core.http_utils import hostname_of
 from src.core.utils.encryption import decrypt_api_key, encrypt_api_key
-from tests.integration.migration_helpers import reset_to_revision, run_alembic_downgrade, run_alembic_upgrade
-from tests.utils.database_helpers import vhost_for
+from tests.helpers.gam_credentials import encrypted_with_another_key
+from tests.integration.migration_helpers import (
+    reset_to_revision,
+    run_alembic_downgrade,
+    run_alembic_upgrade,
+    seed_tenant,
+)
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -39,18 +43,6 @@ def encryption_key(monkeypatch):
 
     monkeypatch.setenv("ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setattr(config_module, "_settings", None)
-
-
-def _add_tenant(engine, tenant_id: str) -> None:
-    vhost = vhost_for(tenant_id)
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                "INSERT INTO tenants (tenant_id, name, subdomain, virtual_host, virtual_host_name, ad_server, is_active) "
-                "VALUES (:tid, :tid, :sub, :vhost, :vhost_name, 'google_ad_manager', true)"
-            ),
-            {"tid": tenant_id, "sub": tenant_id.replace("_", "-"), "vhost": vhost, "vhost_name": hostname_of(vhost)},
-        )
 
 
 def _add_adapter_config(engine, tenant_id: str, token: str | None) -> None:
@@ -77,8 +69,9 @@ def _seed(migration_db, rows: dict[str, str | None]):
     engine, db_url = reset_to_revision(
         migration_db, revision=_PREVIOUS, tenant_id=first, tenant_name=first, subdomain=first.replace("_", "-")
     )
-    for tenant_id in rest:
-        _add_tenant(engine, tenant_id)
+    with engine.begin() as conn:
+        for tenant_id in rest:
+            seed_tenant(conn, tenant_id, ad_server="google_ad_manager")
     for tenant_id, token in rows.items():
         _add_adapter_config(engine, tenant_id, token)
     return engine, db_url
@@ -131,12 +124,8 @@ def test_upgrade_without_an_encryption_key_passes_when_no_token_is_stored(migrat
 _FOREIGN_TENANT = "mig_gam_token_foreign"
 
 
-def _encrypted_with_another_key(token: str) -> str:
-    return Fernet(Fernet.generate_key()).encrypt(token.encode()).decode()
-
-
 def test_upgrade_refuses_a_token_encrypted_with_another_key(migration_db, encryption_key):
-    foreign = _encrypted_with_another_key("1//token-from-another-deployment")
+    foreign = encrypted_with_another_key("1//token-from-another-deployment")
     engine, db_url = _seed(migration_db, {_PLAINTEXT_TENANT: _PLAINTEXT_TOKEN, _FOREIGN_TENANT: foreign})
 
     with pytest.raises(RuntimeError, match=_FOREIGN_TENANT) as raised:
@@ -151,7 +140,7 @@ def test_upgrade_refuses_a_token_encrypted_with_another_key(migration_db, encryp
 def test_downgrade_refuses_a_token_encrypted_with_another_key(migration_db, encryption_key):
     engine, db_url = _seed(migration_db, {_PLAINTEXT_TENANT: _PLAINTEXT_TOKEN, _FOREIGN_TENANT: _ENCRYPTED_TOKEN})
     run_alembic_upgrade(db_url, _REVISION)
-    foreign = _encrypted_with_another_key(_ENCRYPTED_TOKEN)
+    foreign = encrypted_with_another_key(_ENCRYPTED_TOKEN)
     with engine.begin() as conn:
         conn.execute(
             text("UPDATE adapter_config SET gam_refresh_token = :token WHERE tenant_id = :tid"),

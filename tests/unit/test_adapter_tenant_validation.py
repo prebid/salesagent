@@ -1,104 +1,17 @@
 """Regression tests for tenant_id validation at system boundaries.
 
-: Adapters using `tenant_id or ""` silently coerce None to empty
-string, causing all tenant-scoped queries to return empty results instead of
-raising an error.  The fix is to validate tenant_id at the adapter boundary
-and raise AdCPConfigurationError for None or empty string.
+An adapter takes its tenant from the identity it is built with
+(``Adapter(settings, identity)``), which always carries one, so an adapter without a
+tenant cannot be built and has no test here.
 
-: Same pattern in admin blueprint _call_webhook_for_creative_status —
-`tenant_id or ""` coerces None to empty string, causing AdminCreativeUoW to
-silently return empty results.
+The admin blueprint's _call_webhook_for_creative_status coerced None to an
+empty string (`tenant_id or ""`), so AdminCreativeUoW silently returned empty
+results.
 """
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock
-
 import pytest
-
-from src.core.exceptions import AdCPConfigurationError
-from src.core.schemas import Principal
-from tests.helpers.gam_client import build_gam_adapter
-
-
-def _make_principal() -> Principal:
-    """Create a minimal Principal for adapter construction."""
-    return Principal(
-        principal_id="test_principal",
-        name="Test Principal",
-        platform_mappings={},
-    )
-
-
-class TestAdapterTenantIdValidation:
-    """Adapter must reject None or empty tenant_id at construction time.
-
-    EXPECTATION REVERSED by salesagent-7et3j. These asserted a bare ValueError, which
-    adcp_error_for maps by PYTHON TYPE to AdCPValidationError -- telling the buyer their
-    request is malformed for a fault entirely on the seller's side. The raise sites now
-    name AdCPConfigurationError, so the buyer reads CONFIGURATION_ERROR (terminal): the
-    seller must fix its own configuration and no retry will help.
-
-    The match= substrings went with the message: AdCPSalesAgentError has no message parameter, so
-    the sentence is a function of the code through CODE_TABLE and cannot be asserted at
-    a raise site. Provenance now rides internal_detail, which the boundary logs
-    server-side and never puts on the wire -- which is what makes acceptance 2 ("no
-    converted site carries upstream text in message") hold by construction.
-    """
-
-    def test_gam_adapter_rejects_none_tenant_id(self):
-        """gam.Adapter with tenant_id=None must raise, not silently use ''."""
-        with pytest.raises(AdCPConfigurationError):
-            build_gam_adapter(MagicMock(), tenant_id=None)
-
-    def test_gam_adapter_rejects_empty_tenant_id(self):
-        """gam.Adapter with tenant_id='' must raise, not proceed silently."""
-        with pytest.raises(AdCPConfigurationError):
-            build_gam_adapter(MagicMock(), tenant_id="")
-
-    def test_mock_adapter_rejects_none_tenant_id(self):
-        """mock.Adapter with tenant_id=None must raise, not silently use ''."""
-        from src.adapters import mock
-
-        with pytest.raises(AdCPConfigurationError):
-            mock.Adapter(
-                config={},
-                principal=_make_principal(),
-                tenant_id=None,
-                order_name_template=None,
-                tenant_ai_config=None,
-            )
-
-    def test_mock_adapter_rejects_empty_tenant_id(self):
-        """mock.Adapter with tenant_id='' must raise, not proceed silently."""
-        from src.adapters import mock
-
-        with pytest.raises(AdCPConfigurationError):
-            mock.Adapter(
-                config={},
-                principal=_make_principal(),
-                tenant_id="",
-                order_name_template=None,
-                tenant_ai_config=None,
-            )
-
-    def test_gam_adapter_accepts_valid_tenant_id(self):
-        """gam.Adapter with valid tenant_id should initialize without error."""
-        adapter = build_gam_adapter(MagicMock(), tenant_id="valid_tenant")
-        assert adapter.tenant_id == "valid_tenant"
-
-    def test_mock_adapter_accepts_valid_tenant_id(self):
-        """mock.Adapter with valid tenant_id should initialize without error."""
-        from src.adapters import mock
-
-        adapter = mock.Adapter(
-            config={},
-            principal=_make_principal(),
-            tenant_id="valid_tenant",
-            order_name_template=None,
-            tenant_ai_config=None,
-        )
-        assert adapter.tenant_id == "valid_tenant"
 
 
 class TestBlueprintTenantIdValidation:

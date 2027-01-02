@@ -2,7 +2,7 @@
 
 ``_create_media_buy_impl`` calls ``validate_setup_complete(tenant_id)`` unconditionally,
 and a tenant is "set up" only when every CRITICAL task in
-``SetupChecklistService._check_critical_tasks`` is complete. The gate used to be skipped
+``SetupChecklistService._build_critical_tasks`` is complete. The gate used to be skipped
 for a caller that set the testing context's ``dry_run`` -- every create_media_buy test set
 it -- and that channel is gone (a1b79d22d), so a tenant such a test drives now needs the
 real rows.
@@ -77,61 +77,71 @@ def onboard_gam(
 ) -> Any:
     """Leave *tenant* with the rows GAM onboarding in the Admin UI writes, and return the config.
 
-    The one writer of that fact: ``tenant.ad_server``, which the setup checklist reads, and
-    the tenant's ``AdapterConfig`` row, which adapter selection reads. A mock ``AdapterConfig``
+    The one writer of that fact: the tenant's ``AdapterConfig`` row, which the setup checklist
+    and adapter selection read. A mock ``AdapterConfig``
     the tenant already has is replaced (the relationship's delete-orphan turns the two writes
     into one update).
 
     Without *network* the tenant is onboarded to the stand-in network every in-process caller
-    builds: ``gam_refresh_token`` is what makes the adapter CONSTRUCTIBLE (it builds its
-    credentials in ``__init__`` and refuses a config carrying no
-    key_file/service_account_json/refresh_token), and the stand-in answers to any network
-    code. With *network*, the configured GAM network the suite books against, the tenant is onboarded to it by
-    service account (``scripts/gam_prerequisites_check.adapter_config_columns``), and the key is stored
-    encrypted, as the column stores it. *trafficker_id* ``None`` is no trafficker, which the
-    adapter resolves to the service account's own user. *name_prefix* leads every order and
-    line item name the seller gives GAM (the seller's naming templates), so a run's objects on
-    a shared network are its own.
+    builds: an OAuth refresh token is what makes the adapter CONSTRUCTIBLE (it builds its
+    credentials in ``__init__`` and refuses settings that hold none), and the stand-in answers
+    to any network code. With *network*, the configured GAM network the suite books against,
+    the tenant is onboarded to it by service account
+    (``scripts/gam_prerequisites_check.onboarded_settings``), and the key is stored encrypted,
+    as GAM's settings store it. *trafficker_id* ``None`` is no trafficker, which the adapter
+    resolves to the service account's own user. *name_prefix* leads every order and line item
+    name the seller gives GAM (the seller's naming templates), so a run's objects on a shared
+    network are its own.
 
     The caller binds the factories to its session (an env does so on entry; otherwise wrap
     the call in ``bind_factories_to_session``).
     """
-    from scripts.gam_prerequisites_check import adapter_config_columns
+    from scripts.gam_prerequisites_check import onboarded_settings
+    from src.adapters import gam
     from src.core.utils.naming import DEFAULT_ORDER_NAME_TEMPLATE
     from tests.factories import AdapterConfigFactory
+    from tests.factories.core import stand_in_gam_settings
 
-    network_columns: dict[str, Any] = (
-        adapter_config_columns(network)
-        if network is not None
-        else {
-            "adapter_type": "google_ad_manager",
-            "gam_network_code": "123456",
-            "gam_refresh_token": "test_refresh_token",
-        }
-    )
-    names: dict[str, str] = (
-        {
-            "gam_order_name_template": f"{name_prefix} {DEFAULT_ORDER_NAME_TEMPLATE}",
-            "gam_line_item_name_template": f"{name_prefix} {{product_name}}",
-        }
-        if name_prefix
-        else {}
-    )
-    tenant.ad_server = "google_ad_manager"
-    return AdapterConfigFactory(tenant=tenant, gam_trafficker_id=trafficker_id, **network_columns, **names)
+    settings = onboarded_settings(network) if network is not None else stand_in_gam_settings()
+    settings.trafficker_id = trafficker_id
+    if name_prefix:
+        settings.order_name_template = f"{name_prefix} {DEFAULT_ORDER_NAME_TEMPLATE}"
+        settings.line_item_name_template = f"{name_prefix} {{product_name}}"
+    return AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID, settings=settings)
+
+
+def seed_ad_server_record(session: Any, tenant: Any, adapter_type: str = "mock", settings: Any = None) -> None:
+    """Give *tenant* the ``adapter_config`` record naming *adapter_type*, unless it has one.
+
+    *settings* are the adapter's settings for the record (its defaults when omitted); a GAM
+    record is configured only with a network code and a credential (``stand_in_gam_settings``).
+
+    Every production path that creates a tenant writes the record, and the adapter factory
+    reads it as the one source for the tenant's ad server (#2523). For a fixture that builds
+    the ``Tenant`` row by hand instead of through ``TenantFactory`` (which writes the record
+    itself). A record the tenant already has is kept. The caller must flush the tenant first.
+    """
+    from src.core.database.models import AdapterConfig
+    from tests.factories import AdapterConfigFactory
+
+    if session.get(AdapterConfig, tenant.tenant_id) is None:
+        with bind_factories_to_session(session):
+            AdapterConfigFactory(tenant=tenant, adapter_type=adapter_type, settings=settings)
 
 
 def seed_setup_checklist_rows(session: Any, tenant: Any) -> None:
-    """Give *tenant* the two setup-checklist rows a create_media_buy test needs.
+    """Give *tenant* the setup-checklist rows a create_media_buy test needs.
 
     *tenant* is the persisted ``Tenant``, passed rather than looked up: the factories
     declare ``tenant`` as a SubFactory, so omitting it would seed a SECOND tenant instead
-    of attaching to this one. The caller must flush the tenant first.
+    of attaching to this one. The caller must flush the tenant first. A tenant with no
+    ad-server record gets the mock adapter's (``seed_ad_server_record``).
     """
     from tests.factories import TenantAuthConfigFactory
     from tests.factories.product import DEFAULT_PUBLISHER_DOMAIN
     from tests.factories.publisher import authorize_publishers
 
+    seed_ad_server_record(session, tenant)
     with bind_factories_to_session(session):
         # The default publisher (the one create_test_db_product's products name) authorizes
         # the tenant in its stored adagents.json.

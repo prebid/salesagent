@@ -5,7 +5,7 @@ This template is included in the settings page when the GAM adapter is selected.
 It handles OAuth setup, service account configuration, and network code detection.
 
 Expected context variables:
-- adapter_config: dict with current adapter configuration
+- settings: the tenant's GAM settings (gam.Settings), or None
 - gam_oauth_configured: bool indicating if OAuth env vars are set
 - single_tenant_mode: bool indicating if running in single-tenant mode
 - scriptRoot: URL prefix for reverse proxy support
@@ -34,29 +34,29 @@ Expected context variables:
         </div>
         {% endif %}
 
-        {% if adapter_config and adapter_config.get('refresh_token') and adapter_config.get('network_code') %}
+        {% if settings and (settings.auth and settings.auth.method == 'oauth') and settings.network_code %}
         <!-- Fully configured - show success state -->
         <div class="status-card" style="background: #f0fdf4; border-left: 4px solid #10b981;">
             <!-- Hidden fields for JS operations -->
             <input type="hidden" id="gam_refresh_token" value="">  {# never rendered: a blank token means the stored one #}
-            <input type="hidden" id="gam_network_code" value="{{ adapter_config.get('network_code') }}">
-            <input type="hidden" id="gam_trafficker_id" value="{{ adapter_config.get('trafficker_id') }}">
+            <input type="hidden" id="gam_network_code" value="{{ settings.network_code }}">
+            <input type="hidden" id="gam_trafficker_id" value="{{ settings.trafficker_id }}">
 
             <h4>Configuration Complete</h4>
             <ul style="list-style: none; padding: 0; margin: 0.5rem 0;">
                 <li>OAuth Token: Configured</li>
-                <li>Network Code: {{ adapter_config.get('network_code') }}</li>
-                {% if adapter_config.get('trafficker_id') %}
-                <li>Trafficker ID: {{ adapter_config.get('trafficker_id') }}</li>
+                <li>Network Code: {{ settings.network_code }}</li>
+                {% if settings.trafficker_id %}
+                <li>Trafficker ID: {{ settings.trafficker_id }}</li>
                 {% endif %}
-                {% if adapter_config.get('network_currency') %}
-                <li>Network Currency: {{ adapter_config.get('network_currency') }}</li>
+                {% if settings.network_currency %}
+                <li>Network Currency: {{ settings.network_currency }}</li>
                 {% endif %}
-                {% if adapter_config.get('secondary_currencies') %}
-                <li>Secondary Currencies: {{ adapter_config.get('secondary_currencies')|join(', ') }}</li>
+                {% if settings.secondary_currencies %}
+                <li>Secondary Currencies: {{ settings.secondary_currencies|join(', ') }}</li>
                 {% endif %}
-                {% if adapter_config.get('network_timezone') %}
-                <li>Network Timezone: {{ adapter_config.get('network_timezone') }}</li>
+                {% if settings.network_timezone %}
+                <li>Network Timezone: {{ settings.network_timezone }}</li>
                 {% endif %}
             </ul>
             <div style="margin-top: 0.5rem;">
@@ -80,7 +80,7 @@ Expected context variables:
         <!-- Step 1: Get OAuth Token -->
         <div class="form-group">
             <label><strong>Step 1:</strong> Get OAuth Token</label>
-            {% if adapter_config and adapter_config.get('refresh_token') %}
+            {% if settings and (settings.auth and settings.auth.method == 'oauth') %}
             <div class="status-card" style="background: #f0fdf4; border-left: 4px solid #10b981;">
                 <strong>OAuth Token Configured</strong>
                 <p>Your refresh token is active.</p>
@@ -105,7 +105,7 @@ Expected context variables:
                     <label for="gam_refresh_token">Manual OAuth Refresh Token</label>
                     <input type="text" id="gam_refresh_token" class="form-control"
                            value=""
-                           placeholder="{{ 'A token is saved. Paste a new one to replace it.' if adapter_config and adapter_config.get('refresh_token') else 'Paste your OAuth refresh token here' }}">
+                           placeholder="{{ 'A token is saved. Paste a new one to replace it.' if settings and (settings.auth and settings.auth.method == 'oauth') else 'Paste your OAuth refresh token here' }}">
                     <small class="form-text text-muted">For advanced users: manually enter a refresh token if you have one.</small>
                     <button onclick="saveManualToken()" class="btn btn-primary" style="margin-top: 0.5rem;">
                         Save Token
@@ -115,21 +115,21 @@ Expected context variables:
         </div>
 
         <!-- Step 2: Auto-detect Network (only show if token exists) -->
-        {% if adapter_config and adapter_config.get('refresh_token') %}
+        {% if settings and (settings.auth and settings.auth.method == 'oauth') %}
         <div class="form-group" style="margin-top: 1.5rem;">
             <label><strong>Step 2:</strong> Configure Network Code</label>
-            {% if adapter_config.get('network_code') %}
+            {% if settings.network_code %}
             <div class="status-card" style="background: #f0fdf4; border-left: 4px solid #10b981;">
-                <strong>Network Code Detected: {{ adapter_config.get('network_code') }}</strong>
-                {% if adapter_config.get('trafficker_id') %}
-                <p>Trafficker ID: {{ adapter_config.get('trafficker_id') }}</p>
+                <strong>Network Code Detected: {{ settings.network_code }}</strong>
+                {% if settings.trafficker_id %}
+                <p>Trafficker ID: {{ settings.trafficker_id }}</p>
                 {% endif %}
             </div>
             {% else %}
             <div style="display: flex; gap: 0.5rem; align-items: start;">
                 <div style="flex: 1;">
                     <input type="text" id="gam_network_code" class="form-control"
-                           value="{{ adapter_config.get('network_code', '') if adapter_config else '' }}"
+                           value="{{ (settings.network_code or '') if settings else '' }}"
                            placeholder="Enter network code or click auto-detect">
                 </div>
                 <button onclick="detectGAMNetwork()" class="btn btn-primary" id="detect-network-btn">
@@ -143,7 +143,7 @@ Expected context variables:
             <div style="margin-top: 1rem;">
                 <label for="gam_trafficker_id" class="form-label">Trafficker ID (optional)</label>
                 <input type="text" id="gam_trafficker_id" class="form-control"
-                       value="{{ adapter_config.get('trafficker_id', '') if adapter_config else '' }}"
+                       value="{{ (settings.trafficker_id or '') if settings else '' }}"
                        placeholder="Auto-detected or enter manually">
                 <small class="form-text text-muted">
                     Your GAM user ID for order trafficking. Auto-detected during network detection.
@@ -163,13 +163,13 @@ Expected context variables:
                 Service accounts provide secure, non-expiring authentication without OAuth setup.
             </p>
 
-            {% if adapter_config and adapter_config.get('service_account_email') %}
+            {% if settings and (settings.auth and settings.auth.method == 'service_account') and settings.auth.client_email %}
             <!-- Service account already created -->
             <div class="status-card" style="background: #f0fdf4; border-left: 4px solid #10b981;">
                 <h4>Service Account Created</h4>
                 <p style="margin: 0.5rem 0;">
                     <strong>Service Account Email:</strong><br>
-                    <code style="background: #e5e7eb; padding: 0.25rem 0.5rem; border-radius: 4px; font-size: 0.9em;">{{ adapter_config.get('service_account_email') }}</code>
+                    <code style="background: #e5e7eb; padding: 0.25rem 0.5rem; border-radius: 4px; font-size: 0.9em;">{{ settings.auth.client_email }}</code>
                 </p>
                 <div style="margin-top: 1rem; padding: 1rem; background: #fffbeb; border-left: 4px solid #f59e0b; border-radius: 4px;">
                     <p style="margin: 0; font-size: 0.875rem;"><strong>Next Steps:</strong></p>
@@ -189,7 +189,7 @@ Expected context variables:
                     </label>
                     <div style="display: flex; align-items: center; gap: 0.5rem;">
                         <input type="text" id="service_account_network_code"
-                               value="{{ adapter_config.get('network_code', '') }}"
+                               value="{{ settings.network_code or '' }}"
                                style="flex: 1; padding: 0.5rem; border: 1px solid #d1d5db; border-radius: 6px; font-family: monospace;"
                                placeholder="e.g., 12345678">
                         <button onclick="saveServiceAccountNetworkCode()" class="btn btn-primary btn-sm">
@@ -200,7 +200,7 @@ Expected context variables:
 
                 <div style="margin-top: 1rem;">
                     <button onclick="testGAMServiceAccountConnection()" class="btn btn-primary btn-sm"
-                            {% if not adapter_config.get('network_code') %}disabled title="Save network code first"{% endif %}>
+                            {% if not settings.network_code %}disabled title="Save network code first"{% endif %}>
                         Test Connection
                     </button>
                     <button onclick="copyServiceAccountEmail()" class="btn btn-secondary btn-sm" style="margin-left: 0.5rem;">
@@ -256,9 +256,9 @@ Expected context variables:
         </div>
 
         <!-- Save button - only show when NOT fully configured -->
-        {% if not (adapter_config and adapter_config.get('refresh_token') and adapter_config.get('network_code')) %}
+        {% if not (settings and (settings.auth and settings.auth.method == 'oauth') and settings.network_code) %}
         <div class="form-group" style="margin-top: 2rem;">
-            {% if adapter_config and adapter_config.get('refresh_token') %}
+            {% if settings and (settings.auth and settings.auth.method == 'oauth') %}
             <button onclick="saveGAMConfig()" class="btn btn-primary">Save Configuration</button>
             {% else %}
             <button onclick="saveGAMConfig()" class="btn btn-primary" disabled title="Get OAuth token first">

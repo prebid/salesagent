@@ -371,7 +371,17 @@ def wire_advisory_errors(ctx: dict) -> list:
     absence is an outcome to assert on rather than a missing wire. ``message`` is
     stripped for the same reason it is stripped per entry.
     """
-    return _errors_array(_wire_body(ctx).get("errors") or [], "response errors")
+    return _advisory_errors(_wire_body(ctx))
+
+
+def _advisory_errors(document: dict) -> list:
+    """The top-level ``errors[]`` of a success *document*: the one reader of that advisory channel.
+
+    Private: a step reads it through :func:`wire_advisory_errors` (the response), which reads
+    the document off the wire itself, so no step hands it a document of its own making. Defaults
+    to ``[]``; ``message`` is stripped through :func:`_errors_array`.
+    """
+    return _errors_array(document.get("errors") or [], "response errors")
 
 
 def wire_advisory(entries: list, **match: Any) -> dict:
@@ -381,6 +391,18 @@ def wire_advisory(entries: list, **match: Any) -> dict:
     its raw array to retain the original entry, including its message.
     """
     return _locate_entry(entries, "errors", None, match)
+
+
+#: The fields media-buy/get-media-buys-response.json requires on a package's ``snapshot``.
+SNAPSHOT_REQUIRED_FIELDS = frozenset({"as_of", "staleness_seconds", "impressions", "spend"})
+
+
+def assert_wire_snapshot_complete(package: dict) -> None:
+    """The wire *package* of a get_media_buys response carries a snapshot with every required field."""
+    snapshot = package.get("snapshot")
+    assert isinstance(snapshot, dict), f"package {package.get('package_id')!r} carries no snapshot: {package!r}"
+    missing = SNAPSHOT_REQUIRED_FIELDS - snapshot.keys()
+    assert missing == set(), f"package {package.get('package_id')!r}'s snapshot lacks {sorted(missing)}"
 
 
 def wire_absent(ctx: dict, path: str) -> None:

@@ -425,6 +425,11 @@ Feature: BR-UC-019 Query Media Buys
     And rejection_reason should be absent
     # BR-RULE-152 INV-5: rejection_reason is absent when approval_status is not rejected
 
+  # LOCAL EDIT (2026-12-22): no registered adapter declares supports_realtime_reporting false: GAM and
+  # the mock both report in real time, and Kevel, the adapter that did not, was removed with the other
+  # adapters (#2523). The "does not support realtime reporting" row grades the SNAPSHOT_UNSUPPORTED
+  # branch for the adapter that returns with Kevel's own pull request, through a stand-in ad server
+  # that declares the capability off; no seller today can reach that state.
   @T-UC-019-partition-snapshot @partition @include_snapshot
   Scenario Outline: Snapshot availability - <partition>
     Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
@@ -441,6 +446,8 @@ Feature: BR-UC-019 Query Media Buys
       | snapshot_supported_but_unavailable | the adapter supports realtime reporting but no data for pkg-001  | include_snapshot true       | package "pkg-001" should have snapshot_unavailable_reason "SNAPSHOT_TEMPORARILY_UNAVAILABLE"     |
       | snapshot_unsupported               | the adapter does not support realtime reporting                  | include_snapshot true       | package "pkg-001" should have snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"                 |
 
+  # LOCAL EDIT (2026-12-22): the "adapter does not support realtime" row grades the SNAPSHOT_UNSUPPORTED
+  # branch for the adapter that returns with Kevel's own pull request (see @T-UC-019-inv-153-3).
   @T-UC-019-boundary-snapshot @boundary @include_snapshot
   Scenario Outline: Snapshot availability boundary - <boundary_point>
     Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
@@ -613,12 +620,22 @@ Feature: BR-UC-019 Query Media Buys
   @T-UC-019-inv-153-1 @invariant @BR-RULE-153
   Scenario: INV-1 holds - no snapshot fields when not requested
     Given the principal "buyer-001" owns media buy "mb-001" with package "pkg-001"
+    And the ad platform adapter exists
     When the Buyer Agent sends a get_media_buys request with include_snapshot false
     Then the response is compliant with the get_media_buys spec
     And package "pkg-001" should not have a snapshot field
     And package "pkg-001" should not have a snapshot_unavailable_reason field
+    And the ad server received no snapshot read
     # BR-RULE-153 INV-1: Snapshot not requested means no snapshot fields
+    # LOCAL EDIT (2026-12-31): an ad server that exists and would answer a snapshot, so "no
+    # snapshot fields" alone would pass a seller that reads one and drops it; the last Then grades
+    # the read itself.
 
+  # LOCAL EDIT (2026-12-22): no registered adapter declares supports_realtime_reporting false: GAM and
+  # the mock both report in real time, and Kevel, the adapter that did not, was removed with the other
+  # adapters (#2523). The "does not support realtime reporting" rows grade the SNAPSHOT_UNSUPPORTED
+  # branch for the adapter that returns with Kevel's own pull request, through a stand-in ad server
+  # that declares the capability off; no seller today can reach that state.
   @T-UC-019-inv-153-3 @invariant @BR-RULE-153 @error
   Scenario: INV-3 holds - unsupported adapter sets SNAPSHOT_UNSUPPORTED for all packages
     Given the principal "buyer-001" owns media buy "mb-001" with packages "pkg-001" and "pkg-002"
@@ -627,7 +644,11 @@ Feature: BR-UC-019 Query Media Buys
     Then the response is compliant with the get_media_buys spec
     And package "pkg-001" should have snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"
     And package "pkg-002" should have snapshot_unavailable_reason "SNAPSHOT_UNSUPPORTED"
+    And the response's errors carry no X_PREBID_PERSISTED_VALUE_UNRENDERABLE
     # BR-RULE-153 INV-3: All packages get SNAPSHOT_UNSUPPORTED
+    # Locally added: the buy reached its ad server, which reports no realtime delivery. A buy that
+    # reached none answers SNAPSHOT_UNSUPPORTED too, with the seller's persisted-value advisory;
+    # its absence tells the two apart.
 
   @T-UC-019-inv-153-4 @invariant @BR-RULE-153
   Scenario: INV-4 holds - temporarily unavailable when adapter supports but no data

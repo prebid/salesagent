@@ -10,6 +10,7 @@ as required and fabricates nothing (salesagent-3cs7o.14, item 1).
 
 from datetime import UTC, datetime
 
+from src.adapters.base import AdServerAdapter
 from src.core.product_conversion import convert_product_model_to_schema
 from src.core.schemas import GetProductsResponse
 from src.core.tools._wire import to_wire
@@ -28,7 +29,9 @@ def _served(row) -> dict:
         GetProductsResponse(
             products=[
                 convert_product_model_to_schema(
-                    row, publisher_properties=row.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY)
+                    row,
+                    adapter_class=AdServerAdapter,
+                    publisher_properties=row.resolve_publisher_properties(ONE_AUTHORIZED_PROPERTY),
                 )
             ]
         )

@@ -146,7 +146,7 @@ def set_live_adapter_behavior(live_server: dict, *, tenant_id: str = CI_TEST_TEN
     """Upsert adapter test-behavior on the live e2e DB via the shared factory helper.
 
     Single e2e entry point for what used to be five copy-pasted psycopg2
-    upserts of ``adapter_config.mock_manual_approval_required``. Delegates to
+    upserts of the mock's ``manual_approval_required`` setting. Delegates to
     tests/factories/core.py ``set_adapter_test_behavior`` — the one home for
     the logical operation — through :func:`live_db_env`. Fails loud: a missing
     tenant or DB error is a test-infrastructure defect, never something to

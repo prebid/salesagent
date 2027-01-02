@@ -9,7 +9,7 @@ the SAME behavior with real database. If a test fails, fix production code.
 
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -32,7 +32,9 @@ from src.core.tools.media_buy_delivery import _get_media_buy_delivery_impl
 from tests.factories import PricingOptionFactory
 from tests.factories.media_buy import package_rows_for, request_package
 from tests.factories.principal import PrincipalFactory, plaintext_token_for
+from tests.harness._mixins import ad_server_stand_in
 from tests.utils.database_helpers import add_product_prerequisites, create_tenant_with_timestamps, seed_buyer_account
+from tests.utils.tenant_setup import seed_ad_server_record
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -104,7 +106,6 @@ def _setup_base_state(session) -> dict:
         name="Test Tenant",
         subdomain="test",
         is_active=True,
-        ad_server="mock",
         auth_setup_mode=False,
         auto_approve_format_ids=[],
         human_review_required=False,
@@ -112,6 +113,8 @@ def _setup_base_state(session) -> dict:
     )
     session.add(tenant)
     session.flush()
+    # The adapter_config record the adapter factory reads for every buy (#2523).
+    seed_ad_server_record(session, tenant)
 
     add_product_prerequisites(
         session,
@@ -256,7 +259,7 @@ class TestDeliverySingleBuyIntegration:
         )
         identity = _make_identity()
 
-        with patch(f"{_PATCH_PREFIX}.get_adapter", return_value=mock_adapter):
+        with ad_server_stand_in(mock_adapter):
             response = _get_media_buy_delivery_impl(req, identity)
 
         # reporting_period matches provided dates
@@ -324,7 +327,7 @@ class TestDeliverySingleBuyIntegration:
         )
         identity = _make_identity()
 
-        with patch(f"{_PATCH_PREFIX}.get_adapter", return_value=mock_adapter):
+        with ad_server_stand_in(mock_adapter):
             response = _get_media_buy_delivery_impl(req, identity)
 
         assert len(response.media_buy_deliveries) == 1
@@ -399,7 +402,7 @@ class TestDeliveryStatusFilterIntegration:
 
         identity = _make_identity()
 
-        with patch(f"{_PATCH_PREFIX}.get_adapter", return_value=mock_adapter):
+        with ad_server_stand_in(mock_adapter):
             response = _get_media_buy_delivery_impl(req, identity)
 
         returned_ids = {d.media_buy_id for d in response.media_buy_deliveries}
@@ -446,7 +449,7 @@ class TestDeliveryStatusFilterIntegration:
         )
         identity = _make_identity()
 
-        with patch(f"{_PATCH_PREFIX}.get_adapter", return_value=mock_adapter):
+        with ad_server_stand_in(mock_adapter):
             response = _get_media_buy_delivery_impl(req, identity)
 
         assert len(response.media_buy_deliveries) == 1
@@ -478,7 +481,7 @@ class TestDeliveryStatusFilterIntegration:
         )
         identity = _make_identity()
 
-        with patch(f"{_PATCH_PREFIX}.get_adapter", return_value=MagicMock()):
+        with ad_server_stand_in(MagicMock()):
             response = _get_media_buy_delivery_impl(req, identity)
 
         assert response.media_buy_deliveries == []
@@ -538,7 +541,7 @@ class TestDeliveryOwnershipIntegration:
         )
         identity = _make_identity(principal_id="test_principal")
 
-        with patch(f"{_PATCH_PREFIX}.get_adapter", return_value=MagicMock()):
+        with ad_server_stand_in(MagicMock()):
             response = _get_media_buy_delivery_impl(req, identity)
 
         # Not found (ownership isolation)
@@ -585,7 +588,7 @@ class TestDeliveryOwnershipIntegration:
         )
         identity = _make_identity(principal_id="test_principal")
 
-        with patch(f"{_PATCH_PREFIX}.get_adapter", return_value=MagicMock()):
+        with ad_server_stand_in(MagicMock()):
             response = _get_media_buy_delivery_impl(req, identity)
 
         assert response.errors is not None
@@ -645,7 +648,7 @@ class TestDeliveryOwnershipIntegration:
         )
         identity = _make_identity(principal_id="test_principal")
 
-        with patch(f"{_PATCH_PREFIX}.get_adapter", return_value=mock_adapter):
+        with ad_server_stand_in(mock_adapter):
             response = _get_media_buy_delivery_impl(req, identity)
 
         # Owned buy returned
@@ -701,7 +704,7 @@ class TestDeliverySerializationIntegration:
         )
         identity = _make_identity()
 
-        with patch(f"{_PATCH_PREFIX}.get_adapter", return_value=mock_adapter):
+        with ad_server_stand_in(mock_adapter):
             response = _get_media_buy_delivery_impl(req, identity)
 
         # Serialize via model_dump

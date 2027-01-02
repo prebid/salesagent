@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.factories.principal import PrincipalFactory
+
 _REPO_INVARIANTS_HOOK = Path(__file__).resolve().parents[2] / ".pre-commit-hooks" / "check_repo_invariants.py"
 _spec = importlib.util.spec_from_file_location("check_repo_invariants", _REPO_INVARIANTS_HOOK)
 assert _spec and _spec.loader
@@ -127,9 +129,13 @@ class TestCriticalPaths:
         )
 
         # Should be able to create adapter
-        config = {"enabled": True}
         adapter = mock.Adapter(
-            config=config, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
+            mock.Settings(),
+            PrincipalFactory.make_identity(
+                principal_id=principal.principal_id,
+                tenant_id="test_tenant",
+                platform_mappings=principal.platform_mappings,
+            ),
         )
         assert adapter is not None
 

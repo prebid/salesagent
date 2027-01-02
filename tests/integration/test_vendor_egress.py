@@ -63,6 +63,7 @@ from src.core.schemas import Principal
 from src.core.security.egress.attempts import OutboundDeliveryFailed
 from src.core.security.outbound_http import OutboundError
 from tests.factories import TenantFactory, UserFactory
+from tests.factories.principal import PrincipalFactory
 from tests.harness._base import IntegrationEnv
 from tests.helpers.admin_session import user_session
 from tests.helpers.egress_backoff import fast_backoff
@@ -131,7 +132,10 @@ def _mock_ad_server(origin: LocalOrigin):
         },
     )
     return mock.Adapter(
-        config={}, principal=principal, tenant_id="test_tenant", order_name_template=None, tenant_ai_config=None
+        mock.Settings(),
+        PrincipalFactory.make_identity(
+            principal_id=principal.principal_id, tenant_id="test_tenant", platform_mappings=principal.platform_mappings
+        ),
     )
 
 
@@ -200,7 +204,7 @@ def test_gam_report_download_does_not_retry_a_failing_origin(local_origin_tls, m
 
     service = _gam_reporting_service(local_origin_tls)
 
-    # The TYPED error reaches the caller. `_run_report` used to catch it and
+    # The TYPED error reaches the caller. `run_report` used to catch it and
     # rewrap it as `Exception("Error running GAM report: ...")`, so the only thing
     # to assert on was that relabelled string -- and the download branch's
     # migration onto `raise_mapped_outbound_error` bought nothing observable,
@@ -209,7 +213,7 @@ def test_gam_report_download_does_not_retry_a_failing_origin(local_origin_tls, m
     # this is where it shows: the seam's own class, its attempt count, and its
     # fixed message survive to the caller.
     with pytest.raises(OutboundDeliveryFailed) as raised:
-        service._run_report({"reportQuery": {}})
+        service.run_report({"reportQuery": {}})
 
     assert raised.value.attempts == 1, (
         f"a report download must not retry a failing origin; the error records {raised.value.attempts} attempts"
@@ -395,7 +399,7 @@ def test_gam_report_download_parses_the_gzipped_csv(local_origin_tls, monkeypatc
     local_origin_tls.respond_with(200, body=body, content_type="application/octet-stream")
 
     service = _gam_reporting_service(local_origin_tls)
-    rows = service._run_report({"reportQuery": {}})
+    rows = service.run_report({"reportQuery": {}})
 
     assert rows == [{"Dimension.DATE": "2026-07-29", "Column.AD_SERVER_IMPRESSIONS": "100"}]
     assert local_origin_tls.hits == 1
@@ -558,18 +562,14 @@ def test_google_token_url_is_injectable():
 # 4. Construction is the proof — a dial exists only where credentials do.
 #
 # The cases above grade what a vendor call COSTS the origin. These grade
-# whether the call is reachable at all. ``AdServerAdapter._api`` type-checks on
-# every subclass — GAM, mock, Broadstreet — off two bare annotations no
-# ``__init__`` outside Kevel and Triton ever assigns, and on Kevel and Triton
-# it type-checks in the dry-run branch too, where the credentials were never
-# supplied. A frozen ``VendorHttpClient`` built where the credentials are
-# proven turns "can dial the vendor" into a value the type system can see, and
-# the un-credentialed case into ``None`` that ``require_vendor`` refuses by
-# name rather than an ``AttributeError`` mid-flight.
+# whether the call is reachable at all. A frozen ``VendorHttpClient`` built where
+# the credentials are proven turns "can dial the vendor" into a value the type
+# system can see, and the un-credentialed case into ``None`` that
+# ``require_vendor`` refuses by name rather than an ``AttributeError`` mid-flight.
 # ---------------------------------------------------------------------------
 
 
-#: Every vendor that holds a ``VendorHttpClient | None``. Named once so the
+#: The vendor names ``require_vendor`` is graded with. Named once so the
 #: parametrization and the "no other vendor is blamed" check below cannot drift:
 #: the second read is what turns "the name appears" into "the name was
 #: interpolated from THIS call's argument".

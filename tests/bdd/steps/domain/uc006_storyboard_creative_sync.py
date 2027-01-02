@@ -593,6 +593,17 @@ def _listed_back(ctx: dict, creative_id: str, **params: Any) -> dict:
     return matches[0]
 
 
+@then(
+    parsers.parse(
+        'list_creatives reports creative "{creative_id}" assigned to package "{package_id}" of the buy it booked'
+    )
+)
+def then_list_creatives_reports_assignment(ctx: dict, creative_id: str, package_id: str) -> None:
+    """The stored assignment, read back on the wire."""
+    assigned = _assigned_packages_listed(ctx, creative_id)
+    assert assigned == [package_id], f"list_creatives lists creative {creative_id!r} on packages {assigned}"
+
+
 @then(parsers.parse('list_creatives reports creative "{creative_id}" assigned to no package'))
 def then_list_creatives_reports_no_assignment(ctx: dict, creative_id: str) -> None:
     """The buyer's library holds the creative, read back on the wire, on no package."""

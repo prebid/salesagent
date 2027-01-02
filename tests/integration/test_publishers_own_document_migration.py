@@ -30,8 +30,7 @@ import pytest
 import sqlalchemy as sa
 from sqlalchemy import text
 
-from tests.integration.migration_helpers import run_alembic_downgrade, run_alembic_upgrade, seed_product
-from tests.utils.database_helpers import vhost_for
+from tests.integration.migration_helpers import run_alembic_downgrade, run_alembic_upgrade, seed_product, seed_tenant
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -66,14 +65,7 @@ def at_previous(migration_db):
             "tenants",
         ):
             conn.execute(text(f"DELETE FROM {table}"))
-        # virtual_host and its derived name are NOT NULL from revision 7f31c0ab94d2.
-        conn.execute(
-            text(
-                "INSERT INTO tenants (tenant_id, name, subdomain, virtual_host, virtual_host_name, ad_server, "
-                "is_active) VALUES (:tid, 'Publishers', 'mig-publishers', :vhost, :vhost, 'mock', true)"
-            ),
-            {"tid": _TENANT, "vhost": vhost_for(_TENANT)},
-        )
+        seed_tenant(conn, _TENANT, name="Publishers", subdomain="mig-publishers")
     return engine, db_url
 
 

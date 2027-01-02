@@ -1,0 +1,15 @@
+# Part of the service-ownership rules; their reasons are in delivery-read-by-the-delivery-service.yml.
+id: packages-snapshot-read-by-the-media-buys-service
+language: Python
+severity: error
+message: >-
+  An adapter's package snapshot is read by the get_media_buys service alone
+  (src/core/tools/media_buy_list.py).
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/adapters/**"
+  - "src/core/tools/media_buy_list.py"
+rule:
+  pattern: $A.get_packages_snapshot($$$)

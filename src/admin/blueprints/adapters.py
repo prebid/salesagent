@@ -3,18 +3,17 @@
 import logging
 
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
-from pydantic import ValidationError
-from sqlalchemy import select
 from sqlalchemy.orm import attributes
 
-from src.adapters import get_adapter_schemas, mock
-from src.admin.form_validation import form_number, required_values
+from src.admin.form_validation import form_number, json_object, required_values
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
 from src.core.database.database_session import get_db_session
-from src.core.database.models import AdapterConfig, UserRole
+from src.core.database.models import UserRole
+from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from src.core.database.repositories.product import ProductRepository
 from src.core.operator_errors import FormIssue, InvalidFormInput
+from src.core.posted_settings import save_posted_settings
 
 logger = logging.getLogger(__name__)
 
@@ -104,61 +103,32 @@ def mock_config(tenant_id, product_id, **kwargs):
 @log_admin_action("update_adapter_config", audit_fields=("adapter_type",))
 @require_tenant_access(role=UserRole.ADMIN)
 def save_adapter_config(tenant_id, **kwargs):
-    """Save adapter connection configuration.
+    """Save adapter settings, validated by the adapter's own ``Settings``.
 
-    Validates config using Pydantic schema, then writes to both:
-    - Legacy columns (for backwards compatibility)
-    - config_json column (for schema-driven access)
+    The posted ``config`` is merged into the tenant's stored settings, field by field, so a
+    setting the request does not name (the mock's ``test_behavior``) is kept. Choosing another
+    adapter starts that adapter's settings afresh.
 
     Request body:
     {
-        "adapter_type": "mock" | "google_ad_manager" | etc,
-        "config": { ... adapter-specific config ... }
+        "adapter_type": "mock" | "google_ad_manager",
+        "config": { ... adapter-specific settings ... }
     }
     """
-    # get_json, not json_object_body: a body that is not JSON is refused by Flask (415).
-    data = request.get_json()
-    if not isinstance(data, dict):
-        data = {}
+    # get_json, not json_object_body: a body that is not JSON is refused by Flask (415). JSON that
+    # is not an object, as a body or as its config, is refused for that field.
+    data = json_object("body", request.get_json())
     [adapter_type] = required_values(data, "adapter_type")
-    config_data = data.get("config", {})
-
-    # Validate config against adapter schema (keeps Pydantic model flowing)
-    schemas = get_adapter_schemas(adapter_type)
-    validated_config = None
-    if schemas and schemas.connection_config:
-        try:
-            validated_config = schemas.connection_config(**config_data)
-        except ValidationError as e:
-            # Locations and fixed sentences only: pydantic's own text echoes the submitted
-            # values, which can be credentials.
-            raise InvalidFormInput(*FormIssue.from_validation_error("config", e, config_data)) from e
-
-    # Use the validated model for DB write (JSONType + engine json_serializer
-    # handle BaseModel serialization). Fall back to raw dict if no schema.
-    config_value = validated_config if validated_config is not None else config_data
+    config_data = json_object("config", data.get("config", {}))
 
     with get_db_session() as session:
-        stmt = select(AdapterConfig).filter_by(tenant_id=tenant_id)
-        adapter_config = session.scalars(stmt).first()
-
-        if not adapter_config:
-            adapter_config = AdapterConfig(
-                tenant_id=tenant_id,
-                adapter_type=adapter_type,
-                config_json=config_value,
-            )
-            session.add(adapter_config)
-        else:
-            adapter_config.adapter_type = adapter_type
-            adapter_config.config_json = config_value
-            attributes.flag_modified(adapter_config, "config_json")
-
-        # Write to legacy columns for backwards compatibility
-        if adapter_type == mock.ID and validated_config is not None:
-            adapter_config.mock_manual_approval_required = getattr(validated_config, "manual_approval_required", False)
-        # Note: GAM, Kevel, Triton will be added as their schemas are created
-
+        save_posted_settings(
+            AdapterConfigRepository(session, tenant_id),
+            config_data,
+            field="config",
+            chosen=adapter_type,
+            chosen_field="adapter_type",
+        )
         session.commit()
         logger.info(f"Saved adapter config for tenant {tenant_id}: {adapter_type}")
 

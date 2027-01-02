@@ -1,7 +1,9 @@
 """Unit tests for inventory sync status logic fix."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
+from tests.factories.core import stand_in_gam_settings
+from tests.helpers.setup_checklist import checklist_counts, checklist_session
 from tests.utils.database_helpers import vhost_for
 
 
@@ -12,7 +14,7 @@ def test_inventory_sync_checks_gam_inventory_not_products(tenant_row, scalars_by
     tenant_id = "test_tenant"
 
     # Mock the database session
-    with patch("src.services.setup_checklist_service.get_db_session") as mock_session:
+    with checklist_session() as mock_session:
         # Setup mock session context manager
         mock_db = MagicMock()
         mock_session.return_value.__enter__.return_value = mock_db
@@ -20,28 +22,17 @@ def test_inventory_sync_checks_gam_inventory_not_products(tenant_row, scalars_by
         # The tenant, as the real ORM row (unset columns keep their model defaults)
         tenant = tenant_row(
             tenant_id=tenant_id,
-            ad_server="google_ad_manager",
+            ad_server=stand_in_gam_settings(),
             authorized_emails=["test@example.com"],
             virtual_host=vhost_for(tenant_id),
         )
 
         # The tenant query answers with the row; any other scalars() query finds nothing
-        mock_db.scalars.side_effect = scalars_by_entity(tenant)
+        mock_db.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
 
-        # Mock scalar() calls for counts
-        # Order of calls: CurrencyLimit, GAMInventory, Product, Principal, CurrencyLimit (budget).
-        # The authorized properties and publishers are a repository read (PublisherRepository), not a scalar.
-        mock_db.scalar.side_effect = [
-            1,  # CurrencyLimit count
-            100,  # GAMInventory count (inventory synced!)
-            0,  # Product count (no products yet)
-            0,  # Principal count
-            0,  # CurrencyLimit with budget controls count
-            1,  # CurrencyLimit count again for optional tasks
-        ]
-
-        # Create service and get status
-        status = SetupChecklistService(tenant_id).get_setup_status()
+        # One currency limit, 100 inventory records (inventory synced!), no products, no principals
+        with checklist_counts(tenant_id, currencies=1, inventory=100):
+            status = SetupChecklistService(tenant_id).get_setup_status()
 
         # Find the inventory_synced task
         critical = {task["key"]: task for task in status["critical"]}
@@ -63,7 +54,7 @@ def test_inventory_sync_incomplete_when_no_gam_inventory(tenant_row, scalars_by_
     tenant_id = "test_tenant"
 
     # Mock the database session
-    with patch("src.services.setup_checklist_service.get_db_session") as mock_session:
+    with checklist_session() as mock_session:
         # Setup mock session context manager
         mock_db = MagicMock()
         mock_session.return_value.__enter__.return_value = mock_db
@@ -71,13 +62,13 @@ def test_inventory_sync_incomplete_when_no_gam_inventory(tenant_row, scalars_by_
         # The tenant, as the real ORM row (unset columns keep their model defaults)
         tenant = tenant_row(
             tenant_id=tenant_id,
-            ad_server="google_ad_manager",
+            ad_server=stand_in_gam_settings(),
             authorized_emails=["test@example.com"],
             virtual_host=vhost_for(tenant_id),
         )
 
         # The tenant query answers with the row; any other scalars() query finds nothing
-        mock_db.scalars.side_effect = scalars_by_entity(tenant)
+        mock_db.scalars.side_effect = scalars_by_entity(tenant, tenant.adapter_config)
 
         # Mock scalar() calls for counts - all zero (no inventory synced)
         # Order of calls: CurrencyLimit, GAMInventory, Product, Principal, CurrencyLimit (budget).

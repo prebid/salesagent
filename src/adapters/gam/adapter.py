@@ -16,9 +16,11 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import datetime
+from functools import cached_property
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
+    from src.core.resolved_identity import PublicIdentity
     from src.core.schemas import Snapshot
 
 
@@ -28,6 +30,8 @@ from src.adapters.base import (
     AdapterCreateResult,
     AdapterUpdateResult,
     AdServerAdapter,
+    Advertiser,
+    FormatDelivery,
     TargetingCapabilities,
 )
 
@@ -53,8 +57,9 @@ from src.adapters.gam.managers.orders import (
     read_product_settings,
 )
 from src.adapters.gam.pricing_compatibility import PricingCompatibility
+from src.adapters.gam.settings import Settings
 from src.adapters.gam.utils.error_handler import GAM_CALL_ERRORS, map_gam_exception
-from src.core.audit_logger import AuditLogger
+from src.core.audit_logger import get_audit_logger
 from src.core.errors.codes import AppErrorCode
 from src.core.errors.details import (
     AdapterFailureDetails,
@@ -88,18 +93,17 @@ from src.core.schemas import (
 )
 from src.core.stored_package import StoredPackage, stored_package
 from src.core.traffic_carrier import AdapterCreativeAsset, CreativesByPackage
-from src.services.ai.config import SellerAIConfig
 
 # Set up logger
 logger = logging.getLogger(__name__)
 
 
-class Adapter(AdServerAdapter):
+class Adapter(AdServerAdapter[Settings]):
     """Google Ad Manager adapter using modular architecture."""
 
-    adapter_name = ID
-
     capabilities = AdapterCapabilities(
+        supports_inventory_sync=True,  # Ad units, placements and targeting, synced from the network
+        supports_format_delivery_reporting=True,  # Delivery by country and creative size (format_delivery)
         supports_realtime_reporting=True,  # Snapshots via cached GAM line item stats
         supports_creative_trafficking=True,
         uploads_html5_bundles=True,  # Html5Creative.html5Asset.assetByteArray
@@ -115,56 +119,49 @@ class Adapter(AdServerAdapter):
         "notes": "Delivery measured by Google Ad Manager ad serving and reporting",
     }
 
-    def __init__(
-        self,
-        config: dict[str, Any],
-        principal,
-        *,
-        network_code: str,
-        advertiser_id: str | None = None,
-        trafficker_id: str | None = None,
-        audit_logger: AuditLogger | None = None,
-        tenant_id: str | None = None,
-        targeting_config: dict[str, Any] | None = None,
-        naming_templates: tuple[str | None, str | None] | None = None,
-        tenant_ai_config: SellerAIConfig,
-    ):
-        """Initialize Google Ad Manager adapter with modular managers.
+    def __init__(self, settings: Settings, identity: "PublicIdentity"):
+        """The GAM adapter on the network *settings* name, acting for *identity*.
 
-        Args:
-            config: Configuration dictionary
-            principal: Principal object for authentication
-            network_code: GAM network code
-            advertiser_id: GAM advertiser ID (optional, required only for order/campaign operations)
-            trafficker_id: GAM trafficker ID (optional, required only for order/campaign operations)
-            audit_logger: Audit logging instance
-            tenant_id: Tenant identifier
-            targeting_config: Pre-loaded targeting config from AdapterConfigRepository.
-                If None, uses empty defaults (caller should pre-load via repository).
-            naming_templates: Pre-loaded (order_template, line_item_template) tuple.
-                If None, uses (None, None) defaults.
-            tenant_ai_config: What AI the seller configured (``TenantContext.ai_config``),
-                for the order name's ``{auto_name}``. Required: ``None`` means the seller
-                configured nothing, so it is stated, never defaulted.
+        Reads no principal registration: the caller's advertiser (its ``platform_mappings``
+        entry under ``ID``) is read when an order or creative operation first needs it
+        (:attr:`advertiser_id`), so inventory sync and queries work for a caller without one.
+
+        Raises:
+            AdCPConfigurationError: The settings name no network code (``field="network_code"``)
+                or hold no credential (``field="authentication"``).
         """
-        super().__init__(config, principal, None, tenant_id)
-        assert self.tenant_id is not None  # Guaranteed by base class validation
+        super().__init__(settings, identity)
+        self.audit_logger = get_audit_logger(ID, self.tenant_id)
 
-        self.network_code = network_code
-        self.advertiser_id = advertiser_id
-        self.trafficker_id = trafficker_id
-        self.refresh_token = config.get("refresh_token")
-        self.key_file = config.get("service_account_key_file")
-        self.service_account_json = config.get("service_account_json")
-        self.principal = principal
+        self.network_code = self._require_config(settings.network_code, field="network_code")
+        self.trafficker_id: str | None = settings.trafficker_id
+        self._order_name_template: str | None = settings.order_name_template
+        self._line_item_name_template: str | None = settings.line_item_name_template
+        self._placement_targeting_map: dict[str, str] = {}
 
-        # Validate configuration
-        self.network_code = self._require_config(self.network_code, field="network_code")
+        # Initialize modular components
+        self.client_manager = GAMClientManager(settings)
+        # Legacy client property for backward compatibility
+        self.client = self.client_manager.get_client()
 
-        # Validate advertiser_id is numeric if provided (GAM expects integer company IDs)
+        self.targeting_manager = GAMTargetingManager(self.tenant_id, settings, gam_client=self.client)
+
+        # Inventory manager doesn't need advertiser_id
+        self.inventory_manager = GAMInventoryManager(self.client_manager, self.tenant_id)
+        self.workflow_manager = GAMWorkflowManager(self.tenant_id, self.principal, None, self.log)
+
+    @cached_property
+    def advertiser_id(self) -> str | None:
+        """The caller's GAM advertiser (company) id: its registration with GAM, read when first needed.
+
+        ``None`` when the caller has none, or when the adapter acts for the seller with no buyer;
+        order and creative operations refuse that (``field="advertiser_id (company_id)"``).
+
+        Raises:
+            AdCPConfigurationError: The registration is not a GAM company id (GAM's ids are integers).
+        """
+        advertiser_id = self.principal.advertiser_id_on(ID) if self.principal is not None else None
         if advertiser_id is not None and advertiser_id != "":
-            # Format check (distinct from the _require_config presence guards above):
-            # advertiser_id is optional, but if provided it must parse as an integer.
             try:
                 int(advertiser_id)
             except (ValueError, TypeError) as e:
@@ -172,49 +169,25 @@ class Adapter(AdServerAdapter):
                     details=ConfigurationDetails(rejected_value=str(advertiser_id)),
                     field="advertiser_id",
                 ) from e
+        return advertiser_id
 
-        # advertiser_id is only required for order/campaign operations, not inventory sync
+    @cached_property
+    def orders_manager(self) -> GAMOrdersManager:
+        """The orders manager; advertiser_id and trafficker_id are optional for query operations."""
+        return GAMOrdersManager(self.client_manager, self.advertiser_id, self.trafficker_id)
 
-        # Use pre-loaded config from caller (no DB query in __init__)
-        self._targeting_config = targeting_config
-        self._order_name_template: str | None = naming_templates[0] if naming_templates else None
-        self._line_item_name_template: str | None = naming_templates[1] if naming_templates else None
-        self._tenant_ai_config = tenant_ai_config
-        self._placement_targeting_map: dict[str, str] = {}
+    @cached_property
+    def creatives_manager(self) -> GAMCreativesManager | None:
+        """The creatives manager, or ``None`` for a caller with no advertiser.
 
-        if not self.key_file and not self.service_account_json and not self.refresh_token:
-            raise AdCPConfigurationError(
-                field="authentication",
-            )
+        trafficker_id is NOT required for creative operations - only for order creation.
+        """
+        return GAMCreativesManager(self.client_manager, self.advertiser_id) if self.advertiser_id else None
 
-        # Initialize modular components
-        self.client_manager = GAMClientManager(self.config, self.network_code)
-        # Legacy client property for backward compatibility
-        self.client = self.client_manager.get_client()
-
-        # Initialize manager components with pre-loaded config
-        self.targeting_manager = GAMTargetingManager(
-            self.tenant_id, gam_client=self.client, targeting_config=self._targeting_config
-        )
-
-        # Initialize orders manager (advertiser_id/trafficker_id optional for query operations)
-        self.orders_manager = GAMOrdersManager(self.client_manager, self.advertiser_id, self.trafficker_id)
-
-        # Only initialize creative manager if we have advertiser_id (required for creative operations)
-        # Note: trafficker_id is NOT required for creative operations - only for order creation
-        if self.advertiser_id:
-            self.creatives_manager = GAMCreativesManager(self.client_manager, self.advertiser_id)
-        else:
-            self.creatives_manager = None  # type: ignore[assignment]
-
-        # Inventory manager doesn't need advertiser_id
-        self.inventory_manager = GAMInventoryManager(self.client_manager, self.tenant_id)
-
-        # Sync manager only needs inventory manager for inventory sync
-        self.sync_manager = GAMSyncManager(
-            self.client_manager, self.inventory_manager, self.orders_manager, self.tenant_id
-        )
-        self.workflow_manager = GAMWorkflowManager(self.tenant_id, principal, audit_logger, self.log)
+    @cached_property
+    def inventory_sync(self) -> GAMSyncManager:
+        """GAM's inventory sync (``InventorySync``), on this adapter's client and managers: the one place it is built."""
+        return GAMSyncManager(self.client_manager, self.inventory_manager, self.orders_manager, self.tenant_id)
 
     def _ensure_trafficker_id(self) -> None:
         """Take the GAM user the adapter signs in as for trafficker_id, when the tenant configured none.
@@ -271,7 +244,7 @@ class Adapter(AdServerAdapter):
     # Legacy admin/business logic methods for backward compatibility
     def _is_admin_principal(self) -> bool:
         """Check if the current principal has admin privileges."""
-        if not hasattr(self.principal, "platform_mappings"):
+        if self.principal is None:
             return False
 
         gam_mappings = self.principal.platform_mappings.get(ID, {})
@@ -593,7 +566,7 @@ class Adapter(AdServerAdapter):
                     f"\n  2. Click 'Sync Inventory' to load ad units from GAM"
                     f"\n  3. Assign ad units or placements to this product"
                     f"\n  4. Save changes"
-                    f"\n\nAlternatively, for testing you can use Mock adapter instead of GAM (set ad_server='mock' on tenant)."
+                    f"\n\nAlternatively, for testing you can use Mock adapter instead of GAM (set adapter_type='mock' on the tenant's adapter_config record)."
                 )
                 self.log(f"[red]Error: {error_msg}[/red]")
                 raise AdCPProductUnavailableError()
@@ -773,7 +746,7 @@ class Adapter(AdServerAdapter):
                         webhook_url = str(push_config.url)
 
                     # Get principal_id from adapter's principal object
-                    principal_id = self.principal.principal_id if hasattr(self.principal, "principal_id") else "unknown"
+                    principal_id = self.principal_id or "unknown"
 
                     # Start background approval polling task
                     from src.services.order_approval_service import start_order_approval_background
@@ -845,20 +818,58 @@ class Adapter(AdServerAdapter):
             return False
         return self.orders_manager.archive_order(order_id)
 
-    def get_advertisers(
-        self, search_query: str | None = None, limit: int = 500, fetch_all: bool = False
-    ) -> list[dict[str, Any]]:
-        """Get list of advertisers from GAM (delegated to orders manager).
+    def list_advertisers(
+        self, *, search_query: str | None = None, limit: int = 500, fetch_all: bool = False
+    ) -> list[Advertiser]:
+        """GAM's advertisers (companies of type ADVERTISER), by name (delegated to the orders manager).
 
         Args:
             search_query: Optional search string to filter by name (uses LIKE '%query%')
             limit: Maximum number of results per page (default: 500, max: 500)
             fetch_all: If True, fetches ALL advertisers with pagination (can be slow for large networks)
-
-        Returns:
-            List of advertisers with id, name, and type
         """
-        return self.orders_manager.get_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)
+        companies = self.orders_manager.get_advertisers(search_query=search_query, limit=limit, fetch_all=fetch_all)
+        return [Advertiser(id=company["id"], name=company["name"], type=company["type"]) for company in companies]
+
+    def approve_order(self, order_id: str) -> bool:
+        """Ask GAM once to approve the order (delegated to the orders manager, one attempt)."""
+        return self.orders_manager.approve_order(order_id, max_retries=1)
+
+    def format_delivery(self, start: datetime, end: datetime) -> list[FormatDelivery]:
+        """Delivery by country and creative size, from a GAM report with those two dimensions."""
+        from src.adapters.gam.reporting_service import GAMReportingService
+
+        report_job = {
+            "reportQuery": {
+                "dimensions": ["COUNTRY_CODE", "CREATIVE_SIZE"],
+                "columns": [
+                    "AD_SERVER_IMPRESSIONS",
+                    "AD_SERVER_CLICKS",
+                    "AD_SERVER_CPM_AND_CPC_REVENUE",
+                ],
+                "dateRangeType": "CUSTOM_DATE",
+                "startDate": {"year": start.year, "month": start.month, "day": start.day},
+                "endDate": {"year": end.year, "month": end.month, "day": end.day},
+            }
+        }
+        rows = []
+        for row in GAMReportingService(self.client).run_report(report_job):
+            # GAM returns data with dimension/column prefixes
+            impressions = int(row.get("Column.AD_SERVER_IMPRESSIONS", 0) or 0)
+            # Skip rows with no impressions
+            if impressions == 0:
+                continue
+            rows.append(
+                FormatDelivery(
+                    country_code=row.get("Dimension.COUNTRY_CODE"),
+                    creative_size=row.get("Dimension.CREATIVE_SIZE"),
+                    impressions=impressions,
+                    clicks=int(row.get("Column.AD_SERVER_CLICKS", 0) or 0),
+                    revenue_micros=float(row.get("Column.AD_SERVER_CPM_AND_CPC_REVENUE", 0) or 0),
+                )
+            )
+        logger.info(f"Processed {len(rows)} format metric rows from GAM")
+        return rows
 
     def add_creative_assets(
         self, media_buy_id: str, assets: list[AdapterCreativeAsset], today: datetime
@@ -1503,69 +1514,3 @@ class Adapter(AdServerAdapter):
     def _create_order_statement(self, order_id: int):
         """Helper method to create a GAM statement for order filtering."""
         return self.orders_manager.create_order_statement(order_id)
-
-    # Inventory management methods - delegated to inventory manager
-    def discover_ad_units(self, parent_id=None, max_depth=10):
-        """Discover ad units in the GAM network (delegated to inventory manager)."""
-        return self.inventory_manager.discover_ad_units(parent_id, max_depth)
-
-    def discover_placements(self):
-        """Discover all placements in the GAM network (delegated to inventory manager)."""
-        return self.inventory_manager.discover_placements()
-
-    def discover_custom_targeting(self):
-        """Discover all custom targeting keys and values (delegated to inventory manager)."""
-        return self.inventory_manager.discover_custom_targeting()
-
-    def discover_audience_segments(self):
-        """Discover audience segments (delegated to inventory manager)."""
-        return self.inventory_manager.discover_audience_segments()
-
-    def sync_all_inventory(self):
-        """Perform full inventory sync (delegated to inventory manager)."""
-        return self.inventory_manager.sync_all_inventory()
-
-    def build_ad_unit_tree(self):
-        """Build hierarchical ad unit tree (delegated to inventory manager)."""
-        return self.inventory_manager.build_ad_unit_tree()
-
-    def get_targetable_ad_units(self, include_inactive=False, min_sizes=None):
-        """Get targetable ad units (delegated to inventory manager)."""
-        return self.inventory_manager.get_targetable_ad_units(include_inactive, min_sizes)
-
-    def suggest_ad_units_for_product(self, creative_sizes, keywords=None):
-        """Suggest ad units for product (delegated to inventory manager)."""
-        return self.inventory_manager.suggest_ad_units_for_product(creative_sizes, keywords)
-
-    def validate_inventory_access(self, ad_unit_ids):
-        """Validate inventory access (delegated to inventory manager)."""
-        return self.inventory_manager.validate_inventory_access(ad_unit_ids)
-
-    # Sync management methods - delegated to sync manager
-    def sync_inventory(self, force=False, custom_targeting_limit=1000):
-        """Synchronize inventory data from GAM (delegated to sync manager)."""
-        return self.sync_manager.sync_inventory(force, custom_targeting_limit)
-
-    def sync_orders(self, force=False):
-        """Synchronize orders data from GAM (delegated to sync manager)."""
-        return self.sync_manager.sync_orders(force)
-
-    def sync_full(self, force=False, custom_targeting_limit=1000):
-        """Perform full synchronization (delegated to sync manager)."""
-        return self.sync_manager.sync_full(force, custom_targeting_limit)
-
-    def sync_selective(self, sync_types, custom_targeting_limit=1000, audience_segment_limit=None):
-        """Perform selective synchronization (delegated to sync manager)."""
-        return self.sync_manager.sync_selective(sync_types, custom_targeting_limit, audience_segment_limit)
-
-    def get_sync_status(self, db_session, sync_id):
-        """Get sync status (delegated to sync manager)."""
-        return self.sync_manager.get_sync_status(db_session, sync_id)
-
-    def get_sync_history(self, db_session, limit=10, offset=0, status_filter=None):
-        """Get sync history (delegated to sync manager)."""
-        return self.sync_manager.get_sync_history(db_session, limit, offset, status_filter)
-
-    def needs_sync(self, db_session, sync_type, max_age_hours=24):
-        """Check if sync is needed (delegated to sync manager)."""
-        return self.sync_manager.needs_sync(db_session, sync_type, max_age_hours)

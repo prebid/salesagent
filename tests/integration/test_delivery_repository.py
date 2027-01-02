@@ -57,7 +57,6 @@ def tenant_a(integration_db):
             subdomain="del-a",
             virtual_host="del-a.adcp.test",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()
@@ -76,7 +75,6 @@ def tenant_b(integration_db):
             subdomain="del-b",
             virtual_host="del-b.adcp.test",
             is_active=True,
-            ad_server="mock",
         )
         session.add(tenant)
         session.commit()

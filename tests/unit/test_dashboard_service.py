@@ -2,7 +2,7 @@
 
 # ruff: noqa: PLR0913
 
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import pytest
 
@@ -34,12 +34,10 @@ class TestDashboardService:
         mock_session = Mock()
         mock_get_db.return_value.__enter__.return_value = mock_session
 
-        # Mock tenant (SQLAlchemy 2.0 pattern)
+        # Mock tenant, read with its ad-server record through TenantLookupRepository.find_by_id
         mock_tenant = Mock(spec=Tenant)
         mock_tenant.tenant_id = "test_tenant"
-        mock_scalars = Mock()
-        mock_scalars.first.return_value = mock_tenant
-        mock_session.scalars.return_value = mock_scalars
+        mock_session.scalars.return_value.first.return_value = mock_tenant
 
         service = DashboardService("test_tenant")
 
@@ -53,7 +51,7 @@ class TestDashboardService:
         assert result2 == mock_tenant
 
         # Should only have called database once
-        mock_session.scalars.assert_called_once()
+        mock_session.scalars.assert_called_once_with(ANY)
 
     @patch("src.admin.services.dashboard_service.MediaBuyReadinessService")
     @patch("src.admin.services.dashboard_service.get_db_session")

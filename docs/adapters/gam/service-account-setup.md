@@ -310,36 +310,42 @@ On save, the system clears the old OAuth refresh token, encrypts and stores the 
 
 ## API reference
 
-### AdapterConfig model fields
+### GAM's settings
+
+A tenant's GAM connection is stored as GAM's settings (`gam.Settings` in
+`src/adapters/gam/settings.py`), one document on the tenant's `adapter_config` record. The
+credential is one field with two variants:
 
 ```python
-gam_auth_method: str                    # "oauth" or "service_account" (default "oauth")
-gam_refresh_token: str | None           # OAuth refresh token (OAuth method);
-                                        # stored encrypted, decrypted on property access
-gam_service_account_json: str | None    # Service account JSON (service account method);
-                                        # stored encrypted, decrypted on property access
+auth: OAuth | ServiceAccount | None
+# OAuth(refresh_token: Secret)                         the OAuth method
+# ServiceAccount(key_json: Secret, client_email: str)  the service account method
 ```
+
+A `Secret` holds the encrypted value and decrypts it only when the client signs in.
 
 ### GAMAuthManager methods
 
-```python
-# Check the authentication method
-auth_manager.is_oauth_configured() -> bool
-auth_manager.is_service_account_configured() -> bool
-auth_manager.get_auth_method() -> str  # "oauth", "service_account", or "none"
+`GAMAuthManager` takes GAM's credential, `gam.Settings.auth`: an `OAuth` refresh token or
+a `ServiceAccount` key, each held as a `Secret`.
 
-# Get credentials (handles both methods)
+```python
+# The credential's method
+auth_manager.get_auth_method() -> str  # "oauth" or "service_account"
+
+# Credentials for the GAM client (decrypts the stored credential)
 auth_manager.get_credentials() -> Credentials
 ```
 
-### Helper functions
+### Building a client
 
 ```python
-from src.adapters.gam import build_gam_config_from_adapter
+from src.adapters import gam
+from src.adapters.gam.client import GAMClientManager
+from src.core.adapter_factory import settings_of
 
-# Build a config dict from an AdapterConfig model
-config = build_gam_config_from_adapter(adapter_config)
-# Returns a dict with the appropriate auth credentials for the configured method
+# GAM's typed settings, read off the tenant's adapter_config record
+client_manager = GAMClientManager(settings_of(gam, adapter_config))
 ```
 
 ## FAQ

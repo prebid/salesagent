@@ -181,7 +181,7 @@ def test_operator_refusals_are_not_value_errors():
     refusals = operator_refusal_classes()
     # Refusals from a service a route imports inside the function, so collecting from the
     # app's imports alone would miss them, and from the admin app itself.
-    assert {"SyncAlreadyRunning", "TenantAdapterConfigMissing", "InventoryProfileInUse"} <= refusals.keys(), refusals
+    assert {"SyncAlreadyRunning", "ServiceAccountAlreadyExists", "InventoryProfileInUse"} <= refusals.keys(), refusals
     for refusal in refusals.values():
         if refusal is not InvalidVirtualHost:
             assert not issubclass(refusal, ValueError), refusal

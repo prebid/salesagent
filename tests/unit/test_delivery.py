@@ -48,6 +48,7 @@ from tests.factories.media_buy import (
     default_request_packages,
 )
 from tests.factories.principal import PrincipalFactory
+from tests.harness._mixins import ad_server_stand_in
 from tests.harness._mock_uow import make_mock_uow
 from tests.helpers.flight import days_from_today
 
@@ -174,10 +175,7 @@ def _standard_patches(
     mock_delivery_repo.get_max_sequence_number.return_value = 0
 
     return {
-        "adapter": patch(
-            f"{_PATCH_PREFIX}.get_adapter",
-            return_value=adapter,
-        ),
+        "adapter": ad_server_stand_in(adapter),
         "target_buys": patch(
             f"{_PATCH_PREFIX}._get_target_media_buys",
             return_value=target_buys,
@@ -490,6 +488,11 @@ class TestDeliveryStatusFilter:
     # to disagree with the real one, so the #1545 O2 regression they guarded (filter path
     # on the real date, display path on mock_time) is unreachable by construction. The
     # sibling cases above still grade the filter itself against reference_date.
+    #
+    # test_valid_status_enum_values_accepted is REMOVED. It sent each MediaBuyStatus value as
+    # status_filter and asserted only that a response came back. @T-UC-004-filter grades the
+    # same seven values on the wire, stricter: a buy is seeded per status and every returned
+    # buy must carry the filtered status.
 
 
 # ===========================================================================
@@ -860,6 +863,10 @@ class TestDeliveryAdapterError:
         assert "internal adapter detail" not in out[0].message
         # And every entry carries the recovery its code means, so an unknown code stays decodable.
         assert [e.recovery for e in out] == ["transient", "transient", "correctable"]
+
+    # test_adapter_error_no_state_change is DELETED: its MagicMock buy reaches no adapter, so
+    # it passed on the unreached-buy advisory whatever the adapter did. @T-UC-004-ext-f grades
+    # the claim on the wire (SERVICE_UNAVAILABLE for the buy whose ad server is unavailable).
 
 
 # ===========================================================================

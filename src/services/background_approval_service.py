@@ -11,9 +11,9 @@ import threading
 import time
 from datetime import UTC, datetime
 
-from src.core.database.database_session import get_db_session
+from src.core.adapter_factory import SELLER_REFUSALS, route_connection, seller_refusal
 from src.core.database.repositories import MediaBuyUoW, WorkflowUoW
-from src.core.operator_errors import GAMNotConnected, safe_error_message
+from src.core.operator_errors import safe_error_message
 from src.core.thread_registry import ThreadRegistry
 
 logger = logging.getLogger(__name__)
@@ -87,22 +87,13 @@ def _run_approval_polling_thread(
             f"(interval={polling_interval_seconds}s, max_duration={max_polling_duration_minutes}m)"
         )
 
-        # Get GAM client manager for approval operations
-        from src.adapters.gam.client import GAMClientManager
-        from src.adapters.gam.managers.orders import GAMOrdersManager
-
-        orders_manager = None
+        # The tenant's ad server, acting for the seller: approving a booked order needs no
+        # buyer's registration.
         try:
-            with get_db_session() as db:
-                from src.core.database.repositories.adapter_config import AdapterConfigRepository
+            adapter = route_connection(tenant_id).seller_adapter()
 
-                adapter_config = AdapterConfigRepository(db, tenant_id).require_gam_config()
-                client_manager = GAMClientManager.for_adapter_config(adapter_config)
-
-            orders_manager = GAMOrdersManager(client_manager)
-
-        except GAMNotConnected:
-            _mark_approval_failed(tenant_id, workflow_step_id, GAMNotConnected.MESSAGE)
+        except SELLER_REFUSALS as error:
+            _mark_approval_failed(tenant_id, workflow_step_id, seller_refusal(error).MESSAGE)
             return
         except Exception as e:
             _mark_approval_failed(
@@ -142,7 +133,7 @@ def _run_approval_polling_thread(
             # Attempt approval (single retry)
             logger.info(f"[{workflow_step_id}] Approval attempt {attempt} for order {order_id}")
             try:
-                approval_success = orders_manager.approve_order(order_id, max_retries=1)
+                approval_success = adapter.approve_order(order_id)
 
                 if approval_success:
                     logger.info(f"[{workflow_step_id}] Order {order_id} approved successfully")

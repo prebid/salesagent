@@ -32,8 +32,10 @@ import json
 
 import pytest
 from adcp.types import ErrorCode
+from pydantic import ValidationError
 
 from src.adapters import mock
+from src.adapters.mock.settings import TestBehavior
 from src.core.errors.codes import CODE_TABLE, ErrorCodeT, Recovery
 from src.core.exceptions import (
     AdCPAdapterError,
@@ -44,14 +46,14 @@ from src.core.exceptions import (
 
 
 def _adapter_with_behavior(monkeypatch: pytest.MonkeyPatch, behavior: dict) -> mock.Adapter:
-    """A mock.Adapter whose configured test_behavior is *behavior*.
+    """A mock.Adapter whose settings' test_behavior is *behavior*.
 
-    Seeds only the config the adapter factory would pass: the mapping under test is
+    Seeds only the settings the adapter factory would pass: the mapping under test is
     pure, and building the adapter from an AdapterConfig row would grade the factory
     rather than the classification.
     """
     adapter = mock.Adapter.__new__(mock.Adapter)
-    adapter.config = {"test_behavior": behavior}
+    adapter.settings = mock.Settings(test_behavior=TestBehavior(**behavior))
     return adapter
 
 
@@ -136,41 +138,18 @@ def test_the_default_knob_is_the_transient_adapter_failure(monkeypatch: pytest.M
     assert excinfo.value.recovery == Recovery.TRANSIENT
 
 
-def test_a_non_classification_knob_fails_loudly(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A value outside the pinned vocabulary raises instead of shipping.
+def test_a_non_classification_knob_fails_loudly() -> None:
+    """A value outside the pinned vocabulary is refused instead of shipping.
 
     ``"retryable"`` is the live example — two BDD steps injected it, and before the
     mapping it reached the wire as a recovery no spec defines. No Quiet Failures:
     an unmappable knob is a broken test fixture and must say so, not silently pick
-    a class.
-
-    "Say so" is graded on the CLASS, which is the only channel the refusal has
-    left. Buyer-facing text is derived from the code under ADR-010, and
-    ``internal_detail`` is typed ``BaseException | None`` and never takes an
-    authored string, so the refusal carries no sentence naming the rejected
-    spelling. What is gradable is that the knob refuses rather than picking a
-    class, with the classification that says the fault is the deployment's own
-    (CONFIGURATION_ERROR / terminal / 500), and that the rejected spelling — a
-    fixture's free string — reaches no client-facing field.
+    a class. The knob is a typed field, so the mock's settings refuse the spelling
+    when they are read, and the factory answers that refusal as CONFIGURATION_ERROR
+    for the tenant whose record holds it.
     """
-    adapter = _adapter_with_behavior(monkeypatch, {"fail_on_create": True, "recovery": "retryable"})
-
-    with pytest.raises(AdCPConfigurationError) as excinfo:
-        adapter._raise_injected_failure("fail_on_create")
-
-    exc = excinfo.value
-    # A broken fixture is deployment/test configuration, and the buyer has no lever:
-    # terminal and 5xx are the point of the class, not an incidental detail.
-    _assert_pinned_envelope(exc, code=ErrorCode.CONFIGURATION_ERROR)
-
-    # The refusal is the class itself, carrying no authored sentence about the knob.
-    assert exc.internal_detail is None
-
-    # The rejected spelling is a test fixture's own string; it has no business on a
-    # buyer's wire, and neither does our knob vocabulary.
-    wire = _buyer_facing_wire(exc)
-    assert "retryable" not in wire, "a rejected fixture knob must never reach the buyer"
-    assert "test_behavior" not in wire, "the buyer must not be told about our injection plumbing"
+    with pytest.raises(ValidationError):
+        TestBehavior(fail_on_create=True, recovery="retryable")
 
 
 def test_the_flag_gates_the_raise(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,30 +159,12 @@ def test_the_flag_gates_the_raise(monkeypatch: pytest.MonkeyPatch) -> None:
     adapter._raise_injected_failure("fail_on_create")  # must not raise
 
 
-def test_suggestion_stays_first_class(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A raised failure always carries a real suggestion, and the knob cannot author it.
+def test_a_knob_cannot_author_buyer_text() -> None:
+    """The knobs select a class; none of them carries text a buyer could read.
 
-    The suggestion used to be a ``suggestion=`` parameter, so "first-class" meant
-    lifting an injected string out of ``details`` onto the error's own field —
-    which a raise site could simply forget. Under ADR-010 it is OWNED by
-    CODE_TABLE and resolved per read, so the obligation is stronger and sits one
-    level up: the code raised here must resolve a real, actionable hint, and the
-    injected ``error_details.suggestion`` — a fixture string, authored nowhere
-    near the pin — must not displace it or leak anywhere a buyer can read.
+    The suggestion is owned by CODE_TABLE and resolved per read, so the raised code
+    always carries the pinned, actionable hint. A fixture string such as an injected
+    ``error_details.suggestion`` has no field to ride: the mock's settings refuse it.
     """
-    adapter = _adapter_with_behavior(
-        monkeypatch,
-        {"fail_on_upload": True, "recovery": "terminal", "error_details": {"suggestion": "Fix the thing"}},
-    )
-
-    with pytest.raises(AdCPConfigurationError) as excinfo:
-        adapter._raise_injected_failure("fail_on_upload")
-
-    exc = excinfo.value
-    # Asserts the suggestion is non-empty, actionable, and the pinned one for the code.
-    _assert_pinned_envelope(exc, code=ErrorCode.CONFIGURATION_ERROR)
-
-    assert "Fix the thing" not in _buyer_facing_wire(exc), (
-        "a fault-injection knob must not author buyer-facing text — the suggestion is a "
-        "function of the code, so an injected one can only be ignored, never promoted"
-    )
+    with pytest.raises(ValidationError):
+        TestBehavior(fail_on_upload=True, recovery="terminal", error_details={"suggestion": "Fix the thing"})

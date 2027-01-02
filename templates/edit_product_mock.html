@@ -132,6 +132,7 @@
             <a href="/adapters/mock/config/{{ tenant_id }}/{{ product.product_id }}" class="btn btn-sm"
                style="background: #1565c0; color: white; margin-left: 1rem;">Configure Mock Adapter →</a>
             <small style="display: block; margin-top: 0.5rem; color: #666;">Configure traffic simulation, test scenarios, and delivery webhooks.</small>
+            {# FIXME(#2930): this page asks which ad server the record names; the adapter answers instead. #}
             {% elif tenant_adapter == 'google_ad_manager' %}
             <a href="/adapters/gam/config/{{ tenant_id }}/{{ product.product_id }}" class="btn btn-sm"
                style="background: #1565c0; color: white; margin-left: 1rem;">Configure GAM Adapter →</a>
@@ -141,6 +142,7 @@
             {% endif %}
         </div>
 
+        {# FIXME(#2930): this page asks which ad server the record names; the adapter answers instead. #}
         {% if tenant_adapter == 'google_ad_manager' %}
         <div class="alert" style="background: #f3e5f5; border-color: #ce93d8; color: #6a1b9a; margin-top: 1rem;">
             <strong>Inventory Targeting:</strong> Configure which ad units this product targets.

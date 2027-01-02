@@ -64,7 +64,6 @@ def _refuse_update_action_on_the_live_stack(self: MediaBuyDualEnv, action: str) 
 
 
 _UPDATE_PATCHES = {
-    "update_adapter": f"{_UPDATE_MODULE}.build_adapter",
     "update_audit": f"{_UPDATE_MODULE}.get_audit_logger",
     "update_context_mgr": f"{_UPDATE_MODULE}.get_context_manager",
 }
@@ -117,7 +116,7 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
     @realize_e2e(_adapter_update_calls_on_the_live_stack)
     def adapter_update_calls(self) -> list[AdServerUpdate]:
         """Each ``update_media_buy`` the ad server was handed, in order, with everything it was handed."""
-        calls = self.mock["update_adapter"].return_value.update_media_buy.call_args_list
+        calls = self.mock["adapter"].return_value.update_media_buy.call_args_list
         return [
             AdServerUpdate(
                 call.kwargs["action"],
@@ -150,22 +149,11 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
                 raise AdCPAdapterError()
             return accept(*args, **kwargs)
 
-        self.mock["update_adapter"].return_value.update_media_buy.side_effect = _refuse_one_action
-
-    def adapter_mocks(self) -> list[MagicMock]:
-        """The create module's adapter, then the update module's (``_UPDATE_PATCHES``)."""
-        return [*super().adapter_mocks(), self.mock["update_adapter"].return_value]
+        self.mock["adapter"].return_value.update_media_buy.side_effect = _refuse_one_action
 
     def _configure_update_mocks(self) -> None:
-        mock_adapter = MagicMock()
-        mock_adapter.manual_approval_required = False
-        mock_adapter.manual_approval_operations = []
-        mock_adapter.validate_media_buy_request.return_value = None
-        mock_adapter.add_creative_assets.return_value = None
-        mock_adapter.associate_creatives.return_value = None
-
-        mock_adapter.update_media_buy.side_effect = make_adapter_update_side_effect()
-        self.mock["update_adapter"].return_value = mock_adapter
+        # One ad server answers both tools: the factory builds it for create and for update.
+        self.mock["adapter"].return_value.update_media_buy.side_effect = make_adapter_update_side_effect()
 
         mock_audit = MagicMock()
         mock_audit.log_operation.return_value = None
@@ -341,10 +329,14 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
         When step's own docstring already named ``_flatten_update_request`` as
         the one owner of that overlay; now it is.
         """
+        from pydantic_core import to_jsonable_python
+
         kwargs.pop("credential", None)
         body = self._flatten_update_request(kwargs)
         body.pop("media_buy_id", None)
-        return body
+        # A step may name the account as the typed reference a Given seeded (``ctx["account_ref"]``):
+        # the HTTP body is JSON, which the A2A and MCP clients produce for themselves.
+        return dict(to_jsonable_python(body))
 
     def _run_update_rest_request(self, *, signed: SignatureRealization = False, **kwargs: Any) -> Any:
         credential = self._pop_credential(kwargs)

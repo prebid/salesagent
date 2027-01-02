@@ -1,6 +1,6 @@
 """DeliveryPollEnv — unit test environment for _get_media_buy_delivery_impl.
 
-Patches: MediaBuyUoW, get_adapter, the reporting circuit breaker
+Patches: MediaBuyUoW, the adapter factory's builders, the reporting circuit breaker
 
 Usage::
 
@@ -12,7 +12,7 @@ Usage::
 
 Available mocks via env.mock:
     "uow"       -- MediaBuyUoW class mock
-    "adapter"    -- get_adapter mock
+    "adapter"    -- the ad-server builder stand-in; return_value is the adapter
 """
 
 from __future__ import annotations
@@ -45,7 +45,6 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
     MODULE = "src.core.tools.media_buy_delivery"
     EXTERNAL_PATCHES = {
         "uow": f"{MODULE}.MediaBuyUoW",
-        "adapter": f"{MODULE}.get_adapter",
         "circuit_open": f"{MODULE}._is_circuit_breaker_open",
         "delivery_repo": f"{MODULE}.DeliveryRepository",
     }

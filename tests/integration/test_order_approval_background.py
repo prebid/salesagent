@@ -24,7 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session as SASession
 
 from src.core.database.models import SyncJob
-from src.core.operator_errors import GAMNotConnected
+from src.core.operator_errors import AdServerNotChosen
 from src.services.order_approval_service import (
     get_approval_status,
     start_order_approval_background,
@@ -76,7 +76,7 @@ def approval_env(bound_factory_session):
     """
     from tests.factories import TenantFactory
 
-    tenant = TenantFactory(tenant_id="approval_tenant")
+    tenant = TenantFactory(tenant_id="approval_tenant", ad_server=None)
     yield _ApprovalEnv(tenant_id=tenant.tenant_id, session=bound_factory_session)
 
 
@@ -160,7 +160,7 @@ def test_start_approval_persists_job_then_worker_marks_it_failed_without_gam_con
 
     # Terminal state, reached through the real AdapterConfigRepository lookup.
     assert status["status"] == "failed"
-    assert status["error_message"] == GAMNotConnected.MESSAGE
+    assert status["error_message"] == AdServerNotChosen.MESSAGE
     assert status["completed_at"] is not None
 
     # Tracking payload production wrote at INSERT time; the worker never rewrites it.

@@ -53,8 +53,7 @@ const FORMAT_TEMPLATES = {
             { width: 468, height: 60, name: "Banner" },
             { width: 320, height: 100, name: "Large Mobile Banner" },
             { width: 970, height: 90, name: "Large Leaderboard" }
-        ],
-        gamSupported: true
+        ]
     },
     // Unified video template - expands to video_standard, video_vast
     video: {
@@ -70,16 +69,14 @@ const FORMAT_TEMPLATES = {
             { ms: 15000, name: "15s (Standard)" },
             { ms: 30000, name: "30s (Standard)" },
             { ms: 60000, name: "60s (Long)" }
-        ],
-        gamSupported: true
+        ]
     },
     native_standard: {
         id: "native_standard",
         name: "Native",
         description: "Native content ads that match the look of the site",
         type: "native",
-        parameterType: "none",  // No dimension parameters
-        gamSupported: true
+        parameterType: "none"  // No dimension parameters
     }
 };
 
@@ -96,7 +93,6 @@ const DEFAULT_CREATIVE_AGENT_URL = "https://creative.adcontextprotocol.org";
  *       containerId: 'format-picker-container',
  *       hiddenInputId: 'formats-data',
  *       tenantId: 'tenant_123',
- *       adapterType: 'gam',  // or 'mock'
  *       initialFormats: [],  // Existing format_ids for edit mode
  *       onSelectionChange: (formats) => console.log('Selected:', formats)
  *   });
@@ -106,7 +102,6 @@ class FormatTemplatePicker {
         this.containerId = options.containerId;
         this.hiddenInputId = options.hiddenInputId;
         this.tenantId = options.tenantId;
-        this.adapterType = options.adapterType || 'mock';
         this.onSelectionChange = options.onSelectionChange || (() => {});
 
         // State
@@ -456,12 +451,7 @@ class FormatTemplatePicker {
      * Render the picker UI.
      */
     render() {
-        const isGAM = this.adapterType === 'gam';
-
-        // Filter templates for GAM (no audio)
-        const availableTemplates = Object.values(FORMAT_TEMPLATES).filter(t =>
-            !isGAM || t.gamSupported
-        );
+        const availableTemplates = Object.values(FORMAT_TEMPLATES);
 
         let pickerHtml = `
             <div class="format-template-picker">

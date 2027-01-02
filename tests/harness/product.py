@@ -50,7 +50,7 @@ from unittest.mock import MagicMock, patch
 
 from src.core.schemas import GetProductsResponse
 from tests.harness._base import IntegrationEnv
-from tests.harness._mixins import ProductMixin
+from tests.harness._mixins import AdServerRecordMixin, ProductMixin
 from tests.harness._realize import realize_e2e
 from tests.harness.admin_client import AdminOperatorMixin
 from tests.harness.database_faults import DatabaseFaultMixin
@@ -70,7 +70,9 @@ def scripted_ranking_reason(product_id: str) -> str:
     return f"scripted reason for {product_id}"
 
 
-class ProductEnv(PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin, ProductMixin, IntegrationEnv):
+class ProductEnv(
+    AdServerRecordMixin, PublisherAdagentsMixin, AdminOperatorMixin, DatabaseFaultMixin, ProductMixin, IntegrationEnv
+):
     """Integration test environment for _get_products_impl.
 
     A property is authorized only by a publisher's stored adagents.json: a scenario writes

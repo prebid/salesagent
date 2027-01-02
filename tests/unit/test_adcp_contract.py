@@ -14,6 +14,8 @@ from decimal import Decimal
 import pytest
 from adcp.types import CreativePolicy
 
+from src.adapters import gam, mock
+from src.adapters.base import AdServerAdapter
 from src.core.database.models import (
     Principal as PrincipalModel,
 )  # Need both for contract test
@@ -504,9 +506,8 @@ class TestAdCPContract:
         assert schema.name == "Test Advertiser"
 
         # Test adapter ID retrieval (AdCP requirement for multi-platform support)
-        assert schema.get_adapter_id("gam") == "123456"
-        assert schema.get_adapter_id("google_ad_manager") == "123456"
-        assert schema.get_adapter_id("mock") == "test"
+        assert schema.advertiser_id_on(gam.ID) == "123456"
+        assert schema.advertiser_id_on(mock.ID) == "test"
 
     def test_adcp_get_products_request(self):
         """Test AdCP get_products request per spec - all fields optional.
@@ -750,7 +751,7 @@ class TestAdCPContract:
 
         # Conversion should fail naming the declaration, not one arm of it
         with pytest.raises(ValueError, match="declares no creative format"):
-            convert_product_model_to_schema(product_model, publisher_properties=[])
+            convert_product_model_to_schema(product_model, adapter_class=AdServerAdapter, publisher_properties=[])
 
         # WHAT THIS TEST DELIBERATELY DOES NOT GRADE, so nobody mistakes it for sufficient:
         # that the canonical arm ALONE is accepted. These two assertions pass equally under

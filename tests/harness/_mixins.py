@@ -13,7 +13,8 @@ from __future__ import annotations
 import itertools
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
@@ -799,7 +800,173 @@ def make_adapter_update_side_effect() -> Any:
     return _update_response
 
 
-class DeliveryPollMixin:
+def stand_in_builders(builder: MagicMock, *, is_real: Callable[[], bool] = lambda: False) -> Any:
+    """A ``patch`` of the adapter factory's construction: every adapter it builds is *builder*'s answer.
+
+    The ad server is the one system an in-process env stands in for, and the factory's
+    ``_instantiate`` is where an adapter is constructed. Patching it, and nothing above it, lets
+    the real record read, sandbox decision, settings read, buy-to-account resolution and
+    refusals run in every test: *builder* is called with the settings and the identity, and its
+    ``return_value`` is the adapter. The class the factory chose is the one fact it decides at
+    this line, so each build appends it to ``builder.built_adapters`` with the settings, as
+    ``(adapter_class, settings)``: a Then that names the adapter built reads that, not the record.
+    While *is_real* answers True the real constructor builds instead, which is how an env hands
+    the decision back to production.
+    """
+    from src.core import adapter_factory
+
+    original = adapter_factory._instantiate
+    builder.built_adapters = []
+
+    def instantiate(adapter_class: Any, settings: Any, identity: Any) -> Any:
+        builder.built_adapters.append((adapter_class, settings))
+        if is_real():
+            return original(adapter_class, settings, identity)
+        return builder(settings, identity)
+
+    return patch.object(adapter_factory, "_instantiate", instantiate)
+
+
+def ad_server_patcher(adapter: Any = None, *, is_real: Callable[[], bool] = lambda: False) -> Any:
+    """A ``patch`` that makes *adapter* (a fresh ``MagicMock`` by default) the ad server every build answers.
+
+    Not started: the caller starts it and stops it, or uses :func:`ad_server_stand_in`. The
+    patch's builder mock is its ``stand_in_builder``. While *is_real* answers True the real
+    builders build instead (:func:`stand_in_builders`).
+    """
+    builder = MagicMock(name="ad_server", return_value=MagicMock() if adapter is None else adapter)
+    patcher = stand_in_builders(builder, is_real=is_real)
+    patcher.stand_in_builder = builder
+    return patcher
+
+
+@contextmanager
+def ad_server_stand_in(adapter: Any = None) -> Iterator[MagicMock]:
+    """For a test with no env: the ad server is *adapter* (a fresh ``MagicMock`` by default).
+
+    Yields the builder mock; its ``return_value`` is the adapter, assignable as before.
+    """
+    patcher = ad_server_patcher(adapter)
+    with patcher:
+        yield patcher.stand_in_builder
+
+
+#: A stored settings document no adapter's ``Settings`` accept: a setting none declares.
+UNREADABLE_SETTINGS = {"no_such_setting": True}
+
+
+class AdServerRecordMixin:
+    """An env whose scenario sets the tenant's ``adapter_config`` record: the ad server the factory reads.
+
+    THE ONE OWNER of a scenario's record in the harness. A seller-wide answer (``get_products``,
+    ``get_adcp_capabilities``, ``list_creative_formats``) and every admin page read the record
+    through the factory, so the record is the whole setup. Over e2e the env's tenant may be
+    shared by every scenario, so the record as it stood before the scenario's first change, its
+    ad server and its settings, is put back when the env exits.
+
+    An env reaches its tenant through :meth:`_record_seeding` and registers the restore through
+    :meth:`_on_ad_server_exit`; the defaults are an ``IntegrationEnv``'s session and guard.
+    """
+
+    _tenant_id: str
+    _ad_server_restore_registered: bool = False
+
+    def run_ad_server(self, adapter_type: str, settings: Any = None) -> None:
+        """The tenant's record names *adapter_type*, for this scenario.
+
+        With *settings* (that adapter's ``Settings``) the record holds them; without, it keeps
+        what it holds, or starts the adapter's defaults when it named another adapter.
+        """
+        self._store_ad_server_record(adapter_type, settings)
+
+    def store_unreadable_settings(self) -> None:
+        """The tenant runs GAM, with a stored settings document GAM's ``Settings`` refuse.
+
+        It holds a setting GAM doesn't declare (:data:`UNREADABLE_SETTINGS`), the state a record
+        left by a newer or older build would be in. Written past the settings store, which only
+        stores settings that validate.
+        """
+        from src.adapters import gam
+
+        self._store_ad_server_record(gam.ID, UNREADABLE_SETTINGS)
+
+    def remove_ad_server_record(self) -> None:
+        """The tenant has no record, for this scenario: its operator chose no ad server."""
+        from tests.factories.core import delete_adapter_config
+
+        self._restore_ad_server_on_exit()
+        with self._record_seeding() as (session, tenant):
+            delete_adapter_config(session, tenant.tenant_id)
+
+    def _store_ad_server_record(self, adapter_type: str, settings: Any = None) -> None:
+        """Write the record :meth:`run_ad_server` names, with the restore registered first."""
+        from tests.factories import AdapterConfigFactory
+
+        self._restore_ad_server_on_exit()
+        with self._record_seeding() as (_session, tenant):
+            AdapterConfigFactory(tenant=tenant, adapter_type=adapter_type, settings=settings)
+
+    def _restore_ad_server_on_exit(self) -> None:
+        """Put the record back as it stands now, once, when the env exits: its id and its settings, or none."""
+        import copy
+
+        from src.core.database.models import AdapterConfig
+        from tests.factories import AdapterConfigFactory
+        from tests.factories.core import delete_adapter_config
+
+        if self._ad_server_restore_registered:
+            return
+        self._ad_server_restore_registered = True
+        with self._record_seeding() as (session, tenant):
+            row = session.get(AdapterConfig, tenant.tenant_id)
+            saved = None if row is None else (row.adapter_type, copy.deepcopy(row.config_json))
+
+        def restore() -> None:
+            with self._record_seeding() as (session, tenant):
+                if saved is None:
+                    delete_adapter_config(session, tenant.tenant_id)
+                else:
+                    AdapterConfigFactory(tenant=tenant, adapter_type=saved[0], config_json=saved[1])
+
+        self._on_ad_server_exit(restore)
+
+    @contextmanager
+    def _record_seeding(self) -> Iterator[tuple[Any, Any]]:
+        """This env's session and tenant, committed when the block exits."""
+        from src.core.database.models import Tenant
+
+        session = self.get_session()  # type: ignore[attr-defined]
+        yield session, session.get(Tenant, self._tenant_id)
+        self._commit_factory_data()  # type: ignore[attr-defined]
+
+    def _on_ad_server_exit(self, cleanup: Callable[[], None]) -> None:
+        self._guard("ad_server", cleanup)  # type: ignore[attr-defined]
+
+
+class AdServerStandInMixin:
+    """An env whose ad server is a stand-in: ``self.mock["adapter"]`` builds every adapter.
+
+    Call :meth:`_stand_in_for_the_ad_server` from ``_configure_mocks``. ``self.mock["adapter"]``
+    is the builder; its ``return_value`` is the adapter the tools are handed.
+    :meth:`run_the_real_ad_server` hands construction back to production for the rest of the env.
+    """
+
+    _ad_server_is_real: bool = False
+
+    def _stand_in_for_the_ad_server(self) -> MagicMock:
+        patcher = ad_server_patcher(is_real=lambda: self._ad_server_is_real)
+        patcher.start()
+        self._guard("patch:ad_server", patcher.stop)  # type: ignore[attr-defined]
+        builder: MagicMock = patcher.stand_in_builder
+        self.mock["adapter"] = builder  # type: ignore[attr-defined]
+        return builder
+
+    def run_the_real_ad_server(self) -> None:
+        """From here on the factory's real builders build every adapter, from the tenant's record."""
+        self._ad_server_is_real = True
+
+
+class DeliveryPollMixin(AdServerStandInMixin):
     """Shared fluent API for delivery poll testing.
 
     Requires concrete class to set ``self._adapter_responses: dict`` in __init__.
@@ -808,7 +975,8 @@ class DeliveryPollMixin:
     _adapter_responses: dict[str, AdapterGetMediaBuyDeliveryResponse]
 
     def _configure_adapter_mock(self) -> None:
-        """Wire adapter mock with side_effect lookup. Call from _configure_mocks."""
+        """Stand in for the ad server, with the delivery lookup. Call from _configure_mocks."""
+        self._stand_in_for_the_ad_server()
         mock_adapter = MagicMock()
         mock_adapter.get_media_buy_delivery.side_effect = self._adapter_lookup
         self.mock["adapter"].return_value = mock_adapter  # type: ignore[attr-defined]

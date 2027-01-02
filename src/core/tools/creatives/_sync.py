@@ -347,11 +347,10 @@ def sync_creatives(
                             creative_repo=creative_repo,
                             media_buys=uow.media_buys,
                             format_value=format_value,
-                            tenant=tenant,
+                            identity=identity,
                             webhook_url=webhook_url,
                             all_formats=all_formats,
                             registry=registry,
-                            principal_id=principal_id,
                             incoming_identity=incoming_identity,
                         )
 

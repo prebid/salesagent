@@ -1,0 +1,22 @@
+# Part of the constructor rules; their reasons are in adapters-constructed-by-their-owners.yml.
+id: adapters-constructed-by-their-owners-in-the-factory
+language: Python
+severity: error
+message: >-
+  In the factory, an adapter is constructed by `_instantiate` alone: the one line that calls an
+  adapter's constructor, after every read and refusal above it.
+files:
+  - "src/core/adapter_factory.py"
+rule:
+  all:
+    - any:
+        - pattern: Adapter($$$)
+        - pattern: $M.Adapter($$$)
+        - pattern: adapter_class($$$)
+    - not:
+        inside:
+          kind: function_definition
+          stopBy: end
+          has:
+            field: name
+            regex: ^_instantiate$

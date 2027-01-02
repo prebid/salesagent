@@ -235,8 +235,8 @@ class TestOperationsRoutes:
         """Test operations reporting page."""
         tenant_id = test_tenant_with_data["tenant_id"]
         response = authenticated_admin_session.get(f"/tenant/{tenant_id}/reporting", follow_redirects=True)
-        # May require GAM adapter
-        assert response.status_code in [200, 400, 404]
+        # The tenant runs the mock ad server, and GAM reporting is GAM's.
+        assert response.status_code == 409
 
     def test_operations_targeting(self, authenticated_admin_session, test_tenant_with_data):
         """Test operations targeting page."""
