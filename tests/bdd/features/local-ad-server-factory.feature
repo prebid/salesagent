@@ -426,6 +426,18 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     And the delivery report covers the media buy it just created
     And the response's errors carry no CONFIGURATION_ERROR
 
+  # The seller's scheduled delivery report covers the buy, as the delivery read does
+  # (optimization-reporting.mdx, 3.2.7, "Publisher Commitment").
+  @T-ADAPTER-FACTORY-archived-product-webhook @ad_server_factory_webhook
+  Scenario: The scheduled delivery report covers a buy whose only product the seller archived
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller archives the product of the media buy it just created
+    When the seller's scheduler sends the delivery report of the media buy it just created
+    Then the scheduled report covers the media buy it just created, with no advisory and no partial data
+
   # #2483 Grading: "A buy whose product was archived keeps updating and reporting delivery, and
   # get_products no longer lists the product." The update and delivery half is this scenario; the
   # get_products half is the next, on the discovery env.

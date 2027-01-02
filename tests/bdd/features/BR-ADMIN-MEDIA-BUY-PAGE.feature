@@ -35,8 +35,8 @@ Feature: BR-ADMIN-MEDIA-BUY-PAGE The operator's media buy page shows what the se
     Then the page shows delivery of "1,200" impressions and "USD 34.50" spend
 
   # The seller cannot delete a product a buy books (#2964), so the buy keeps reaching its ad
-  # server and the page shows the figures it reports. Retiring a product without deleting it is
-  # #2483's archival.
+  # server and the page shows the figures it reports. The seller retires such a product by
+  # archiving it (next scenario).
   @T-ADMIN-MBPAGE-003
   Scenario: The page shows the delivery figures of a buy whose product the seller asked to delete, which the seller refused
     Given the buy "mb_live" is active, and its ad server reports 1200 impressions and 34.50 spend
@@ -44,6 +44,15 @@ Feature: BR-ADMIN-MEDIA-BUY-PAGE The operator's media buy page shows what the se
     When the operator opens the page of the buy "mb_live"
     Then the page shows delivery of "1,200" impressions and "USD 34.50" spend
     And the seller's deletion of the product is refused, naming the media buy that books it
+
+  # An archived product is no longer offered or booked, and every buy that books it keeps working
+  # (#2483): the page reads the buy's delivery through its product as before.
+  @T-ADMIN-MBPAGE-008
+  Scenario: The page shows the delivery figures of a buy whose only product the seller archived
+    Given the buy "mb_live" is active, and its ad server reports 1200 impressions and 34.50 spend
+    And the seller archived the product of the buy "mb_live"
+    When the operator opens the page of the buy "mb_live"
+    Then the page shows delivery of "1,200" impressions and "USD 34.50" spend
 
   # A seller whose record names an ad server this deployment doesn't run: the page names the
   # factory's refusal by its operator face, as the tenant index and the settings page do.
