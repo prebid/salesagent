@@ -14,7 +14,7 @@ from typing import Any
 
 import factory
 from adcp.types import MediaBuyStatus
-from factory import LazyAttribute, Sequence, SubFactory
+from factory import LazyAttribute, LazyFunction, Sequence, SubFactory
 
 from src.core.database.models import MediaBuy, MediaPackage, PricingOption, is_media_buy_seller_confirmed
 from src.core.helpers.pricing_helpers import pricing_info_for
@@ -24,6 +24,7 @@ from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory, Up
 from tests.factories.principal import PrincipalFactory
 from tests.factories.product import DEFAULT_PRICING_OPTION_ID, PricingOptionFactory
 from tests.factories.request import PackageRequestFactory
+from tests.helpers.flight import days_from_today
 
 #: The product a fixture package points at. Held here rather than taken from the request
 #: factory's ``prod-1`` because the ORM fixtures JOIN on it: seeding hooks create
@@ -238,7 +239,7 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
     budget = Decimal("10000.00")
     currency = "USD"
     start_date = date(2025, 1, 1)
-    end_date = date(2027, 12, 31)
+    end_date = LazyFunction(lambda: days_from_today(365))
     status = "pending_approval"
     # This factory persists STRAIGHT to the session (sqlalchemy_session_persistence
     # = "commit"), bypassing MediaBuyRepository — so it must reproduce the writer's

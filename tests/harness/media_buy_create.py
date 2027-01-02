@@ -376,7 +376,8 @@ class MediaBuyCreateEnv(
         Persisting real Context / WorkflowStep / ObjectWorkflowMapping rows lets both
         the manual-approval path and the auto-approve path satisfy the FK constraints
         that _send_push_notifications relies on to deliver webhooks. The step's status is
-        written for real too (``update_workflow_step``, ``audit_workflow_step_result``):
+        written for real too (``update_workflow_step``, ``audit_workflow_step_result``,
+        and ``audit_workflow_step_failure_ctx``, which marks a refused update's step failed):
         get_task_status and list_tasks read it, as they do on the live server.
         """
         from src.core.context_manager import get_context_manager
@@ -418,6 +419,7 @@ class MediaBuyCreateEnv(
         mgr.link_workflow_to_object.side_effect = _link_workflow_to_object
         mgr.update_workflow_step.side_effect = real.update_workflow_step
         mgr.audit_workflow_step_result.side_effect = real.audit_workflow_step_result
+        mgr.audit_workflow_step_failure_ctx.side_effect = real.audit_workflow_step_failure_ctx
         mgr.add_message.return_value = None
         return mgr
 
