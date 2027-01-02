@@ -49,6 +49,7 @@ from tests.factories.media_buy import (
 )
 from tests.factories.principal import PrincipalFactory
 from tests.harness._mock_uow import make_mock_uow
+from tests.helpers.flight import days_from_today
 
 # ---------------------------------------------------------------------------
 # Fixtures (shared across all test classes)
@@ -1263,7 +1264,7 @@ class TestCircuitBreakerDoesNotMaskTerminalStatus:
             media_buy_id="mb_live",
             status="active",
             start_date=date(2025, 1, 1),
-            end_date=date(2027, 12, 31),
+            end_date=days_from_today(365),
         )
         mock_adapter = MagicMock()
         mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(media_buy_id="mb_live")
@@ -1290,7 +1291,7 @@ class TestCircuitBreakerDoesNotMaskTerminalStatus:
             media_buy_id="mb_pending",
             status="pending_creatives",
             start_date=date(2025, 1, 1),
-            end_date=date(2027, 12, 31),
+            end_date=days_from_today(365),
         )
         mock_adapter = MagicMock()
         mock_adapter.get_media_buy_delivery.return_value = _make_adapter_response(media_buy_id="mb_pending")
@@ -1365,7 +1366,7 @@ class TestNotificationTypeTerminality:
             media_buy_id="mb_live",
             status="active",
             start_date=date(2025, 1, 1),
-            end_date=date(2027, 12, 31),
+            end_date=days_from_today(365),
         )
         mock_adapter = MagicMock()
         mock_adapter.get_media_buy_delivery.side_effect = [

@@ -26,6 +26,7 @@ from src.core.tools._media_buy_status import CANONICAL_STATUSES
 from src.core.tools.media_buy_delivery import (
     _resolve_delivery_status_filter,
 )
+from tests.helpers.flight import days_from_today
 
 # ---------------------------------------------------------------------------
 # UC-004-ALT-STATUS-FILTERED-DELIVERY-02
@@ -48,8 +49,8 @@ class TestStatusFilterCompleted:
         with DeliveryPollEnv() as env:
             # 3 buys: completed (past), active (current), ready (future)
             env.add_buy(media_buy_id="mb_completed", start_date=date(2025, 1, 1), end_date=date(2025, 6, 30))
-            env.add_buy(media_buy_id="mb_active", start_date=date(2026, 1, 1), end_date=date(2026, 12, 31))
-            env.add_buy(media_buy_id="mb_ready", start_date=date(2027, 6, 1), end_date=date(2027, 12, 31))
+            env.add_buy(media_buy_id="mb_active", start_date=days_from_today(-30), end_date=days_from_today(30))
+            env.add_buy(media_buy_id="mb_ready", start_date=days_from_today(150), end_date=days_from_today(330))
 
             response = env.call_impl(status_filter="completed")
 
