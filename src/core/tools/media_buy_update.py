@@ -26,10 +26,10 @@ from src.core.tools.media_buy_list import _compute_status
 if TYPE_CHECKING:
     from src.core.database.models import MediaBuy
     from src.core.format_resolver import FormatContract
+    from src.core.schemas.creative import SyncCreativeResult
 
 
 from src.core.exceptions import (
-    AdCPAdapterError,
     AdCPBudgetExceededError,
     AdCPBudgetTooLowError,
     AdCPCapabilityNotSupportedError,
@@ -37,9 +37,11 @@ from src.core.exceptions import (
     AdCPContextNotFoundError,
     AdCPCreativeNotFoundError,
     AdCPGoneError,
+    AdCPInternalError,
     AdCPMediaBuyNotFoundError,
     AdCPNotCancellableError,
     AdCPValidationError,
+    problems_refusal,
 )
 from src.core.format_resolver import seller_format_catalogue
 from src.core.format_satisfaction import FormatSatisfaction, creative_refusal, creative_satisfies
@@ -66,7 +68,6 @@ from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.media_buy import stored_package_of
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.errors.details import (
-    AdapterFailureDetails,
     CapabilityRefusalDetails,
     ConflictDetails,
     CreativeRefDetails,
@@ -497,6 +498,31 @@ def _requested_actions(req: UpdateMediaBuyRequest) -> list[str]:
     if req.packages and any(pkg.model_fields_set - {"package_id", "budget"} for pkg in req.packages):
         actions.append("update_packages")
     return actions
+
+
+def _refuse_failed_inline_creatives(results: list["SyncCreativeResult"]) -> None:
+    """Reject the whole update, naming each creative the buyer can correct (#2906).
+
+    A creative agent outage already propagates out of sync_creatives. Preserve other
+    non-correctable causes and the active-delivery refusal, which names the buy,
+    package and status the buyer must address (sync_creatives.mdx, best practice 6).
+    """
+    problems = []
+    for result in results:
+        if result.action != "failed":
+            continue
+        cause = result.cause
+        if cause is None:
+            raise AdCPInternalError()
+        if isinstance(cause, AdCPGoneError) or cause.recovery != "correctable":
+            raise cause
+        problems.append(
+            ErrorProblem(
+                code=cause.error_code, subject_type="creative", subject_id=result.creative_id, field=cause.field
+            )
+        )
+    if problems:
+        raise problems_refusal(problems)
 
 
 def _replace_package_assignments(
@@ -1376,33 +1402,7 @@ def _update_media_buy_impl(
                             catalogue=inline_creative_catalogue,
                         )
 
-                        # Check for sync errors
-                        failed_creatives = [r for r in sync_response.creatives if r.action == "failed"]
-                        # A creative in active delivery is the buyer's to pause or replace, not an
-                        # ad server failure to retry (sync_creatives.mdx v3.2.7, best practice 6).
-                        # The creative's own refusal is raised, with the buy, package and status it named.
-                        for r in failed_creatives:
-                            if isinstance(r.cause, AdCPGoneError):
-                                raise r.cause
-                        if failed_creatives:
-                            raise AdCPAdapterError(
-                                # ``e.code`` rather than ``e.message``: the message is a
-                                # function of the code through CODE_TABLE, so the code is
-                                # the fact and the sentence is derivable from it. Sending
-                                # the sentence made the buyer parse prose to learn which
-                                # creative failed and why.
-                                details=AdapterFailureDetails(
-                                    problems=[
-                                        ErrorProblem(
-                                            code=err.code,
-                                            subject_type="creative",
-                                            subject_id=r.creative_id,
-                                        )
-                                        for r in failed_creatives
-                                        for err in r.errors or []
-                                    ]
-                                ),
-                            )
+                        _refuse_failed_inline_creatives(sync_response.creatives)
 
                         # The array REPLACES the package's inline creative bodies
                         # (package-update.json /properties/creatives: "Replace this
