@@ -87,13 +87,15 @@
         <span id="sync-message">Loading targeting data...</span>
     </div>
 
+    {#- Everything AXE on this page (these inputs, the configuration card, the help modal) renders only for
+        an ad server that carries AXE keys; axe_keys is None for one that carries none (the mock). The
+        script reads the keys through axeKeyNames(), which answers none when they are absent. #}
+    {% if axe_keys is not none %}
     <!-- Hidden inputs for AXE configuration -->
-    <input type="hidden" id="axe_include_key"
-           value="{{ adapter_config.get('axe_include_key', '') if adapter_config else '' }}">
-    <input type="hidden" id="axe_exclude_key"
-           value="{{ adapter_config.get('axe_exclude_key', '') if adapter_config else '' }}">
-    <input type="hidden" id="axe_macro_key"
-           value="{{ adapter_config.get('axe_macro_key', '') if adapter_config else '' }}">
+    <input type="hidden" id="axe_include_key" value="{{ axe_keys.include or '' }}">
+    <input type="hidden" id="axe_exclude_key" value="{{ axe_keys.exclude or '' }}">
+    <input type="hidden" id="axe_macro_key" value="{{ axe_keys.macro or '' }}">
+    {% endif %}
 
     <!-- Tabs for different targeting types -->
     <ul class="nav nav-tabs mb-4" role="tablist">
@@ -118,6 +120,7 @@
     <div class="tab-content" style="min-height: 700px;">
         <!-- Custom Targeting Tab -->
         <div class="tab-pane fade show active" id="custom-targeting" role="tabpanel">
+            {% if axe_keys is not none %}
             <!-- AXE Configuration Card -->
             <div class="card mb-4">
                 <div class="card-header bg-primary text-white">
@@ -219,6 +222,7 @@
                     </div>
                 </div>
             </div>
+            {% endif %}
 
             <div class="row" style="min-height: 600px;">
                 <div class="col-md-4" style="min-width: 350px;">
@@ -231,34 +235,6 @@
                     </div>
                     <div class="list-group" id="keys-list" style="min-height: 400px; max-height: 600px; overflow-y: auto; background-color: #f8f9fa; border: 1px solid #dee2e6;">
                         <!-- Keys will be loaded here -->
-                    </div>
-
-                    <!-- Manual Entry Option (collapsed by default) -->
-                    <div class="mt-3">
-                        <details>
-                            <summary class="btn btn-link p-0">
-                                <i class="bi bi-pencil"></i> Use a key not synced yet
-                            </summary>
-                            <div class="card mt-2">
-                                <div class="card-body">
-                                    <label class="form-label small">Enter custom targeting key name:</label>
-                                    <div class="input-group">
-                                        <input type="text"
-                                               id="axe-manual-key-input"
-                                               class="form-control form-control-sm font-monospace"
-                                               placeholder="e.g., axe_segment">
-                                        <button class="btn btn-sm btn-primary"
-                                                onclick="saveAxeKeyManual()">
-                                            Set as AXE Key
-                                        </button>
-                                    </div>
-                                    <div class="form-text">
-                                        Enter the exact name of your GAM custom targeting key.
-                                        Useful if setting up before syncing inventory.
-                                    </div>
-                                </div>
-                            </div>
-                        </details>
                     </div>
                 </div>
                 <div class="col-md-8" style="min-width: 500px;">
@@ -333,6 +309,7 @@
     </div>
 </div>
 
+{% if axe_keys is not none %}
 <!-- AXE Help Modal -->
 <div class="modal fade" id="axeHelpModal" tabindex="-1">
     <div class="modal-dialog">
@@ -380,6 +357,7 @@
         </div>
     </div>
 </div>
+{% endif %}
 
 <!-- Sync Progress Modal -->
 <script>
@@ -518,9 +496,7 @@ function renderCustomKeys() {
     console.log('renderCustomKeys called');
     const keysList = document.getElementById('keys-list');
     // Get all three AXE keys
-    const axeIncludeKey = document.getElementById('axe_include_key').value;
-    const axeExcludeKey = document.getElementById('axe_exclude_key').value;
-    const axeMacroKey = document.getElementById('axe_macro_key').value;
+    const { include: axeIncludeKey, exclude: axeExcludeKey, macro: axeMacroKey } = axeKeyNames();
     console.log('keysList element:', keysList);
     console.log('AXE keys:', { include: axeIncludeKey, exclude: axeExcludeKey, macro: axeMacroKey });
 
@@ -654,11 +630,25 @@ function renderCustomKeys() {
     console.log('Finished rendering, keysList innerHTML length:', keysList.innerHTML.length);
     console.log('keysList children count:', keysList.children.length);
 
-    // Populate AXE key dropdowns
-    populateAxeDropdowns();
+    if (axeKeyNames().carried) {
+        // Populate AXE key dropdowns
+        populateAxeDropdowns();
 
-    // Update status displays
-    updateAllAxeStatuses();
+        // Update status displays
+        updateAllAxeStatuses();
+    }
+}
+
+// The AXE keys the page carries. An ad server that carries no AXE keys renders no AXE inputs, and
+// the answer is then carried: false with every key empty.
+function axeKeyNames() {
+    const value = type => document.getElementById(`axe_${type}_key`)?.value || '';
+    return {
+        carried: document.getElementById('axe_include_key') !== null,
+        include: value('include'),
+        exclude: value('exclude'),
+        macro: value('macro'),
+    };
 }
 
 // Populate the three AXE key dropdowns with available custom targeting keys
@@ -684,9 +674,7 @@ function populateAxeDropdowns() {
     });
 
     // Set selected values from current configuration
-    const includeKey = document.getElementById('axe_include_key').value;
-    const excludeKey = document.getElementById('axe_exclude_key').value;
-    const macroKey = document.getElementById('axe_macro_key').value;
+    const { include: includeKey, exclude: excludeKey, macro: macroKey } = axeKeyNames();
 
     if (includeKey) document.getElementById('axe-include-key-select').value = includeKey;
     if (excludeKey) document.getElementById('axe-exclude-key-select').value = excludeKey;
@@ -972,23 +960,10 @@ function updateAxeKeyStatus(keyType, keyName) {
 
 // Update all AXE status displays on page load
 function updateAllAxeStatuses() {
-    updateAxeKeyStatus('include', document.getElementById('axe_include_key').value);
-    updateAxeKeyStatus('exclude', document.getElementById('axe_exclude_key').value);
-    updateAxeKeyStatus('macro', document.getElementById('axe_macro_key').value);
-}
-
-// Manual entry save
-async function saveAxeKeyManual() {
-    const input = document.getElementById('axe-manual-key-input');
-    const keyName = input.value.trim();
-
-    if (!keyName) {
-        showToast('Please enter a key name', 'warning');
-        return;
-    }
-
-    await saveAxeKeyToServer(keyName);
-    input.value = '';  // Clear input
+    const keys = axeKeyNames();
+    updateAxeKeyStatus('include', keys.include);
+    updateAxeKeyStatus('exclude', keys.exclude);
+    updateAxeKeyStatus('macro', keys.macro);
 }
 
 // Simple toast notification

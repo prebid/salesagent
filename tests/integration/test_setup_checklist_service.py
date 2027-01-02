@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import select
 
 from scripts.setup.seed_products import seed_verified_website
+from src.adapters import gam
 from src.core.adapter_factory import TenantNotConfiguredError, seller_connections
 from src.core.database.models import (
     AdapterConfig,
@@ -28,7 +29,7 @@ from src.services.setup_checklist_service import (
     validate_setup_complete,
 )
 from tests.factories import AdapterConfigFactory, AdvertisingPolicyFactory, TenantFactory
-from tests.factories.core import stand_in_gam_settings
+from tests.factories.core import GAMInventoryFactory, stand_in_gam_settings
 from tests.factories.principal import plaintext_token_for
 from tests.harness._base import BareIntegrationEnv
 from tests.helpers.adcp_factories import create_test_db_product
@@ -448,7 +449,7 @@ class TestSetupChecklistService:
             )
             db_session.add(currency3)
 
-            # The mock adapter (AXE keys are GAM's settings, so the AXE task stays open)
+            # The mock adapter (it carries no AXE keys, so the checklist has no AXE task)
             adapter_config3 = AdapterConfig(tenant_id=tenant_ids[2], adapter_type="mock")
             db_session.add(adapter_config3)
 
@@ -693,6 +694,45 @@ class TestTaskDetails:
             env._commit_factory_data()
             with pytest.raises(TenantNotConfiguredError):
                 SetupChecklistService("chk-adsrv").get_setup_status()
+
+    def test_the_tasks_that_need_the_ad_server_wait_until_it_is_configured(self, integration_db):
+        """An ad server chosen but not configured is the incomplete critical task, and the tasks
+        that need it (currencies, inventory, products) are not listed yet."""
+        with BareIntegrationEnv() as env:
+            AdapterConfigFactory(
+                tenant=TenantFactory(tenant_id="chk-unconfigured", ad_server=None), adapter_type=gam.ID
+            )
+            env._commit_factory_data()
+            single, bulk = checklist_on_both_paths("chk-unconfigured")
+
+        for status in (single, bulk):
+            critical = {task["key"]: task for task in status["critical"]}
+            assert critical["ad_server_connected"]["is_complete"] is False
+            assert not critical.keys() & {"currency_limits", "inventory_synced", "products_created"}
+
+    @pytest.mark.parametrize(
+        ("inventory", "is_complete", "details"),
+        [(0, False, "No inventory synced from ad server"), (2, True, "2 inventory items synced")],
+        ids=["none-synced", "synced"],
+    )
+    def test_the_inventory_task_counts_the_synced_inventory_not_the_products(
+        self, integration_db, inventory, is_complete, details
+    ):
+        """A configured GAM seller's inventory task is done once its inventory is synced.
+
+        The seller has no products, so a task that counted products would stay incomplete with
+        inventory synced, and the products task stays incomplete beside it.
+        """
+        with BareIntegrationEnv() as env:
+            tenant = TenantFactory(tenant_id="chk-inventory", ad_server=None)
+            AdapterConfigFactory(tenant=tenant, adapter_type=gam.ID, settings=stand_in_gam_settings())
+            GAMInventoryFactory.create_batch(inventory, tenant=tenant)
+            env._commit_factory_data()
+            task = checklist_task_on_both_paths("chk-inventory", "critical", "inventory_synced")
+            products = checklist_task_on_both_paths("chk-inventory", "critical", "products_created")
+
+        assert (task["is_complete"], task["details"]) == (is_complete, details)
+        assert products["is_complete"] is False
 
     @pytest.mark.parametrize(
         ("policy", "tenant_fields", "is_complete"),
