@@ -304,8 +304,6 @@ def _notify_buyer(
 @require_tenant_access()
 def approve_media_buy(tenant_id: str, media_buy_id: str, **kwargs: Any) -> ResponseReturnValue:
     """Approve a media buy by approving its workflow step."""
-    from datetime import UTC, datetime
-
     from flask import flash, redirect, url_for
 
     from src.core.database.database_session import get_db_session
@@ -369,7 +367,6 @@ def approve_media_buy(tenant_id: str, media_buy_id: str, **kwargs: Any) -> Respo
 
         if action == "approve":
             step.status = "approved"
-            step.updated_at = datetime.now(UTC)
 
             # Atomic tenant-scoped append (salesagent-pgqs): the old
             # whole-list write-back erased concurrent comments.
@@ -414,7 +411,6 @@ def approve_media_buy(tenant_id: str, media_buy_id: str, **kwargs: Any) -> Respo
         elif action == "reject":
             step.status = "rejected"
             step.error_message = reason or "Rejected by administrator"
-            step.updated_at = datetime.now(UTC)
 
             # Atomic tenant-scoped append (salesagent-pgqs), as in approve.
             WorkflowRepository(db_session, tenant_id).append_comment(
