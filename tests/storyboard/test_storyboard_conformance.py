@@ -544,26 +544,11 @@ def _pass_floor(protocol: str) -> int:
 def _below_pass_floor(protocol: str, summary: dict[str, Any]) -> dict[str, Any] | None:
     """One synthetic FAILING check when *protocol* graded fewer passes than the floor.
 
-    THE HOLE THIS CLOSES. A parametrized item exists only for a FAILURE or a SKIP:
-    ``_collect_checks`` builds them from ``summary["failures"]`` and
-    ``summary["skip_causes"]``, because the runner publishes no per-check pass record,
-    so a passing check has no id to carry. The item count therefore moves INVERSELY
-    to health, and the pass count reaches pytest through nothing at all.
-
-    So a check that regresses from PASS to SKIP makes the suite greener: its failing
-    item never existed, its skip item does not fail, and the only trace is a number in
-    a JSON artifact. 30 passes could become 5 with every item still xfail-or-skip and
-    CI still green. ``agent_reachability`` catches only the total collapse to zero.
-
-    Only reached when the runner graded SOMETHING: a run that graded nothing is
-    ``agent_reachability``'s case, and reporting both would double-count one cause.
-
-    ONE-DIRECTIONAL, deliberately. A surplus does not fail; it prints in the
-    scoreboard so the floor gets raised on purpose. The mypy and duplication ratchets
-    fail on slack because their counts are deterministic -- this one is a live run
-    against a real stack, where one environment-dependent skip cause moves the number,
-    and a ratchet that manufactures a red for GOOD news teaches people to edit the
-    file without reading it.
+    Only failures and skips become pytest items. A pass that becomes a skip
+    can therefore reduce coverage without creating a failing item. This
+    check keeps the runner's aggregate pass count above the committed floor.
+    CI also checks individual passes and requires improvements to be recorded
+    in the same change (scripts.ci.storyboard_baseline).
     """
     # Only a session that actually DIALLED an agent has a pass count worth flooring.
     # The ledger-fitness module drives this same collection through a stub runner
@@ -679,10 +664,8 @@ def _scoreboard(protocol: str, summary: dict[str, Any]) -> str:
 def _surplus_note(protocol: str, summary: dict[str, Any]) -> str:
     """`` (+N, raise the floor)`` when this run beat the recorded floor.
 
-    The other half of the floor, and deliberately a PRINT rather than a failure: a
-    surplus is good news, and a ratchet that reds the build for good news gets its
-    file edited without being read. Named here so raising it is a decision someone
-    makes on seeing the number, not a thing nobody knows to do.
+    Local runs flag gains here. CI generates the baseline update and
+    requires the improving PR to include it.
     """
     surplus = int(summary.get("passed", 0)) - _pass_floor(protocol)
     return f" (+{surplus}, raise the floor)" if surplus > 0 else ""

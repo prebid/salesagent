@@ -544,20 +544,8 @@ jobs:
         run: docker compose -f docker-compose.e2e.yml down -v 2>/dev/null || true
 
   storyboard-conformance:
-    # (#1858) Grades a MEASURED run of the real @adcp/sdk
-    # storyboard runner as ordinary parametrized pytest tests
-    # (tests/storyboard/), reusing the e2e_rest ledger/xfail/lock-test
-    # discipline instead of a new comparator. The ledger
-    # (tests/storyboard/known_failures.txt) IS seeded from a real in-network
-    # run; its exact contents are pinned by EXPECTED_LEDGER in
-    # tests/unit/test_storyboard_ledger_state.py — read the count there rather
-    # than from a literal here, which has re-rotted on every re-seed. Still
-    # NOT in the required-checks gate below (summary job's `needs`) — landing
-    # report-only was deliberate so drift could be observed before making it
-    # merge-blocking; flipping it in requires re-verifying the ledger against
-    # a fresh in-network run first (branch-protection enforcement is a
-    # separate, out-of-band GitHub settings change either way — matches
-    # e2e_rest_known_failures.txt's own comment on this).
+    # The live suite grades failures against the ledger. The baseline below
+    # also protects passing checks that disappear or turn into skips.
     name: Storyboard Conformance
     needs: [quality-gate, type-check, unit-tests]
     runs-on: ubuntu-latest
@@ -576,6 +564,8 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Include both parents of the tested PR merge commit.
+          fetch-depth: 2
           persist-credentials: false
       - name: Clean up lingering containers
         run: |
@@ -617,6 +607,7 @@ jobs:
       # Identical shape to the BDD In-Network job above; hand-rolling a compose
       # lifecycle here is what made this job fail on every earlier attempt.
       - name: Run storyboard conformance in-network
+        id: conformance
         run: ./run_all_tests.sh storyboard
         env:
           DOCKER_BUILDKIT: 1
@@ -630,16 +621,7 @@ jobs:
       # The runner's OWN score, which no pytest summary can show: a storyboard
       # check that PASSES produces no pytest item, so the suite's item list is
       # its failures. Reading the job as green therefore says the ledger covered
-      # every failure, and says nothing about how many checks passed — 30 per
-      # protocol over 72 storyboards, reproduced across six in-network runs, is
-      # the number this job exists to hold, and it was only ever legible by
-      # opening a local artifact. Printed here so a reviewer reads it off the run
-      # that produced it.
-      #
-      # Reporting only, deliberately: no floor asserted. A floor is worth adding
-      # once this has published the CI-side number often enough to know it is the
-      # same population as the box's, and comparing counts across environments
-      # before then is what manufactures a failure with no defect behind it.
+      # every failure. The runner also counts aggregate checks with no step ID.
       - name: Publish the storyboard runner score
         if: always()
         # tee, not >>: the summary is readable by a person in the web UI and by
@@ -662,6 +644,27 @@ jobs:
           set -o pipefail
           echo "Grading bundle: AdCP $GRADING_VERSION" | tee -a "$GITHUB_STEP_SUMMARY"
           uv run python scripts/audit/storyboard_runner_score.py --repo . --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Check storyboard passes against the base and record improvements
+        # A release change can trip the old pytest floor. Still offer the
+        # measured patch in that case. The failed suite continues to block CI.
+        if: ${{ !cancelled() && steps.conformance.outcome != 'skipped' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || 'HEAD^1' }}
+          REPORTS: ${{ runner.temp }}/${{ env.STORYBOARD_REPORTS }}
+        shell: bash
+        run: |
+          # One clean checkout, one run. Missing or multiple directories fail.
+          files=(.storyboard-pass-floor tests/storyboard/passing_steps.json)
+          git ls-files --error-unmatch -- "${files[@]}" > /dev/null
+          uv run python -m scripts.ci.storyboard_baseline test-results/innet_*/storyboard --base "$BASE_SHA" --write
+          # Generate the change in this checkout only. Forks need no write access.
+          mkdir -p "$REPORTS"
+          if ! git diff --exit-code HEAD -- "${files[@]}" > "$REPORTS/storyboard-baseline.patch"; then
+            cat "$REPORTS/storyboard-baseline.patch"
+            echo "::error::Commit the measured baseline in this PR. Apply storyboard-baseline.patch from the storyboard-reports artifact with git apply."
+            exit 1
+          fi
+          rm "$REPORTS/storyboard-baseline.patch"
       # Publish the machinery's OUTPUT, not a committed copy of it (#1858).
       # These three reports used to live in docs/test-obligations/; a committed
       # report obliges you to prove regeneration is byte-identical, and the
@@ -1118,6 +1121,7 @@ jobs:
         admin-ui-tests,
         bdd-tests,
         bdd-in-network,
+        storyboard-conformance,
         migration-roundtrip,
         coverage,
       ]
@@ -1150,6 +1154,7 @@ jobs:
              [ "${{ needs.admin-ui-tests.result }}" != "success" ] || \
              [ "${{ needs.bdd-tests.result }}" != "success" ] || \
              [ "${{ needs.bdd-in-network.result }}" != "success" ] || \
+             [ "${{ needs.storyboard-conformance.result }}" != "success" ] || \
              [ "${{ needs.migration-roundtrip.result }}" != "success" ] || \
              [ "${{ needs.coverage.result }}" != "success" ]; then
             echo "One or more required checks failed."

@@ -19,7 +19,9 @@ from scripts.ci.workflow_helpers import load_ci_workflow
 
 # Suite jobs that must appear in summary.needs — a suite that runs but is absent
 # from summary.needs leaves CI green on its failure (PR #1299 silent-breakage class).
-REQUIRED_SUMMARY_GATES = frozenset({"unit-tests", "integration-tests", "e2e-tests", "bdd-tests", "admin-ui-tests"})
+REQUIRED_SUMMARY_GATES = frozenset(
+    {"unit-tests", "integration-tests", "e2e-tests", "bdd-tests", "admin-ui-tests", "storyboard-conformance"}
+)
 
 
 class TestCISuiteCoverage:
@@ -195,6 +197,16 @@ class TestCISuiteCoverage:
                 f"summary's result-check step does not inspect '{token}'. "
                 f"A failing {required} job would not fail CI even though it is listed in needs[]."
             )
+
+    @pytest.mark.arch_guard
+    def test_storyboard_checks_the_measured_run_against_the_pr_base(self) -> None:
+        steps = load_ci_workflow()["jobs"]["storyboard-conformance"]["steps"]
+        run = next(i for i, step in enumerate(steps) if step.get("run") == "./run_all_tests.sh storyboard")
+        gate = next(step for step in steps[run + 1 :] if "scripts.ci.storyboard_baseline" in step.get("run", ""))
+        assert not gate.get("continue-on-error")
+        assert "github.event.pull_request.base.sha" in gate["env"]["BASE_SHA"]
+        assert "git diff --exit-code" in gate["run"]
+        assert 'test-results/innet_*/storyboard --base "$BASE_SHA" --write' in gate["run"]
 
     @pytest.mark.arch_guard
     def test_type_check_uses_make_target(self):
