@@ -130,9 +130,9 @@ Each table has the following columns:
 | `/tenant/<tenant_id>/creatives/analyze` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `analyze` | `creatives.analyze` |
 | `/tenant/<tenant_id>/creatives/list` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `creatives.list_creatives` |
 | `/tenant/<tenant_id>/creatives/review` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `creatives.review_creatives` |
-| `/tenant/<tenant_id>/creatives/review/<creative_id>/ai-review` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `ai_review_creative` | `creatives.ai_review_creative` |
-| `/tenant/<tenant_id>/creatives/review/<creative_id>/approve` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `approve_creative` | `creatives.approve_creative` |
-| `/tenant/<tenant_id>/creatives/review/<creative_id>/reject` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `reject_creative` | `creatives.reject_creative` |
+| `/tenant/<tenant_id>/creatives/review/<principal_id>/<account_id>/<creative_id>/ai-review` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `ai_review_creative` | `creatives.ai_review_creative` |
+| `/tenant/<tenant_id>/creatives/review/<principal_id>/<account_id>/<creative_id>/approve` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `approve_creative` | `creatives.approve_creative` |
+| `/tenant/<tenant_id>/creatives/review/<principal_id>/<account_id>/<creative_id>/reject` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `reject_creative` | `creatives.reject_creative` |
 
 ## `src/admin/blueprints/format_search.py`
 

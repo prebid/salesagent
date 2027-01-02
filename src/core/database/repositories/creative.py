@@ -82,6 +82,28 @@ def _assignment_of(creative: type[Creative]) -> ColumnElement[bool]:
     )
 
 
+def _library_read_by(
+    tenant_id: str,
+    principal_id: str,
+    account_id: str | None,
+    accounts: Sequence[LibraryAccountReferenceById | LibraryAccountReferenceByNaturalKey] | None,
+) -> list[ColumnElement[bool]]:
+    """The creatives a buyer's read reaches: its own, on the accounts the request reaches.
+
+    *account_id* is the request's account, or None for every account the buyer holds a grant
+    for (``on_reached_account``); *accounts*, when given, is ``filters.accounts``, which narrows
+    that set to the accounts its references name.
+    """
+    clauses: list[ColumnElement[bool]] = [
+        Creative.tenant_id == tenant_id,
+        Creative.principal_id == principal_id,
+        on_reached_account(Creative.account_id, tenant_id, principal_id, account_id),
+    ]
+    if accounts is not None:
+        clauses.append(Creative.account_id.in_(accounts_named_by(tenant_id, accounts)))
+    return clauses
+
+
 def _assignment_count_of(creative: type[Creative]) -> SQLColumnExpression[int]:
     """A creative's active package-assignment count, as a correlated subquery.
 
@@ -223,15 +245,9 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         # Build base query - filter by tenant, principal AND account for security
         stmt = (
             select(Creative)
-            .where(
-                Creative.tenant_id == self._tenant_id,
-                Creative.principal_id == principal_id,
-                on_reached_account(Creative.account_id, self._tenant_id, principal_id, account_id),
-            )
+            .where(*_library_read_by(self._tenant_id, principal_id, account_id, accounts))
             .options(selectinload(Creative.account))
         )
-        if accounts is not None:
-            stmt = stmt.where(Creative.account_id.in_(accounts_named_by(self._tenant_id, accounts)))
 
         # Filter out creatives without valid assets (legacy data)
         stmt = stmt.where(Creative.data["assets"].isnot(None))
@@ -623,7 +639,11 @@ class CreativeAssignmentRepository:
         An empty assignment list yields an empty result — a buy with no creatives
         is not waiting on any, which is what UC-002-ALT-MANUAL-APPROVAL-REQUIRED-08
         grades.
+
+        The status is compared in the query, so the session is flushed first: a review the
+        caller made in this unit (an approval it has not written yet) is what the gate reads.
         """
+        self._session.flush()
         return list(
             self._session.scalars(
                 select(Creative.creative_id)

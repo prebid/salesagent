@@ -943,6 +943,27 @@ class BaseTestEnv:
             patcher.start()
             self._guard(f"resolver:{name}", patcher.stop)
 
+    @staticmethod
+    def with_request_account(identity: Any, account_ref: Any) -> Any:
+        """*identity* as the boundary hands it to a tool whose request names *account_ref*.
+
+        ``update_media_buy`` and ``sync_creatives`` take an ``AccountIdentity``: the boundary
+        resolves the request's account onto the caller before the implementation runs, and the
+        implementation reads it there (a creative is bound to it). A direct implementation call
+        gets the same shape here, from the reference alone (``stub_account_for``), without the
+        access check, which an implementation call does not grade. An identity that already
+        carries an account, or carries no principal, is returned as given.
+        """
+        from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
+        from tests.factories.principal import PrincipalFactory
+        from tests.helpers.capture_wrapper_req import stub_account_for
+
+        if account_ref is None or not isinstance(identity, ResolvedIdentity) or isinstance(identity, AccountIdentity):
+            return identity
+        return PrincipalFactory.make_account_identity(
+            identity, stub_account_for(account_ref, identity.tenant_id, identity.principal)
+        )
+
     def switch_principal(self, principal_id: str) -> None:
         """Re-point the env at *principal_id*.
 

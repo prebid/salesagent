@@ -47,20 +47,13 @@ class TestExecuteApprovedPendingReviewFilter:
         media_buy.principal_id = "p1"
         media_buy.status = "pending_approval"
 
-        assignment = MagicMock()
-        assignment.creative_id = "cre_pending"
-        assignment.package_id = "pkg_1"
-
-        pending_creative = MagicMock()
-        pending_creative.creative_id = "cre_pending"
-        pending_creative.status = "pending_review"
-
-        # The REAL gate runs over these results — ``unapproved_creative_ids`` is the
-        # code under test here, so it is deliberately not mocked. Its two queries are
-        # the assignments for the buy, then the creatives those assignments name.
+        # The REAL gate runs over this result — ``unapproved_creative_ids`` is the code
+        # under test here, so it is deliberately not mocked. Its one query reads each
+        # creative assigned to the buy through the assignment's key to it and answers the
+        # ids of those not cleared to serve: here the one pending_review creative.
         session = uow1.session
         session.scalars.return_value.first.side_effect = [tenant, media_buy]
-        session.scalars.return_value.all.side_effect = [[assignment], [pending_creative]]
+        session.scalars.return_value.all.side_effect = [["cre_pending"]]
 
         mock_adapter = MagicMock()
 

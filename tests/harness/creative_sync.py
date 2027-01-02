@@ -83,6 +83,7 @@ from src.core.creative_agent_registry import (
     ReferenceFormatsRegistry,
     _get_reference_formats,
 )
+from src.core.resolved_identity import ResolvedIdentity
 from src.core.schemas import Format, FormatId, SyncCreativesRequest, SyncCreativesResponse
 from tests.e2e.webhook_capture_service import PEER_BUILD_TOOL, PEER_PREVIEW_TOOL
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
@@ -1493,11 +1494,10 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
             kwargs.pop("idempotency_key")
         else:
             kwargs.setdefault("idempotency_key", self.DEFAULT_IDEMPOTENCY_KEY)
-        # ``with_account=False`` for the IMPL path. account is a field of the REQUEST, and
-        # requests are built by transport wrappers -- _sync_creatives_impl does not take one.
-        # Injecting it there makes every direct-impl test resolve an account before reaching
-        # its subject, so a scenario about an unknown tenant answers AdCPAuthorizationError
-        # from account resolution instead of the auth rejection it grades.
+        # ``with_account=False`` for an impl call by a caller with no principal: there is no
+        # account to resolve for it. Every other call names the caller's default account when
+        # the scenario names none, and the impl path resolves it onto the identity, as the
+        # boundary does: the creatives a sync stores are bound to that account.
         # Same sentinel discipline as the key: a scenario about the field's ABSENCE says so
         # with OMIT_ACCOUNT (the create harness's own), and the pin lists account in
         # /required, so what it buys is a request the schema rejects, graded as such.
@@ -1538,13 +1538,13 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
         forwarded loose fields would be the only caller in the tree still spreading a request
         across a call signature, and would grade a shape production no longer has.
 
-        The 'identity' kwarg defaults to self.identity. If 'account' is present it is
-        resolved through the resolver's own account read (``resolved_identity._load_account``)
-        for the identity's principal and the identity is rebuilt as an ``AccountIdentity``
-        with the account inside; an absent one still reaches the REQUEST, because the
-        schema requires the field, but is never resolved -- so a scenario about an unknown
-        tenant keeps reaching the auth rejection it grades rather than an
-        account-resolution error.
+        The 'identity' kwarg defaults to self.identity. The request's account is resolved
+        through the resolver's own account read (``resolved_identity._load_account``) for the
+        identity's principal and the identity is rebuilt as an ``AccountIdentity`` with the
+        account inside, as the boundary hands it to ``_sync_creatives_impl``: the creatives it
+        stores are bound to that account. A request naming none names the caller's default
+        account, as on the wire legs (``_with_required_request_fields``). An identity with
+        no principal (a public caller) has no account to resolve and is passed as given.
 
         This is the IN-PROCESS path, and it is the one production itself takes when
         ``create_media_buy`` uploads a package's inline creatives. It performs no idempotency
@@ -1554,7 +1554,9 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
 
         self._commit_factory_data()
         kwargs.setdefault("identity", self.identity)
-        kwargs = self._with_required_request_fields(kwargs, with_account=False)
+        kwargs = self._with_required_request_fields(
+            kwargs, with_account=isinstance(kwargs["identity"], ResolvedIdentity)
+        )
 
         identity = kwargs.pop("identity")
 

@@ -332,4 +332,4 @@ class MediaBuyUpdateEnv(AdServerStandInMixin, BaseTestEnv):
             )
         else:
             identity = kwargs.pop("identity", self.identity)
-        return _update_media_buy_impl(req=req, identity=identity)
+        return _update_media_buy_impl(req=req, identity=self.with_request_account(identity, req.account))

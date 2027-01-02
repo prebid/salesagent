@@ -252,7 +252,7 @@ class MediaBuyDualEnv(MediaBuyCreateEnv):
             from src.core.schemas import UpdateMediaBuyRequest as UMR
 
             req = UMR(**kwargs)
-        return _update_media_buy_impl(req=req, identity=identity)
+        return _update_media_buy_impl(req=req, identity=self.with_request_account(identity, req.account))
 
     def _flatten_update_request(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         """Flatten an ``UpdateMediaBuyRequest`` into flat wire parameters.

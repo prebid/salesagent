@@ -93,6 +93,19 @@ def _bind_existing_creatives() -> None:
         )
 
 
+def _copy_creative_account(table: str) -> None:
+    """Each row of *table* takes the account of the creative its (creative_id, tenant_id, principal_id) names."""
+    op.get_bind().execute(
+        sa.text(
+            f"""
+            UPDATE {table} t SET account_id = c.account_id FROM creatives c
+            WHERE t.creative_id = c.creative_id AND t.tenant_id = c.tenant_id
+                AND t.principal_id = c.principal_id
+            """
+        )
+    )
+
+
 def _bind_creative_mappings() -> None:
     """Each creative mapping takes its creative's account; one naming no stored creative is deleted."""
     op.add_column("object_workflow_mapping", sa.Column("account_id", sa.String(100), nullable=True))
@@ -147,19 +160,12 @@ def upgrade() -> None:
         _ACCOUNT_FK, "creatives", "accounts", ["tenant_id", "account_id"], ["tenant_id", "account_id"]
     )
 
-    conn = op.get_bind()
-    for table in ("creative_reviews", "creative_assignments"):
-        op.add_column(table, sa.Column("account_id", sa.String(100), nullable=True))
-        conn.execute(
-            sa.text(
-                f"""
-                UPDATE {table} t SET account_id = c.account_id FROM creatives c
-                WHERE t.creative_id = c.creative_id AND t.tenant_id = c.tenant_id
-                    AND t.principal_id = c.principal_id
-                """
-            )
-        )
-        op.alter_column(table, "account_id", existing_type=sa.String(100), nullable=False)
+    op.add_column("creative_reviews", sa.Column("account_id", sa.String(100), nullable=True))
+    _copy_creative_account("creative_reviews")
+    op.alter_column("creative_reviews", "account_id", existing_type=sa.String(100), nullable=False)
+    op.add_column("creative_assignments", sa.Column("account_id", sa.String(100), nullable=True))
+    _copy_creative_account("creative_assignments")
+    op.alter_column("creative_assignments", "account_id", existing_type=sa.String(100), nullable=False)
     op.create_foreign_key(
         _REVIEWS_FK,
         "creative_reviews",

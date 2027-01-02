@@ -201,7 +201,7 @@ def _seed_creative(
     # assertions have distinct, deterministic sort keys instead of every row sharing one
     # server_default timestamp. Layered here rather than in a second seeder so this stays
     # the one place the module assembles a creative.
-    for key in ("name", "status", "created_at", "updated_at"):
+    for key in ("name", "status", "created_at", "updated_at", "account_id"):
         if key in overrides:
             kwargs[key] = overrides.pop(key)
     if overrides:
@@ -636,11 +636,22 @@ _MERGE_MEDIA_BUY_IDS = ("mb1", "mb2")
 _DEFAULT_PAGE_SIZE = 50
 
 
-def _seed_media_buy(tenant: Any, principal: Any, media_buy_id: str) -> Any:
-    """Seed one media buy with a literal id, via the factory."""
+def _seed_media_buy(tenant: Any, principal: Any, media_buy_id: str, account: dict[str, Any]) -> Any:
+    """Seed one media buy with a literal id, via the factory, on *account* (:func:`_library_account`)."""
     from tests.factories import MediaBuyFactory
 
-    return MediaBuyFactory(tenant=tenant, principal=principal, media_buy_id=media_buy_id)
+    return MediaBuyFactory(tenant=tenant, principal=principal, media_buy_id=media_buy_id, **account)
+
+
+def _library_account(ctx: dict) -> dict[str, Any]:
+    """The account the buyer's library is seeded on: the one an earlier Given named for the request.
+
+    A creative belongs to the account that synced it (security.mdx v3.2.7 :284), so a read
+    naming an account reads that account's creatives. With no account named, the factories'
+    default account, which a read naming none reaches.
+    """
+    account_ref = ctx.get("account_ref")
+    return {} if account_ref is None else {"account_id": account_ref.account_id}
 
 
 def _assign(tenant: Any, creative: Any, media_buy: Any, package_id: str | None = None) -> Any:
@@ -1142,6 +1153,7 @@ def _seed_library(ctx: dict, specs: Sequence[_Spec]) -> list[_Seeded]:
     """Seed one library for the scenario's buyer and record it on ``ctx["library"]``."""
     env = ctx["env"]
     tenant, principal = _get_or_create_tenant_and_principal(env)
+    account = _library_account(ctx)
 
     media_buys: dict[str, Any] = {}
 
@@ -1153,7 +1165,7 @@ def _seed_library(ctx: dict, specs: Sequence[_Spec]) -> list[_Seeded]:
         primary key.
         """
         if media_buy_id not in media_buys:
-            media_buys[media_buy_id] = _seed_media_buy(tenant, principal, media_buy_id)
+            media_buys[media_buy_id] = _seed_media_buy(tenant, principal, media_buy_id, account)
         return media_buys[media_buy_id]
 
     count_packages: list[str] = []
@@ -1171,7 +1183,7 @@ def _seed_library(ctx: dict, specs: Sequence[_Spec]) -> list[_Seeded]:
 
     seeded: list[_Seeded] = []
     for spec in specs:
-        overrides: dict[str, Any] = {"status": spec.status, "name": spec.label}
+        overrides: dict[str, Any] = {"status": spec.status, "name": spec.label, **account}
         if spec.created_at is not None:
             overrides["created_at"] = spec.created_at
         if spec.updated_at is not None:
@@ -1477,7 +1489,8 @@ def given_creatives_with_full_data(ctx: dict, count: str | None = None) -> None:
     """
     env = ctx["env"]
     tenant, principal = _get_or_create_tenant_and_principal(env)
-    media_buy = _seed_media_buy(tenant, principal, _MERGE_MEDIA_BUY_IDS[0])
+    account = _library_account(ctx)
+    media_buy = _seed_media_buy(tenant, principal, _MERGE_MEDIA_BUY_IDS[0], account)
     total = int(count) if count is not None else 3
     seeded: list[_Seeded] = []
     for index in range(total):
@@ -1492,6 +1505,7 @@ def given_creatives_with_full_data(ctx: dict, count: str | None = None) -> None:
             tags=list(_FULL_DATA_TAGS),
             concept_id=_FULL_DATA_CONCEPT_ID,
             concept_name=_CONCEPT_NAME,
+            **account,
         )
         _assign(tenant, creative, media_buy)
         seeded.append(_Seeded(creative.creative_id, label, "approved", _FULL_DATA_TAGS, created_at))

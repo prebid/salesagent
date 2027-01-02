@@ -673,11 +673,10 @@ def _fetch_creative_approvals(
     creative_ids_by_account: dict[str, list[str]] = {}
     for assignment in assignments:
         creative_ids_by_account.setdefault(assignment.account_id, []).append(assignment.creative_id)
-    repo = CreativeRepository(session, tenant_id)
     creatives = {
         (c.account_id, c.creative_id): c
         for account_id, creative_ids in creative_ids_by_account.items()
-        for c in repo.get_by_ids(creative_ids, principal_id, account_id=account_id)
+        for c in CreativeRepository(session, tenant_id).get_by_ids(creative_ids, principal_id, account_id=account_id)
     }
 
     # Build approval objects grouped by (media_buy_id, package_id)

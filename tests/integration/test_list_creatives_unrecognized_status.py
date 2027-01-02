@@ -84,6 +84,8 @@ def _seed_creative(env: CreativeListEnv, *, name: str, status: Any = _REPOSITORY
     same value a production caller that omits the field writes.
     """
     tenant, principal = env.setup_default_data()
+    # The account the buyer's list_creatives requests reach: the seeded default.
+    account_id = env.setup_default_account().account_id
 
     status_kwargs = {} if status is _REPOSITORY_DEFAULT else {"status": status}
     with CreativeUoW(tenant.tenant_id) as uow:
@@ -92,6 +94,7 @@ def _seed_creative(env: CreativeListEnv, *, name: str, status: Any = _REPOSITORY
             name=name,
             identity=seeded_format_identity(format_id="display_300x250"),
             principal_id=principal.principal_id,
+            account_id=account_id,
             data={"assets": {}},
             **status_kwargs,
         )

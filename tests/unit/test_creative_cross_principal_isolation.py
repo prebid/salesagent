@@ -16,17 +16,19 @@ class TestCreativePrimaryKeyIsolation:
     """Verify the Creative model supports cross-principal isolation via composite PK."""
 
     def test_creative_pk_includes_tenant_and_principal(self):
-        """Creative PK must be (creative_id, tenant_id, principal_id).
+        """Creative PK must be (creative_id, tenant_id, principal_id, account_id).
 
         BR-RULE-034 (P0): creative_id is buyer-scoped. Two principals must be
         able to have records with the same creative_id without conflict.
-        A sole PK on creative_id makes this impossible.
+        A sole PK on creative_id makes this impossible. The account is in the key
+        too: a creative is bound to the account that synced it (security.mdx v3.2.7
+        :284), so two accounts of one principal each hold their own (#2924).
         """
         mapper = sa_inspect(Creative)
         pk_column_names = [col.name for col in mapper.primary_key]
-        assert set(pk_column_names) == {"creative_id", "tenant_id", "principal_id"}, (
+        assert set(pk_column_names) == {"creative_id", "tenant_id", "principal_id", "account_id"}, (
             f"Creative PK is {pk_column_names} but must be "
-            f"(creative_id, tenant_id, principal_id) for cross-principal isolation"
+            f"(creative_id, tenant_id, principal_id, account_id) for cross-principal and cross-account isolation"
         )
 
     def test_creative_pk_is_composite_not_sole(self):

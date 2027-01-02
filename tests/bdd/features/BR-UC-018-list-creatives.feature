@@ -757,8 +757,8 @@ Feature: BR-UC-018 List Creatives
 
   @T-UC-018-sandbox-happy @invariant @br-rule-209 @sandbox
   Scenario: Sandbox account list_creatives returns simulated results with sandbox flag
-    Given the authenticated principal has creatives in a sandbox account
-    And the request targets a sandbox account
+    Given the request targets a sandbox account
+    And the authenticated principal has creatives in a sandbox account
     When the Buyer Agent sends a list_creatives request
     Then the response is compliant with the list_creatives spec
     And the response should contain "creatives" array
@@ -769,8 +769,8 @@ Feature: BR-UC-018 List Creatives
 
   @T-UC-018-sandbox-production @invariant @br-rule-209 @sandbox
   Scenario: Production account list_creatives response does not include sandbox flag
-    Given the authenticated principal has creatives in a production account
-    And the request targets a production account
+    Given the request targets a production account
+    And the authenticated principal has creatives in a production account
     When the Buyer Agent sends a list_creatives request
     Then the response is compliant with the list_creatives spec
     And the response should contain "creatives" array
@@ -815,8 +815,8 @@ Feature: BR-UC-018 List Creatives
 
   @T-UC-018-inv-225-2-holds @invariant @BR-RULE-225
   Scenario: BR-RULE-225 INV-2 holds -- include_pricing with an account is answered, and prices nothing
-    Given the authenticated principal has 2 approved creatives
-    And the request targets a production account
+    Given the request targets a production account
+    And the authenticated principal has 2 approved creatives
     When the Buyer Agent sends a list_creatives request with include_pricing true
     Then the response is compliant with the list_creatives spec
     And the operation succeeds

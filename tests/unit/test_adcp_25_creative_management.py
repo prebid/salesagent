@@ -45,12 +45,18 @@ class TestSyncCreativesCreativeIdsFilter:
     @patch("src.core.tools.creatives._sync.CreativeUoW")
     def test_sync_creatives_filters_by_creative_ids(self, mock_uow_cls):
         """Test _sync_creatives_impl filters creatives by creative_ids."""
+        from src.core.schemas.account import Account
         from src.core.tools.creatives._sync import _sync_creatives_impl
 
-        identity = PrincipalFactory.make_identity(
-            principal_id="principal_1",
-            tenant_id="tenant_1",
-            tenant={"tenant_id": "tenant_1", "adapter_type": "mock"},
+        # The implementation takes the identity the boundary builds for a request naming an
+        # account: the creatives it stores are bound to that account.
+        identity = PrincipalFactory.make_account_identity(
+            PrincipalFactory.make_identity(
+                principal_id="principal_1",
+                tenant_id="tenant_1",
+                tenant={"tenant_id": "tenant_1", "adapter_type": "mock"},
+            ),
+            Account(account_id="acct_test", name="Test Account", status="active"),
         )
         # Mock UoW with creative repo
         mock_uow = MagicMock()
