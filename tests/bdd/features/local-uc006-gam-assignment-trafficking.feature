@@ -295,6 +295,21 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     And Google Ad Manager holds that creative on line items "5000031" as not serving
     And the seller's deletion of the product is refused, naming the media buy that books it
 
+  # The seller retires the product of the creative's only buy by archiving it (#2483; Patrick,
+  # #3000: "test ... creative holds ... after archiving a buy's only product through the admin
+  # UI"). The buy still books the archived product, so it reaches its ad server and the hold
+  # reaches the line item.
+  @T-UC-006-local-gam-change-under-review-held-product-archived
+  Scenario: A changed creative under review stops serving at GAM on its only buy after the seller archived that buy's product
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000031" in status "pending_start" whose package "pkg-only" is line item "5000031" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}]}'
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-only"
+    And the seller archives the product of package "pkg-only"
+    And the tenant has approval_mode "require-human"
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner-v2.png"
+    When the Buyer Agent syncs the creative with assignments
+    Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000031" as not serving
+
   # The buyer removed the creative from its last package, so the creative has no buy. #2944 stops
   # the creative on that line item at the ad server when the assignment is removed.
   @T-UC-006-local-gam-change-under-review-held-assignment-removed

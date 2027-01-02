@@ -287,6 +287,16 @@ def request_product_deletion(client: AdminClient, tenant_id: str, product_id: st
     )
 
 
+def request_product_archival(client: AdminClient, tenant_id: str, product_id: str) -> AdminResponse:
+    """The seller archives *product_id* of *tenant_id* through the Admin UI's archive route, on *client*.
+
+    The products page's fetch sends a JSON content type, as for :func:`request_product_deletion`.
+    """
+    return client.request(
+        "POST", f"/tenant/{tenant_id}/products/{product_id}/archive", headers={"Content-Type": "application/json"}
+    )
+
+
 class AdminOperatorMixin:
     """The seller's operator, for an ``IntegrationEnv`` whose scenario includes an admin action.
 
@@ -368,3 +378,11 @@ class AdminOperatorMixin:
         """The seller asks the Admin UI's product delete route to delete *product_id* (:func:`request_product_deletion`)."""
         tenant_id = self.tenant_id  # type: ignore[attr-defined]
         return request_product_deletion(self.admin_client(tenant_id), tenant_id, product_id)
+
+    def archive_product(self, product_id: str) -> None:
+        """The seller archives *product_id* through the Admin UI (:func:`request_product_archival`)."""
+        tenant_id = self.tenant_id  # type: ignore[attr-defined]
+        response = request_product_archival(self.admin_client(tenant_id), tenant_id, product_id)
+        assert response.status_code == 200, (
+            f"archiving {product_id!r} answered {response.status_code}: {response.data!r}"
+        )

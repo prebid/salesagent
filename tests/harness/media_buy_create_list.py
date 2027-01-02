@@ -107,17 +107,26 @@ class MediaBuyCreateListEnv(DeliveryDispatchMixin, MediaBuyListDispatchMixin, Me
         waits for one. So the flight starts "asap" (core/start-timing.json) and the stored buy is
         then made active, as a buy whose creatives arrived is, on the database the server reads.
         """
-        from src.core.database.models import MediaBuy
         from tests.harness.create_request import build_create_request, pricing_option_id
 
         product, pricing_option = self.product_for_sale
         request = build_create_request([(product.product_id, pricing_option_id(pricing_option))])
         request["start_time"] = "asap"
         booked = self._create(self._ensure_required_request_fields(request))
-        self.get_one(MediaBuy, media_buy_id=booked.media_buy_id).status = "active"
-        self._commit_factory_data()
+        self.put_buy_in_status(booked.media_buy_id, "active")
         (package,) = booked.packages
         return str(package.package_id)
+
+    def put_buy_in_status(self, media_buy_id: str, status: str) -> None:
+        """The stored buy *media_buy_id* in *status*, on the database the server reads.
+
+        As the seller's scheduler leaves a buy: ``active`` once its creatives arrived,
+        ``completed`` once its flight ended.
+        """
+        from src.core.database.models import MediaBuy
+
+        self.get_one(MediaBuy, media_buy_id=media_buy_id).status = status
+        self._commit_factory_data()
 
     @realize_e2e(_create_on_the_live_server)
     def _create(self, request: dict[str, Any]) -> Any:

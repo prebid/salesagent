@@ -30,7 +30,7 @@ from src.core.database.models import Account, MediaBuy, Product, Tenant
 from src.core.database.repositories.adapter_config import AdapterConfigRepository
 from tests.harness._mixins import AdServerRecordMixin
 from tests.harness._realize import e2e_unsupported, realize_e2e
-from tests.harness.admin_client import AdminClient, AdminResponse, request_product_deletion
+from tests.harness.admin_client import AdminClient, AdminResponse, request_product_archival, request_product_deletion
 from tests.helpers.admin_session import admin_session_payload, member_session_payload
 from tests.utils.database_helpers import bind_factories_to_session, create_tenant_with_timestamps
 from tests.utils.tenant_setup import seed_ad_server_record
@@ -937,14 +937,25 @@ class AdminAccountEnv(AdServerRecordMixin):
                 },
             )
 
-    def request_deletion_of_buy_product(self, media_buy_id: str) -> AdminResponse:
-        """The seller asks the Admin UI's product delete route to delete the product the buy's package books."""
+    def _product_of_buy(self, media_buy_id: str) -> str:
+        """The product the one package of the buy *media_buy_id* books."""
         with self._seeding() as (session, _):
             buy = session.get(MediaBuy, media_buy_id)
             assert buy is not None, f"no buy {media_buy_id!r}"
             (package,) = buy.packages
-            product_id = package.product_id
-        return request_product_deletion(self.client, self._tenant_id, product_id)
+            return package.product_id
+
+    def request_deletion_of_buy_product(self, media_buy_id: str) -> AdminResponse:
+        """The seller asks the Admin UI's product delete route to delete the product the buy's package books."""
+        return request_product_deletion(self.client, self._tenant_id, self._product_of_buy(media_buy_id))
+
+    def archive_buy_product(self, media_buy_id: str) -> None:
+        """The seller archives the product the buy's one package books, through the Admin UI's archive route."""
+        product_id = self._product_of_buy(media_buy_id)
+        response = request_product_archival(self.client, self._tenant_id, product_id)
+        assert response.status_code == 200, (
+            f"archiving {product_id!r} answered {response.status_code}: {response.data!r}"
+        )
 
     def put_buy_on_account(self, media_buy_id: str, *, status: str) -> None:
         """The buy *media_buy_id* is on a new account of its principal's, in *status*."""

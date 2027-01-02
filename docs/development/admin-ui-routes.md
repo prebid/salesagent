@@ -259,6 +259,7 @@ Each table has the following columns:
 | Path | Methods | Access check | Audit operation | Endpoint |
 |---|---|---|---|---|
 | `/tenant/<tenant_id>/products/` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `products.list_products` |
+| `/tenant/<tenant_id>/products/<product_id>/archive` | POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `archive_product` | `products.archive_product` |
 | `/tenant/<tenant_id>/products/<product_id>/delete` | DELETE | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `products.delete_product` |
 | `/tenant/<tenant_id>/products/<product_id>/edit` | GET, POST | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | `edit_product` | `products.edit_product` |
 | `/tenant/<tenant_id>/products/<product_id>/inventory` | GET | `src.admin.utils.helpers.require_tenant_access(role=UserRole.VIEWER)` | - | `products.get_product_inventory` |

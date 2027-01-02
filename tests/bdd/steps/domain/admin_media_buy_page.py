@@ -64,6 +64,12 @@ def given_seller_asked_to_delete_buy_product(ctx: dict, label: str) -> None:
     ctx["product_deletion"] = _env(ctx).request_deletion_of_buy_product(ctx["product_deletion_buy_id"])
 
 
+@given(parsers.parse('the seller archived the product of the buy "{label}"'))
+def given_seller_archived_buy_product(ctx: dict, label: str) -> None:
+    """The seller archives the product the buy books, through the Admin UI's archive route."""
+    _env(ctx).archive_buy_product(_buy_id(ctx, label))
+
+
 @given(parsers.parse('the account of the buy "{label}" is {status}'))
 def given_buy_account_status(ctx: dict, label: str, status: str) -> None:
     """The buy is on an account of its principal's in *status* (enums/account-status.json)."""

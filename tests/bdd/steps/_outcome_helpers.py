@@ -181,6 +181,17 @@ def capture_created_media_buy(ctx: dict) -> str:
     return ctx["created_media_buy_id"]
 
 
+def capture_created_buy(ctx: dict) -> dict:
+    """The create_media_buy response's body, as the buyer keeps it: ``ctx["created_buy"]``.
+
+    The first step that asks reads it off the wire, which then holds the create's answer; every
+    later step gets that same body, whatever request the scenario sent in between.
+    """
+    if "created_buy" not in ctx:
+        ctx["created_buy"] = wire_dict(ctx)
+    return ctx["created_buy"]
+
+
 def assert_by_package_exactly(
     delivery: dict,
     rows: list[dict[str, str]],

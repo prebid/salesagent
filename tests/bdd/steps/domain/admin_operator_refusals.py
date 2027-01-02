@@ -384,13 +384,15 @@ def when_save_gam_configuration(ctx: dict, datatable: list) -> None:
 
 @then("the seller's deletion of the product is refused, naming the media buy that books it")
 def then_product_deletion_refused(ctx: dict) -> None:
-    """The delete route answered ``ProductBooked``, its one detail line naming the buy the Given named (#2964)."""
+    """The delete route answered ``ProductBooked``: a detail line naming the buy the Given named (#2964), then archiving."""
+    from src.admin.blueprints.products import ARCHIVE_INSTEAD
+
     refusal = operator_refusal_classes()["ProductBooked"]
     response = ctx["product_deletion"]
     assert response.status_code == refusal.STATUS, f"the delete route answered {response.status_code}"
     body = response.get_json()
     assert body.get("error") == refusal.MESSAGE, f"Expected ProductBooked.MESSAGE, got {body.get('error')!r}"
-    expected = [f"Media buy {ctx['product_deletion_buy_id']} books this product"]
+    expected = [f"Media buy {ctx['product_deletion_buy_id']} books this product", ARCHIVE_INSTEAD]
     assert body.get("details") == expected, f"Expected details {expected!r}, got {body.get('details')!r}"
 
 

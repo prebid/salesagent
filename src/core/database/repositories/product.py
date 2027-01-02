@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
@@ -191,8 +192,11 @@ class ProductRepository(Repository):
         return list(self._session.scalars(stmt).all())
 
     def list_for_offer(self, product_ids: Collection[str] | None = None) -> list[Product]:
-        """The tenant's products, or only *product_ids*, loaded for :func:`offered_products` and conversion.
+        """The tenant's live products, or only those of *product_ids*, loaded for :func:`offered_products` and conversion.
 
+        An archived product (``archived_at`` set, :meth:`archive`) is not offered: discovery
+        does not list it and create cannot book it. Any path that adds a package reads its
+        products through here, so a product the seller retired cannot be booked again.
         Pricing options, publisher selections (the product's and its inventory profile's),
         and the tenant with its publishers' format catalogs are loaded eagerly, ordered by
         product_id.
@@ -205,11 +209,26 @@ class ProductRepository(Repository):
                 selectinload(Product.inventory_profile).selectinload(InventoryProfile.publisher_selections),
                 selectinload(Product.tenant).selectinload(Tenant.publishers).selectinload(Publisher.format_options),
             )
-            .where(Product.tenant_id == self._tenant_id)
+            .where(Product.tenant_id == self._tenant_id, Product.archived_at.is_(None))
             .order_by(Product.product_id)
         )
         if product_ids is not None:
             stmt = stmt.where(Product.product_id.in_(list(product_ids)))
+        return list(self._session.scalars(stmt).all())
+
+    def archived_ids(self, product_ids: Collection[str]) -> list[str]:
+        """Those of *product_ids* the tenant holds archived, sorted."""
+        if not product_ids:
+            return []
+        stmt = (
+            select(Product.product_id)
+            .where(
+                Product.tenant_id == self._tenant_id,
+                Product.product_id.in_(list(product_ids)),
+                Product.archived_at.is_not(None),
+            )
+            .order_by(Product.product_id)
+        )
         return list(self._session.scalars(stmt).all())
 
     def list_by_ids(self, product_ids: list[str]) -> list[Product]:
@@ -257,6 +276,22 @@ class ProductRepository(Repository):
             self._session.expunge(product)
             raise
         self._session.flush()
+        return product
+
+    def archive(self, product_id: str) -> Product:
+        """Retire *product_id*: it is no longer offered or booked, and every buy that books it keeps working.
+
+        A product any buy ever booked is retired this way, never deleted
+        (``fk_media_packages_product``). Archiving an archived product keeps the time it was
+        first archived.
+
+        Raises:
+            ProductNotFound: The tenant holds no such product.
+        """
+        product = self.require(self.get_by_id, product_id)
+        if product.archived_at is None:
+            product.archived_at = datetime.now(UTC)
+            self._session.flush()
         return product
 
     def update_fields(self, product_id: str, **kwargs: Any) -> Product | None:

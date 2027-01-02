@@ -774,6 +774,12 @@ class GamSellerMixin:
         package = self.get_one(MediaPackage, package_id=package_id)
         return package.media_buy_id, self.request_product_deletion(package.product_id)
 
+    def archive_package_product(self, package_id: str) -> None:
+        """The seller archives the product package *package_id* books, through the Admin UI."""
+        from src.core.database.models import MediaPackage
+
+        self.archive_product(self.get_one(MediaPackage, package_id=package_id).product_id)
+
     def _sell_product_through_gam(
         self,
         product: Any,
