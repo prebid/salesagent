@@ -6,7 +6,7 @@ These fixtures are for tests that require database and service integration.
 
 import uuid
 from contextlib import ExitStack
-from datetime import UTC, date, datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import psycopg2
@@ -20,6 +20,7 @@ from src.admin.app import create_app
 # Registers the ci-test tenant/principal fixture for this package. Imported by
 # name rather than star-imported: the one star import in tests/conftest.py is an
 # allowlisted exception, not the pattern.
+from tests.helpers.flight import days_from_today
 from tests.helpers.ledger import load_ledger_nodeids
 from tests.helpers.postgres_admin import drop_database
 from tests.integration.conftest_ci_seed import ci_test_principal  # noqa: F401
@@ -54,8 +55,8 @@ def make_media_buy(tenant_id: str, principal_id: str, media_buy_id: str, **kwarg
     defaults = {
         "order_name": f"Order {media_buy_id}",
         "advertiser_name": "Test Advertiser",
-        "start_date": date(2026, 1, 1),
-        "end_date": date(2026, 12, 31),
+        "start_date": days_from_today(-30),
+        "end_date": days_from_today(30),
         "status": "draft",
         "raw_request": {"test": True},
         "account_id": DEFAULT_TEST_ACCOUNT_ID,

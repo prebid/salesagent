@@ -16,7 +16,8 @@ those rules cover:
   code outside the GAM module, each under a ``FIXME(#2941)`` (#2529 for the GAM inventory
   repository);
 - ``unlisted_ignores``: comments naming a rule that allowlists nothing
-  (``no-adapter-type-check``, ``gam-sign-in-constructed-by-the-gam-module``). Its baseline is 0.
+  (``no-adapter-type-check``, ``no-adapter-posted-name-in-host``,
+  ``gam-sign-in-constructed-by-the-gam-module``). Its baseline is 0.
 
 - Fail only when a count increases
 - Auto-lower the baseline when a count decreases
@@ -48,7 +49,8 @@ KEYS = ("src_ignores", "template_comparisons", "gam_feature_module_ignores", "un
 _IGNORE_COMMENT = re.compile(r"#\s*ast-grep-ignore:\s*no-ad-server-id-branch\b")
 _SUBMODULE_IMPORT_IGNORE = re.compile(r"#\s*ast-grep-ignore:\s*no-adapter-submodule-import\b")
 _UNLISTED_IGNORE = re.compile(
-    r"#\s*ast-grep-ignore:.*\b(?:no-adapter-type-check|gam-sign-in-constructed-by-the-gam-module)\b"
+    r"#\s*ast-grep-ignore:.*\b(?:no-adapter-type-check|no-adapter-posted-name-in-host"
+    r"|gam-sign-in-constructed-by-the-gam-module)\b"
 )
 _TEMPLATE_COMPARISON = re.compile(r"""(?:==|!=)\s*['"]google_ad_manager['"]|['"]google_ad_manager['"]\s*(?:==|!=)""")
 

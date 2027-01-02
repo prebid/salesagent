@@ -188,7 +188,7 @@ class TestRawBytesSurviveTheCaptureHop:
         post_status, _ = _post(capture_service, key, garbage, {"Content-Type": "application/octet-stream"})
         get_status, body = _get(capture_service, key)
 
-        assert post_status >= 400, "an unparseable body must be answered with an error, never a quiet 200"
+        assert post_status == 400, "an unparseable body must be answered 400, never a quiet 200"
         assert get_status == 200
         assert [decode_body(entry) for entry in body["received_raw"]] == [garbage]
 

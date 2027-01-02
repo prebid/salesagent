@@ -10,7 +10,6 @@ from __future__ import annotations
 import io
 import os
 import re
-import socket
 import subprocess
 import sys
 import tempfile
@@ -24,11 +23,21 @@ import psycopg2
 from psycopg2 import sql
 from sqlalchemy import make_url, select
 
+from scripts.run_server import LISTENING
 from src.core.schemas.account import ListAccountsResponse
 from tests.harness._base import IntegrationEnv
 from tests.harness._mixins import AccountListDispatchMixin
 from tests.harness.transport import E2EConfig
 from tests.helpers.credentials import credential_headers
+
+
+def _written(log: Any) -> str:
+    """What the deployment has written to *log* so far.
+
+    Read at an offset, never through a seek: the child writes through the same open file, so a
+    seek would move the offset its next write lands at.
+    """
+    return os.pread(log.fileno(), os.fstat(log.fileno()).st_size, 0).decode(errors="replace")
 
 
 class FirstRunEnv(AccountListDispatchMixin, IntegrationEnv):
@@ -106,10 +115,9 @@ class FirstRunEnv(AccountListDispatchMixin, IntegrationEnv):
     def start(self, *, skip_migrations: bool) -> None:
         if self._server_url is not None:
             return
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
-        inputs = dict(os.environ, SKIP_NGINX="true", SKIP_CRON="true", ADCP_SALES_PORT=str(port), PYTHONUNBUFFERED="1")
+        # Port 0: the server binds a port the system picks and prints it (``LISTENING``), so no
+        # other process can take the port between the choice and the bind.
+        inputs = dict(os.environ, SKIP_NGINX="true", SKIP_CRON="true", ADCP_SALES_PORT="0", PYTHONUNBUFFERED="1")
         if skip_migrations:
             inputs["SKIP_MIGRATIONS"] = "true"
         else:
@@ -129,10 +137,16 @@ class FirstRunEnv(AccountListDispatchMixin, IntegrationEnv):
                 proc.wait(timeout=5)
 
         self._guard("first_run_server", stop)
-        origin = f"http://127.0.0.1:{port}"
+        origin: str | None = None
         deadline = time.monotonic() + 180
         with httpx.Client(trust_env=False, timeout=1) as client:
             while time.monotonic() < deadline and proc.poll() is None:
+                if origin is None:
+                    reported = re.search(rf"{re.escape(LISTENING)}(\d+)", _written(log))
+                    if reported is None:
+                        time.sleep(0.2)
+                        continue
+                    origin = f"http://127.0.0.1:{reported.group(1)}"
                 try:
                     if client.get(f"{origin}/health").status_code == 200:
                         self._server_url = origin
@@ -142,8 +156,7 @@ class FirstRunEnv(AccountListDispatchMixin, IntegrationEnv):
                 except httpx.TransportError:
                     pass
                 time.sleep(0.2)
-        log.seek(0)
-        raise AssertionError(f"The deployment did not become healthy (exit {proc.poll()}):\n{log.read()}")
+        raise AssertionError(f"The deployment did not become healthy (exit {proc.poll()}):\n{_written(log)}")
 
     def run_demo(self) -> None:
         from scripts.setup.demo_tenant import main

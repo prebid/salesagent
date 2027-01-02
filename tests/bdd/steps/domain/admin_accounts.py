@@ -354,7 +354,7 @@ def then_page_no_action_buttons(ctx: dict) -> None:
 def then_redirected_to_list(ctx: dict) -> None:
     """Assert redirect to accounts list page."""
     response = _require_admin_page(ctx)
-    assert response.status_code in (302, 303), f"Expected redirect, got {response.status_code}"
+    assert response.status_code == 302, f"Expected redirect, got {response.status_code}"
     location = response.headers.get("Location", "")
     assert "/accounts/" in location or location.endswith("/accounts"), (
         f"Expected redirect to accounts list, got: {location}"
@@ -365,7 +365,7 @@ def then_redirected_to_list(ctx: dict) -> None:
 def then_redirected_to_detail(ctx: dict) -> None:
     """Assert redirect to account detail page."""
     response = _require_admin_page(ctx)
-    assert response.status_code in (302, 303), f"Expected redirect, got {response.status_code}"
+    assert response.status_code == 302, f"Expected redirect, got {response.status_code}"
     location = response.headers.get("Location", "")
     assert "/accounts/" in location, f"Expected redirect to account page, got: {location}"
 
@@ -378,7 +378,7 @@ def then_redirected_to_create(ctx: dict) -> None:
     the request URL. "Ends with" lets a script-root prefix on the E2E transport match.
     """
     response = _require_admin_page(ctx)
-    assert response.status_code in (302, 303), f"Expected redirect, got {response.status_code}"
+    assert response.status_code == 302, f"Expected redirect, got {response.status_code}"
     location = response.headers.get("Location", "")
     target = urlsplit(location)
     assert not (target.scheme or target.netloc or target.query), (
@@ -391,7 +391,7 @@ def then_redirected_to_create(ctx: dict) -> None:
 def then_redirect_to_login(ctx: dict) -> None:
     """Assert unauthenticated users are redirected to the login page."""
     response = _require_admin_page(ctx)
-    assert response.status_code in (302, 303), f"Expected redirect to login, got {response.status_code}"
+    assert response.status_code == 302, f"Expected redirect to login, got {response.status_code}"
     location = response.headers.get("Location", "")
     assert "login" in location, f"Expected redirect Location to contain 'login', got: {location}"
 

@@ -15,7 +15,7 @@ Each test targets exactly one obligation ID and follows the 6 hard rules:
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
@@ -27,6 +27,7 @@ from src.core.exceptions import (
 from src.core.schemas import GetMediaBuyDeliveryResponse, PricingModel
 from tests.factories import PricingOptionFactory
 from tests.factories.media_buy import request_package
+from tests.helpers.flight import days_from_today
 
 # ---------------------------------------------------------------------------
 # UC-004-ALT-WEBHOOK-PUSH-REPORTING-03
@@ -54,8 +55,8 @@ class TestWebhookNotificationTypeScheduled:
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
-                start_date=date(2026, 1, 1),
-                end_date=date(2026, 12, 31),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -208,8 +209,8 @@ class TestWebhookSequenceNumber:
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
-                start_date=date(2026, 1, 1),
-                end_date=date(2026, 12, 31),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -1957,8 +1958,8 @@ class TestCircuitBreakerReportingDelayed:
                     tenant=tenant,
                     principal=principal,
                     status="active",
-                    start_date=date(2026, 1, 1),
-                    end_date=date(2026, 12, 31),
+                    start_date=days_from_today(-30),
+                    end_date=days_from_today(30),
                 )
                 env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -1996,8 +1997,8 @@ class TestCircuitBreakerReportingDelayed:
                     tenant=tenant,
                     principal=principal,
                     status="active",
-                    start_date=date(2026, 1, 1),
-                    end_date=date(2026, 12, 31),
+                    start_date=days_from_today(-30),
+                    end_date=days_from_today(30),
                 )
                 env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -2040,16 +2041,16 @@ class TestPartialFailureTolerance:
                 principal=principal,
                 media_buy_id="mb_ok",
                 status="active",
-                start_date=date(2026, 1, 1),
-                end_date=date(2026, 12, 31),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             buy_2 = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
                 media_buy_id="mb_fail",
                 status="active",
-                start_date=date(2026, 1, 1),
-                end_date=date(2026, 12, 31),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             env.set_adapter_response("mb_ok", impressions=5000, spend=250.0)
             env.set_adapter_response("mb_fail", impressions=3000, spend=150.0)
@@ -2118,17 +2119,18 @@ class TestStartTimeFallbackForStatus:
             tenant = TenantFactory(tenant_id="t1")
             principal = PrincipalFactory(tenant=tenant, principal_id="p1")
 
-            # start_date says 2025-01-01..2027-12-31 (active for any reasonable date)
-            # but start_time says 2028-01-01..2028-12-31 (not yet started)
+            # start_date..end_date contains today (active by the dates)
+            # but start_time..end_time begins after today (not yet started)
             # If start_time is used, status should be "pending_start" (not yet active)
+            starts = datetime.now(UTC) + timedelta(days=400)
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
                 media_buy_id="mb_time",
                 start_date=date(2025, 1, 1),
-                end_date=date(2027, 12, 31),
-                start_time=datetime(2028, 1, 1, tzinfo=UTC),
-                end_time=datetime(2028, 12, 31, tzinfo=UTC),
+                end_date=days_from_today(365),
+                start_time=starts,
+                end_time=starts + timedelta(days=365),
             )
 
             env.set_adapter_response("mb_time", impressions=0, spend=0.0)
