@@ -48,7 +48,7 @@ from tests.factories.media_buy import (
     default_request_packages,
 )
 from tests.factories.principal import PrincipalFactory
-from tests.harness._mixins import ad_server_stand_in
+from tests.harness._mixins import ad_server_stand_in, buys_on_one_adapter
 from tests.harness._mock_uow import make_mock_uow
 from tests.helpers.flight import days_from_today
 
@@ -176,6 +176,7 @@ def _standard_patches(
 
     return {
         "adapter": ad_server_stand_in(adapter),
+        "grouping": buys_on_one_adapter(lambda: adapter),
         "target_buys": patch(
             f"{_PATCH_PREFIX}._get_target_media_buys",
             return_value=target_buys,
@@ -214,6 +215,7 @@ def _run_impl_with_patches(
 
     with (
         patches["adapter"],
+        patches["grouping"],
         patches["target_buys"],
         patches["uow"],
         patches["delivery_repo"],

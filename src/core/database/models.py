@@ -23,6 +23,7 @@ from sqlalchemy import (
     BigInteger,
     Boolean,
     CheckConstraint,
+    Computed,
     Date,
     DateTime,
     Float,
@@ -1648,6 +1649,9 @@ class MediaBuy(Base):
             ["accounts.tenant_id", "accounts.account_id"],
             name="fk_media_buys_account",
         ),
+        # The key a package names its buy by, so a package is on its buy's tenant
+        # (MediaPackage's fk_media_packages_media_buy).
+        UniqueConstraint("media_buy_id", "tenant_id", name="uq_media_buys_media_buy_tenant"),
         Index("idx_media_buys_tenant", "tenant_id"),
         Index("idx_media_buys_status", "status"),
         Index("idx_media_buys_strategy", "strategy_id"),
@@ -1776,10 +1780,16 @@ class MediaPackage(Base):
 
     __tablename__ = "media_packages"
 
-    media_buy_id: Mapped[str] = mapped_column(
-        String(100), ForeignKey("media_buys.media_buy_id"), primary_key=True, nullable=False
-    )
+    media_buy_id: Mapped[str] = mapped_column(String(100), primary_key=True, nullable=False)
     package_id: Mapped[str] = mapped_column(String(100), primary_key=True, nullable=False)
+    #: The buy's tenant, copied from the buy through ``MediaBuy.packages`` (fk_media_packages_media_buy).
+    tenant_id: Mapped[str] = mapped_column(String(50), nullable=False)
+    #: The product the package books: ``package_config["product_id"]``, as the database computes
+    #: it, so the one stored value is the one the foreign key holds. A package names a product
+    #: the tenant holds, and a product a package books cannot be deleted (#2964).
+    product_id: Mapped[str] = mapped_column(
+        String(100), Computed("package_config ->> 'product_id'", persisted=True), nullable=False
+    )
 
     # AdCP package-level fields (extracted for querying and constraints)
     budget: Mapped[Decimal | None] = mapped_column(
@@ -1805,8 +1815,20 @@ class MediaPackage(Base):
     media_buy = relationship("MediaBuy", back_populates="packages")
 
     __table_args__ = (
+        ForeignKeyConstraint(
+            ["media_buy_id", "tenant_id"],
+            ["media_buys.media_buy_id", "media_buys.tenant_id"],
+            name="fk_media_packages_media_buy",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "product_id"],
+            ["products.tenant_id", "products.product_id"],
+            name="fk_media_packages_product",
+            ondelete="RESTRICT",
+        ),
         Index("idx_media_packages_media_buy", "media_buy_id"),
         Index("idx_media_packages_package", "package_id"),
+        Index("idx_media_packages_product", "tenant_id", "product_id"),
         Index("idx_media_packages_budget", "budget", postgresql_where=text("budget IS NOT NULL")),
         CheckConstraint("budget > 0", name="ck_media_packages_budget_positive"),
         CheckConstraint("bid_price >= 0", name="ck_media_packages_bid_price_non_negative"),

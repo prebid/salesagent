@@ -487,7 +487,6 @@ def deactivate_tenant(tenant_id):
 def media_buys_list(tenant_id):
     """List media buys with optional status filter."""
     from src.admin.services.media_buy_readiness_service import MediaBuyReadinessService
-    from src.core.database.models import Product
     from src.core.database.repositories import MediaBuyRepository
 
     # Get status filter from query params
@@ -521,15 +520,7 @@ def media_buys_list(tenant_id):
                 principal = PrincipalRepository(db_session, tenant_id).get(media_buy.principal_id)
 
             # Get product names from packages
-            product_names = []
-            if media_buy.raw_request and "packages" in media_buy.raw_request:
-                for package in media_buy.raw_request["packages"]:
-                    product_id = package.get("product_id")
-                    if product_id:
-                        stmt = select(Product).filter_by(tenant_id=tenant_id, product_id=product_id)
-                        product = db_session.scalars(stmt).first()
-                        if product:
-                            product_names.append(product.name)
+            product_names = [product.name for product in repo.products_of(media_buy.media_buy_id)]
 
             media_buys_with_state.append(
                 {

@@ -352,15 +352,7 @@ def review_creatives(tenant_id, **kwargs):
             # Get promoted offering from first media buy (if any)
             promoted_offering = None
             if media_buys and media_buys[0]:
-                first_buy = uow.media_buys.get_by_id(media_buys[0]["media_buy_id"])
-                if first_buy and first_buy.raw_request:
-                    packages = first_buy.raw_request.get("packages", [])
-                    if packages:
-                        product_id = packages[0].get("product_id")
-                        if product_id:
-                            product = uow.products.get_by_id(product_id)
-                            if product:
-                                promoted_offering = product.name
+                promoted_offering = uow.media_buys.products_of(media_buys[0]["media_buy_id"])[0].name
 
             creative_list.append(
                 {
@@ -1087,7 +1079,6 @@ def _ai_review_creative_impl_inner(
     When db_session is None, creates an AdminCreativeUoW and uses its session.
     """
     from src.core.database.repositories.media_buy import MediaBuyRepository
-    from src.core.database.repositories.product import ProductRepository
     from src.core.database.repositories.tenant_config import TenantConfigRepository
     from src.core.metrics import ai_review_confidence, record_ai_review
     from src.services.ai import AIServiceFactory, TenantAIConfig
@@ -1102,17 +1093,15 @@ def _ai_review_creative_impl_inner(
         if uow is not None:
             # Use repos from UoW — don't create duplicates
             assert uow.tenant_config is not None and uow.creatives is not None
-            assert uow.media_buys is not None and uow.products is not None
+            assert uow.media_buys is not None
             tenant_config_repo = uow.tenant_config
             creative_repo = uow.creatives
             mb_repo = uow.media_buys
-            product_repo = uow.products
         else:
             # Caller owns session — create repos manually
             tenant_config_repo = TenantConfigRepository(db_session, tenant_id)
             creative_repo = CreativeRepository(db_session, tenant_id)
             mb_repo = MediaBuyRepository(db_session, tenant_id)
-            product_repo = ProductRepository(db_session, tenant_id)
 
         tenant = tenant_config_repo.get_tenant()
         if not tenant:
@@ -1144,16 +1133,10 @@ def _ai_review_creative_impl_inner(
         # Get media buy and promoted offering if not provided
         if promoted_offering is None:
             promoted_offering = "Unknown"
-            if creative.data.get("media_buy_id"):
-                media_buy = mb_repo.get_by_id(creative.data["media_buy_id"])
-                if media_buy and media_buy.raw_request:
-                    packages = media_buy.raw_request.get("packages", [])
-                    if packages:
-                        product_id = packages[0].get("product_id")
-                        if product_id:
-                            product = product_repo.get_by_id(product_id)
-                            if product:
-                                promoted_offering = product.name
+            # The creative's data names the buy, which no key ties to a buy the tenant holds.
+            products = mb_repo.products_of(creative.data["media_buy_id"]) if creative.data.get("media_buy_id") else []
+            if products:
+                promoted_offering = products[0].name
 
         # Create Pydantic AI agent and run review
         agent = create_review_agent(model)

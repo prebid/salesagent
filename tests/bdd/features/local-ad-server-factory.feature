@@ -33,14 +33,8 @@
 # Google Ad Manager record with no credentials builds Google Ad Manager, which then refuses for
 # want of them. A record names its ad server by the adapter module's id alone (the module's
 # ID): any other spelling is an unknown ad server. A stored buy reaches its ad server through the
-# products its packages book. When the seller deletes that product, the buyer should see no
-# change: the buy keeps updating and reporting delivery (#2483). Until #2483 lands, the seller
-# refuses the update with CONFIGURATION_ERROR, reports the buy in a delivery read with
-# zero metrics, and answers a snapshot read with SNAPSHOT_UNSUPPORTED for its packages, each read
-# with its seller-specific advisory X_PREBID_PERSISTED_VALUE_UNRENDERABLE (terminal): a success
-# response cannot carry CONFIGURATION_ERROR (enums/error-code.json, "Wire placement"), and
-# transport-errors.mdx "Seller-Specific Error Codes" gives the X_{VENDOR}_{CODE} spelling. The
-# interim scenarios grade those answers until the pull request that fixes #2483 replaces them.
+# products its packages book, so the seller cannot delete a product a buy books (#2964): the
+# buyer's buy keeps updating and reporting delivery.
 #
 # The scenarios are the factory's decision table, one row per case: the record (none, unknown,
 # an adapter id) by the account (sandbox or not) by the path (class facts for get_products,
@@ -330,90 +324,59 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then the response contains error code CONFIGURATION_ERROR
     And the response error field is network_code
 
-  # The seller removing a product does not change what a buyer of a buy booked on it sees: the
-  # buy keeps updating and reporting delivery (#2483: "A buy whose product was archived keeps
-  # updating and reporting delivery"; "Products are archived, not deleted"). Until #2483 stores
-  # each package's placement, the buy reaches its ad server only through its products, so the
-  # -interim scenarios below grade what the seller answers today. The pull request that fixes
-  # #2483 replaces them with the scenarios it makes pass.
-  # What holds before #2483 and after it. The read reports the buy: get_media_buy_delivery.mdx:19
-  # (AdCP 3.2.7) "the seller returns the buy in media_buy_deliveries with zero or partial
-  # metrics; the seller does not omit it". And a successful response never carries
-  # CONFIGURATION_ERROR in its errors[]: enums/error-code.json gives that code a failed response
-  # only ("Wire placement. The deployment cannot produce a success artifact, so sellers MUST flip
-  # transport-level failure markers").
-  @T-ADAPTER-FACTORY-product-removed-delivery-no-configuration-error @ad_server_factory_buys
-  Scenario: get_media_buy_delivery after the seller removes a buy's product reports the buy, with no CONFIGURATION_ERROR in a success
+  # A product a buy books is not deleted (#2964). The buy reaches its ad server through it, so the
+  # seller's delete route refuses the deletion, naming a buy that books it, and the database's key
+  # refuses the same row (fk_media_packages_product). The buyer's buy then keeps reporting and
+  # updating as before: get_media_buy_delivery.mdx:19 (AdCP 3.2.7) "the seller returns the buy in
+  # media_buy_deliveries ... the seller does not omit it", and a successful response carries no
+  # CONFIGURATION_ERROR (enums/error-code.json, "Wire placement. The deployment cannot produce a
+  # success artifact"). Retiring a product without deleting it is #2483's archival. The refusal
+  # is the operator's, so ungraded by the storyboards.
+  @T-ADAPTER-FACTORY-booked-product-kept-delivery @ad_server_factory_buys
+  Scenario: get_media_buy_delivery reports a buy whose product the seller asked to delete, which the seller refused
     Given a valid create_media_buy request with packages
     And the account exists and is active
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    Given the seller deletes the product of the media buy it just created
+    Given the seller asks to delete the product of the media buy it just created
+    Then the seller's deletion of the product is refused, naming the media buy that books it
     When the Buyer Agent requests delivery for the media buy it just created
     Then the response should succeed
     And the delivery report covers the media buy it just created
     And the response's errors carry no CONFIGURATION_ERROR
 
-  # Interim: replaced by the pull request that fixes #2483. What a buyer gets today for a buy
-  # whose product the seller removed (owner ruling 2026-12-15). The update is refused
-  # CONFIGURATION_ERROR, terminal: the buy reaches no ad server, a seller-side defect the buyer
-  # cannot repair (AdCP 3.2.7 enums/error-code.json). Ungraded by the storyboards.
-  @T-ADAPTER-FACTORY-product-removed-update-interim @ad_server_factory_buys
-  Scenario: update_media_buy after the seller removes the buy's product is refused CONFIGURATION_ERROR (interim)
+  @T-ADAPTER-FACTORY-booked-product-kept-update @ad_server_factory_buys
+  Scenario: update_media_buy changes the budget of a buy whose product the seller asked to delete, which the seller refused
     Given a valid create_media_buy request with packages
     And the account exists and is active
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    Given the seller deletes the product of the media buy it just created
+    Given the seller asks to delete the product of the media buy it just created
+    Then the seller's deletion of the product is refused, naming the media buy that books it
     When the Buyer Agent changes the budget of the media buy it just created
-    Then the response contains error code CONFIGURATION_ERROR
-    And the refusal names the media buy it just created
+    Then the response should succeed
 
-  # Interim: replaced by the pull request that fixes #2483. The delivery read reports the buy
-  # with zero metrics (get_media_buy_delivery.mdx:19, AdCP 3.2.7) and one terminal advisory for
-  # seller-owned stored state naming it (X_PREBID_PERSISTED_VALUE_UNRENDERABLE, local policy).
-  # Ungraded by the storyboards.
-  @T-ADAPTER-FACTORY-product-removed-delivery-interim @ad_server_factory_buys
-  Scenario: get_media_buy_delivery after the seller removes a buy's product reports it with zero metrics and an advisory (interim)
+  @T-ADAPTER-FACTORY-booked-product-kept-snapshot @ad_server_factory_buys
+  Scenario: get_media_buys with snapshots answers a snapshot for each package of a buy whose product the seller asked to delete, which the seller refused
     Given a valid create_media_buy request with packages
     And the account exists and is active
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    Given the seller deletes the product of the media buy it just created
-    When the Buyer Agent requests delivery for the media buy it just created
-    Then the response should succeed
-    And the delivery report covers the media buy it just created, with zero impressions and zero spend
-    And response.errors[] should carry exactly 1 advisories with code "X_PREBID_PERSISTED_VALUE_UNRENDERABLE" and recovery "terminal"
-    And the response's advisory names the media buy it just created at "media_buy_deliveries[0]"
-
-  # Interim: replaced by the pull request that fixes #2483. A snapshot read answers
-  # SNAPSHOT_UNSUPPORTED for the buy's packages (get_media_buys.mdx:651, AdCP 3.2.7:
-  # "SNAPSHOT_UNSUPPORTED: the seller does not support package snapshots for this integration"),
-  # with the same advisory. Ungraded by the storyboards.
-  @T-ADAPTER-FACTORY-product-removed-snapshot-interim @ad_server_factory_buys
-  Scenario: get_media_buys with snapshots after the seller removes a buy's product answers SNAPSHOT_UNSUPPORTED and an advisory (interim)
-    Given a valid create_media_buy request with packages
-    And the account exists and is active
-    When the Buyer Agent sends the create_media_buy request
-    Then the response should succeed
-    Given the seller deletes the product of the media buy it just created
+    Given the seller asks to delete the product of the media buy it just created
+    Then the seller's deletion of the product is refused, naming the media buy that books it
     When the Buyer Agent requests the media buy it just created with its package snapshots
-    Then every package of the media buy it just created answers SNAPSHOT_UNSUPPORTED and carries no snapshot
-    And response.errors[] should carry exactly 1 advisories with code "X_PREBID_PERSISTED_VALUE_UNRENDERABLE" and recovery "terminal"
-    And the response's advisory names the media buy it just created at "media_buys[0]"
+    Then every package of the media buy it just created carries a snapshot
 
-  # Interim: replaced by the pull request that fixes #2483. The seller's scheduled delivery
-  # report carries the delivery read's answer: the buy with zero metrics and the advisory naming
-  # it, with partial_data set (get-media-buy-delivery-response.json, AdCP 3.2: "Indicates if any
-  # media buys in this webhook have missing/delayed data"). Publishers commit to one notification
-  # per reporting period (optimization-reporting.mdx, 3.2.7, "Publisher Commitment"), so the report
-  # is sent, not dropped. Ungraded by the storyboards.
-  @T-ADAPTER-FACTORY-product-removed-webhook-interim @ad_server_factory_webhook
-  Scenario: The scheduled delivery report after the seller removes a buy's product reports it with zero metrics, partial data and an advisory (interim)
+  # The seller's scheduled delivery report covers the buy, as the delivery read does: publishers
+  # commit to one notification per reporting period (optimization-reporting.mdx, 3.2.7,
+  # "Publisher Commitment").
+  @T-ADAPTER-FACTORY-booked-product-kept-webhook @ad_server_factory_webhook
+  Scenario: The scheduled delivery report covers a buy whose product the seller asked to delete, which the seller refused
     Given a valid create_media_buy request with packages
     And the account exists and is active
     When the Buyer Agent sends the create_media_buy request
     Then the response should succeed
-    Given the seller deletes the product of the media buy it just created
+    Given the seller asks to delete the product of the media buy it just created
+    Then the seller's deletion of the product is refused, naming the media buy that books it
     When the seller's scheduler sends the delivery report of the media buy it just created
-    Then the scheduled report covers the media buy it just created with zero impressions and zero spend, marked partial data, with one advisory naming it
+    Then the scheduled report covers the media buy it just created, with no advisory and no partial data

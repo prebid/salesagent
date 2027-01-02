@@ -1018,18 +1018,15 @@ def execute_approved_media_buy(
             # The buy's packages, read through its one package collection
             db_packages = list(media_buy.packages)
 
-            if not db_packages:
-                logger.error(f"[APPROVAL] No packages found for media buy {media_buy_id}")
-                return ApprovalResult.failed(_stored_error(media_buy_id=media_buy_id, field="packages"))
-
             # The order the ad server already holds for this buy, when create booked it before
             # the buy was held for its creatives (#1690). Booking again would create a second order.
             stored_order_id = _stored_order_id(db_packages)
 
             # Reconstruct MediaPackage objects (what adapters expect) from database
             # We need to load Products to get name, delivery_type, format_ids, etc.
-            from src.core.database.models import Product as ProductModel
+            from src.core.database.repositories.product import ProductRepository
 
+            products = ProductRepository(session, tenant_id)
             packages: list[MediaPackage] = []
             package_pricing_info: dict[str, dict[str, Any]] = {}
 
@@ -1038,23 +1035,9 @@ def execute_approved_media_buy(
                     package_config = dict(db_pkg.package_config)
                     # package_id is stored on the MediaPackage model, not in package_config (AdCP spec)
                     package_id = db_pkg.package_id
-                    product_id = package_config.get("product_id")
-
-                    if not product_id:
-                        logger.error(f"[APPROVAL] Package {package_id} missing product_id")
-                        return ApprovalResult.failed(_stored_error(package_id=package_id, field="product_id"))
-
-                    # Load product to get name, delivery_type, format_ids
-                    stmt_product = select(ProductModel).filter_by(tenant_id=tenant_id, product_id=product_id)
-                    product = session.scalars(stmt_product).first()
-
-                    if not product:
-                        logger.error(f"[APPROVAL] Product {product_id} not found for package {package_id}")
-                        return ApprovalResult.failed(
-                            AdCPProductNotFoundError(
-                                details=ProductRefDetails(product_id=product_id, package_id=package_id)
-                            )
-                        )
+                    # The product the package books, for its name, delivery_type, format_ids
+                    product = products.booked_by(db_pkg)
+                    product_id = product.product_id
 
                     # The package's own budget (the typed column both package writers fill)
                     # at the unit price of the pricing option it selected (the pricing_info
@@ -1300,9 +1283,7 @@ def execute_approved_media_buy(
             )
 
         # This job acts as the buy's owner, on the buy's account: there is no request, so the owner
-        # is resolved once, with nothing open (GH #1644). A buy whose products the seller no longer
-        # holds is refused by ``StoredBuys.one`` with AdCPPersistedStateError, which the handler
-        # below answers as a store defect.
+        # is resolved once, with nothing open (GH #1644).
         adapter = BuyAdapters.as_owner(tenant_id, media_buy_id).adapter
         # Before the adapter runs, as the gate above: a bundle refused here leaves the buy
         # pending_approval, because nothing was booked.
@@ -1646,8 +1627,8 @@ def push_creative_to_existing_buy(
     try:
         # SEQUENTIAL UNITS, NEVER NESTED (GH #1644, graded by
         # tests/integration/test_push_creative_to_existing_buy.py): the buy's group is read in units
-        # that close before the work block opens. A buy that is gone, or whose products are gone, is
-        # refused: the failure below reports it.
+        # that close before the work block opens. A buy that is gone is refused: the failure below
+        # reports it.
         group = (
             BuyAdapters.as_owner(tenant_id, media_buy_id)
             if identity is None
@@ -1853,8 +1834,7 @@ def hold_creative_at_ad_server(*, identity: AccountIdentity, creative_id: str, a
     The hold acts for the sync's caller, *identity*, on the account the request names: the
     creative's buys on that account, through their products' adapters (:class:`BuyAdapters`). A
     request on a sandbox account reaches the simulator, so it makes no live call (sandbox.mdx
-    3.2.7 :232). A buy whose products are gone reaches no adapter, and is logged. Trafficking is
-    decided by :func:`_creative_trafficker`, as for the push.
+    3.2.7 :232). Trafficking is decided by :func:`_creative_trafficker`, as for the push.
     """
     from src.core.database.repositories.uow import AdminCreativeUoW
 
@@ -1865,13 +1845,6 @@ def hold_creative_at_ad_server(*, identity: AccountIdentity, creative_id: str, a
                 creative_id, identity.principal_id, account_id=identity.account.account_id
             )
             stored = BuyAdapters(identity, uow).of(list(dict.fromkeys(buy for buy, _package in assigned)))
-        for unreached in stored.unreached:
-            logger.warning(
-                log_safe(
-                    f"[HOLD] Ad server creative {ad_server_creative_id} not held through media buy "
-                    f"{unreached.media_buy_id}: {unreached.cause}"
-                )
-            )
         for group in stored.groups:
             trafficker = _creative_trafficker(
                 group.adapter, skip_unavailable_as=f"[HOLD] Ad server creative {ad_server_creative_id} not held"

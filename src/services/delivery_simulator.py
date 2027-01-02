@@ -86,7 +86,8 @@ class DeliverySimulator:
             from sqlalchemy import select
 
             from src.core.database.database_session import get_db_session
-            from src.core.database.models import MediaBuy, Product, PushNotificationConfig
+            from src.core.database.models import MediaBuy, PushNotificationConfig
+            from src.core.database.repositories.media_buy import MediaBuyRepository
 
             logger.info("🔄 Checking for active media buys to restart simulations...")
 
@@ -117,25 +118,8 @@ class DeliverySimulator:
                     if self._active_simulations.contains(media_buy.media_buy_id):
                         continue
 
-                    # Extract product IDs from the media buy packages
-                    raw_request = media_buy.raw_request or {}
-                    packages = raw_request.get("packages", [])
-                    if not packages:
-                        continue
-
-                    # Get the first product (for simulation config)
-                    first_package = packages[0]
-                    product_id = first_package.get("product_id") or (first_package.get("products") or [None])[0]
-                    if not product_id:
-                        continue
-
-                    # Look up the product
-                    product_stmt = select(Product).where(
-                        Product.tenant_id == media_buy.tenant_id, Product.product_id == product_id
-                    )
-                    product = session.scalars(product_stmt).first()
-                    if not product:
-                        continue
+                    # The first product the buy's packages book (for simulation config)
+                    product = MediaBuyRepository(session, media_buy.tenant_id).products_of(media_buy.media_buy_id)[0]
 
                     # Only a seller whose ad server simulates delivery runs simulations
                     if media_buy.tenant_id not in simulating:

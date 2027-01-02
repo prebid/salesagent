@@ -832,15 +832,9 @@ Feature: BR-UC-006 Sync Creative Assets
   # ``id``; a ``format_id`` key is a shape the pin does not define, so the
   # invariant asserted tolerance for something no conformant buyer sends.
 
-  @T-UC-006-rule-039-inv6 @invariant @BR-RULE-039
-  Scenario: INV-6 — no product_id on package skips format check
-    Given the Buyer is authenticated
-    And a creative with any format_id
-    And assignments to a package that has no product_id
-    When the Buyer Agent syncs the creative
-    Then the response is compliant with the sync_creatives success spec
-    And the format compatibility check should be skipped
-    And the assignment should be created successfully
+  # INV-6 ("no product_id on package skips format check") is DELETED (LOCAL EDIT, #2964):
+  # every package books a product its tenant holds (fk_media_packages_product), so a
+  # package with no product cannot be stored and the check has no case to skip.
 
   @T-UC-006-rule-039-inv5-lenient @invariant @BR-RULE-039
   Scenario: INV-5 — a format mismatch aborts the sync, since lenient mode is refused
@@ -1085,7 +1079,6 @@ Feature: BR-UC-006 Sync Creative Assets
       | partition       | product_setup                              | expected                                       |
       | format_matches  | product accepting the creative's format    | the assignment should be created successfully  |
       | no_restrictions | product with empty format_ids              | the assignment should be created successfully  |
-      | no_product_id   | package with no product_id                 | the assignment should be created successfully  |
       | format_mismatch | product accepting only a different format  | the error code should be "VALIDATION_ERROR"    |
 
   @T-UC-006-partition-mb-status @partition @media-buy-status
@@ -1391,11 +1384,8 @@ Feature: BR-UC-006 Sync Creative Assets
     And <expected>
     # --- authentication boundaries ---
 
-    # The last row's wire-observable outcome is the assignment itself: a package with no
-    # product_id has no product to check the format against, and the only thing the
-    # buyer can see of "the check was skipped" is that the assignment was created. The
-    # cell used to say "the format check should be skipped entirely", bound to a step
-    # whose body was byte-identical to the created-successfully one.
+    # The "no product_id on package" row is gone (LOCAL EDIT, #2964): every package books a
+    # product its tenant holds (fk_media_packages_product), so the state cannot be stored.
     #
     # The "format matches after URL normalization" row (product agent_url with a trailing
     # slash) is gone: core/format-id.json's canonicalization collapses a trailing slash
@@ -1406,7 +1396,6 @@ Feature: BR-UC-006 Sync Creative Assets
       | boundary_point                              | assignment_state                                                     | expected                                              |
       | format matches (exact)                      | an assignment to a package whose product accepts this format         | the assignment should be created successfully         |
       | no product format restrictions              | assignments to a package whose product has empty format_ids        | the assignment should be created (all formats allowed)|
-      | no product_id on package                    | an assignment to a package with no product_id                        | the assignment should be created successfully         |
       | format mismatch                             | an assignment to a package whose product does not accept this format | the error should include "suggestion" field           |
 
   @T-UC-006-boundary-principal @boundary @authentication

@@ -15,8 +15,9 @@ import pytest
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Principal, Tenant
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
+from tests.factories.media_buy import FIXTURE_PRODUCT_ID
 from tests.factories.principal import plaintext_token_for
-from tests.integration.conftest import make_media_buy, make_package
+from tests.integration.conftest import hold_fixture_product, make_media_buy, make_package
 from tests.utils.database_helpers import delete_tenant, seed_buyer_account
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -41,6 +42,7 @@ def tenant_a(integration_db):
         )
         session.add(tenant)
         session.commit()
+        hold_fixture_product(session, tenant_id)
     yield tenant_id
     delete_tenant(tenant_id)
 
@@ -59,6 +61,7 @@ def tenant_b(integration_db):
         )
         session.add(tenant)
         session.commit()
+        hold_fixture_product(session, tenant_id)
     yield tenant_id
     delete_tenant(tenant_id)
 
@@ -315,14 +318,14 @@ class TestSetPackageConfigKeys:
         with MediaBuyUoW(tenant_a) as uow:
             result = uow.media_buys.set_package_config_keys("mb_upd_cfg", "pkg_cfg", **new_config)
             assert result is not None
-            assert result.package_config == new_config
+            assert result.package_config == {"product_id": FIXTURE_PRODUCT_ID, **new_config}
 
         # Read back
         with get_db_session() as session:
             repo = MediaBuyRepository(session, tenant_a)
             fetched = repo.get_package("mb_upd_cfg", "pkg_cfg")
             assert fetched is not None
-            assert fetched.package_config == new_config
+            assert fetched.package_config == {"product_id": FIXTURE_PRODUCT_ID, **new_config}
 
     def test_update_config_nonexistent_raises(self, tenant_a, principal_a):
         """Setting keys on a nonexistent package raises PACKAGE_NOT_FOUND."""
@@ -353,7 +356,7 @@ class TestSetPackageConfigKeys:
         with MediaBuyUoW(tenant_a) as uow:
             fetched = uow.media_buys.get_package("mb_cfg_iso", "pkg_cfg_iso")
             assert fetched is not None
-            assert fetched.package_config == {"original": True}
+            assert fetched.package_config == {"product_id": FIXTURE_PRODUCT_ID, "original": True}
 
 
 # ---------------------------------------------------------------------------

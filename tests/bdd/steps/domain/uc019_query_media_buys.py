@@ -3070,15 +3070,14 @@ def given_package_config_legacy_value(ctx: dict, pkg_id: str, field: str, legacy
     """Write ONE value into the package's untyped package_config column.
 
     The value is spelled as JSON in the Examples table so the seed carries the real
-    persisted TYPE (``123`` is an int, ``"maybe"`` is a str) rather than the string
-    Gherkin would otherwise hand over — a str ``"123"`` would satisfy the pinned
-    ``product_id`` type and grade nothing.
+    persisted TYPE (``false`` is a bool, ``"maybe"`` is a str) rather than the string
+    Gherkin would otherwise hand over — a str ``"false"`` would grade a different value.
     """
     # Seed every OTHER blob key with a value the pinned model accepts, so the row has
     # siblings that must survive. Without them "degrades that field alone" is not
     # gradeable on rows whose seed carries no other blob value: an implementation that
-    # degrades everything has nothing else to destroy, so it looks correct. Measured --
-    # with these siblings absent, such an implementation passed the two product_id rows.
+    # degrades everything has nothing else to destroy, so it looks correct. The product_id
+    # sibling names a product the seeded tenant holds (fk_media_packages_product).
     _set_package_config(ctx, pkg_id, {field: json.loads(legacy_json)}, defaults=_VALID_BLOB_SIBLINGS)
 
 

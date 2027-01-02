@@ -818,10 +818,13 @@ def given_creative_gam_holds_assigned_to_package(
     env._commit_factory_data()
 
 
-@given(parsers.parse('the seller deletes the product of package "{package_id}"'))
-def given_seller_deletes_product_of_package(ctx: dict, package_id: str) -> None:
-    """The seller deletes the product the booked package books, through the Admin UI's product delete route."""
-    ctx["env"].delete_product_of_package_as_seller(package_id)
+@given(parsers.parse('the seller asks to delete the product of package "{package_id}"'))
+def given_seller_asks_to_delete_product_of_package(ctx: dict, package_id: str) -> None:
+    """The seller asks the Admin UI's product delete route to delete the product the booked package books.
+
+    The answer, and the package's buy, are kept for the Then (``ctx["product_deletion"]``).
+    """
+    ctx["product_deletion_buy_id"], ctx["product_deletion"] = ctx["env"].request_deletion_of_package_product(package_id)
 
 
 @given(parsers.re(r'the buyer has (?P<state>paused|left) package "(?P<package>[^"]+)" of the buy$'))

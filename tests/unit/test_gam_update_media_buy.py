@@ -14,11 +14,19 @@ import pytest
 from src.adapters.base import AdapterUpdateResult
 from src.core.database.repositories.media_buy import stored_package_of
 from src.core.stored_package import StoredPackage
+from tests.factories.media_buy import FIXTURE_PRODUCT_ID
 
 
 def _stored(package_id: str, package_config: dict) -> StoredPackage:
     """The stored package the update tool passes the adapter (``packages=``), read by the repository's projection."""
-    return stored_package_of(SimpleNamespace(package_id=package_id, package_config=package_config, budget=None))
+    # The product_id column is the one the database computes from the stored document.
+    row = SimpleNamespace(
+        package_id=package_id,
+        package_config=package_config,
+        budget=None,
+        product_id=package_config.get("product_id", FIXTURE_PRODUCT_ID),
+    )
+    return stored_package_of(row)
 
 
 def test_update_package_budget_syncs_the_line_item():

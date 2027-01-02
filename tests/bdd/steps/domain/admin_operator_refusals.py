@@ -382,6 +382,18 @@ def when_save_gam_configuration(ctx: dict, datatable: list) -> None:
     ctx["admin_page"] = _env(ctx).fetch_tenant_route(_other_tenant_id(ctx), "gam/configure", body)
 
 
+@then("the seller's deletion of the product is refused, naming the media buy that books it")
+def then_product_deletion_refused(ctx: dict) -> None:
+    """The delete route answered ``ProductBooked``, its one detail line naming the buy the Given named (#2964)."""
+    refusal = operator_refusal_classes()["ProductBooked"]
+    response = ctx["product_deletion"]
+    assert response.status_code == refusal.STATUS, f"the delete route answered {response.status_code}"
+    body = response.get_json()
+    assert body.get("error") == refusal.MESSAGE, f"Expected ProductBooked.MESSAGE, got {body.get('error')!r}"
+    expected = [f"Media buy {ctx['product_deletion_buy_id']} books this product"]
+    assert body.get("details") == expected, f"Expected details {expected!r}, got {body.get('details')!r}"
+
+
 @then("the JSON details are:")
 def then_json_details_are(ctx: dict, datatable: list) -> None:
     """The lines a refusal answers a JSON caller with beside its ``MESSAGE``, in order."""

@@ -16,7 +16,6 @@ from tests.bdd.steps._outcome_helpers import (
     assert_wire_snapshot_complete,
     capture_created_media_buy,
     delivered_advisory_errors,
-    wire_advisory,
     wire_advisory_errors,
     wire_dict,
     wire_entry,
@@ -73,25 +72,16 @@ def given_ad_server_with_credential_without_network_code(ctx: dict, adapter_type
     ctx["env"].run_ad_server(adapter_type, gam_network_code=None, gam_credential=True)
 
 
-@given("the seller deletes the product of the media buy it just created")
-def given_seller_deletes_created_buy_product(ctx: dict) -> None:
-    """The operator deletes the buy's product through the admin console's own delete route.
+@given("the seller asks to delete the product of the media buy it just created")
+def given_seller_asks_to_delete_created_buy_product(ctx: dict) -> None:
+    """The operator asks the admin console's own delete route to delete the buy's product.
 
     The product id is read off the create response's wire, and the route is the one an
-    operator's browser calls, on the same deployment the buyer's requests reach. The route must
-    accept: a refusal here means the seller cannot reach this state, and the scenario says so.
+    operator's browser calls, on the same deployment the buyer's requests reach. Its answer is
+    kept for the Then (``ctx["product_deletion"]``), with the buy whose product it was.
     """
-    capture_created_media_buy(ctx)
-    ctx["env"].delete_product_as_seller(wire_field(ctx, "packages")[0]["product_id"])
-
-
-@then("the delivery report covers the media buy it just created, with zero impressions and zero spend")
-def then_delivery_reports_created_buy_with_zero_metrics(ctx: dict) -> None:
-    """``media_buy_deliveries`` reports the created buy, its totals zero impressions and zero spend, off the wire."""
-    from tests.bdd.steps.domain.uc004_delivery import _assert_wire_delivery_totals
-
-    then_delivery_reports_created_buy(ctx)
-    _assert_wire_delivery_totals(ctx, ctx["created_media_buy_id"], impressions=0, spend=0.0)
+    ctx["product_deletion_buy_id"] = capture_created_media_buy(ctx)
+    ctx["product_deletion"] = ctx["env"].request_product_deletion(wire_field(ctx, "packages")[0]["product_id"])
 
 
 @when("the seller's scheduler sends the delivery report of the media buy it just created")
@@ -100,40 +90,22 @@ def when_scheduler_sends_created_buy_report(ctx: dict) -> None:
     ctx["env"].trigger_scheduled_delivery_report(capture_created_media_buy(ctx))
 
 
-@then(
-    "the scheduled report covers the media buy it just created with zero impressions and zero spend, "
-    "marked partial data, with one advisory naming it"
-)
-def then_scheduled_report_interim(ctx: dict) -> None:
-    """The report the endpoint received: the buy at zero totals, ``partial_data``, and its advisory.
+@then("the scheduled report covers the media buy it just created, with no advisory and no partial data")
+def then_scheduled_report_covers_created_buy(ctx: dict) -> None:
+    """The report the endpoint received covers the buy, with no advisory and ``partial_data`` not set.
 
     Read off the delivered bytes (``delivered_requests``), the report under the envelope's
-    ``result`` (UC-004's reader). The advisory is the terminal persisted-value one, at the buy's
-    row in ``media_buy_deliveries``.
+    ``result`` (UC-004's reader).
     """
-    from tests.bdd.steps.domain.uc004_delivery import _assert_impressions_and_spend, _get_last_webhook_result
+    from tests.bdd.steps.domain.uc004_delivery import _get_last_webhook_result
 
     media_buy_id = ctx["created_media_buy_id"]
     report = _get_last_webhook_result(ctx)
     deliveries = report.get("media_buy_deliveries") or []
-    delivery = deliveries[wire_entry_position(deliveries, "media_buy_deliveries", media_buy_id=media_buy_id)]
-    _assert_impressions_and_spend(
-        delivery.get("totals") or {}, impressions=0, spend=0.0, subject=f"the scheduled report of {media_buy_id!r}"
-    )
-    assert report.get("partial_data") is True, f"the report carries partial_data={report.get('partial_data')!r}"
-    wire_advisory(
-        delivered_advisory_errors(ctx),
-        code="X_PREBID_PERSISTED_VALUE_UNRENDERABLE",
-        recovery="terminal",
-        field="media_buy_deliveries[0]",
-        **{"details.media_buy_id": media_buy_id},
-    )
-
-
-@then("the refusal names the media buy it just created")
-def then_refusal_names_created_buy(ctx: dict) -> None:
-    """The CONFIGURATION_ERROR's details name the created buy, off the wire: the refusal of a buy no ad server reaches."""
-    ctx["result"].assert_wire_error("CONFIGURATION_ERROR", details={"media_buy_id": ctx["created_media_buy_id"]})
+    wire_entry_position(deliveries, "media_buy_deliveries", media_buy_id=media_buy_id)
+    assert not report.get("partial_data"), f"the report carries partial_data={report.get('partial_data')!r}"
+    advisories = delivered_advisory_errors(ctx)
+    assert advisories == [], f"the report carries advisories {advisories!r}"
 
 
 @then("the refusal names the tenant")
@@ -145,12 +117,6 @@ def then_refusal_names_tenant(ctx: dict) -> None:
     """
     details = ctx["result"].wire_error_details("CONFIGURATION_ERROR")
     assert dict(details) == {"tenant_id": ctx["env"].tenant_id}, f"the refusal's details are {details!r}"
-
-
-@then(parsers.parse('the response\'s advisory names the media buy it just created at "{field}"'))
-def then_advisory_names_created_buy(ctx: dict, field: str) -> None:
-    """One advisory in the success response's errors[] names the created buy at *field*, its row, off the wire."""
-    wire_advisory(wire_advisory_errors(ctx), **{"details.media_buy_id": ctx["created_media_buy_id"], "field": field})
 
 
 @then("the delivery report covers the media buy it just created")
@@ -167,8 +133,8 @@ def then_success_errors_carry_no_code(ctx: dict, code: str) -> None:
 
     For CONFIGURATION_ERROR, AdCP 3.2.7 enums/error-code.json: "Wire placement. The deployment
     cannot produce a success artifact, so sellers MUST flip transport-level failure markers". For
-    X_PREBID_PERSISTED_VALUE_UNRENDERABLE, the advisory for a buy no ad server reaches: its
-    absence tells a buy that reached an ad server from one that did not.
+    X_PREBID_PERSISTED_VALUE_UNRENDERABLE, the advisory for a stored value the seller cannot
+    render: its absence says each stored value read.
     """
     codes = [entry.get("code") for entry in wire_advisory_errors(ctx)]
     assert code not in codes, f"a success response carried errors with codes {codes!r}"
@@ -202,13 +168,3 @@ def then_every_package_carries_snapshot(ctx: dict) -> None:
 def given_buyer_is_advertiser(ctx: dict, advertiser_id: str, adapter_type: str) -> None:
     """The buyer's principal maps to *advertiser_id* under *adapter_type*, the key its adapter reads (its id)."""
     ctx["env"].map_principal_to_advertiser(adapter_type, advertiser_id)
-
-
-@then("every package of the media buy it just created answers SNAPSHOT_UNSUPPORTED and carries no snapshot")
-def then_every_package_snapshot_unsupported(ctx: dict) -> None:
-    """Each package of the created buy, on the wire, names SNAPSHOT_UNSUPPORTED and carries no snapshot."""
-    media_buy_id = ctx["created_media_buy_id"]
-    packages = wire_entry(ctx, "media_buys", media_buy_id=media_buy_id)["packages"]
-    assert packages, f"media buy {media_buy_id!r} came back with no packages"
-    answers = {p.get("package_id"): (p.get("snapshot_unavailable_reason"), "snapshot" in p) for p in packages}
-    assert set(answers.values()) == {("SNAPSHOT_UNSUPPORTED", False)}, f"the packages answered {answers!r}"

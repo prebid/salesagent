@@ -68,7 +68,7 @@ class _AssignedPackage:
     """A package as the creative gate reads it: its id, its product and the creatives assigned to it."""
 
     package_id: str
-    product_id: str | None
+    product_id: str
     creative_ids: list[str]
 
 
@@ -136,8 +136,7 @@ def _package_creatives(
 
     The contract is the one each package was booked on. For a buy already stored (the
     approval and the retroactive push), *stored* holds each package's row by package id, and
-    the contract is read off it (``format_resolver.booked_format_contract``),
-    only for a package whose product still exists, as only those are paired. *stored* is None
+    the contract is read off it (``format_resolver.booked_format_contract``). *stored* is None
     only on create, where the buy is being booked now, so the product's contract now IS the
     booking-time one.
     """
@@ -196,7 +195,7 @@ def _assigned_packages(
     packages: Sequence["DBMediaPackage"], assignments: Sequence["CreativeAssignment"]
 ) -> list[_AssignedPackage]:
     """One package per assignment, each with the product its stored row was booked on and the assigned creative."""
-    product_ids = {package.package_id: (package.package_config or {}).get("product_id") for package in packages}
+    product_ids = {package.package_id: package.product_id for package in packages}
     return [_AssignedPackage(a.package_id, product_ids[a.package_id], [a.creative_id]) for a in assignments]
 
 
@@ -496,14 +495,12 @@ def _read_for_packages(
         package = packages[index]
         if cid not in (_get_creative_ids(package) or []):
             continue
+        # A stored package is always paired: it books a product its tenant holds
+        # (fk_media_packages_product). Create's carrier may name no product, or one deleted
+        # while the create runs (``_package_creatives``), and is then read with no declaration.
         verdict = verdict_at.get((index, cid))
         if verdict is not None and not verdict:
             continue
-        if verdict is None and identity.assertion is None:
-            return (
-                f"Creative {cid} (format={identity.label}): no product declaration resolved "
-                f"for package {package.package_id}"
-            )
         declaration = verdict.declaration if verdict is not None else None
         read = read_creative_to_traffic(
             cid,

@@ -31,7 +31,8 @@ class StoredPackage:
     currency: str
     #: The pause state the seller recorded.
     paused: bool
-    product_id: str | None
+    #: The product the package books (the ``product_id`` column).
+    product_id: str
     #: The budget the seller recorded: the ``budget`` column.
     budget: float | None
 

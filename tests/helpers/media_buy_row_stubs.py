@@ -36,13 +36,16 @@ def stub_package_row(**overrides: Any) -> MagicMock:
     name that is not a column raises, which is the point: a stub that quietly accepts
     ``packge_config`` would hand production a MagicMock again.
 
-    A ``package_config`` naming a product, with neither ``formats_to_provide`` nor
-    ``booked_format_contract``, is given the contract a product with no format restriction
-    is booked with (``{"format_ids": []}``): create records one on every package it stores,
-    and ``format_resolver.booked_format_contract`` refuses a stored row without it. Pass
-    ``booked_format_contract`` in ``package_config`` to state another.
+    Every stored package books a product (``fk_media_packages_product``): a ``package_config``
+    naming none names ``FIXTURE_PRODUCT_ID``, and the ``product_id`` column is the one the
+    database computes from it. With neither ``formats_to_provide`` nor
+    ``booked_format_contract``, the row is given the contract a product with no format
+    restriction is booked with (``{"format_ids": []}``): create records one on every package it
+    stores, and ``format_resolver.booked_format_contract`` refuses a stored row without it.
+    Pass ``booked_format_contract`` in ``package_config`` to state another.
     """
     from src.core.format_resolver import BOOKED_FORMAT_CONTRACT
+    from tests.factories.media_buy import FIXTURE_PRODUCT_ID
 
     unknown = set(overrides) - set(_PACKAGE_COLUMNS)
     if unknown:
@@ -50,15 +53,11 @@ def stub_package_row(**overrides: Any) -> MagicMock:
     row = MagicMock()
     for column in _PACKAGE_COLUMNS:
         setattr(row, column, None)
-    row.package_config = {}
     for name, value in overrides.items():
         setattr(row, name, value)
-    config = row.package_config
-    if (
-        config
-        and config.get("product_id")
-        and not config.get("formats_to_provide")
-        and BOOKED_FORMAT_CONTRACT not in config
-    ):
-        row.package_config = {**config, BOOKED_FORMAT_CONTRACT: {"format_ids": []}}
+    config = {"product_id": FIXTURE_PRODUCT_ID, **(row.package_config or {})}
+    if not config.get("formats_to_provide") and BOOKED_FORMAT_CONTRACT not in config:
+        config[BOOKED_FORMAT_CONTRACT] = {"format_ids": []}
+    row.package_config = config
+    row.product_id = config["product_id"]
     return row

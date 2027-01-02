@@ -174,10 +174,10 @@ class MediaBuyUpdateEnv(AdServerStandInMixin, BaseTestEnv):
         _mb_repo.get_package.return_value = stub_package_row(package_config={"paused": False})
 
         # creatives repo: by default every referenced creative "exists" with an
-        # approved status and no format restriction (uow.products.get_by_id
+        # approved status and no format restriction (uow.products.booked_by
         # returns a product without format_ids). Tests that exercise the
         # rejection paths (missing/error/rejected/incompatible) override
-        # get_by_ids or products.get_by_id.
+        # get_by_ids or products.booked_by.
         self._uow_instance.creatives = MagicMock()
 
         def _default_get_by_ids(creative_ids: list[str], principal_id: str) -> list[Any]:
@@ -206,11 +206,22 @@ class MediaBuyUpdateEnv(AdServerStandInMixin, BaseTestEnv):
         self._uow_instance.creatives.get_by_ids.side_effect = _default_get_by_ids
 
         # products repo: default product has no format restriction so the
-        # shared creative-format check is a no-op unless a test overrides it.
+        # shared creative-format check is a no-op unless a test overrides it. Every package
+        # books a product (``booked_by``), so the placement and coverage checks read it too:
+        # it routes no placement and declares no option, as a product with no restriction is
+        # stored, and the package's creative set starts empty.
+        from src.core.format_resolver import format_contract
+
         self._uow_instance.products = MagicMock()
         _default_product = MagicMock()
+        _default_product.product_id = "prod_1"
         _default_product.format_ids = []
+        _default_product.placements = []
+        _default_product.stored_publisher_properties = []
+        _default_product.format_contract = format_contract(format_options=None, format_ids=[])
         self._uow_instance.products.get_by_id.return_value = _default_product
+        self._uow_instance.products.booked_by.return_value = _default_product
+        self._uow_instance.assignments.package_creative_set.return_value = []
 
         self._uow_instance.currency_limits = MagicMock()
         self._uow_instance.__enter__ = MagicMock(return_value=self._uow_instance)

@@ -38,7 +38,6 @@ import logging
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from enum import StrEnum
 from functools import cached_property
 from typing import TYPE_CHECKING, Any, ClassVar, NewType, overload
 
@@ -538,34 +537,15 @@ class BuyGroup:
     media_buy_ids: tuple[str, ...]
 
 
-class UnreachedCause(StrEnum):
-    """Why no adapter reaches a stored buy."""
-
-    #: The seller no longer holds any product the buy's packages book (until #2483 archives
-    #: products instead of deleting them).
-    NO_PRODUCT_HELD = "no_product_held"
-
-
-@dataclass(frozen=True)
-class UnreachedBuy:
-    """A stored buy no adapter reaches, and why: a defect in the seller's store the buyer cannot repair."""
-
-    media_buy_id: str
-    cause: UnreachedCause
-
-
 @dataclass(frozen=True)
 class StoredBuys:
-    """What :class:`BuyAdapters` answers: the groups of work, and the buys no adapter reaches.
+    """What :class:`BuyAdapters` answers: the groups of work, each with its adapter and its buys.
 
-    The factory builds no response. A caller decides what an unreached buy means for it: a
-    single-buy flow refuses it (:meth:`one`), a delivery read reports it with zero metrics and a
-    snapshot read answers ``SNAPSHOT_UNSUPPORTED`` for it, each with the advisory for seller-owned
-    stored state.
+    Every stored buy is in a group: each package books a product its tenant holds, and a booked
+    product cannot be deleted (``fk_media_packages_product``, #2964).
     """
 
     groups: tuple[BuyGroup, ...]
-    unreached: tuple[UnreachedBuy, ...] = ()
     #: The stored buys asked for, in request order; none for a buy being created.
     requested: tuple[str, ...] = ()
 
@@ -573,12 +553,12 @@ class StoredBuys:
         """The one group of work on the single buy asked for, stored or being created.
 
         For update, approval, the push, create and the operations page, which run one flow with
-        one adapter. A stored buy in no group reaches no ad server (its products are gone, or the
-        buy has no row), and is refused here, once, for every single-buy flow. A buy being created
-        always has its products, so its group is always there.
+        one adapter. A stored buy the caller named but the read found no row for is in no group,
+        and is refused here, once, for every single-buy flow. A buy being created always has its
+        products, so its group is always there.
 
         Raises:
-            AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server.
+            AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: no row of the buy was read.
             AdCPInternalError: The buy reached more than one ad-server connection (the ceiling below).
 
         CEILING: one group per buy. RFC #2529 §6 fixes the order: "Step 3 (#2483) groups a buy's
@@ -636,7 +616,7 @@ class BuyAdapters:
         (#1644). The adapter outlives the unit.
 
         Raises:
-            AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: the buy reaches no ad server
+            AdCPPersistedStateError: CONFIGURATION_ERROR, terminal: no row of the buy was read
                 (:meth:`StoredBuys.one`).
             AdCPInternalError: The buy reached more than one ad-server connection.
             AdCPConfigurationError: Its connection's adapter cannot be built.
@@ -669,22 +649,26 @@ class BuyAdapters:
 
         The rows are the caller's, read on this unit of work, whose session loads the packages
         (``MediaBuy.packages``; a read of many buys loads them with the buys) and the products
-        they book, in one read. A buy whose products the seller no longer holds is answered as
-        unreached, so work over many buys goes on for the others. An adapter the seller cannot
-        build refuses the whole work; #2895 answers a snapshot read per package instead.
+        they book, in one read. Each package books a product its tenant holds
+        (``fk_media_packages_product``), and every buy has a package (create_media_buy writes at
+        least one, and migration ``7c4e2a9d1f63`` refused a store holding a buy with none), so
+        every buy is in a group. An adapter the seller cannot build refuses the whole work;
+        #2895 answers a snapshot read per package instead.
 
         Raises:
             AdCPConfigurationError: A connection's adapter cannot be built.
+            AdCPInternalError: A buy holds no package: a row no writer of this seller stores.
         """
         from src.core.database.repositories.media_buy import stored_package_of
 
         assert self._uow.products is not None
         product_ids_of = {
-            buy.media_buy_id: sorted(
-                {product_id for package in buy.packages if (product_id := stored_package_of(package).product_id)}
-            )
+            buy.media_buy_id: sorted({stored_package_of(package).product_id for package in buy.packages})
             for buy in buys
         }
+        empty = sorted(media_buy_id for media_buy_id, product_ids in product_ids_of.items() if not product_ids)
+        if empty:
+            raise AdCPInternalError(internal_detail=RuntimeError(f"media buys {empty} hold no package"))
         held = {
             product.product_id: product
             for product in self._uow.products.list_by_ids(
@@ -695,17 +679,12 @@ class BuyAdapters:
         # naming none reaches buys on every account (sandbox.mdx 3.2.7 :11 "Sandbox is
         # account-level, not per-request").
         sandbox_of = {buy.media_buy_id: bool(buy.account.sandbox) for buy in buys}
-        rows: list[tuple[str | None, Product, bool]] = []
-        unreached: list[UnreachedBuy] = []
-        for media_buy_id, product_ids in product_ids_of.items():
-            products = [held[product_id] for product_id in product_ids if product_id in held]
-            if not products:
-                unreached.append(UnreachedBuy(media_buy_id, UnreachedCause.NO_PRODUCT_HELD))
-                continue
-            rows.extend((media_buy_id, product, sandbox_of[media_buy_id]) for product in products)
-        return StoredBuys(
-            groups=_grouped(self._identity, rows), unreached=tuple(unreached), requested=tuple(product_ids_of)
-        )
+        rows = [
+            (media_buy_id, held[product_id], sandbox_of[media_buy_id])
+            for media_buy_id, product_ids in product_ids_of.items()
+            for product_id in product_ids
+        ]
+        return StoredBuys(groups=_grouped(self._identity, rows), requested=tuple(product_ids_of))
 
     def for_products(self, products: Sequence[Product]) -> StoredBuys:
         """The groups of the products a buy being created names, acting for the request's caller.

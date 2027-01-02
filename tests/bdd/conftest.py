@@ -521,16 +521,16 @@ _XFAIL_TAGS: dict[str, str] = {
     # Given also raised the adapter's flag and the pass rode the adapter arm.
     "T-UC-003-approval-tenant": _UPDATE_TENANT_REVIEW_DIVERGENCE,
     # ── The hold of a changed creative under review reaches nothing (owner ruling 2026-12-23) ──
-    # The hold reaches the ad server through the creative's buys and their products. Both
-    # scenarios grade sync_creatives.mdx v3.2.7 :275 ("The prior revision is not kept serving
-    # during review") in a state where that reaches no ad server: a buy with no product, or no
-    # buy. Each graduates (XPASS strict on all four transports) when its issue lands. No sibling
-    # entry in e2e_rest_known_failures.txt: this strict marker covers e2e_rest too.
-    "T-UC-006-local-gam-change-under-review-held-product-deleted": (
-        "the creative's only buy lost its product, so the hold reaches no adapter and GAM keeps "
-        "serving the prior revision; delete_product lets an operator delete the product of a live "
-        "buy, which it should refuse — prebid/salesagent#2964"
-    ),
+    # The hold reaches the ad server through the creative's buys and their products. The
+    # scenario grades sync_creatives.mdx v3.2.7 :275 ("The prior revision is not kept serving
+    # during review") in a state where that reaches no ad server: a creative with no buy. It
+    # graduates (XPASS strict on all four transports) when its issue lands. No sibling entry in
+    # e2e_rest_known_failures.txt: this strict marker covers e2e_rest too.
+    # Graduated (#2964): T-UC-006-local-gam-change-under-review-held-product-deleted. The state
+    # it named, a buy whose product was deleted, cannot be stored: fk_media_packages_product
+    # refuses deleting a booked product, and the admin route answers ProductBooked. The scenario
+    # is T-UC-006-local-gam-change-under-review-held-product-deletion-refused, which states the
+    # refusal and the hold reaching the line item, graded on every transport (piece 23's run).
     "T-UC-006-local-gam-change-under-review-held-assignment-removed": (
         "the creative was removed from its last package, so the hold reaches no buy and GAM keeps "
         "serving the prior revision; removing an assignment stops the creative on that line item at "
@@ -6606,7 +6606,6 @@ _UC006_WIRED_SCENARIOS = frozenset(
         "T-UC-006-rule-039-inv1",
         "T-UC-006-rule-039-inv1b",
         "T-UC-006-rule-039-inv3",
-        "T-UC-006-rule-039-inv6",
         "T-UC-006-rule-040-inv1",
         "T-UC-006-rule-040-inv2",
         "T-UC-006-rule-040-inv3",

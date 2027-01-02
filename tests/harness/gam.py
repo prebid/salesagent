@@ -391,7 +391,7 @@ class GamSellerMixin:
         # The admin seam, AdminOperatorMixin, which every host env composes.
         def admin_request(self, tenant_id: str, method: str, path: str, **kwargs: Any) -> Any: ...
 
-        def delete_product_as_seller(self, product_id: str) -> None: ...
+        def request_product_deletion(self, product_id: str) -> Any: ...
 
     @realize_e2e(_the_configured_network_answers)
     def _configure_gam_client(self, **network_answers: Any) -> None:
@@ -645,14 +645,12 @@ class GamSellerMixin:
         product: Any,
         status: str,
         principal: Any = None,
-        package_products: Mapping[str, str] | None = None,
     ) -> Any:
         """A buy the seller already booked at its ad server as order *order_id*, whatever the ad server.
 
         The rows the create path leaves: one package per package id of *line_items*, whose
         ``package_config`` carries the order id and that package's line item id. Each package
-        is on *product*, unless *package_products* names another product id for it (one the
-        seller may since have removed). The env's buyer's buy, unless *principal* names another.
+        is on *product*. The env's buyer's buy, unless *principal* names another.
         """
         from datetime import UTC, datetime
 
@@ -662,7 +660,6 @@ class GamSellerMixin:
             principal=principal,
             status=status,
             confirmed_at=datetime.now(UTC),
-            package_products=package_products,
         )
         for package in media_buy.packages:
             package.package_config = {
@@ -714,13 +711,9 @@ class GamSellerMixin:
         package_ids: Sequence[str],
         product: Any,
         principal: Any = None,
-        package_products: Mapping[str, str] | None = None,
         **buy: Any,
     ) -> Any:
-        """The rows a create stores for a buy with those packages, the env's buyer's or *principal*'s.
-
-        Each package is on *product*, or on the product id *package_products* names for it.
-        """
+        """The rows a create stores for a buy with those packages, the env's buyer's or *principal*'s, each on *product*."""
         from datetime import UTC, datetime, timedelta
 
         from tests.factories import MediaBuyFactory
@@ -742,19 +735,13 @@ class GamSellerMixin:
         return MediaBuyFactory(
             tenant=tenant,
             principal=principal or buyer,
-            # The packages book *product*, which the seller holds, and the products
-            # *package_products* names, which it may have removed: none is created here.
-            booked_products=False,
             start_date=starts.date(),
             end_date=ends.date(),
             start_time=starts,
             end_time=ends,
             raw_request={
                 "packages": [
-                    request_package(
-                        product_id=(package_products or {}).get(package_id, product.product_id), package_id=package_id
-                    )
-                    for package_id in package_ids
+                    request_package(product_id=product.product_id, package_id=package_id) for package_id in package_ids
                 ],
                 "account": {"account_id": DEFAULT_TEST_ACCOUNT_ID},
             },
@@ -777,11 +764,15 @@ class GamSellerMixin:
         answer: dict[str, Any] = response.get_json()
         return answer
 
-    def delete_product_of_package_as_seller(self, package_id: str) -> None:
-        """The seller deletes the product package *package_id* books, through the Admin UI's delete route."""
+    def request_deletion_of_package_product(self, package_id: str) -> tuple[str, Any]:
+        """The seller asks the Admin UI's delete route to delete the product package *package_id* books.
+
+        Returns the package's buy and the route's answer.
+        """
         from src.core.database.models import MediaPackage
 
-        self.delete_product_as_seller(self.get_one(MediaPackage, package_id=package_id).package_config["product_id"])
+        package = self.get_one(MediaPackage, package_id=package_id)
+        return package.media_buy_id, self.request_product_deletion(package.product_id)
 
     def _sell_product_through_gam(
         self,

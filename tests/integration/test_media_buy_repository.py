@@ -19,7 +19,7 @@ from tests.factories import CreativeAssignmentFactory
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.principal import plaintext_token_for
 from tests.harness._base import BareIntegrationEnv
-from tests.integration.conftest import make_media_buy, make_package
+from tests.integration.conftest import hold_fixture_product, make_media_buy, make_package
 from tests.utils.database_helpers import delete_tenant, seed_buyer_account, tenant_row_counts, vhost_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -45,6 +45,7 @@ def tenant_a(integration_db):
         )
         session.add(tenant)
         session.commit()
+        hold_fixture_product(session, tenant_id)
     yield tenant_id
     delete_tenant(tenant_id)
 
@@ -63,6 +64,7 @@ def tenant_b(integration_db):
         )
         session.add(tenant)
         session.commit()
+        hold_fixture_product(session, tenant_id)
     yield tenant_id
     delete_tenant(tenant_id)
 
@@ -118,8 +120,8 @@ def seed_data(tenant_a, tenant_b, principal_a, principal_b):
         session.flush()
 
         # Tenant A packages (for mb_a1)
-        pkg_a1_1 = make_package("mb_a1", "pkg_a1_1")
-        pkg_a1_2 = make_package("mb_a1", "pkg_a1_2")
+        pkg_a1_1 = make_package("mb_a1", "pkg_a1_1", tenant_id=tenant_a)
+        pkg_a1_2 = make_package("mb_a1", "pkg_a1_2", tenant_id=tenant_a)
         session.add_all([pkg_a1_1, pkg_a1_2])
 
         # Tenant B media buys
@@ -128,7 +130,7 @@ def seed_data(tenant_a, tenant_b, principal_a, principal_b):
         session.flush()
 
         # Tenant B packages
-        pkg_b1_1 = make_package("mb_b1", "pkg_b1_1")
+        pkg_b1_1 = make_package("mb_b1", "pkg_b1_1", tenant_id=tenant_b)
         session.add(pkg_b1_1)
 
         session.commit()

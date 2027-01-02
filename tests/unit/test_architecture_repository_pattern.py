@@ -380,10 +380,6 @@ INTEGRATION_SESSION_ADD_ALLOWLIST = {
     ("tests/integration/test_pricing_helpers.py", "test_multiple_products_with_pricing"),
     # tests/integration/test_product_deletion.py (test_tenant_and_products migrated to factories)
     ("tests/integration/test_product_deletion.py", "setup_super_admin_config"),
-    ("tests/integration/test_product_deletion.py", "test_delete_product_with_active_media_buy"),
-    ("tests/integration/test_product_deletion.py", "test_delete_product_with_pending_media_buy"),
-    ("tests/integration/test_product_deletion.py", "test_delete_product_with_completed_media_buy_allowed"),
-    ("tests/integration/test_product_deletion.py", "test_delete_multiple_products_different_statuses"),
     # tests/integration/test_schema_database_mapping.py
     ("tests/integration/test_schema_database_mapping.py", "test_database_field_access_validation"),
     ("tests/integration/test_schema_database_mapping.py", "test_schema_to_database_conversion_safety"),
@@ -963,11 +959,7 @@ GET_DB_SESSION_IN_TESTS_ALLOWLIST: set[tuple[str, str]] = {
     ),
     ("tests/integration/test_product_delete_with_pricing.py", "test_product_deletion_with_pricing_options"),
     ("tests/integration/test_product_deletion.py", "setup_super_admin_config"),
-    ("tests/integration/test_product_deletion.py", "test_delete_multiple_products_different_statuses"),
     ("tests/integration/test_product_deletion.py", "test_delete_product_success"),
-    ("tests/integration/test_product_deletion.py", "test_delete_product_with_active_media_buy"),
-    ("tests/integration/test_product_deletion.py", "test_delete_product_with_completed_media_buy_allowed"),
-    ("tests/integration/test_product_deletion.py", "test_delete_product_with_pending_media_buy"),
     ("tests/integration/test_product_deletion_with_trigger.py", "test_product_deletion_cascades_pricing_options"),
     ("tests/integration/test_product_deletion_with_trigger.py", "test_product_deletion_with_multiple_pricing_options"),
     (

@@ -97,6 +97,8 @@ class _PackageData:
 
     media_buy_id: str
     package_id: str
+    # A key into the tenant's products (fk_media_packages_product).
+    product_id: str
     package_config: dict | None
     budget: Decimal | None
     bid_price: Decimal | None
@@ -125,7 +127,6 @@ from src.core.schemas import (
     SnapshotUnavailableReason,
     Targeting,
     persisted_value_advisory,
-    unreached_buy_advisories,
 )
 from src.core.schemas._pinned_fields import revision_minimum
 
@@ -196,32 +197,22 @@ def _get_media_buys_impl(
         )
 
         # The buys grouped by their ad-server connection, each group with its adapter, read on this
-        # unit's session, and only when the buyer asked for snapshots. A buy the seller can no
-        # longer reach is reported in errors[] with the advisory for seller-owned stored state,
-        # and its packages answer SNAPSHOT_UNSUPPORTED: AdCP 3.2
-        # enums/snapshot-unavailable-reason.json, "The seller platform does not support delivery
-        # snapshots for this entity". An adapter the seller cannot build refuses the whole read;
-        # #2895 answers that per package instead.
+        # unit's session, and only when the buyer asked for snapshots. An adapter the seller cannot
+        # build refuses the whole read; #2895 answers that per package instead.
         stored = (
             BuyAdapters(identity, uow).of([row for row, _ in target_rows])
             if req.include_snapshot
             else StoredBuys(groups=())
-        )
-        unsupported_buys = {unreached.media_buy_id for unreached in stored.unreached}
-        # Each unreached buy is listed at its position: media_buys[i] follows target_media_buys.
-        row_advisories.extend(
-            unreached_buy_advisories(
-                (media_buy_id, f"media_buys[{index}]")
-                for index, media_buy_id in enumerate(all_media_buy_ids)
-                if media_buy_id in unsupported_buys
-            )
         )
 
     # Get snapshots from adapter if requested
     snapshot_data: dict[str, dict[str, Snapshot | None]] = {}  # media_buy_id -> package_id -> Snapshot
 
     # One snapshot read per group, over the packages of the group's buys. An adapter with no
-    # realtime reporting answers SNAPSHOT_UNSUPPORTED for its buys' packages.
+    # realtime reporting answers SNAPSHOT_UNSUPPORTED for its buys' packages: AdCP 3.2
+    # enums/snapshot-unavailable-reason.json, "The seller platform does not support delivery
+    # snapshots for this entity".
+    unsupported_buys: set[str] = set()
     packages_by_media_buy = {buy.media_buy_id: buy.packages for buy in target_media_buys}
     for group in stored.groups:
         if not group.adapter.capabilities.supports_realtime_reporting:
@@ -326,7 +317,7 @@ def _get_media_buys_impl(
                     package_id=pkg_id,
                     budget=float(pkg.budget) if pkg.budget is not None else None,
                     bid_price=float(pkg.bid_price) if pkg.bid_price is not None else None,
-                    product_id=_blob("product_id"),
+                    product_id=pkg.product_id,
                     start_time=_blob("start_time"),
                     end_time=_blob("end_time"),
                     paused=_blob("paused"),
@@ -542,6 +533,7 @@ def _fetch_target_media_buys(
                         _PackageData(
                             media_buy_id=pkg.media_buy_id,
                             package_id=pkg.package_id,
+                            product_id=pkg.product_id,
                             package_config=pkg.package_config,
                             budget=pkg.budget,
                             bid_price=pkg.bid_price,

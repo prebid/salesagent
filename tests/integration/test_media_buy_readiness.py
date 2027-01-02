@@ -12,9 +12,9 @@ from src.admin.services.media_buy_readiness_service import MediaBuyReadinessServ
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative, CreativeAssignment, MediaBuy, MediaPackage, Principal, Tenant
 from tests.factories import stamp_format_identity
-from tests.factories.media_buy import bare_package_row
+from tests.factories.media_buy import bare_package_row, ensure_booked_product
 from tests.factories.principal import plaintext_token_for
-from tests.utils.database_helpers import seed_buyer_account, vhost_for
+from tests.utils.database_helpers import bind_factories_to_session, seed_buyer_account, vhost_for
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
@@ -73,6 +73,12 @@ def test_principal(integration_db, test_tenant):
             delete(Principal).where(Principal.tenant_id == test_tenant, Principal.principal_id == principal_id)
         )
         session.commit()
+
+
+def _hold_product(session, tenant_id: str, product_id: str = "prod_1") -> None:
+    """The tenant holds *product_id*, which a package row books (``fk_media_packages_product``)."""
+    with bind_factories_to_session(session):
+        ensure_booked_product(session, session.get(Tenant, tenant_id), product_id)
 
 
 class TestMediaBuyReadinessService:
@@ -137,6 +143,9 @@ class TestMediaBuyReadinessService:
                 raw_request={"packages": [{"package_id": "pkg_1", "product_id": "prod_1"}]},
             )
             session.add(media_buy)
+            # Readiness counts the buy's package rows, which create_media_buy writes beside the request.
+            _hold_product(session, test_tenant)
+            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1", "prod_1"))
             session.commit()
 
         # Check readiness
@@ -149,6 +158,7 @@ class TestMediaBuyReadinessService:
 
         # Cleanup
         with get_db_session() as session:
+            session.execute(delete(MediaPackage).where(MediaPackage.media_buy_id == media_buy_id))
             session.execute(delete(MediaBuy).where(MediaBuy.media_buy_id == media_buy_id))
             session.commit()
 
@@ -212,7 +222,8 @@ class TestMediaBuyReadinessService:
             )
             session.add(media_buy)
             # An assignment's package is a foreign key to the buy's own package rows.
-            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1"))
+            _hold_product(session, test_tenant)
+            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1", "prod_1"))
             session.flush()  # Ensure media buy exists before creating creative assignment
 
             # Create approved creative
@@ -279,7 +290,8 @@ class TestMediaBuyReadinessService:
             )
             session.add(media_buy)
             # An assignment's package is a foreign key to the buy's own package rows.
-            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1"))
+            _hold_product(session, test_tenant)
+            media_buy.packages.append(bare_package_row(media_buy_id, "pkg_1", "prod_1"))
             session.flush()  # Ensure media buy exists before creating creative assignment
 
             # Create approved creative

@@ -102,10 +102,7 @@ class MediaBuyReadinessService:
                     "gam_line_items_ready": 0,
                 }
 
-            # Extract packages from raw_request
-            raw_request = media_buy.raw_request or {}
-            packages = raw_request.get("packages", [])
-            packages_total = len(packages)
+            packages_total = len(repo.get_packages(media_buy_id))
 
             # Get creative assignments for this media buy
             from typing import cast

@@ -14,13 +14,7 @@ from src.services.targeting_capabilities import validate_property_targeting_allo
 
 
 class TestValidatePropertyTargetingAllowed:
-    """Regression coverage for validate_property_targeting_allowed.
-
-    Specifically guards against the None-product crash: the update path loads
-    the product from the DB and can legitimately get None (deleted product
-    referenced by an existing package), so the validator must not assume the
-    product attribute is accessible.
-    """
+    """Regression coverage for validate_property_targeting_allowed."""
 
     def _make_product(self, *, product_id: str = "prod_1", allowed: bool = False):
         """Minimal stand-in for the Product ORM row — only the attrs the validator reads."""
@@ -28,22 +22,6 @@ class TestValidatePropertyTargetingAllowed:
 
     def _make_overlay_with_property_list(self) -> Targeting:
         return Targeting(property_list={"agent_url": "https://gov.example", "list_id": "v1"})
-
-    def test_product_none_returns_none_not_crash(self):
-        """N1 regression: None product must not raise AttributeError.
-
-        Reachable when an admin deletes a product referenced by an existing
-        package, and the buyer then calls update_media_buy with property_list.
-        The validator must let the not-found error surface from a separate
-        path rather than crashing with a 500.
-        """
-        # Pre-fix: this raised AttributeError accessing product.product_id
-        result = validate_property_targeting_allowed(None, self._make_overlay_with_property_list())
-        assert result is None
-
-    def test_product_none_with_overlay_none_returns_none(self):
-        """Defensive: both args None must also be safe."""
-        assert validate_property_targeting_allowed(None, None) is None
 
     def test_overlay_none_returns_none(self):
         """No targeting overlay → no violation regardless of product flag."""

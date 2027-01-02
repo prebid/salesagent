@@ -25,6 +25,7 @@ from src.core.database.models import (
     MediaBuy,
     MediaPackage,
     PersistedMediaBuyStatus,
+    Product,
 )
 from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.errors.details import EntityRefDetails
@@ -94,7 +95,7 @@ def stored_package_of(package: MediaPackage) -> StoredPackage:
         pricing_model=str(pricing.get("pricing_model") or "cpm").lower(),
         currency=pricing.get("currency") or "USD",
         paused=bool(config.get("paused", False)),
-        product_id=config.get("product_id"),
+        product_id=package.product_id,
         budget=float(package.budget) if package.budget is not None else None,
     )
 
@@ -290,7 +291,7 @@ class MediaBuyRepository(SessionEffectsMixin):
         The buy's one package collection: a unit reads and writes a buy's packages through it,
         so a package written on the unit is in every later read, and an in-place change to a
         package is a change to the collection's row. Tenant isolation is the buy's
-        (:meth:`get_by_id`): ``MediaPackage`` has no ``tenant_id`` column.
+        (:meth:`get_by_id`), and a package is on its buy's tenant (``fk_media_packages_media_buy``).
         """
         buy = self.get_by_id(media_buy_id)
         return [] if buy is None else list(buy.packages)
@@ -298,6 +299,26 @@ class MediaBuyRepository(SessionEffectsMixin):
     def get_stored_packages(self, media_buy_id: str) -> list[StoredPackage]:
         """Every package of the buy as an adapter reads it (``stored_package_of``)."""
         return [stored_package_of(package) for package in self.get_packages(media_buy_id)]
+
+    def products_of(self, media_buy_id: str) -> list[Product]:
+        """The product each package of the buy books, in package id order, read off the package rows.
+
+        The one answer to "which products does this buy book": the stored request
+        (``MediaBuy.raw_request``) is what the buyer sent at creation, which an update that
+        changes packages leaves behind. Every package books a product its tenant holds
+        (``fk_media_packages_product``), so there is one per package.
+        """
+        return list(
+            self._session.scalars(
+                select(Product)
+                .join(
+                    MediaPackage,
+                    and_(MediaPackage.tenant_id == Product.tenant_id, MediaPackage.product_id == Product.product_id),
+                )
+                .where(MediaPackage.tenant_id == self._tenant_id, MediaPackage.media_buy_id == media_buy_id)
+                .order_by(MediaPackage.package_id)
+            ).all()
+        )
 
     def buy_packages_of_creative(
         self, creative_id: str, principal_id: str, *, account_id: str | None = None
@@ -410,6 +431,23 @@ class MediaBuyRepository(SessionEffectsMixin):
                     MediaBuy.tenant_id == self._tenant_id,
                     MediaBuy.status.in_(statuses),
                 )
+            ).all()
+        )
+
+    def buys_booking(self, product_id: str) -> list[MediaBuy]:
+        """The tenant's buys, in any status, with a package that books *product_id*, oldest first.
+
+        Read off the package rows (``MediaPackage.product_id``, the foreign key that keeps a booked
+        product from being deleted), never the stored request.
+        """
+        booking = select(MediaPackage.media_buy_id).where(
+            MediaPackage.tenant_id == self._tenant_id, MediaPackage.product_id == product_id
+        )
+        return list(
+            self._session.scalars(
+                select(MediaBuy)
+                .where(MediaBuy.tenant_id == self._tenant_id, MediaBuy.media_buy_id.in_(booking))
+                .order_by(MediaBuy.created_at, MediaBuy.media_buy_id)
             ).all()
         )
 

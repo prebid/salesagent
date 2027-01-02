@@ -558,8 +558,8 @@ def _stored_packages(uow: "MediaBuyUoW", media_buy_id: str) -> list[StoredPackag
 
 def _package_product(
     uow: "MediaBuyUoW", media_buy_id: str, package_id: str, pkg_index: int
-) -> "tuple[DBProduct | None, FormatContract | None]":
-    """The product a held package was bought on and the contract it was booked on; (None, None) when it names none.
+) -> "tuple[DBProduct, FormatContract]":
+    """The product a held package was bought on and the contract it was booked on.
 
     One lookup for the three branches that replace a package's creatives: each grades the
     creatives against this contract and then asks whether the package is still covered. The
@@ -576,9 +576,7 @@ def _package_product(
     package = uow.media_buys.get_package_or_raise(
         media_buy_id, package_id, field=package_field_path("package_id", pkg_index)
     )
-    product_id = package.package_config.get("product_id") if package.package_config else None
-    product = uow.products.get_by_id(product_id) if product_id else None
-    return product, booked_format_contract(package) if product is not None else None
+    return uow.products.booked_by(package), booked_format_contract(package)
 
 
 def _validate_creatives_for_assignment(
@@ -586,8 +584,8 @@ def _validate_creatives_for_assignment(
     *,
     uow: "MediaBuyUoW",
     principal_id: str,
-    product: "DBProduct | None",
-    contract: "FormatContract | None",
+    product: "DBProduct",
+    contract: "FormatContract",
     field: str,
     product_name: str | None = None,
 ) -> None:
@@ -622,10 +620,8 @@ def _validate_creatives_for_assignment(
         creative_ids: Creative IDs referenced by the package update.
         uow: Tenant-scoped unit of work exposing ``creatives``.
         principal_id: The requesting buyer's principal (from ResolvedIdentity).
-        product: The package's product ORM record (or ``None`` if the package
-            has no resolvable product, in which case the format check is skipped).
-        contract: The format contract the package was booked on, set whenever
-            ``product`` is (``_package_product``).
+        product: The package's product ORM record (``_package_product``).
+        contract: The format contract the package was booked on (``_package_product``).
         field: JSON pointer to the array parameter the ids came from — the two
             callers pass different ones (``packages[i].creative_ids`` vs
             ``packages[i].creative_assignments``), and the spec asks the pointer
@@ -682,9 +678,6 @@ def _validate_creatives_for_assignment(
         )
 
     # (c) Format satisfaction against the package's product.
-    if product is None:
-        return  # No product — no format restriction.
-
     display_name = product_name or getattr(product, "name", None) or getattr(product, "product_id", "")
 
     # THE ONE satisfaction function, which this path, the two create gates and the
@@ -696,7 +689,6 @@ def _validate_creatives_for_assignment(
     # it. ``creative_satisfies`` reads both arms off the contract and decides which lane applies.
     # The contract is the one the package was booked on (``_package_product``), not the product
     # as it is now.
-    assert contract is not None, "a package on a product has the contract it was booked on"
     first_refusal: FormatSatisfaction | None = None
     incompatible: list[str] = []
     for creative in creatives_list:
@@ -1063,7 +1055,6 @@ def _update_media_buy_impl(
             # it, before any write it guards (#1644, #2647). The step's result is still recorded
             # inside the unit, after the last write: on the thread whose cached ContextManager
             # session is the unit's session, that record commits and closes it (#2682).
-            # A buy whose products the seller no longer holds is refused by ``StoredBuys.one``.
             adapter = BuyAdapters(identity, uow).of([_current_mb]).one().adapter
             today = date.today()
 
@@ -1112,11 +1103,9 @@ def _update_media_buy_impl(
                     media_package = uow.media_buys.get_package(req.media_buy_id, pkg_update.package_id)
                     if media_package is None:
                         continue
-                    package_product_id = (media_package.package_config or {}).get("product_id")
-                    if not package_product_id:
-                        continue
-                    product = uow.products.get_by_id(package_product_id)
-                    violation = validate_property_targeting_allowed(product, pkg_update.targeting_overlay)
+                    violation = validate_property_targeting_allowed(
+                        uow.products.booked_by(media_package), pkg_update.targeting_overlay
+                    )
                     if violation:
                         property_targeting_violations.append(violation)
                 raise_if_property_targeting_violations(property_targeting_violations)
@@ -1473,7 +1462,7 @@ def _update_media_buy_impl(
                                 all_requested_placement_ids.update(ca.placement_ids)
 
                         # Judged against the package's product, read once above (ca_product).
-                        if all_requested_placement_ids and ca_product is not None:
+                        if all_requested_placement_ids:
                             if ca_product.placements:
                                 available_placement_ids: set[str] = {
                                     str(p.get("placement_id")) for p in ca_product.placements if p.get("placement_id")

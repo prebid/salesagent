@@ -62,6 +62,8 @@ from tests.factories import (
     TenantFactory,
     UserFactory,
 )
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
+from tests.factories.media_buy import request_package
 from tests.factories.mint import mint_id
 from tests.harness.admin_accounts import AdminAccountEnv
 from tests.harness.admin_client import AdminResponse
@@ -178,7 +180,7 @@ class TargetTenant(NamedTuple):
     principal_name: str
     products_payload: list[dict[str, str]]
     media_buy_id: str
-    #: The product id the buy's request packages name: one the tenant's own catalogue does not hold.
+    #: The product id the buy's packages book: the tenant's catalogue product.
     media_buy_product_id: str
 
 
@@ -296,8 +298,12 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 # Only the principal id is set: PrincipalFactory derives token_hash/token_prefix
                 # from it (tests/factories/principal.py), so a unique id is a unique credential.
                 principal__principal_id=mint_id("principal"),
-                # The tenant does not hold the product the buy names (asserted below).
-                booked_products=False,
+                # The buy books the tenant's catalogue product: a package names a product its
+                # tenant holds (fk_media_packages_product, #2964).
+                raw_request={
+                    "packages": [request_package(product_id=product.product_id)],
+                    "account": {"account_id": DEFAULT_TEST_ACCOUNT_ID},
+                },
             )
             _seed_member(tenant, OTHER_MEMBER_EMAIL, role=NON_MATCHING_ROW_ROLE)
             products_payload = [
@@ -309,7 +315,6 @@ class AdminTenantScopingEnv(AdminAccountEnv):
                 }
             ]
             (package,) = buy.raw_request["packages"]
-            assert package["product_id"] != product.product_id, "the buy must name a product id the tenant lacks"
             self._target = TargetTenant(
                 tenant.tenant_id,
                 buy.principal.principal_id,

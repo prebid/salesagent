@@ -128,15 +128,19 @@ def persisted_request_packages(packages: Iterable[dict[str, Any]]) -> list[dict[
     return [pkg for pkg in packages if pkg.get("package_id")]
 
 
-def package_rows_for(media_buy_id: str, packages: Iterable[dict[str, Any]]) -> list[MediaPackage]:
+def package_rows_for(
+    media_buy_id: str, packages: Iterable[dict[str, Any]], *, tenant_id: str | None = None
+) -> list[MediaPackage]:
     """The unpersisted ``MediaPackage`` rows a buy's request *packages* are stored as.
 
     The rows ``MediaBuyFactory`` persists for the same packages, built by the same
     ``MediaPackageFactory`` and left unpersisted. For unit tests whose mocked repository
-    hands the delivery service a buy's rows.
+    hands the delivery service a buy's rows, and for a fixture that adds them itself, which
+    names the buy's *tenant_id* (``fk_media_packages_media_buy``).
     """
+    tenant = {"tenant_id": tenant_id} if tenant_id is not None else {}
     return [
-        MediaPackageFactory.build(media_buy_id=media_buy_id, package_id=pkg["package_id"], source_package=pkg)
+        MediaPackageFactory.build(media_buy_id=media_buy_id, package_id=pkg["package_id"], source_package=pkg, **tenant)
         for pkg in persisted_request_packages(packages)
     ]
 
@@ -173,18 +177,19 @@ def booked_on(package_config: dict[str, Any], product: Any) -> dict[str, Any]:
     return {**package_config, BOOKED_FORMAT_CONTRACT: booked_contract_record(product.format_contract)}
 
 
-def bare_package_row(media_buy_id: str, package_id: str) -> MediaPackage:
-    """The unpersisted row of a package that carries only its id, for a buy built outside ``MediaBuyFactory``.
+def bare_package_row(media_buy_id: str, package_id: str, product_id: str = FIXTURE_PRODUCT_ID) -> MediaPackage:
+    """The unpersisted row of a package that carries only its id and its product, for a buy built outside ``MediaBuyFactory``.
 
     For the fixtures that build a buy row by hand and name a package its request carries
     with no pricing option, which ``package_rows_for`` refuses. Appended to the buy's
-    ``packages``, it is persisted with the buy, so an assignment can name it.
+    ``packages``, it is persisted with the buy, so an assignment can name it; persisted, it
+    books *product_id*, which the tenant must hold (``fk_media_packages_product``).
     """
     return MediaPackageFactory.build(
         media_buy_id=media_buy_id,
         package_id=package_id,
         source_package={"package_id": package_id},
-        package_config={"package_id": package_id},
+        package_config={"package_id": package_id, "product_id": product_id},
     )
 
 
@@ -324,6 +329,26 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
         seed_default_account(obj.tenant_id, obj.principal_id)
 
     @factory.post_generation
+    def booked_products(obj, create, extracted, **kwargs):  # noqa: N805 — factory_boy hook signature
+        """Store each product the buy's packages book, when the tenant does not hold it yet.
+
+        A buy production created books products its tenant sells, and a package row names its
+        product by a foreign key (``fk_media_packages_product``, #2964), so this runs before
+        ``persisted_packages``. Each stored product carries the pricing options its packages
+        name, since a product the catalog offers has at least one.
+        """
+        session = MediaBuyFactory._meta.sqlalchemy_session
+        if not create or session is None:
+            return
+        option_ids_by_product: dict[str, set[str]] = {}
+        for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
+            option_ids = option_ids_by_product.setdefault(package.get("product_id", FIXTURE_PRODUCT_ID), set())
+            if package.get("pricing_option_id"):
+                option_ids.add(package["pricing_option_id"])
+        for product_id, option_ids in option_ids_by_product.items():
+            ensure_booked_product(session, obj.tenant, product_id, option_ids)
+
+    @factory.post_generation
     def persisted_packages(obj, create, extracted, **kwargs):  # noqa: N805 — factory_boy hook signature
         """Materialize the ``MediaPackage`` row each persisted request package names.
 
@@ -343,42 +368,30 @@ class MediaBuyFactory(factory.alchemy.SQLAlchemyModelFactory):
         for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
             MediaPackageFactory(media_buy=obj, package_id=package["package_id"])
 
-    @factory.post_generation
-    def booked_products(obj, create, extracted, **kwargs):  # noqa: N805 — factory_boy hook signature
-        """Store each product the buy's packages book, when the tenant does not hold it yet.
 
-        A buy production created books products its tenant sells, and every call on a booked
-        buy reaches its ad server through those products (``adapter_factory.BuyAdapters``,
-        #2523). A factory buy naming a product the
-        tenant does not hold is a shape production cannot produce. Each stored product carries
-        the pricing options its packages name, since a product the catalog offers has at least
-        one. Runs after ``persisted_packages``, so the package rows are as before.
-        ``booked_products=False`` leaves the products out.
-        """
-        session = MediaBuyFactory._meta.sqlalchemy_session
-        if not create or extracted is False or session is None:
-            return
-        from src.core.database.models import Product
-        from tests.factories.product import priced_product
+def ensure_booked_product(session: Any, tenant: Any, product_id: str, option_ids: Iterable[str] = ()) -> None:
+    """Store *product_id* for *tenant*, priced with the options *option_ids* name, when the tenant does not hold it.
 
-        option_ids_by_product: dict[str, set[str]] = {}
-        for package in persisted_request_packages((obj.raw_request or {}).get("packages", [])):
-            option_ids = option_ids_by_product.setdefault(package.get("product_id", FIXTURE_PRODUCT_ID), set())
-            if package.get("pricing_option_id"):
-                option_ids.add(package["pricing_option_id"])
-        for product_id, option_ids in option_ids_by_product.items():
-            if session.get(Product, (obj.tenant_id, product_id)) is not None:
-                continue
-            options = [option for option in map(pricing_option_for, sorted(option_ids)) if option is not None]
-            priced_product(
-                obj.tenant,
-                product_id=product_id,
-                pricing_options=[
-                    {"pricing_model": option.pricing_model, "currency": option.currency, "is_fixed": option.is_fixed}
-                    for option in options
-                ]
-                or [{}],
-            )
+    The one writer of a fixture package's product: a package row books a product its tenant
+    holds (``fk_media_packages_product``, #2964), so ``MediaBuyFactory`` and
+    ``MediaPackageFactory`` store the product before the row. A product the catalog offers has
+    at least one pricing option, so one with none named gets the factory's default.
+    """
+    from src.core.database.models import Product
+    from tests.factories.product import priced_product
+
+    if session.get(Product, (tenant.tenant_id, product_id)) is not None:
+        return
+    options = [option for option in map(pricing_option_for, sorted(option_ids)) if option is not None]
+    priced_product(
+        tenant,
+        product_id=product_id,
+        pricing_options=[
+            {"pricing_model": option.pricing_model, "currency": option.currency, "is_fixed": option.is_fixed}
+            for option in options
+        ]
+        or [{}],
+    )
 
 
 def _ensure_default_account(tenant_id: str) -> str:
@@ -437,8 +450,24 @@ class MediaPackageFactory(UpdatedInPlaceMixin, ParentRowsFactory):
     @classmethod
     def _create(cls, model_class, *args, **kwargs):
         session = cls._meta.sqlalchemy_session
-        if session is not None and "package_config" in kwargs:
-            kwargs["package_config"] = _with_booked_contract(session, kwargs)
+        if session is not None:
+            # A package is on its buy's tenant (fk_media_packages_media_buy), which
+            # MediaBuy.packages copies when production appends a row; a factory row is
+            # added on its own, so it copies the tenant here. It books a product its tenant
+            # holds (fk_media_packages_product), stored first.
+            media_buy = kwargs.get("media_buy") or session.get(MediaBuy, kwargs["media_buy_id"])
+            kwargs.setdefault("tenant_id", media_buy.tenant_id)
+            if "package_config" in kwargs and "product_id" not in (kwargs["package_config"] or {}):
+                kwargs["package_config"] = {"product_id": FIXTURE_PRODUCT_ID, **(kwargs["package_config"] or {})}
+            config = kwargs.get("package_config") or {}
+            ensure_booked_product(
+                session,
+                media_buy.tenant,
+                config.get("product_id", FIXTURE_PRODUCT_ID),
+                [config["pricing_option_id"]] if config.get("pricing_option_id") else (),
+            )
+            if "package_config" in kwargs:
+                kwargs["package_config"] = _with_booked_contract(session, kwargs)
         return super()._create(model_class, *args, **kwargs)
 
     class Params:

@@ -33,7 +33,6 @@ from src.core.adapter_factory import Adapter, stored_connection
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import (
-    PersistedMediaBuyStatus,
     PricingOption,
     Product,
     ProductInventoryMapping,
@@ -61,7 +60,7 @@ from src.core.helpers.publisher_property_helpers import (
     publisher_tag_selection,
     selection_digest,
 )
-from src.core.operator_errors import FormIssue, InvalidFormInput, RecordNotFound
+from src.core.operator_errors import FormIssue, InvalidFormInput, RecordNotFound, StateConflict
 from src.core.publisher_format_catalog import (
     PublisherCatalog,
     format_declarations_type,
@@ -75,6 +74,12 @@ logger = logging.getLogger(__name__)
 
 # Create Blueprint
 products_bp = Blueprint("products", __name__)
+
+
+class ProductBooked(StateConflict):
+    """A product a media buy books is not deleted; *details* name a buy, and the text carries the count for the log."""
+
+    MESSAGE = "Cannot delete a product that a media buy books"
 
 
 #: Why GAM cannot take a product's custom targeting, as the product forms say it.
@@ -1937,58 +1942,20 @@ def delete_product(tenant_id, product_id):
         # Store product name for response
         product_name = product.name
 
-        # Check if product is used in any active media buys
-        mb_repo = MediaBuyRepository(db_session, tenant_id)
-        # SCHEDULED is here because a buy whose flight window has not opened yet is
-        # still a live commitment: the seller has agreed to run it, and deleting the
-        # product underneath it breaks a buy that has not had its chance to deliver.
-        # It became reachable when the admin approval routes started writing the
-        # resolved flight-window status -- a pre-window buy used to land `active`
-        # (and so was protected by that member) and now lands `scheduled`.
-        #
-        # Listed explicitly rather than reusing models._SELLER_COMMITTED_STATUSES,
-        # although that set is a near-match and the resemblance is a trap: it also
-        # contains COMPLETED and CANCELED. A finished or cancelled buy must NOT
-        # block product deletion -- it has no future delivery to protect -- so
-        # adopting the set would silently make products undeletable forever.
-        # The correct membership rule for THIS guard is "could still deliver".
-        active_buys = mb_repo.list_by_statuses(
-            [
-                PersistedMediaBuyStatus.PENDING,
-                PersistedMediaBuyStatus.SCHEDULED,
-                PersistedMediaBuyStatus.ACTIVE,
-                PersistedMediaBuyStatus.PAUSED,
-            ]
-        )
+        # A product any buy books, in any status, is not deleted: the buy reaches its ad server
+        # through it, for updates, delivery and creative holds alike, and a completed buy still
+        # reports its delivery. fk_media_packages_product holds the same rule in the database;
+        # this answers it before the delete reaches the key. Retiring a product without deleting
+        # it is #2483's archival.
+        booking = MediaBuyRepository(db_session, tenant_id).buys_booking(product_id)
+        if booking:
+            raise ProductBooked(
+                f"Product {product_id} is booked by {len(booking)} media buy(s)",
+                details=[f"Media buy {booking[0].media_buy_id} books this product"],
+            )
 
-        # Check if any active media buys reference this product
-        for buy in active_buys:
-            # Check both config (legacy) and raw_request (current) fields for backward compatibility
-            config_product_ids = []
-            try:
-                # Legacy field: may not exist on older MediaBuy records
-                config_data = getattr(buy, "config", None)
-                if config_data:
-                    config_product_ids = config_data.get("product_ids", [])
-            except (AttributeError, TypeError):
-                pass
-
-            # Current field: should always exist
-            raw_request_product_ids = (buy.raw_request or {}).get("product_ids", [])
-            all_product_ids = config_product_ids + raw_request_product_ids
-
-            if product_id in all_product_ids:
-                return (
-                    jsonify(
-                        {
-                            "error": f"Cannot delete product '{product_name}' - it is used in active media buy '{buy.media_buy_id}'"
-                        }
-                    ),
-                    400,
-                )
-
-        # Every foreign key that references products (pricing options, inventory mappings,
-        # publisher selections, variants) is ON DELETE CASCADE.
+        # Every other foreign key that references products (pricing options, inventory
+        # mappings, publisher selections, variants) is ON DELETE CASCADE.
         db_session.delete(product)
         db_session.commit()
 

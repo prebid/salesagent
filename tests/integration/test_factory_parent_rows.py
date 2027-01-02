@@ -28,13 +28,23 @@ from tests.factories import (
     TenantFactory,
 )
 from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
-from tests.factories.media_buy import request_package
+from tests.factories.media_buy import FIXTURE_PRODUCT_ID, request_package
 from tests.harness._base import IntegrationEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
 
 #: A row as the snapshot records it: its model's name and its primary key.
 RowKey = tuple[str, tuple[Any, ...]]
+
+#: The models a product factory adds beside its Product row: its pricing options, and the
+#: publisher rows its selections need.
+_PRODUCT_FACTORY_MODELS = {
+    "PricingOption",
+    "Publisher",
+    "PublisherProperty",
+    "PublisherFormatOption",
+    "ProductPublisherSelection",
+}
 
 
 @dataclass(frozen=True)
@@ -236,11 +246,10 @@ def test_a_parent_passed_as_an_object_supplies_its_ids(world):
 def test_a_media_buy_in_a_new_tenant_adds_only_its_own_rows(world):
     """#2658's probe as the issue ran it: the buy's tenant and default account are new as well."""
     before = _rows(world)
-    # The product the buy books, and the publisher rows that product carries, are the product
-    # factory's to grade; booking it is left out here so the probe stays on the parents.
-    buy = MediaBuyFactory(booked_products=False)
+    buy = MediaBuyFactory()
     tenant_id, principal_id = buy.tenant_id, buy.principal_id
-    assert _rows(world) - before == {
+    added = _rows(world) - before
+    parents = {
         ("Tenant", (tenant_id,)),
         ("CurrencyLimit", (tenant_id, "USD")),
         ("AdapterConfig", (tenant_id,)),
@@ -249,7 +258,13 @@ def test_a_media_buy_in_a_new_tenant_adds_only_its_own_rows(world):
         ("AgentAccountAccess", (tenant_id, principal_id, DEFAULT_TEST_ACCOUNT_ID)),
         ("MediaBuy", (buy.media_buy_id,)),
         ("MediaPackage", (buy.media_buy_id, "pkg_001")),
+        # The product the package books, which its foreign key requires (#2964).
+        ("Product", (tenant_id, FIXTURE_PRODUCT_ID)),
     }
+    assert parents <= added
+    # The rest are the product's pricing and publisher rows, which the product factory's
+    # own tests grade.
+    assert {model for model, _ in added - parents} <= _PRODUCT_FACTORY_MODELS
 
 
 def test_a_second_media_buy_adds_only_its_own_rows(world):

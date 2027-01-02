@@ -328,8 +328,7 @@ class DeliveryWebhookScheduler:
 
             # The read reports this buy or it does not. A buy left out of media_buy_deliveries (not
             # found, an adapter failure, a crash in our processing) has nothing to send. A buy it
-            # reports is sent with the advisories that ride the answer, such as the one for a buy
-            # whose product was deleted (docs/design/ad-server-boundary.md, Products under a live buy).
+            # reports is sent with the advisories that ride the answer.
             if media_buy_id not in {d.media_buy_id for d in delivery_response.media_buy_deliveries}:
                 logger.warning(
                     f"`Couldn't get media_delivery` for {media_buy_id}. The buy is not in the result. Result is {delivery_response!r}"

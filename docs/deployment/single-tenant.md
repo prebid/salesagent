@@ -181,6 +181,34 @@ ORDER BY ca.tenant_id, ca.media_buy_id, ca.package_id;
 without a `media_packages` row. Decide each listed row before you upgrade: delete the assignment,
 or add the missing `media_packages` row for a package the buy does hold.
 
+**`7c4e2a9d1f63` a package books a product its tenant holds.** The migration adds a foreign key
+from each package's product to `products`, so a product a package books can no longer be deleted.
+It stops on a package whose product its tenant doesn't hold, which is a product deleted under a
+buy before this release. This query lists those packages:
+
+```sql
+SELECT mb.tenant_id, mp.media_buy_id, mp.package_id, mp.package_config ->> 'product_id' AS product_id,
+       mb.status
+FROM media_packages mp
+JOIN media_buys mb ON mb.media_buy_id = mp.media_buy_id
+LEFT JOIN products p
+  ON p.tenant_id = mb.tenant_id AND p.product_id = mp.package_config ->> 'product_id'
+WHERE p.product_id IS NULL
+ORDER BY mb.tenant_id, mp.media_buy_id, mp.package_id;
+```
+
+Restore each listed product under its `product_id`, or delete the package. The migration also
+stops on a buy that holds no package row. This query lists those buys:
+
+```sql
+SELECT mb.tenant_id, mb.media_buy_id, mb.status
+FROM media_buys mb
+WHERE NOT EXISTS (SELECT 1 FROM media_packages mp WHERE mp.media_buy_id = mb.media_buy_id)
+ORDER BY mb.tenant_id, mb.media_buy_id;
+```
+
+Add the buy's package rows, or delete the buy.
+
 ## First-time setup
 
 Starting the server applies migrations and nothing else: it creates no tenant, credential or

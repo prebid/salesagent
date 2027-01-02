@@ -583,6 +583,7 @@ class TestFormatCompatibility:
             pkg = MediaPackage(
                 media_buy_id="mb_fmt_test",
                 package_id="pkg_video",
+                tenant_id=self.TENANT_ID,
                 # Booked on the video-only product: the contract the assignment gate reads.
                 package_config=booked_on({"package_id": "pkg_video", "product_id": "prod_video_only"}, product),
             )
@@ -721,6 +722,7 @@ class TestMediaBuyStatusTransition:
             pkg = MediaPackage(
                 media_buy_id="mb_draft_approved",
                 package_id="pkg_draft",
+                tenant_id=self.TENANT_ID,
                 # Booked on the display product: the contract the assignment gate reads.
                 package_config=booked_on({"package_id": "pkg_draft", "product_id": "prod_display"}, product),
             )

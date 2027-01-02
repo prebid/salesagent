@@ -26,7 +26,9 @@ from tests.factories import (
     TenantFactory,
     seeded_format_identity,
 )
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.creative_asset import build_assets, image_spec
+from tests.factories.media_buy import request_package
 from tests.harness._base import IntegrationEnv
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_db]
@@ -451,39 +453,30 @@ class TestAssignmentRepoGetCreativeById:
         assert result is None
 
 
-class TestAssignmentRepoGetProductById:
-    """get_product_by_id — tenant-scoped product lookup.
+class TestAssignmentRepoBookedProduct:
+    """booked_product — the product a stored package books, through ProductRepository."""
 
-    Refactor guard for : these pin the behavior that must survive
-    delegation to ProductRepository.get_by_id (they PASS pre-refactor).
-    """
-
-    def test_own_tenant_product_found(self, integration_db):
-        """Internal: ASSIGN-XLOOKUP-02 — returns the product when it belongs to the repo's tenant."""
+    def test_the_product_the_package_books(self, integration_db):
+        """Internal: ASSIGN-XLOOKUP-02 — returns the tenant's product the package names."""
         with _RepoEnv() as env:
             tenant = TenantFactory(tenant_id="test_tenant")
-            ProductFactory(tenant=tenant, product_id="prod_own")
+            ProductFactory(tenant=tenant, product_id="prod_other")
+            principal = PrincipalFactory(tenant=tenant, principal_id="p1")
+            # The factory stores the product the package books, priced with its option.
+            buy = MediaBuyFactory(
+                tenant=tenant,
+                principal=principal,
+                raw_request={
+                    "packages": [request_package(product_id="prod_own")],
+                    "account": {"account_id": DEFAULT_TEST_ACCOUNT_ID},
+                },
+            )
 
             session = env.get_session()
             repo = CreativeAssignmentRepository(session, "test_tenant")
-            result = repo.get_product_by_id("prod_own")
+            result = repo.booked_product(buy.packages[0])
 
-        assert result is not None
-        assert result.product_id == "prod_own"
-        assert result.tenant_id == "test_tenant"
-
-    def test_other_tenant_returns_none(self, integration_db):
-        """Internal: ASSIGN-XLOOKUP-03 — another tenant's product is invisible to this repo."""
-        with _RepoEnv() as env:
-            t1 = TenantFactory(tenant_id="t1")
-            TenantFactory(tenant_id="t2")
-            ProductFactory(tenant=t1, product_id="prod_t1")
-
-            session = env.get_session()
-            repo_t2 = CreativeAssignmentRepository(session, "t2")
-            result = repo_t2.get_product_by_id("prod_t1")
-
-        assert result is None
+        assert (result.tenant_id, result.product_id) == ("test_tenant", "prod_own")
 
 
 class TestAssignmentRepoCreate:
