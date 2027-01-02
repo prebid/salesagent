@@ -38,8 +38,9 @@ from src.core.database.models import (
     InventoryProfilePublisherSelection,
     Product,
     PropertyTag,
-    Tenant,
 )
+from src.core.database.repositories.product import ProductRepository
+from src.core.database.repositories.tenant_config import TenantConfigRepository
 from src.core.format_resolver import format_contract
 from src.core.format_satisfaction import refuse_outside_common_intersection
 from src.core.helpers.publisher_property_helpers import (
@@ -209,7 +210,7 @@ def list_inventory_profiles(tenant_id: str):
     """List all inventory profiles for this tenant."""
     with get_db_session() as session:
         # Get tenant
-        tenant = session.get(Tenant, tenant_id)
+        tenant = TenantConfigRepository(session, tenant_id).get_tenant()
 
         # Get all profiles with product counts in a single query (prevents N+1)
         stmt = (
@@ -278,7 +279,7 @@ def add_inventory_profile(tenant_id: str):
         property_mode = form_data.get("property_mode", "tags")
 
         with get_db_session() as prop_session:
-            if prop_session.get(Tenant, tenant_id) is None:
+            if TenantConfigRepository(prop_session, tenant_id).get_tenant() is None:
                 abort(404)
 
             # The profile's canonical format declarations: what every linked product is
@@ -336,7 +337,7 @@ def add_inventory_profile(tenant_id: str):
 
     # GET: Show form
     with get_db_session() as session:
-        tenant = session.get(Tenant, tenant_id)
+        tenant = TenantConfigRepository(session, tenant_id).get_tenant()
 
         # The properties the publishers authorize now; nothing else is selectable.
         catalog = _publisher_catalog(session, tenant_id)
@@ -365,9 +366,9 @@ def add_inventory_profile(tenant_id: str):
 def edit_inventory_profile(tenant_id: str, profile_id: int):
     """Edit existing inventory profile."""
     with get_db_session() as session:
-        profile = session.get(InventoryProfile, profile_id)
+        profile = ProductRepository(session, tenant_id).get_inventory_profile(profile_id)
 
-        if not profile or profile.tenant_id != tenant_id:
+        if profile is None:
             abort(404)
         catalog = _publisher_catalog(session, tenant_id)
 
@@ -395,7 +396,7 @@ def edit_inventory_profile(tenant_id: str, profile_id: int):
             inventory_config = _inventory_config_from_form(form_data)
             profile.inventory_config = inventory_config
 
-            if session.get(Tenant, tenant_id) is None:
+            if TenantConfigRepository(session, tenant_id).get_tenant() is None:
                 abort(404)
 
             # The canonical arm. An empty editor leaves the stored arms alone, so a
@@ -431,12 +432,7 @@ def edit_inventory_profile(tenant_id: str, profile_id: int):
                 refuse_outside_common_intersection(linked)
 
             # Count products using this profile before commit
-            product_count = (
-                session.scalar(
-                    select(func.count()).select_from(Product).where(Product.inventory_profile_id == profile_id)
-                )
-                or 0
-            )
+            product_count = ProductRepository(session, tenant_id).count(inventory_profile_id=profile_id)
 
             session.commit()
 
@@ -452,7 +448,7 @@ def edit_inventory_profile(tenant_id: str, profile_id: int):
             return redirect(url_for("inventory_profiles.list_inventory_profiles", tenant_id=tenant_id))
 
         # GET: Show form with existing data
-        tenant = session.get(Tenant, tenant_id)
+        tenant = TenantConfigRepository(session, tenant_id).get_tenant()
 
         authorized_properties = list(catalog.refs)
 
@@ -485,16 +481,13 @@ def edit_inventory_profile(tenant_id: str, profile_id: int):
 def delete_inventory_profile(tenant_id: str, profile_id: int):
     """Delete inventory profile."""
     with get_db_session() as session:
-        profile = session.get(InventoryProfile, profile_id)
+        profile = ProductRepository(session, tenant_id).get_inventory_profile(profile_id)
 
-        if not profile or profile.tenant_id != tenant_id:
+        if profile is None:
             abort(404)
 
         # Check if any products use this profile
-        product_count = (
-            session.scalar(select(func.count()).select_from(Product).where(Product.inventory_profile_id == profile_id))
-            or 0
-        )
+        product_count = ProductRepository(session, tenant_id).count(inventory_profile_id=profile_id)
 
         if product_count > 0:
             raise InventoryProfileInUse(f"Inventory profile {profile_id} is used by {product_count} product(s)")
@@ -515,9 +508,9 @@ def delete_inventory_profile(tenant_id: str, profile_id: int):
 def get_inventory_profile_api(tenant_id: str, profile_id: int):
     """Get full inventory profile data for editing (API endpoint)."""
     with get_db_session() as session:
-        profile = session.get(InventoryProfile, profile_id)
+        profile = ProductRepository(session, tenant_id).get_inventory_profile(profile_id)
 
-        if not profile or profile.tenant_id != tenant_id:
+        if profile is None:
             return jsonify({"error": "Inventory profile not found"}), 404
 
         return jsonify(
@@ -544,9 +537,9 @@ def get_inventory_profile_api(tenant_id: str, profile_id: int):
 def preview_inventory_profile(tenant_id: str, profile_id: int):
     """Get inventory profile preview for product form (API endpoint)."""
     with get_db_session() as session:
-        profile = session.get(InventoryProfile, profile_id)
+        profile = ProductRepository(session, tenant_id).get_inventory_profile(profile_id)
 
-        if not profile or profile.tenant_id != tenant_id:
+        if profile is None:
             return jsonify({"error": "Inventory profile not found"}), 404
 
         return jsonify(

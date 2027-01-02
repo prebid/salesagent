@@ -7389,6 +7389,12 @@ mappings:
       upstream_refs: []
       business_rules: []
       status: new
+    - adcp_scenario_id: "T-ADMIN-REPORTLINK-005"
+      adcp_feature: "BR-ADMIN-REPORTING-LINKS.feature"
+      obligation_id: null
+      upstream_refs: []
+      business_rules: []
+      status: new
     - adcp_scenario_id: "T-ADMIN-SCOPE-001"
       adcp_feature: "BR-ADMIN-TENANT-SCOPING.feature"
       obligation_id: null
@@ -7480,6 +7486,12 @@ mappings:
       business_rules: []
       status: new
     - adcp_scenario_id: "T-ADMIN-SCOPE-020"
+      adcp_feature: "BR-ADMIN-TENANT-SCOPING.feature"
+      obligation_id: null
+      upstream_refs: []
+      business_rules: []
+      status: new
+    - adcp_scenario_id: "T-ADMIN-SCOPE-021"
       adcp_feature: "BR-ADMIN-TENANT-SCOPING.feature"
       obligation_id: null
       upstream_refs: []

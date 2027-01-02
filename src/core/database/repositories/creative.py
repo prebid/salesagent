@@ -520,6 +520,15 @@ class CreativeRepository(SessionEffectsMixin, Repository):
             ).all()
         )
 
+    def admin_count_with_status(self, status: str) -> int:
+        """How many of the tenant's creatives have *status* (admin use)."""
+        stmt = (
+            select(func.count())
+            .select_from(Creative)
+            .where(Creative.tenant_id == self._tenant_id, Creative.status == status)
+        )
+        return self._session.scalar(stmt) or 0
+
     def admin_get_by_ids(self, creative_ids: list[str]) -> list[Creative]:
         """Get multiple creatives by their IDs within the tenant (admin use)."""
         if not creative_ids:

@@ -1785,60 +1785,62 @@ def _get_product_format_override(
             {"tenant_id": tenant_id, "product_id": product_id},
         )
         row = result.fetchone()
-        if not row or not row[0]:
-            return None
+    # The session closes before the base format is looked up: get_format opens its own, and
+    # get_db_session() hands out the thread's scoped session, whose exit would close this one (#1644).
+    if not row or not row[0]:
+        return None
 
-        # Parse implementation_config JSON
-        impl_config = json.loads(row[0]) if isinstance(row[0], str) else row[0]
-        format_overrides = impl_config.get("format_overrides", {})
+    # Parse implementation_config JSON
+    impl_config = json.loads(row[0]) if isinstance(row[0], str) else row[0]
+    format_overrides = impl_config.get("format_overrides", {})
 
-        if format_id not in format_overrides:
-            return None
+    if format_id not in format_overrides:
+        return None
 
-        # Get base format from creative agent registry (WITHOUT product_id to avoid recursion)
-        from src.core.creative_agent_registry import get_creative_agent_registry
+    # Get base format from creative agent registry (WITHOUT product_id to avoid recursion)
+    from src.core.creative_agent_registry import get_creative_agent_registry
 
-        registry = get_creative_agent_registry()
+    registry = get_creative_agent_registry()
 
-        try:
-            # format_id is a string key in format_overrides dict
-            # Pass agent_url to find the base format from the correct creative agent
-            base_format = get_format(format_id, agent_url=agent_url, tenant_id=tenant_id, product_id=None)
-        except AdCPFormatNotFoundError:
-            # The base format genuinely does not exist, so there is nothing to
-            # override. The only condition this branch was ever meant to handle.
-            return None
-        except AdCPSalesAgentError:
-            # Anything else typed -- a rate limit, an unreachable agent -- is NOT
-            # "no such format". Swallowing it here reported a transient outage as
-            # an absent override, which is a lie the buyer cannot act on.
-            raise
+    try:
+        # format_id is a string key in format_overrides dict
+        # Pass agent_url to find the base format from the correct creative agent
+        base_format = get_format(format_id, agent_url=agent_url, tenant_id=tenant_id, product_id=None)
+    except AdCPFormatNotFoundError:
+        # The base format genuinely does not exist, so there is nothing to
+        # override. The only condition this branch was ever meant to handle.
+        return None
+    except AdCPSalesAgentError:
+        # Anything else typed -- a rate limit, an unreachable agent -- is NOT
+        # "no such format". Swallowing it here reported a transient outage as
+        # an absent override, which is a lie the buyer cannot act on.
+        raise
 
-        # Apply override to base format
-        override_config = format_overrides[format_id]
+    # Apply override to base format
+    override_config = format_overrides[format_id]
 
-        # Merge platform_config override
-        if "platform_config" in override_config:
-            # Access platform_config directly from the model, not via model_dump(),
-            # because platform_config has exclude=True and model_dump() drops it.
-            base_platform_config = base_format.platform_config or {}
-            override_platform_config = override_config["platform_config"]
+    # Merge platform_config override
+    if "platform_config" in override_config:
+        # Access platform_config directly from the model, not via model_dump(),
+        # because platform_config has exclude=True and model_dump() drops it.
+        base_platform_config = base_format.platform_config or {}
+        override_platform_config = override_config["platform_config"]
 
-            # Deep merge platform configs (override takes precedence)
-            merged_platform_config = {**base_platform_config}
-            for platform, config in override_platform_config.items():
-                if platform in merged_platform_config:
-                    # Merge platform-specific configs
-                    merged_platform_config[platform] = {
-                        **merged_platform_config[platform],
-                        **config,
-                    }
-                else:
-                    merged_platform_config[platform] = config
+        # Deep merge platform configs (override takes precedence)
+        merged_platform_config = {**base_platform_config}
+        for platform, config in override_platform_config.items():
+            if platform in merged_platform_config:
+                # Merge platform-specific configs
+                merged_platform_config[platform] = {
+                    **merged_platform_config[platform],
+                    **config,
+                }
+            else:
+                merged_platform_config[platform] = config
 
-            return base_format.model_copy(update={"platform_config": merged_platform_config})
+        return base_format.model_copy(update={"platform_config": merged_platform_config})
 
-        return base_format
+    return base_format
 
 
 def list_available_formats(

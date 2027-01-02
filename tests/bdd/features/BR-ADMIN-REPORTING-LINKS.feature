@@ -66,6 +66,22 @@ Feature: BR-ADMIN-REPORTING-LINKS A link to a reporting page is shown only when 
       | dashboard        |
       | advertisers page |
 
+  # The same two pages name the tenant's ad server in the dashboard template's header. Both build
+  # the template's context through one function (DashboardService.page_context) and add only
+  # what is their own, so the advertisers page names the ad server the dashboard names.
+  @T-ADMIN-REPORTLINK-005 @main-flow
+  Scenario Outline: The header of a page that renders the dashboard names the tenant's ad server
+    Given the target tenant is on Google Ad Manager, configured
+    And the caller is an active member of the target tenant
+    When the caller sends GET to the <page> of the target tenant
+    Then the page returns status 200
+    And the page header names the ad server "Google Ad Manager"
+
+    Examples:
+      | page             |
+      | dashboard        |
+      | advertisers page |
+
   # The creative review page links each campaign a creative runs in. The link opens the
   # campaign's own page, which every tenant has, and not the GAM reporting page.
   @T-ADMIN-REPORTLINK-003 @main-flow

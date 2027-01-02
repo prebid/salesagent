@@ -17,6 +17,7 @@ import secrets
 
 from authlib.integrations.flask_client import OAuth
 from flask import Blueprint, abort, current_app, flash, redirect, render_template, request, session, url_for
+from flask.typing import ResponseReturnValue
 from sqlalchemy import select
 from werkzeug.wrappers import Response
 
@@ -266,7 +267,7 @@ def login():
 
 
 @auth_bp.route("/tenant/<tenant_id>/login")
-def tenant_login(tenant_id):
+def tenant_login(tenant_id: str) -> ResponseReturnValue:
     """Show tenant-specific login page or redirect to OAuth provider."""
     # Don't auto-redirect if user just logged out
     just_logged_out = request.args.get("logged_out") == "1"
@@ -290,11 +291,12 @@ def tenant_login(tenant_id):
         # No test-credential form — see the note in ``login``.
         test_mode = False
 
-        # Check if tenant-specific OIDC is configured and enabled
-        from src.services.auth_config_service import get_oidc_config_for_auth
+    # Check if tenant-specific OIDC is configured and enabled, after this route's session closes:
+    # the lookup opens its own (#1644).
+    from src.services.auth_config_service import get_oidc_config_for_auth
 
-        oidc_config = get_oidc_config_for_auth(tenant_id)
-        oidc_enabled = bool(oidc_config)
+    oidc_config = get_oidc_config_for_auth(tenant_id)
+    oidc_enabled = bool(oidc_config)
 
     # If OIDC is enabled and not in test mode and not just logged out, redirect directly to OIDC
     if oidc_enabled and not test_mode and not just_logged_out:

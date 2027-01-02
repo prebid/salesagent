@@ -23,7 +23,7 @@ from src.adapters.gam.inventory_discovery import (
 from src.core.database.database_session import get_engine
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import GAMInventory, Product, ProductInventoryMapping
-from src.core.database.repositories.gam_inventory import inventory_row
+from src.core.database.repositories.gam_inventory import GAMInventoryRepository, inventory_row
 from src.services.gam_product_config_service import product_gam_slots
 
 
@@ -219,11 +219,7 @@ class GAMInventoryService:
 
         # Load existing inventory IDs once
         logger.info(f"🔍 Loading existing {inventory_type} IDs from database...")
-        stmt = select(GAMInventory.inventory_id, GAMInventory.id).where(
-            and_(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == inventory_type)
-        )
-        existing = self.db.execute(stmt).all()
-        existing_ids = {row.inventory_id: row.id for row in existing}
+        existing_ids = GAMInventoryRepository(self.db, tenant_id).row_ids(inventory_type)
         logger.info(f"✅ Found {len(existing_ids)} existing {inventory_type} items")
 
         to_insert: list[dict[str, Any]] = []
@@ -234,8 +230,8 @@ class GAMInventoryService:
         for idx, item in enumerate(items):
             item_data = inventory_row(tenant_id, inventory_type, item, sync_time)
 
-            if item.id in existing_ids:
-                item_data["id"] = existing_ids[item.id]
+            if (inventory_type, item.id) in existing_ids:
+                item_data["id"] = existing_ids[(inventory_type, item.id)]
                 to_update.append(item_data)
             else:
                 to_insert.append(item_data)
@@ -269,12 +265,6 @@ class GAMInventoryService:
 
         BATCH_SIZE = 500
 
-        # Load existing key IDs once
-        # Use a fresh query to avoid stale connection issues
-        stmt = select(GAMInventory.inventory_id, GAMInventory.id).where(
-            and_(GAMInventory.tenant_id == tenant_id, GAMInventory.inventory_type == "custom_targeting_key")
-        )
-
         # Explicitly expire_all() and test connection health before querying
         # This prevents hanging on stale connections in long-running syncs
         self.db.expire_all()
@@ -286,8 +276,8 @@ class GAMInventoryService:
             logger.warning(f"Connection test failed, will retry query: {e}")
             # Connection is stale - SQLAlchemy will automatically reconnect on next query
 
-        existing = self.db.execute(stmt).all()
-        existing_ids = {row.inventory_id: row.id for row in existing}
+        # Load existing key IDs once
+        existing_ids = GAMInventoryRepository(self.db, tenant_id).row_ids("custom_targeting_key")
 
         to_insert: list[dict[str, Any]] = []
         to_update: list[dict[str, Any]] = []
@@ -295,8 +285,8 @@ class GAMInventoryService:
         for key in keys:
             item_data = inventory_row(tenant_id, "custom_targeting_key", key, sync_time)
 
-            if key.id in existing_ids:
-                item_data["id"] = existing_ids[key.id]
+            if ("custom_targeting_key", key.id) in existing_ids:
+                item_data["id"] = existing_ids[("custom_targeting_key", key.id)]
                 to_update.append(item_data)
             else:
                 to_insert.append(item_data)
@@ -320,15 +310,7 @@ class GAMInventoryService:
             tenant_id: Tenant ID to update
         """
         try:
-            # Build mapping from gam_inventory table
-            stmt = select(GAMInventory.name, GAMInventory.inventory_id).where(
-                and_(
-                    GAMInventory.tenant_id == tenant_id,
-                    GAMInventory.inventory_type == "custom_targeting_key",
-                )
-            )
-            results = self.db.execute(stmt).all()
-            key_mapping = {row.name: row.inventory_id for row in results}
+            key_mapping = GAMInventoryRepository(self.db, tenant_id).custom_targeting_key_ids()
 
             if key_mapping:
                 from src.adapters import gam

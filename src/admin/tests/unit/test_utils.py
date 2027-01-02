@@ -14,10 +14,10 @@ class TestConfigUtilities:
     """Test configuration utility functions."""
 
     @patch("src.admin.utils.get_db_session")
-    def test_get_tenant_config_not_found(self, mock_get_db_session):
+    def test_get_tenant_config_not_found(self, get_db_session_mock):
         """Test getting config for non-existent tenant."""
         mock_session = MagicMock()
-        mock_get_db_session.return_value.__enter__.return_value = mock_session
+        get_db_session_mock.return_value.__enter__.return_value = mock_session
         mock_session.query.return_value.filter_by.return_value.first.return_value = None
 
         config = get_tenant_config_from_db("nonexistent")

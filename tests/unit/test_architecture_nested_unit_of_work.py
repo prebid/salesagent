@@ -111,10 +111,14 @@ _MARKER = structural_guard_marker_re("nested-unit-of-work")
 
 
 def _opens_unit_of_work(expr: ast.expr) -> bool:
-    """``CreativeUoW(...)``, or ``stack.enter_context(CreativeUoW(...))``."""
+    """``CreativeUoW(...)``, ``get_db_session()``, or ``stack.enter_context(CreativeUoW(...))``.
+
+    ``get_db_session()`` counts: it hands out the same thread-scoped session a unit does and
+    closes it on exit the same way, so holding one across a unit-opener tears it (#1644).
+    """
     if isinstance(expr, ast.Call):
         name = ast.unparse(expr.func)
-        if name.endswith("UoW"):
+        if name.endswith("UoW") or name.split(".")[-1] == "get_db_session":
             return True
         if name.endswith("enter_context"):
             return any(_opens_unit_of_work(arg) for arg in expr.args)

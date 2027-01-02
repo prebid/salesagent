@@ -72,11 +72,11 @@ class TestAuthUtilities:
     """Test authentication utility functions."""
 
     @patch("src.admin.utils.helpers.get_db_session")
-    def test_is_super_admin_with_email(self, mock_get_db_session):
+    def test_is_super_admin_with_email(self, get_db_session_mock):
         """Test super admin check with email list."""
         # Setup mock database session (SQLAlchemy 2.0 style)
         mock_session = MagicMock()
-        mock_get_db_session.return_value.__enter__.return_value = mock_session
+        get_db_session_mock.return_value.__enter__.return_value = mock_session
 
         # Mock email config
         mock_config = Mock()
@@ -93,11 +93,11 @@ class TestAuthUtilities:
         assert not is_super_admin("user@example.com")
 
     @patch("src.admin.utils.helpers.get_db_session")
-    def test_is_super_admin_with_domain(self, mock_get_db_session):
+    def test_is_super_admin_with_domain(self, get_db_session_mock):
         """Test super admin check with domain list."""
         # Setup mock database session (SQLAlchemy 2.0 style)
         mock_session = MagicMock()
-        mock_get_db_session.return_value.__enter__.return_value = mock_session
+        get_db_session_mock.return_value.__enter__.return_value = mock_session
 
         # Mock domain config
         mock_email_config = Mock()

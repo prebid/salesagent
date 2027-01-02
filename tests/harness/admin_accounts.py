@@ -1211,7 +1211,11 @@ class AdminAccountEnv(AdServerRecordMixin):
         """Have the job *sync_id* write its progress now, through the write the sync's thread makes for each phase."""
         from src.services.background_sync_service import _update_sync_progress
 
-        _update_sync_progress(sync_id, {"phase": "Discovering Ad Units", "phase_num": 1, "total_phases": 6, "count": 0})
+        # On a session of its own, as the sync's thread writes each phase on the session it holds.
+        with get_db_session() as session:
+            _update_sync_progress(
+                session, sync_id, {"phase": "Discovering Ad Units", "phase_num": 1, "total_phases": 6, "count": 0}
+            )
 
     def sync_job_by_api(self, sync_id: str) -> dict[str, Any]:
         """The sync API's record of the job *sync_id*; fails when the API does not know the job."""

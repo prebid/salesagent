@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from src.adapters import gam
 from src.core.adapter_factory import SELLER_REFUSALS, route_connection, seller_refusal
@@ -206,9 +207,10 @@ def _run_sync_thread(
 
         start_time = datetime.now(UTC)
 
-        # Helper function to update progress
-        def update_progress(phase: str, phase_num: int, count: int = 0):
+        # Helper function to update progress, on the caller's open session
+        def update_progress(session: Session, phase: str, phase_num: int, count: int = 0) -> None:
             _update_sync_progress(
+                session,
                 sync_id,
                 {
                     "phase": phase,
@@ -221,8 +223,8 @@ def _run_sync_thread(
 
         # Phase 0: Full reset - delete all existing inventory (only for full sync)
         if sync_mode == "full":
-            update_progress("Deleting Existing Inventory", 1)
             with get_db_session() as db:
+                update_progress(db, "Deleting Existing Inventory", 1)
                 from sqlalchemy import delete
 
                 from src.core.database.models import GAMInventory
@@ -238,36 +240,37 @@ def _run_sync_thread(
             sync_time = datetime.now(UTC)
 
             # Phase 1: Ad Units (fetch → write → clear memory)
-            update_progress("Discovering Ad Units", 1 + phase_offset)
+            update_progress(db, "Discovering Ad Units", 1 + phase_offset)
             ad_units = discovery.discover_ad_units(since=last_sync_time)
-            update_progress("Writing Ad Units to DB", 1 + phase_offset, len(ad_units))
+            update_progress(db, "Writing Ad Units to DB", 1 + phase_offset, len(ad_units))
             inventory_service._write_inventory_batch(tenant_id, "ad_unit", ad_units, sync_time)
             ad_units_count = len(ad_units)
             discovery.ad_units.clear()  # Clear from memory
             logger.info(f"[{sync_id}] Wrote {ad_units_count} ad units to database")
 
             # Phase 2: Placements (fetch → write → clear memory)
-            update_progress("Discovering Placements", 2 + phase_offset)
+            update_progress(db, "Discovering Placements", 2 + phase_offset)
             placements = discovery.discover_placements(since=last_sync_time)
-            update_progress("Writing Placements to DB", 2 + phase_offset, len(placements))
+            update_progress(db, "Writing Placements to DB", 2 + phase_offset, len(placements))
             inventory_service._write_inventory_batch(tenant_id, "placement", placements, sync_time)
             placements_count = len(placements)
             discovery.placements.clear()  # Clear from memory
             logger.info(f"[{sync_id}] Wrote {placements_count} placements to database")
 
             # Phase 3: Labels (fetch → write → clear memory)
-            update_progress("Discovering Labels", 3 + phase_offset)
+            update_progress(db, "Discovering Labels", 3 + phase_offset)
             labels = discovery.discover_labels(since=last_sync_time)
-            update_progress("Writing Labels to DB", 3 + phase_offset, len(labels))
+            update_progress(db, "Writing Labels to DB", 3 + phase_offset, len(labels))
             inventory_service._write_inventory_batch(tenant_id, "label", labels, sync_time)
             labels_count = len(labels)
             discovery.labels.clear()  # Clear from memory
             logger.info(f"[{sync_id}] Wrote {labels_count} labels to database")
 
             # Phase 4: Custom Targeting Keys (fetch → write → clear memory)
-            update_progress("Discovering Targeting Keys", 4 + phase_offset)
+            update_progress(db, "Discovering Targeting Keys", 4 + phase_offset)
             custom_targeting = discovery.discover_custom_targeting(fetch_values=False, since=last_sync_time)
             update_progress(
+                db,
                 "Writing Targeting Keys to DB",
                 4 + phase_offset,
                 custom_targeting.get("total_keys", 0),
@@ -289,9 +292,9 @@ def _run_sync_thread(
             # NOTE: Audience segments ALWAYS use full sync because GAM API doesn't support
             # lastModifiedDateTime filtering (returns ParseError.UNPARSABLE).
             # This is a known GAM API limitation, not a bug in our code.
-            update_progress("Discovering Audience Segments", 5 + phase_offset)
+            update_progress(db, "Discovering Audience Segments", 5 + phase_offset)
             audience_segments = discovery.discover_audience_segments(since=None)  # Always None = full sync
-            update_progress("Writing Audience Segments to DB", 5 + phase_offset, len(audience_segments))
+            update_progress(db, "Writing Audience Segments to DB", 5 + phase_offset, len(audience_segments))
             inventory_service._write_inventory_batch(tenant_id, "audience_segment", audience_segments, sync_time)
             segments_count = len(audience_segments)
             discovery.audience_segments.clear()  # Clear from memory
@@ -304,7 +307,7 @@ def _run_sync_thread(
             # so we can't mark them as stale - they're still valid in GAM.
             # See GitHub issue #812: Incremental sync incorrectly marks unchanged placements as STALE
             if sync_mode == "full":
-                update_progress("Marking Stale Inventory", 6 + phase_offset)
+                update_progress(db, "Marking Stale Inventory", 6 + phase_offset)
                 inventory_service._mark_stale_inventory(tenant_id, sync_time)
             else:
                 logger.info(f"[{sync_id}] Skipping stale marking for incremental sync")
@@ -418,16 +421,20 @@ def _run_sync_thread(
             logger.warning(f"[{sync_id}] Failed to invalidate cache: {cache_error}")
 
 
-def _update_sync_progress(sync_id: str, progress_data: dict[str, Any]):
-    """Update sync job progress in database."""
+def _update_sync_progress(session: Session, sync_id: str, progress_data: dict[str, Any]) -> None:
+    """Update sync job progress in database, on the caller's open *session*.
+
+    It opens no session of its own: ``get_db_session()`` hands out the thread's scoped session,
+    so one opened here inside the caller's would close the caller's on exit (#1644). A failed
+    write is logged, and *session* is rolled back so its next write starts afresh.
+    """
     try:
-        with get_db_session() as db:
-            stmt = select(SyncJob).where(SyncJob.sync_id == sync_id)
-            sync_job = db.scalars(stmt).first()
-            if sync_job:
-                sync_job.progress = stamp_progress(progress_data)
-                db.commit()
+        sync_job = session.scalars(select(SyncJob).where(SyncJob.sync_id == sync_id)).first()
+        if sync_job:
+            sync_job.progress = stamp_progress(progress_data)
+            session.commit()
     except Exception as e:
+        session.rollback()
         logger.warning(f"Failed to update sync progress: {e}")
 
 

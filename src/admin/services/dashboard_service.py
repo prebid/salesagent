@@ -5,16 +5,18 @@ issues caused by multiple overlapping data models. It uses ONLY the audit_logs
 table for activity data, eliminating dependencies on workflow_steps, tasks, etc.
 """
 
+import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from src.adapters import gam
 from src.admin.services.business_activity_service import get_business_activities
 from src.admin.services.media_buy_readiness_service import MediaBuyReadinessService
+from src.admin.utils.helpers import get_tenant_config_from_db
 from src.core.adapter_factory import route_answers
 from src.core.database.database_session import get_db_session
-from src.core.database.models import Creative, PersistedMediaBuyStatus, Product, Tenant
-from src.core.database.repositories import MediaBuyRepository
+from src.core.database.models import PersistedMediaBuyStatus, Tenant
+from src.core.database.repositories import MediaBuyRepository, TenantLookupRepository
 from src.core.operator_errors import best_effort
 from src.core.schemas import CreativeStatusEnum
 
@@ -37,13 +39,7 @@ class DashboardService:
         """Get tenant object, cached for this service instance."""
         if self._tenant is None:
             with get_db_session() as db_session:
-                from sqlalchemy import select
-                from sqlalchemy.orm import joinedload
-
-                # The record is loaded with the tenant: the dashboard reads its adapter_type
-                # after this session closes.
-                stmt = select(Tenant).options(joinedload(Tenant.adapter_config)).filter_by(tenant_id=self.tenant_id)
-                self._tenant = db_session.scalars(stmt).first()
+                self._tenant = TenantLookupRepository(db_session).find_by_id(self.tenant_id)
                 # Read while the row is attached: the property loads adapter_config lazily,
                 # and the row this method returns outlives its session.
                 # FIXME(#2932): setup and readiness ask which ad server the record names; the adapter answers instead.
@@ -62,6 +58,39 @@ class DashboardService:
         # Asked after get_tenant's session closes: the factory opens its own (#1644).
         return self._uses_gam and route_answers(self.tenant_id)
 
+    def page_context(self) -> dict[str, Any]:
+        """What ``tenant_dashboard.html`` reads, for every page that renders it.
+
+        The dashboard and the advertisers page both render that template, and each adds only
+        what is its own. One builder, so a variable the template reads reaches both pages.
+        Call it once :meth:`get_tenant` has found the tenant.
+        """
+        tenant = self.get_tenant()
+        assert tenant is not None, f"page_context() for tenant {self.tenant_id}, which does not exist"
+        metrics = self.get_dashboard_metrics()
+        recent_buys = self.get_recent_media_buys(limit=10)
+        chart_data = self.get_chart_data()
+        return {
+            "tenant": tenant,
+            "tenant_id": self.tenant_id,
+            "adapter_type": tenant.adapter_type,
+            # Legacy template variables (calculated by the service)
+            "active_campaigns": metrics["live_buys"],
+            "total_spend": metrics["total_revenue"],
+            "principals_count": metrics["total_advertisers"],
+            "products_count": metrics["products_count"],
+            "recent_buys": recent_buys,
+            "recent_media_buys": recent_buys,  # Same data, different name for the template
+            "features": get_tenant_config_from_db(self.tenant_id).get("features", {}),
+            # Chart data
+            "revenue_data": json.dumps(metrics["revenue_data"]),
+            "chart_labels": chart_data["labels"],
+            "chart_data": chart_data["data"],
+            # Metrics object (single source of truth)
+            "metrics": metrics,
+            "reporting_available": self.reporting_available(),
+        }
+
     def get_dashboard_metrics(self) -> dict[str, Any]:
         """Get all dashboard metrics using single data source pattern.
 
@@ -73,21 +102,23 @@ class DashboardService:
         if not tenant:
             raise ValueError(f"Tenant {self.tenant_id} not found")
 
+        # The readiness summary (replaces simple status counts) and the recent BUSINESS
+        # activities (not raw audit logs) are read before this method's session opens: each
+        # opens a session of its own, and get_db_session() hands out the thread's scoped
+        # session, so its exit inside this method's block would close that block's (#1644).
+        readiness_summary = MediaBuyReadinessService.get_tenant_readiness_summary(self.tenant_id)
+        recent_activity = get_business_activities(self.tenant_id, limit=10)
+
         with get_db_session() as db_session:
             repo = MediaBuyRepository(db_session, self.tenant_id)
 
-            # Get readiness summary (replaces simple status counts)
-            readiness_summary = MediaBuyReadinessService.get_tenant_readiness_summary(self.tenant_id)
-
             # Core business metrics
-            from sqlalchemy import func, select
-
+            from src.core.database.repositories.creative import CreativeRepository
             from src.core.database.repositories.principal import PrincipalRepository
+            from src.core.database.repositories.product import ProductRepository
 
             principals_count = PrincipalRepository(db_session, self.tenant_id).count()
-            products_count = db_session.scalar(
-                select(func.count()).select_from(Product).where(Product.tenant_id == self.tenant_id)
-            )
+            products_count = ProductRepository(db_session, self.tenant_id).count()
 
             # Calculate total spend from live and completed media buys
             total_spend_buys = repo.list_by_statuses(
@@ -101,15 +132,9 @@ class DashboardService:
             # Calculate revenue change (last 7 vs previous 7 days)
             revenue_change = self._calculate_revenue_change(revenue_data)
 
-            # Get recent BUSINESS activities (not raw audit logs)
-            recent_activity = get_business_activities(self.tenant_id, limit=10)
-
             # Count creatives pending review
-            pending_creatives_count = db_session.scalar(
-                select(func.count())
-                .select_from(Creative)
-                .where(Creative.tenant_id == self.tenant_id)
-                .where(Creative.status == CreativeStatusEnum.pending_review.value)
+            pending_creatives_count = CreativeRepository(db_session, self.tenant_id).admin_count_with_status(
+                CreativeStatusEnum.pending_review.value
             )
 
             # Calculate needs attention count (includes pending creatives)
@@ -117,7 +142,7 @@ class DashboardService:
                 readiness_summary.get("needs_creatives", 0)
                 + readiness_summary.get("needs_approval", 0)
                 + readiness_summary.get("failed", 0)
-                + (pending_creatives_count or 0)
+                + pending_creatives_count
             )
 
             return {
@@ -128,7 +153,7 @@ class DashboardService:
                 "needs_attention": needs_attention,
                 "needs_creatives": readiness_summary.get("needs_creatives", 0),
                 "needs_approval": readiness_summary.get("needs_approval", 0),
-                "pending_creatives": pending_creatives_count or 0,
+                "pending_creatives": pending_creatives_count,
                 "paused_buys": readiness_summary.get("paused", 0),
                 "completed_buys": readiness_summary.get("completed", 0),
                 "failed_buys": readiness_summary.get("failed", 0),

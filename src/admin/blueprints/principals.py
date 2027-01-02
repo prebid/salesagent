@@ -5,10 +5,11 @@ import logging
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import cast
+from typing import Any, cast
 
 from adcp.types import AuthenticationScheme
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
+from flask.typing import ResponseReturnValue
 from sqlalchemy import String, func, select
 
 from src.adapters import gam, mock
@@ -43,18 +44,18 @@ principals_bp = Blueprint("principals", __name__)
 
 @principals_bp.route("/principals")
 @require_tenant_access()
-def list_principals(tenant_id):
+def list_principals(tenant_id: str) -> ResponseReturnValue:
     """List all principals (advertisers) for a tenant."""
-    with get_db_session() as db_session:
-        tenant = db_session.scalars(select(Tenant).filter_by(tenant_id=tenant_id)).first()
-        if not tenant:
-            flash("Tenant not found", "error")
-            return redirect(url_for("core.index"))
+    dashboard_service = DashboardService(tenant_id)
+    if dashboard_service.get_tenant() is None:
+        flash("Tenant not found", "error")
+        return redirect(url_for("core.index"))
 
+    with get_db_session() as db_session:
         principals = PrincipalRepository(db_session, tenant_id).list_all()
 
         # Convert to dict format for template
-        principals_list = []
+        principals_list: list[dict[str, Any]] = []
         for principal in principals:
             # Count media buys for this principal
             stmt = (
@@ -81,46 +82,15 @@ def list_principals(tenant_id):
             }
             principals_list.append(principal_dict)
 
-        # Get dashboard metrics that the template expects
-        dashboard_service = DashboardService(tenant_id)
-        metrics = dashboard_service.get_dashboard_metrics()
-
-        # Get recent media buys that the template expects
-        recent_media_buys = dashboard_service.get_recent_media_buys(limit=10)
-
-        # Get chart data that the template expects
-        chart_data_dict = dashboard_service.get_chart_data()
-
-        # Get tenant config for features
-        from src.admin.utils import get_tenant_config_from_db
-
-        config = get_tenant_config_from_db(tenant_id)
-        features = config.get("features", {})
-
-        # The template expects this to be under the 'advertisers' key
-        # since principals are advertisers in the UI
-        return render_template(
-            "tenant_dashboard.html",
-            tenant=tenant,
-            tenant_id=tenant_id,
-            advertisers=principals_list,
-            # Template variables to match main dashboard
-            active_campaigns=metrics.get("live_buys", 0),
-            total_spend=metrics.get("total_revenue", 0),
-            principals_count=metrics.get("total_advertisers", 0),
-            products_count=metrics.get("products_count", 0),
-            recent_buys=recent_media_buys,
-            recent_media_buys=recent_media_buys,
-            features=features,
-            # Chart data
-            revenue_data=json.dumps(metrics["revenue_data"]),
-            chart_labels=chart_data_dict["labels"],
-            chart_data=chart_data_dict["data"],
-            # Metrics object
-            metrics=metrics,
-            show_advertisers_tab=True,
-            reporting_available=dashboard_service.reporting_available(),
-        )
+    # The dashboard's context, built after this route's session closes: its reads open their
+    # own sessions (#1644). The template expects the principals under the 'advertisers' key,
+    # since principals are advertisers in the UI.
+    return render_template(
+        "tenant_dashboard.html",
+        **dashboard_service.page_context(),
+        advertisers=principals_list,
+        show_advertisers_tab=True,
+    )
 
 
 # Leave room for the mock advertiser prefix in the narrowest derived-ID column.

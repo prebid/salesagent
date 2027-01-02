@@ -834,6 +834,35 @@ class MediaBuyCreateEnv(
         stmt = select(CurrencyLimit).filter_by(tenant_id=self._tenant_id, currency_code=currency)
         return self.get_session().scalars(stmt).one()
 
+    def seed_product_of_another_tenant(self, product_id: str) -> str:
+        """Another tenant holding a product under *product_id*, with no configuration; that tenant's id.
+
+        A product id is unique within its tenant only (``products`` is keyed by tenant and
+        product id), so two tenants can hold the same one.
+        """
+        from tests.factories import ProductFactory
+        from tests.factories.core import tenant_virtual_host
+
+        tenant_id = mint_id("othertenant")
+        tenant = self.ensure_tenant(tenant_id, virtual_host=tenant_virtual_host(tenant_id))
+        ProductFactory(tenant=tenant, product_id=product_id, implementation_config=None)
+        self._commit_factory_data()
+        return tenant_id
+
+    def stored_implementation_config(self, tenant_id: str, product_id: str) -> dict[str, Any] | None:
+        """The configuration *tenant_id*'s product *product_id* stores now, read from the database.
+
+        Expired first: production writes through its own session (on e2e, the live server's),
+        so a row this session read earlier is otherwise served from its identity map.
+        """
+        from src.core.database.models import Product
+
+        session = self.get_session()
+        session.expire_all()
+        product = session.get(Product, (tenant_id, product_id))
+        assert product is not None, f"no product {product_id!r} on tenant {tenant_id!r}"
+        return product.implementation_config
+
     def _write_adapter_config(
         self, adapter_type: str, settings: Any = None, *, gam_network_code: str | None, gam_credential: bool = False
     ) -> None:

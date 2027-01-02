@@ -127,6 +127,43 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
     Then the response should succeed
     And Google Ad Manager holds the order it created as approved
 
+  # A product with no GAM configuration (none stored, or an empty one, which reads the same) is
+  # booked with the configuration GAMProductConfigService.generate_default_config generates for
+  # its delivery type and formats, the generator the Admin UI's product form calls, and the
+  # seller stores it on the product. A product id is unique within its tenant only (products
+  # are keyed by tenant and product id), so the configuration is stored on the booking tenant's
+  # product and on no other tenant's product under the same id. The generated configuration
+  # targets no ad unit, so the seller cannot book the buy's line items; this scenario grades
+  # the stored configurations only.
+  @T-UC-002-local-gam-config-seeded-on-own-tenant @extension
+  Scenario Outline: A booking stores generated GAM defaults on its own tenant's product that has <stored>, not on another tenant's product under the same id
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    And the seller's product has <stored>
+    And another tenant holds a product under the same product id, with no GAM configuration
+    When the Buyer Agent sends the create_media_buy request
+    Then the seller's product has stored the GAM configuration generated for its delivery type and formats
+    And the other tenant's product still has no GAM configuration
+
+    Examples:
+      | stored                     |
+      | no GAM configuration       |
+      | an empty GAM configuration |
+
+  # A booking stores generated defaults only on a product that has no configuration, in one
+  # write whose condition is that the product still has none
+  # (ProductRepository.seed_implementation_config). The configuration the seller stored stays as
+  # the seller stored it.
+  @T-UC-002-local-gam-config-kept @extension
+  Scenario: A booking leaves the GAM configuration the seller stored on its product as the seller stored it
+    Given a valid create_media_buy request
+    And the account exists and is active
+    And the seller sells through Google Ad Manager as trafficker "2000001" on ad unit "4000001", and the buyer is its advertiser "3000001"
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    And the seller's product keeps the GAM configuration the seller stored
+
   # The buy is booked when it is created and held for the creative under review. The approved
   # creative is created in GAM and placed on the line item at create, once (#2378). Approving
   # the held creative uploads it to the same order and approves that order (#1690); the
