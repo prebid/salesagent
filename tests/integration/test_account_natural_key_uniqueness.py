@@ -186,7 +186,7 @@ class TestAdminCreateCannotDuplicateANaturalKey:
             admin.authenticate()
             response = _admin_create(admin, name="Acme sandbox", sandbox="on")
 
-            assert response.status_code in (302, 303), (
+            assert response.status_code == 302, (
                 f"a sandbox account is a DIFFERENT natural key and must still be creatable, got {response.status_code}"
             )
             sandbox_rows = _accounts_on_key(env, "nku_t5", sandbox=True)
@@ -210,7 +210,7 @@ class TestAdminCreateCannotDuplicateANaturalKey:
             admin.authenticate()
             response = _admin_create(admin, name="Beta", domain="beta.com", operator="other.com")
 
-            assert response.status_code in (302, 303), (
+            assert response.status_code == 302, (
                 f"a create on a FREE natural key must still succeed, got {response.status_code}"
             )
             repo = AccountRepository(env.get_session(), tenant_id="nku_t3")
@@ -245,11 +245,11 @@ class TestTheRefusalIsScopedToTheWholeKey:
             env.setup_default_data()
             admin.authenticate()
             first = _admin_create(admin, name="Acme brand one", brand_id="brand_one")
-            assert first.status_code in (302, 303), f"setup precondition: got {first.status_code}"
+            assert first.status_code == 302, f"setup precondition: got {first.status_code}"
 
             response = _admin_create(admin, name="Acme brand two", brand_id="brand_two")
 
-            assert response.status_code in (302, 303), (
+            assert response.status_code == 302, (
                 f"a different brand_id is a DIFFERENT natural key and must be creatable, got {response.status_code}"
             )
             repo = AccountRepository(env.get_session(), tenant_id="nku_t6")
@@ -266,7 +266,7 @@ class TestTheRefusalIsScopedToTheWholeKey:
             env.setup_default_data()
             admin.authenticate()
             first = _admin_create(admin, name="Acme brand one", brand_id="brand_one")
-            assert first.status_code in (302, 303), f"setup precondition: got {first.status_code}"
+            assert first.status_code == 302, f"setup precondition: got {first.status_code}"
 
             _admin_create(admin, name="Acme brand one (copy)", brand_id="brand_one")
 
@@ -289,7 +289,7 @@ class TestTheOperatorSeesAMessageNotACrash:
             admin.authenticate()
             response = _admin_create(admin, name="Acme (operator copy)")
 
-            assert response.status_code in (302, 303), (
+            assert response.status_code == 302, (
                 f"the refusal must be a form error, not a crash — got {response.status_code}"
             )
             follow_up = admin.get_create_page()

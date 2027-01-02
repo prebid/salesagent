@@ -240,7 +240,7 @@ class TestLinkValidatorUtility:
         # Test valid link detection
         is_valid, status_code, error = validator.validate_link("/health")
         assert is_valid
-        assert status_code in (200, 302, 304)
+        assert status_code == 200
 
     def test_formats_broken_links_report(self):
         """Test that broken links are formatted correctly."""

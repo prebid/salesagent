@@ -28,7 +28,7 @@ from src.admin.form_validation import (
 )
 from src.admin.utils import require_tenant_access
 from src.admin.utils.audit_decorator import log_admin_action
-from src.admin.utils.operator_errors import flash_refusal
+from src.admin.utils.operator_errors import redisplay_refused_form
 from src.core.adapter_factory import Adapter, stored_connection
 from src.core.database.database_session import get_db_session
 from src.core.database.integrity import resolve_or_write
@@ -77,6 +77,13 @@ logger = logging.getLogger(__name__)
 products_bp = Blueprint("products", __name__)
 
 
+#: Why GAM cannot take a product's custom targeting, as the product forms say it.
+CUSTOM_TARGETING_REFUSAL = (
+    "Custom targeting is not in a form GAM can take. Every key must be a GAM key ID, every value a "
+    "value ID or name, and no field may be stored that the format does not have."
+)
+
+
 def _stored_custom_targeting(
     adapter_class: type[Adapter], custom_targeting_keys: object
 ) -> ProductCustomTargeting | None:
@@ -97,11 +104,7 @@ def _read_gam_custom_targeting(
     """
     custom_targeting = _stored_custom_targeting(adapter_class, custom_targeting_keys)
     if custom_targeting is None:
-        flash(
-            "Custom targeting is not in a form GAM can take. Every key must be a GAM key ID, every value a "
-            "value ID or name, and no field may be stored that the format does not have.",
-            "error",
-        )
+        flash(CUSTOM_TARGETING_REFUSAL, "error")
     return custom_targeting
 
 
@@ -884,13 +887,9 @@ def add_product(tenant_id):
         # Sanitize form data
         form_data = sanitize_form_data(request.form.to_dict())
 
-        # Validate required fields
-        if not form_data.get("name"):
-            flash("Product name is required", "error")
-            # FIXME(#1644): called with this function's get_db_session() session open; its own session exit closes it.
-            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
-
         try:
+            if not form_data.get("name"):
+                raise InvalidFormInput(FormIssue("name", "Product name is required"))
             with get_db_session() as db_session:
                 # format_ids IS NOT AUTHORED HERE. The pin deprecates it in AdCP 3.2,
                 # removes it in 4.0, and says outright "Do not author a new product from
@@ -914,11 +913,12 @@ def add_product(tenant_id):
 
                     profile = db_session.scalars(select(InventoryProfile).filter_by(id=profile_id)).first()
                     if not profile or profile.tenant_id != tenant_id:
-                        flash(
-                            "Invalid inventory profile - profile not found or does not belong to this tenant",
-                            "error",
+                        raise InvalidFormInput(
+                            FormIssue(
+                                "inventory_profile_id",
+                                "Invalid inventory profile - profile not found or does not belong to this tenant",
+                            )
                         )
-                        return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
 
                 # Parse the CANONICAL arm the pin tells new products to author, and refuse
                 # only the state the anyOf actually refuses: neither arm -- read off the
@@ -953,8 +953,9 @@ def add_product(tenant_id):
 
                 # CRITICAL: Products MUST have at least one pricing option
                 if not pricing_options_data or len(pricing_options_data) == 0:
-                    flash("Product must have at least one pricing option", "error")
-                    return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                    raise InvalidFormInput(
+                        FormIssue("pricing_options", "Product must have at least one pricing option")
+                    )
 
                 # Derive delivery_type from first pricing option for implementation_config
                 delivery_type = "guaranteed"  # Default
@@ -989,14 +990,14 @@ def add_product(tenant_id):
                         # Validate that all IDs are numeric (GAM requires numeric IDs)
                         invalid_ids = [id for id in id_list if not id.isdigit()]
                         if invalid_ids:
-                            flash(
-                                f"Invalid ad unit IDs: {', '.join(invalid_ids)}. "
-                                f"Ad unit IDs must be numeric (e.g., '23312403859'). "
-                                f"Use 'Browse Ad Units' to select valid ad units.",
-                                "error",
+                            raise InvalidFormInput(
+                                FormIssue(
+                                    "targeted_ad_unit_ids",
+                                    f"Invalid ad unit IDs: {', '.join(invalid_ids)}. "
+                                    f"Ad unit IDs must be numeric (e.g., '23312403859'). "
+                                    f"Use 'Browse Ad Units' to select valid ad units.",
+                                )
                             )
-                            # Redirect to form instead of re-rendering to avoid missing context
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
 
                         # Validate ad unit IDs exist in inventory
                         from src.core.database.models import GAMInventory
@@ -1074,9 +1075,9 @@ def add_product(tenant_id):
                     # FIXME(#2930): the product pages ask which ad server the record names; the adapter answers instead.
                     # ast-grep-ignore: no-ad-server-id-branch
                     if adapter_type == gam.ID:
-                        read = _read_gam_custom_targeting(adapter_class, implementation_config["custom_targeting_keys"])
+                        read = _stored_custom_targeting(adapter_class, implementation_config["custom_targeting_keys"])
                         if read is None:
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                            raise InvalidFormInput(FormIssue("targeting_template", CUSTOM_TARGETING_REFUSAL))
                         custom_key_ids = read.inventory_ids
                         implementation_config["custom_targeting_keys"] = read.stored
 
@@ -1180,9 +1181,9 @@ def add_product(tenant_id):
                         if signals_agent_ids:
                             product_kwargs["signals_agent_ids"] = signals_agent_ids
                         else:
-                            # User selected "specific" but didn't choose any agents - error
-                            flash("Please select at least one signals agent", "error")
-                            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+                            raise InvalidFormInput(
+                                FormIssue("signals_agent_ids", "Please select at least one signals agent")
+                            )
                     else:
                         # "all" selected - set signals_agent_ids to None or empty list to indicate "use all"
                         product_kwargs["signals_agent_ids"] = None
@@ -1285,10 +1286,12 @@ def add_product(tenant_id):
                 return redirect(url_for("products.list_products", tenant_id=tenant_id))
         except (InvalidFormInput, FormatOptionsOutsideCommonIntersection) as refusal:
             # Caught here only to render the form again with what the operator typed (the
-            # GAM form shows it); the error handler would go back to an empty form. The
-            # session closed without a commit, so nothing the refused form built is stored.
-            flash_refusal(refusal)
-            return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+            # GAM form shows it), answered with the refusal's status; the error handler would
+            # go back to an empty form. The session closed without a commit, so nothing the
+            # refused form built is stored.
+            return redisplay_refused_form(
+                refusal, lambda: _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data)
+            )
 
     # GET request - show adapter-specific form (use helper with no form_data)
     return _render_add_product_form(tenant_id, tenant, adapter_type, currencies, form_data=None)

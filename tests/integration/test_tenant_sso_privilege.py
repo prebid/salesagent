@@ -213,8 +213,8 @@ def test_a_tenant_sso_user_of_another_tenant_is_refused_there(sso_tenants, test_
 
 def test_an_anonymous_caller_cannot_start_an_sso_test_or_create_a_config(sso_tenants, test_admin_app):
     client = test_admin_app.test_client()
-    assert client.post(f"/auth/oidc/test/{TENANT}").status_code in (302, 401)
-    assert client.post(f"/auth/oidc/test/{OTHER_TENANT}").status_code in (302, 401)
+    assert client.post(f"/auth/oidc/test/{TENANT}").status_code == 401
+    assert client.post(f"/auth/oidc/test/{OTHER_TENANT}").status_code == 401
     with client.session_transaction() as sess:
         assert "oidc_test_flow" not in sess
     assert _fresh(sso_tenants).query(TenantAuthConfig, tenant_id=OTHER_TENANT) == []

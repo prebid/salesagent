@@ -256,7 +256,8 @@ def stub_gam_client(
       (``ApproveOrders``, ``ApproveAndOverbookOrders``) sets ``status`` APPROVED on the order it
       created whose ``id`` the statement binds (``orderId``). Each reason in
       ``client.order_approval_faults`` refuses one approval, in order: a reason with ``gam_fault``,
-      an exception (a transport failure) by raising it.
+      an exception (a transport failure) by raising it. Once they are spent, a reason in
+      ``client.order_approval_refusal`` refuses every approval after them with ``gam_fault``.
     * The ``create*`` methods in ``GAM_CREATE_METHODS`` answer each sent object with a copy
       carrying a fresh NUMERIC id, and keep that answer in ``client.created_objects``, keyed
       by ``(service, method)``: what the network holds after the scenario. The ids are
@@ -307,6 +308,7 @@ def stub_gam_client(
     client.refused_line_items = {}
     client.creative_update_fault = None
     client.order_approval_faults = []
+    client.order_approval_refusal = None
 
     def _creates(service: str, method: str) -> Callable[..., list[SoapObject]]:
         def _answer(objects: list[Any], *_args: Any, **_kwargs: Any) -> list[SoapObject]:
@@ -327,6 +329,8 @@ def stub_gam_client(
             if client.order_approval_faults:
                 fault = client.order_approval_faults.pop(0)
                 raise fault if isinstance(fault, BaseException) else gam_fault(fault)
+            if client.order_approval_refusal:
+                raise gam_fault(client.order_approval_refusal)
             bound = _bound(statement)
             for order in created.get(("OrderService", "createOrders"), []):
                 if str(order["id"]) == bound.get("orderId"):

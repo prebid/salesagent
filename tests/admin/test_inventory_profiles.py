@@ -158,7 +158,7 @@ class TestInventoryProfileCreate:
             follow_redirects=False,
         )
         # Redirect indicates success (profile saved)
-        assert response.status_code in (302, 303)
+        assert response.status_code == 302
 
         with get_db_session() as session:
             profile = session.scalars(
@@ -265,7 +265,7 @@ class TestInventoryProfileEditFormats:
             },
             follow_redirects=False,
         )
-        assert response.status_code in (302, 303), response.data[:2000]
+        assert response.status_code == 302, response.data[:2000]
         factory_session.expire_all()  # the route saved in its own session
         assert factory_session.get(InventoryProfile, profile_pk).format_options == [IMAGE_DECLARATION]
 
@@ -291,7 +291,7 @@ class TestInventoryProfileDelete:
             f"/tenant/{test_tenant}/inventory-profiles/{profile_pk}/delete",
             follow_redirects=False,
         )
-        assert response.status_code in (302, 303)
+        assert response.status_code == 302
 
         with get_db_session() as session:
             profile = session.get(InventoryProfile, profile_pk)

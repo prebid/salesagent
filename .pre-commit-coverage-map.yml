@@ -87,3 +87,9 @@ admin-raw-session-no-regression:
 ad-server-id-branch-no-regression:
   enforced_by: guard
   location: tests/unit/test_architecture_ratchet_enforcement.py
+multi-code-status-no-regression:
+  enforced_by: guard
+  location: tests/unit/test_architecture_ratchet_enforcement.py
+adapter-blanket-except-no-regression:
+  enforced_by: guard
+  location: tests/unit/test_architecture_ratchet_enforcement.py
