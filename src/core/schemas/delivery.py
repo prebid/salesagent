@@ -275,13 +275,17 @@ class GetMediaBuyDeliveryResponse(
     next_expected_at -- all inherited from AdCP spec.
 
     Local overrides:
-    - aggregated_totals: Required (library makes it optional)
+    - aggregated_totals: the local AggregatedTotals type. Optional, as in the pin: the schema's
+      allOf/2 requires the response-wide ``currency`` wherever it is present, so a read whose
+      rows share no one currency carries neither.
     - media_buy_deliveries: Uses local MediaBuyDeliveryData type
     """
 
     model_config = ConfigDict(extra=get_pydantic_extra_mode())
 
-    aggregated_totals: AggregatedTotals = Field(..., description="Combined metrics across all returned media buys")
+    aggregated_totals: AggregatedTotals | None = Field(
+        None, description="Combined metrics across all returned media buys"
+    )
     media_buy_deliveries: list[MediaBuyDeliveryData] = Field(
         ..., description="Array of delivery data for each media buy"
     )

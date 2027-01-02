@@ -418,7 +418,7 @@ class RefusedSeller:
     @classmethod
     def of(cls, tenant_id: str, tenant_name: str, error: TenantNotConfiguredError) -> RefusedSeller:
         refusal = seller_refusal(error)
-        return cls(tenant_id, tenant_name, type(refusal).__name__, refusal.MESSAGE)
+        return cls(tenant_id, tenant_name, refusal.code, refusal.message)
 
 
 @dataclass(frozen=True)

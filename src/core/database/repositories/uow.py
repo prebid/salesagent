@@ -41,6 +41,7 @@ from src.core.database.repositories.adapter_config import AdapterConfigRepositor
 from src.core.database.repositories.audit_log import AuditLogRepository
 from src.core.database.repositories.creative import CreativeAssignmentRepository, CreativeRepository
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
+from src.core.database.repositories.delivery import DeliveryRepository
 from src.core.database.repositories.effects import begin_effects, drain_after_commit, end_effects
 from src.core.database.repositories.gam_inventory import GAMInventoryRepository
 from src.core.database.repositories.idempotency_attempt import IdempotencyAttemptRepository
@@ -413,6 +414,29 @@ class PushNotificationConfigUoW(BaseUoW):
 
     def _clear_repos(self) -> None:
         self.push_notification_configs = None
+
+
+class DeliveryUoW(BaseUoW):
+    """Unit of Work for reporting a buy's delivery: its sequence numbers, its buy, and where it is sent.
+
+    The buyer's poll and the scheduled report number an answer in the buy's delivery sequence
+    (``stamp_poll_sequence``); the scheduler also reads the buy and the push-notification
+    config the report goes to. The scheduler opens one short unit per phase and closes it
+    before any socket opens (#1757).
+
+    Args:
+        tenant_id: Tenant scope for all repository queries.
+    """
+
+    deliveries: DeliveryRepository | None
+    media_buys: MediaBuyRepository | None
+    push_notification_configs: PushNotificationConfigRepository | None
+
+    _REPOSITORIES: ClassVar[Mapping[str, type]] = {
+        "deliveries": DeliveryRepository,
+        "media_buys": MediaBuyRepository,
+        "push_notification_configs": PushNotificationConfigRepository,
+    }
 
 
 class CreativeUoW(BaseUoW):

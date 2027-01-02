@@ -414,3 +414,43 @@ Feature: One factory builds every adapter from the tenant's ad-server record (lo
     Then every package of the media buy it just created answers SNAPSHOT_UNSUPPORTED and carries no snapshot
     And response.errors[] should carry exactly 1 advisories with code "X_PREBID_PERSISTED_VALUE_UNRENDERABLE" and recovery "terminal"
     And the response's advisory names the media buy it just created at "media_buys[0]"
+
+  # Interim: replaced by the pull request that fixes #2483. The seller's scheduled delivery
+  # report carries the delivery read's answer: the buy with zero metrics and the advisory naming
+  # it, with partial_data set (get-media-buy-delivery-response.json, AdCP 3.2: "Indicates if any
+  # media buys in this webhook have missing/delayed data"). Publishers commit to one notification
+  # per reporting period (optimization-reporting.mdx, 3.2.7, "Publisher Commitment"), so the report
+  # is sent, not dropped. Ungraded by the storyboards.
+  @T-ADAPTER-FACTORY-product-removed-webhook-interim @ad_server_factory_webhook
+  Scenario: The scheduled delivery report after the seller removes a buy's product reports it with zero metrics, partial data and an advisory (interim)
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the seller deletes the product of the media buy it just created
+    When the seller's scheduler sends the delivery report of the media buy it just created
+    Then the scheduled report covers the media buy it just created with zero impressions and zero spend, marked partial data, with one advisory naming it
+
+  # The scheduled report is the delivery read's answer for yesterday's period, so it carries what
+  # the buyer's read does (@T-UC-004-local-row-currency-and-clicks) and the operator's page shows
+  # (@T-ADMIN-MBPAGE-008): the row in the buy's own currency, and the clicks the ad server
+  # reported with the ctr derived from them. AdCP 3.2.7 get-media-buy-delivery-response.json,
+  # media_buy_deliveries[].currency: "For AdCP-authored buys it MUST equal the media-buy
+  # currency"; the response-wide currency "may be used only when every monetary value in the
+  # response has that denomination". core/delivery-metrics.json: ctr is "Click-through rate
+  # (clicks/impressions)", maximum 1. The ad server answers in USD, which the report does not
+  # copy. Ungraded by the storyboards.
+  # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/media-buy/get-media-buy-delivery-response.json pointer=/properties/media_buy_deliveries/items/properties/currency
+  # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/media-buy/get-media-buy-delivery-response.json pointer=/properties/currency
+  # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/delivery-metrics.json pointer=/properties/ctr
+  @T-ADAPTER-FACTORY-eur-webhook-clicks @ad_server_factory_webhook
+  Scenario: The scheduled delivery report of a EUR buy is in euros and carries the clicks its ad server reported
+    Given a valid create_media_buy request with packages
+    And the account exists and is active
+    And the buyer buys in "EUR", a currency the seller accepts
+    When the Buyer Agent sends the create_media_buy request
+    Then the response should succeed
+    Given the ad server reports 2000 impressions, 40.00 spend and 50 clicks for the media buy it just created
+    When the seller's scheduler sends the delivery report of the media buy it just created
+    Then the scheduled report of the media buy it just created is denominated in "EUR" and reports 50 clicks over 2000 impressions, a ctr of 0.025
+    And the scheduled report is denominated in "EUR"

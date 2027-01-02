@@ -1,0 +1,15 @@
+# Part of the service-ownership rules; their reasons are in delivery-read-by-the-delivery-service.yml.
+id: format-delivery-by-the-format-metrics-service
+language: Python
+severity: error
+message: >-
+  An adapter's per-format delivery is read by the format metrics service alone
+  (src/services/format_metrics_service.py).
+files:
+  - "src/**/*.py"
+  - "scripts/**/*.py"
+ignores:
+  - "src/adapters/**"
+  - "src/services/format_metrics_service.py"
+rule:
+  pattern: $A.format_delivery($$$)

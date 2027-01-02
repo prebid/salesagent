@@ -1283,6 +1283,9 @@ class Adapter(AdServerAdapter[Settings]):
         )
         self.log(f"Reporting date: {today}")
 
+        # Check DB-driven test_behavior (injected by BDD Given steps for E2E)
+        self._raise_injected_failure("fail_on_delivery")
+
         # Server-side delivery seeding (#1418): if the live server has a seeded
         # row for this (tenant, media_buy), return it verbatim. This lets the
         # e2e harness set exact delivery numbers by writing a DB row instead of
@@ -1417,8 +1420,14 @@ class Adapter(AdServerAdapter[Settings]):
         return AdapterGetMediaBuyDeliveryResponse(
             media_buy_id=media_buy_id,
             reporting_period=date_range,
+            # Clicks at a simulated 1% of impressions: the delivery read reports them, and a fixed
+            # count would exceed a buy's first few impressions. The ctr is the read's to derive.
             totals=DeliveryTotals(
-                impressions=impressions, spend=spend, clicks=100, ctr=0.0, completed_views=5000, completion_rate=0.0
+                impressions=impressions,
+                spend=spend,
+                clicks=impressions // 100,
+                completed_views=5000,
+                completion_rate=0.0,
             ),
             by_package=by_package,
             currency="USD",

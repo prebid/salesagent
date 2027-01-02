@@ -100,20 +100,7 @@ KNOWN_UNCOVERED = (
 #: SHRINK-ONLY. Each entry is an OPEN defect, not a blessing — when its ticket
 #: lands, ``assert_violations_match_allowlist`` reports the entry as stale and
 #: fails until it is deleted.
-ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset(
-    {
-        # FIXME(#1644): the delivery webhook scheduler holds a
-        # get_db_session() session open, hands it to _send_report_for_media_buy,
-        # and that helper calls delivery_for_media_buy, which opens its own
-        # MediaBuyUoW on the same scoped session — and the caller keeps using the
-        # session afterwards (session.scalar/scalars/expunge).
-        (
-            "src/services/delivery_webhook_scheduler.py",
-            "_send_report_for_media_buy",
-            "delivery_for_media_buy",
-        ),
-    }
-)
+ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset()
 
 _MARKER = structural_guard_marker_re("nested-unit-of-work")
 
@@ -855,17 +842,6 @@ class TestGuardIsNotVacuous:
         assert nested == [], (
             "A lexically nested `with UoW(...)` now exists: " + ", ".join(nested) + ". Fix it, then "
             "update this guard's docstring — the claim that a lexical detector grades zero no longer holds."
-        )
-
-    def test_the_guard_actually_grades_the_production_tree(self):
-        """A guard whose detector reaches nothing real is the failure mode this
-        one was written to avoid. The allowlist is the measured evidence that it
-        does not: every entry is a site the detector found in ``src/``."""
-        found = set(find_violations(read_source_roots(SCAN_ROOTS)))
-        assert found, (
-            "The detector found ZERO sites in src/. Either every nested unit of work has been "
-            "fixed — in which case empty the ALLOWLIST and delete this test's premise — or "
-            "resolution broke and the guard is now vacuous."
         )
 
 

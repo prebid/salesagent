@@ -379,14 +379,25 @@ def _gam_held_image(ctx: dict, url: str, gam_id: str) -> dict[str, Any]:
 
 
 @given(
-    parsers.parse(
-        "the seller reports delivery from Google Ad Manager, which has reported {impressions:d} impressions "
-        'and {spend:g} spend so far for the buyer\'s advertiser "{advertiser_id}"'
-    )
+    parsers.re(
+        r"the seller reports delivery from Google Ad Manager"
+        r'(?:, on a network that refuses to name its time zone with "(?P<network_fault>[^"]+)")?'
+        r", which has reported (?P<impressions>\d+) impressions and (?P<spend>[\d.]+) spend so far "
+        r'for the buyer\'s advertiser "(?P<advertiser_id>[^"]+)"'
+    ),
+    converters={"impressions": int, "spend": float},
 )
-def given_gam_reported_so_far(ctx: dict, impressions: int, spend: float, advertiser_id: str) -> None:
-    """GAM's report for the buyer's advertiser holds the figures it has so far."""
-    ctx["env"].report_through_gam(advertiser_id=advertiser_id, impressions=impressions, spend=spend)
+def given_gam_reported_so_far(
+    ctx: dict, network_fault: str | None, impressions: int, spend: float, advertiser_id: str
+) -> None:
+    """GAM's report for the buyer's advertiser holds the figures it has so far.
+
+    The optional network clause is the ``ApiError`` reason with which the network refuses to
+    name its time zone.
+    """
+    ctx["env"].report_through_gam(
+        advertiser_id=advertiser_id, impressions=impressions, spend=spend, network_fault=network_fault
+    )
 
 
 @given(

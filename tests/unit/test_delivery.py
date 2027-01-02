@@ -171,8 +171,8 @@ def _standard_patches(
     # ``int | None`` coerced through ``__int__`` and adcp 9's ``Strict(strict=True)``
     # refuses -- correctly, since get-media-buy-delivery-response.json types the field
     # ``integer``. The fixture now answers with the shape production produces.
-    mock_delivery_repo = MagicMock()
-    mock_delivery_repo.get_max_sequence_number.return_value = 0
+    _, mock_delivery_uow = make_mock_uow(repos={"deliveries": MagicMock()})
+    mock_delivery_uow.deliveries.get_max_sequence_number.return_value = 0
 
     return {
         "adapter": ad_server_stand_in(adapter),
@@ -185,8 +185,8 @@ def _standard_patches(
             return_value=mock_uow,
         ),
         "delivery_repo": patch(
-            f"{_PATCH_PREFIX}.DeliveryRepository",
-            return_value=mock_delivery_repo,
+            f"{_PATCH_PREFIX}.DeliveryUoW",
+            return_value=mock_delivery_uow,
         ),
     }
 

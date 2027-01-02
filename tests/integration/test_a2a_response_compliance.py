@@ -320,6 +320,8 @@ class TestGetMediaBuysProtocolMessage:
         from tests.harness.media_buy_list import MediaBuyListEnv
         from tests.harness.transport import Transport
 
+        # The default status filter is active-only and a buy's status is evaluated at today, so
+        # the flight runs around today.
         with MediaBuyListEnv(tenant_id="t-msg", principal_id="p-msg") as env:
             tenant = TenantFactory(tenant_id="t-msg")
             principal = PrincipalFactory(tenant=tenant, principal_id="p-msg")

@@ -7,23 +7,21 @@ This runs as a background task and sends reports when GAM data is fresh (after 4
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from adcp.types.domains.media_buy.get_media_buy_delivery_response import (
     NotificationType,
 )  # TODO: no stable alias — response-level NotificationType differs from top-level
-from sqlalchemy import func, select
 
 from src.core.config import get_settings
 from src.core.database.database_session import get_db_session
-from src.core.database.models import PersistedMediaBuyStatus, WebhookDeliveryLog
-from src.core.database.models import PushNotificationConfig as DBPushNotificationConfig
+from src.core.database.models import MediaBuy, PersistedMediaBuyStatus
 from src.core.database.repositories import MediaBuyRepository
+from src.core.database.repositories.uow import DeliveryUoW
 from src.core.exceptions import AdCPSalesAgentError, AdCPValidationError
-from src.core.schemas import GetMediaBuyDeliveryResponse
-from src.core.tools.media_buy_delivery import delivery_for_media_buy
+from src.core.tools.media_buy_delivery import delivery_for_media_buy, stamp_poll_sequence
 from src.core.utils import utc_flight_start
 from src.core.webhooks.delivery import SCHEDULER_SEQUENCE_TASK_TYPE, WebhookTaskContext
 from src.core.webhooks.registration import (
@@ -32,9 +30,31 @@ from src.core.webhooks.registration import (
     reporting_stream_id_missing,
     stored_registration_fields,
 )
-from src.services.protocol_webhook_service import get_protocol_webhook_service
+from src.services.protocol_webhook_service import DeliverableWebhookTarget, get_protocol_webhook_service
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _ScheduledReport:
+    """The stored facts one scheduled report is sent from, read in a session that has closed.
+
+    A send holds no row and no session: the delivery read opens units of its own on the
+    thread's scoped session, and its exit would close a session held across it (#1644).
+    """
+
+    tenant_id: str
+    media_buy_id: str
+    principal_id: str
+    reporting_webhook: dict
+
+    @classmethod
+    def of(cls, media_buy: MediaBuy) -> "_ScheduledReport | None":
+        """The report *media_buy* registered for, or ``None`` when it registered none."""
+        reporting_webhook = (media_buy.raw_request or {}).get("reporting_webhook")
+        if not reporting_webhook:
+            return None
+        return cls(media_buy.tenant_id, media_buy.media_buy_id, media_buy.principal_id, reporting_webhook)
 
 
 class DeliveryWebhookScheduler:
@@ -103,61 +123,52 @@ class DeliveryWebhookScheduler:
                 media_buys = MediaBuyRepository.get_all_by_statuses(
                     session, {PersistedMediaBuyStatus.ACTIVE, PersistedMediaBuyStatus.APPROVED}
                 )
+                reports = [report for media_buy in media_buys if (report := _ScheduledReport.of(media_buy))]
 
-                reports_sent = 0
-                errors = 0
+            reports_sent = 0
+            errors = 0
 
-                for media_buy in media_buys:
-                    try:
-                        # Check if this media buy has a reporting webhook configured
-                        raw_request = media_buy.raw_request or {}
-                        reporting_webhook = raw_request.get("reporting_webhook")
-
-                        if not reporting_webhook:
-                            continue
-
-                        # Send delivery report
-                        if await self._send_report_for_media_buy(media_buy, reporting_webhook, session):
-                            reports_sent += 1
-                        else:
-                            errors += 1
-
-                    except AdCPSalesAgentError as refusal:
-                        # A SELLER'S REFUSAL, told apart from a failure to send. This arm
-                        # is what narrows the ``except Exception`` below to the thing it
-                        # was written for — keeping ONE buy's transport or infrastructure
-                        # fault from killing the batch — because until it existed that
-                        # handler also absorbed every deliberate refusal raised anywhere
-                        # under the send, including the envelope builder's missing-
-                        # ``operation_id`` refusal, under the same "Error sending report"
-                        # sentence and with the same traceback.
-                        #
-                        # Logged with the refusal's CODE and FIELD, which are the two
-                        # facts that make the affected streams enumerable; no text is
-                        # read off it, because ``message`` is a read-only property over
-                        # CODE_TABLE and reads the same for every raise of the code
-                        # (ADR-010). Still counted as an error and still not re-raised:
-                        # the batch owes the other buys their reports.
-                        logger.error(
-                            "Refusing to send delivery report for media buy %s: %s on %s",
-                            media_buy.media_buy_id,
-                            refusal.error_code,
-                            refusal.field or "the registration",
-                        )
-                        errors += 1
-                    except Exception as e:
-                        logger.error(f"Error sending report for media buy {media_buy.media_buy_id}: {e}", exc_info=True)
+            for report in reports:
+                try:
+                    if await self._send_report_for_media_buy(report):
+                        reports_sent += 1
+                    else:
                         errors += 1
 
-                logger.info(f"Daily delivery report batch complete: {reports_sent} sent, {errors} errors")
+                except AdCPSalesAgentError as refusal:
+                    # A SELLER'S REFUSAL, told apart from a failure to send. This arm
+                    # is what narrows the ``except Exception`` below to the thing it
+                    # was written for — keeping ONE buy's transport or infrastructure
+                    # fault from killing the batch — because until it existed that
+                    # handler also absorbed every deliberate refusal raised anywhere
+                    # under the send, including the envelope builder's missing-
+                    # ``operation_id`` refusal, under the same "Error sending report"
+                    # sentence and with the same traceback.
+                    #
+                    # Logged with the refusal's CODE and FIELD, which are the two
+                    # facts that make the affected streams enumerable; no text is
+                    # read off it, because ``message`` is a read-only property over
+                    # CODE_TABLE and reads the same for every raise of the code
+                    # (ADR-010). Still counted as an error and still not re-raised:
+                    # the batch owes the other buys their reports.
+                    logger.error(
+                        "Refusing to send delivery report for media buy %s: %s on %s",
+                        report.media_buy_id,
+                        refusal.error_code,
+                        refusal.field or "the registration",
+                    )
+                    errors += 1
+                except Exception as e:
+                    logger.error(f"Error sending report for media buy {report.media_buy_id}: {e}", exc_info=True)
+                    errors += 1
+
+            logger.info(f"Daily delivery report batch complete: {reports_sent} sent, {errors} errors")
 
         except Exception as e:
             logger.error(f"Error in daily delivery report batch: {e}", exc_info=True)
 
     async def trigger_report_for_media_buy_by_id(self, media_buy_id: str, tenant_id: str) -> bool:
         """Manually trigger a delivery report for a single media buy by ID.
-
-        This method manages its own database session to avoid detached instance errors.
 
         Args:
             media_buy_id: The media buy ID
@@ -167,30 +178,25 @@ class DeliveryWebhookScheduler:
             bool: True if report was triggered successfully, False otherwise
         """
         try:
-            with get_db_session() as session:
-                repo = MediaBuyRepository(session, tenant_id)
-                media_buy = repo.get_by_id(media_buy_id)
-
+            with DeliveryUoW(tenant_id) as uow:
+                assert uow.media_buys is not None
+                media_buy = uow.media_buys.get_by_id(media_buy_id)
                 if not media_buy:
                     logger.warning(f"Cannot trigger report: Media buy {media_buy_id} not found")
                     return False
+                report = _ScheduledReport.of(media_buy)
 
-                raw_request = media_buy.raw_request or {}
-                reporting_webhook = raw_request.get("reporting_webhook")
+            if report is None:
+                logger.warning(f"Cannot trigger report: No reporting_webhook configured for {media_buy_id}")
+                return False
 
-                if not reporting_webhook:
-                    logger.warning(f"Cannot trigger report: No reporting_webhook configured for {media_buy_id}")
-                    return False
-
-                # Force sending even if already sent today (for testing)
-                return await self._send_report_for_media_buy(media_buy, reporting_webhook, session, force=True)
+            # Force sending even if already sent today (for testing)
+            return await self._send_report_for_media_buy(report, force=True)
         except Exception as e:
             logger.error(f"Error manually triggering report for {media_buy_id}: {e}", exc_info=True)
             return False
 
-    async def _send_report_for_media_buy(
-        self, media_buy: Any, reporting_webhook: dict, session: Any, force: bool = False
-    ) -> bool:
+    async def _send_report_for_media_buy(self, report: _ScheduledReport, force: bool = False) -> bool:
         """Send a delivery report for a single media buy, and report WHETHER IT WENT.
 
         Returns the sender's own verdict rather than ``None``. It used to return nothing
@@ -207,9 +213,7 @@ class DeliveryWebhookScheduler:
         the same meaning: a decline is a verdict, not a success.
 
         Args:
-            media_buy: MediaBuy database model
-            reporting_webhook: Webhook configuration dict
-            session: Database session
+            report: The buy and the registration it is sent to.
             force: If True, bypass the duplicate-send check. It no longer bypasses a
                 cadence check, because there is none here to bypass -- see the note
                 below where one used to stand (salesagent-8qela.171).
@@ -217,10 +221,8 @@ class DeliveryWebhookScheduler:
         Returns:
             bool: True only if the sender reported the delivery as made.
         """
-        # Captured as a plain str up front: everything after the release below runs
-        # against EXPIRED ORM instances, so a post-send ``media_buy.media_buy_id``
-        # would silently re-open a transaction just to format a log line.
-        media_buy_id = media_buy.media_buy_id
+        media_buy_id = report.media_buy_id
+        reporting_webhook = report.reporting_webhook
         try:
             # SUPPRESS THE STREAM, which is this route's sanctioned shape. AdCP.1
             # L3/webhooks.mdx :666 — "A registration without a buyer-supplied ID cannot
@@ -252,8 +254,8 @@ class DeliveryWebhookScheduler:
                     "with an id before reports resume (tenant=%s, principal=%s)",
                     media_buy_id,
                     REPORTING_STREAM_ID_FIELD,
-                    media_buy.tenant_id,
-                    media_buy.principal_id,
+                    report.tenant_id,
+                    report.principal_id,
                 )
                 return False
 
@@ -285,44 +287,52 @@ class DeliveryWebhookScheduler:
             # and reporting date. We use created_at::date as the period key.
             if not force:
                 # Look back 24 hours to find recent successful webhooks
-                one_day_ago = datetime.now(UTC) - timedelta(hours=24)
-                existing_stmt = select(WebhookDeliveryLog).where(
-                    WebhookDeliveryLog.media_buy_id == media_buy.media_buy_id,
-                    WebhookDeliveryLog.task_type == SCHEDULER_SEQUENCE_TASK_TYPE,
-                    WebhookDeliveryLog.notification_type == "scheduled",
-                    WebhookDeliveryLog.status == "success",
-                    WebhookDeliveryLog.created_at > one_day_ago,
-                )
-                existing_log = session.scalars(existing_stmt).first()
-                if existing_log:
+                with DeliveryUoW(report.tenant_id) as uow:
+                    assert uow.deliveries is not None
+                    existing_log = uow.deliveries.get_recent_successful_log(
+                        media_buy_id,
+                        task_type=SCHEDULER_SEQUENCE_TASK_TYPE,
+                        notification_type="scheduled",
+                        since=datetime.now(UTC) - timedelta(hours=24),
+                    )
+                    existing_log_id = existing_log.id if existing_log else None
+                if existing_log_id is not None:
                     logger.info(
                         "Skipping daily delivery webhook for media buy %s and date %s – already sent (log id %s)",
-                        media_buy.media_buy_id,
+                        media_buy_id,
                         end_date_obj,
-                        existing_log.id,
+                        existing_log_id,
                     )
                     return False
 
-            # FIXME(#1644): the read resolves the buy's owner in a unit on this thread's session,
-            # whose commit would expire the rows this batch still reads; detached first, they keep
-            # the values already loaded.
-            session.expunge_all()
             delivery_response = delivery_for_media_buy(
-                media_buy.tenant_id,
-                media_buy.media_buy_id,
+                report.tenant_id,
+                media_buy_id,
                 start_date=start_date_obj.strftime("%Y-%m-%d"),
                 end_date=end_date_obj.strftime("%Y-%m-%d"),
             )
 
-            if not isinstance(delivery_response, GetMediaBuyDeliveryResponse):
-                logger.warning(
-                    f"`Couldn't get media_delivery` for {media_buy.media_buy_id}. Result is {delivery_response!r}"
+            if delivery_response is None:
+                logger.info(
+                    "No daily delivery webhook for media buy %s: its status has no delivery to report",
+                    media_buy_id,
                 )
                 return False
 
-            if delivery_response.errors is not None:
+            # The report numbers this answer in the buyer's delivery sequence, as a buyer's poll
+            # does; the read itself writes nothing to the sequence. The unit commits on exit, so a
+            # report held or refused below still consumes its number.
+            with DeliveryUoW(report.tenant_id) as uow:
+                assert uow.deliveries is not None
+                stamp_poll_sequence(delivery_response, uow.deliveries, report.principal_id)
+
+            # The read reports this buy or it does not. A buy left out of media_buy_deliveries (not
+            # found, an adapter failure, a crash in our processing) has nothing to send. A buy it
+            # reports is sent with the advisories that ride the answer, such as the one for a buy
+            # whose product was deleted (docs/design/ad-server-boundary.md, Products under a live buy).
+            if media_buy_id not in {d.media_buy_id for d in delivery_response.media_buy_deliveries}:
                 logger.warning(
-                    f"`Couldn't get media_delivery` for {media_buy.media_buy_id}. We have received an error in the result. Result is {delivery_response!r}"
+                    f"`Couldn't get media_delivery` for {media_buy_id}. The buy is not in the result. Result is {delivery_response!r}"
                 )
                 return False
 
@@ -337,22 +347,30 @@ class DeliveryWebhookScheduler:
             if delayed:
                 logger.info(
                     "Holding daily delivery webhook for media buy %s: the ad server expects the period complete at %s",
-                    media_buy.media_buy_id,
+                    media_buy_id,
                     max(delayed),
                 )
                 return False
 
-            # Get sequence number for this webhook (get max sequence + 1)
-            sequence_number = 1
-            try:
-                stmt = select(func.coalesce(func.max(WebhookDeliveryLog.sequence_number), 0)).where(
-                    WebhookDeliveryLog.media_buy_id == media_buy.media_buy_id,
-                    WebhookDeliveryLog.task_type == SCHEDULER_SEQUENCE_TASK_TYPE,
+            # Extract webhook URL and authentication
+            webhook_url = reporting_webhook.get("url")
+            if not webhook_url:
+                logger.warning(f"No webhook URL configured for media buy {media_buy_id}")
+                return False
+
+            # The unit closes before any socket exists (#1757): a connection held across a
+            # POST to a buyer-supplied URL holds its locks for the whole retry ladder.
+            with DeliveryUoW(report.tenant_id) as uow:
+                assert uow.deliveries is not None
+                assert uow.push_notification_configs is not None
+                sequence_number = (
+                    uow.deliveries.get_max_sequence_number(media_buy_id, task_type=SCHEDULER_SEQUENCE_TASK_TYPE) + 1
                 )
-                max_seq = session.scalar(stmt)
-                sequence_number = (max_seq or 0) + 1
-            except Exception as e:
-                logger.warning(f"Could not get sequence number for media buy {media_buy.media_buy_id}: {e}")
+                # A stored row still wins: a real registration outranks whatever the
+                # request carried inline. Detached, so it outlives this unit.
+                push_notification_config: DeliverableWebhookTarget | None = (
+                    uow.push_notification_configs.find_detached_by_url(report.principal_id, webhook_url)
+                )
 
             # Calculate next_expected_at for daily frequency: start of next day (UTC)
             next_day = datetime.now(UTC).date() + timedelta(days=1)
@@ -362,29 +380,11 @@ class DeliveryWebhookScheduler:
             # These fields are defined on the library's GetMediaBuyDeliveryResponse
             delivery_response.notification_type = NotificationType.scheduled
             delivery_response.next_expected_at = next_expected_at
-            delivery_response.partial_data = False  # TODO: Check for reporting_delayed status
+            # The advisories ride the report in errors[]; partial_data says some data is missing.
+            delivery_response.partial_data = bool(delivery_response.errors)
             delivery_response.unavailable_count = 0  # TODO: Count reporting_delayed/failed deliveries
 
-            # Extract webhook URL and authentication
-            webhook_url = reporting_webhook.get("url")
-            if not webhook_url:
-                logger.warning(f"No webhook URL configured for media buy {media_buy.media_buy_id}")
-                return False
-
-            # A stored row still wins: a real registration outranks whatever the
-            # request carried inline.
-            config_stmt = select(DBPushNotificationConfig).where(
-                DBPushNotificationConfig.principal_id == media_buy.principal_id,
-                DBPushNotificationConfig.tenant_id == media_buy.tenant_id,
-                DBPushNotificationConfig.url == webhook_url,
-                DBPushNotificationConfig.is_active,
-            )
-            push_notification_config = session.scalars(config_stmt).first()
-
-            if push_notification_config:
-                # Detach from session and extract data
-                session.expunge(push_notification_config)
-            else:
+            if not push_notification_config:
                 # No stored row: the sender is handed the GATE'S VALUE, not a
                 # config-shaped object built here. send_notification takes
                 # DeliverableWebhookTarget, which ValidatedWebhookRegistration
@@ -421,7 +421,7 @@ class DeliveryWebhookScheduler:
                     # Outside any request context: a refusal is a logged non-delivery,
                     # never an exception that kills the scheduler loop.
                     logger.warning(
-                        f"Refusing to send delivery report for media buy {media_buy.media_buy_id}: "
+                        f"Refusing to send delivery report for media buy {media_buy_id}: "
                         f"its reporting_webhook registration is invalid ({exc})"
                     )
                     return False
@@ -444,39 +444,16 @@ class DeliveryWebhookScheduler:
             # would BE the persisted value -- so the caller that knows them states
             # them, which is the point of taking a typed context at all.
             webhook_task = WebhookTaskContext(
-                task_id=media_buy.media_buy_id,
+                task_id=media_buy_id,
                 task_type=SCHEDULER_SEQUENCE_TASK_TYPE,
-                tenant_id=media_buy.tenant_id,
-                principal_id=media_buy.principal_id,
-                media_buy_id=media_buy.media_buy_id,
+                tenant_id=report.tenant_id,
+                principal_id=report.principal_id,
+                media_buy_id=media_buy_id,
                 sequence_number=sequence_number,
                 notification_type=delivery_response.notification_type.value
                 if delivery_response.notification_type is not None
                 else None,
             )
-
-            # RELEASE THE READ TRANSACTION BEFORE ANY SOCKET EXISTS (#1757 — "the rule a
-            # connection held across a POST to a buyer-supplied URL would break", stated
-            # at protocol_webhook_service._deliver's signer= argument and obeyed there).
-            #
-            # Everything above is SELECTs plus an expunge; this ends that transaction and
-            # drops the locks it holds. Without it the caller's session (BOTH callers open
-            # one and pass it in) stays open for the whole delivery — which is the retry
-            # ladder, i.e. SECONDS of outbound HTTP to a buyer-controlled endpoint — while
-            # holding row locks on webhook_delivery_log. MEASURED, not theorised: a live
-            # bdd_e2e worker deadlocked exactly there, pg_stat_activity showing this
-            # session "idle in transaction" on push_notification_configs while the BDD
-            # harness's per-scenario `TRUNCATE TABLE webhook_delivery_log, ...` waited on
-            # an ACCESS EXCLUSIVE lock behind it. Everything queued, /health stopped
-            # answering, and the server read as hung while sitting at 0.01% CPU.
-            #
-            # The comment this replaces claimed the opposite — "Send webhook notification
-            # OUTSIDE the session context / This ensures the session is closed before async
-            # webhook call". It was never true: the session is the CALLER's and is still
-            # open. Committing a read-only transaction is the release; it expires the ORM
-            # instances, which is why media_buy_id is captured above and why the batch
-            # loop's next iteration refreshes (a short query, holding nothing).
-            session.commit()
 
             delivered = await self.webhook_service.notify(
                 push_notification_config,

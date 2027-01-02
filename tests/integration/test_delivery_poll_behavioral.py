@@ -816,8 +816,8 @@ class TestPackageLevelBreakdowns:
                 principal=principal,
                 media_buy_id="mb_active",
                 status="active",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
                 raw_request={
                     "packages": [
                         request_package(package_id="pkg_X", product_id="prod_X"),
@@ -905,7 +905,8 @@ class TestPackageDeliveryStatus:
     """Media buy status computation based on package delivery states.
 
     The production code computes media-buy-level status (pending_start/active/completed)
-    based on date comparison against the request end_date (reference_date).
+    based on date comparison against today: the status is the buy's current one, and the
+    request's dates bound only its metrics.
 
     Covers: UC-004-MAIN-10
     """
@@ -988,7 +989,7 @@ class TestPackageDeliveryStatus:
             assert resp.media_buy_deliveries == []
 
     def test_rq2_buy_in_flight_has_active_status(self, integration_db):
-        """Media buy within its flight dates gets status 'active'.
+        """Media buy within its flight dates today gets status 'active', whatever window it reads.
 
         Covers: UC-004-MAIN-10
         """
@@ -1003,8 +1004,8 @@ class TestPackageDeliveryStatus:
                 principal=principal,
                 media_buy_id="mb_active",
                 status="active",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             env.set_adapter_response("mb_active", impressions=1000, spend=50.0)
 
@@ -1076,8 +1077,8 @@ class TestPackageDeliveryStatus:
                 principal=principal,
                 media_buy_id="mb_active",
                 status="active",
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             MediaBuyFactory(
                 tenant=tenant,
@@ -1146,8 +1147,8 @@ class TestLegacyPersistedStatusNotStranded:
                 principal=principal,
                 media_buy_id="mb_legacy",
                 status=legacy_status,
-                start_date=date(2025, 1, 1),
-                end_date=date(2025, 12, 31),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             env.set_adapter_response("mb_legacy", impressions=1000, spend=50.0)
 
@@ -1910,9 +1911,10 @@ class TestNonexistentMediaBuyIdsReturnEmptyDeliveries:
             )
 
         assert result.media_buy_deliveries == []
-        assert result.aggregated_totals.media_buy_count == 0
-        assert result.aggregated_totals.impressions == 0.0
-        assert result.aggregated_totals.spend == 0.0
+        # No row, so no denomination: the response-wide currency "may be used only when every
+        # monetary value in the response has that denomination", and aggregated_totals requires
+        # it (get-media-buy-delivery-response.json /properties/currency and /allOf/2, 3.2.7).
+        assert (result.currency, result.aggregated_totals) == (None, None)
 
 
 # ---------------------------------------------------------------------------

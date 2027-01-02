@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, NamedTuple
@@ -102,6 +102,14 @@ class PendingApproval(NamedTuple):
 
 def _product_edit_path(tenant_id: str, product_id: str) -> str:
     return f"/tenant/{tenant_id}/products/{product_id}/edit"
+
+
+def _failing_mock(**faults: bool) -> Any:
+    """The mock's settings with *faults* injected (``TestBehavior``): what a record that fails an operation holds."""
+    from src.adapters import mock
+    from src.adapters.mock.settings import TestBehavior
+
+    return mock.Settings(test_behavior=TestBehavior(**faults))
 
 
 class AdminAccountEnv(AdServerRecordMixin):
@@ -833,18 +841,84 @@ class AdminAccountEnv(AdServerRecordMixin):
                 package_config={"package_id": package_id, "budget": created_budget},
             )
 
-    def seed_active_buy_reporting(self, media_buy_id: str, *, impressions: int, spend: float) -> None:
+    def seed_active_buy_reporting(
+        self,
+        media_buy_id: str,
+        *,
+        impressions: int,
+        spend: float,
+        currency: str = "USD",
+        clicks: int | None = None,
+    ) -> None:
         """Store an active buy *media_buy_id* of this tenant whose ad server reports *impressions* and *spend*.
 
         The buy books the product its packages name, on its principal's own account, and the
         mock ad server answers its delivery read with the seeded row (``delivery_simulation_configs``),
-        in-process and on the live stack alike.
+        in-process and on the live stack alike. The buy and its package are denominated in
+        *currency*; the ad server reports *clicks* when the scenario names them.
         """
-        from tests.factories import DeliverySimulationConfigFactory, MediaBuyFactory, PrincipalFactory
+        self._seed_buy_reporting(
+            media_buy_id, status="active", impressions=impressions, spend=spend, currency=currency, clicks=clicks
+        )
 
+    def seed_approved_buy_starting(self, media_buy_id: str, *, in_days: int, impressions: int, spend: float) -> None:
+        """Store an approved buy *media_buy_id* whose flight starts *in_days* from today, its ad server reporting the figures.
+
+        As :meth:`seed_active_buy_reporting`, with a flight that has not started, so the buy has
+        no delivery to report whatever its ad server answers.
+        """
+        start = datetime.now(UTC).date() + timedelta(days=in_days)
+        self._seed_buy_reporting(
+            media_buy_id,
+            status="approved",
+            impressions=impressions,
+            spend=spend,
+            start_date=start,
+            end_date=start + timedelta(days=30),
+        )
+
+    def _seed_buy_reporting(
+        self,
+        media_buy_id: str,
+        *,
+        status: str,
+        impressions: int,
+        spend: float,
+        currency: str = "USD",
+        clicks: int | None = None,
+        **flight: date,
+    ) -> None:
+        """Store the buy *media_buy_id* in *status*, and the mock ad server's answer to its delivery read.
+
+        The buy and its one package are bought in *currency*: the package on the fixture's cpm
+        option in that currency. *flight* is the buy's ``start_date``/``end_date`` where the
+        scenario names one; the factory's otherwise.
+        """
+        from tests.factories import (
+            DeliverySimulationConfigFactory,
+            MediaBuyFactory,
+            PricingOptionFactory,
+            PrincipalFactory,
+        )
+        from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
+        from tests.factories.media_buy import request_package
+
+        option = PricingOptionFactory.build(pricing_model="cpm", currency=currency, is_fixed=True)
+        totals: dict[str, float] = {"impressions": impressions, "spend": spend}
+        if clicks is not None:
+            totals["clicks"] = clicks
         with self._seeding() as (_, tenant):
             MediaBuyFactory(
-                tenant=tenant, principal=PrincipalFactory(tenant=tenant), media_buy_id=media_buy_id, status="active"
+                tenant=tenant,
+                principal=PrincipalFactory(tenant=tenant),
+                media_buy_id=media_buy_id,
+                status=status,
+                currency=currency,
+                raw_request={
+                    "packages": [request_package(pricing_option_id=option.pricing_option_id)],
+                    "account": {"account_id": DEFAULT_TEST_ACCOUNT_ID},
+                },
+                **flight,
             )
             DeliverySimulationConfigFactory(
                 tenant=tenant,
@@ -852,9 +926,9 @@ class AdminAccountEnv(AdServerRecordMixin):
                 response_payload={
                     "media_buy_id": media_buy_id,
                     "reporting_period": {"start": "2026-01-01T00:00:00+00:00", "end": "2026-01-31T00:00:00+00:00"},
-                    "totals": {"impressions": impressions, "spend": spend},
+                    "totals": totals,
                     "by_package": [],
-                    "currency": "USD",
+                    "currency": currency,
                 },
             )
 
@@ -1509,17 +1583,22 @@ class AdminAccountEnv(AdServerRecordMixin):
         mock's settings, ``test_behavior``), so both admin transports reach the same failure.
         """
         from src.adapters import mock
-        from src.adapters.mock.settings import TestBehavior
         from tests.factories import AdapterConfigFactory
 
         with self._approval_seeding() as session:
             tenant = session.get(Tenant, tenant_id)
             assert tenant is not None, f"no tenant {tenant_id!r}"
-            AdapterConfigFactory(
-                tenant=tenant,
-                adapter_type=mock.ID,
-                settings=mock.Settings(test_behavior=TestBehavior(fail_on_create=True)),
-            )
+            AdapterConfigFactory(tenant=tenant, adapter_type=mock.ID, settings=_failing_mock(fail_on_create=True))
+
+    def fail_ad_server_delivery(self) -> None:
+        """This tenant's mock ad server fails every delivery read, as :meth:`fail_ad_server_creation` fails creation.
+
+        Through the record, so both admin transports reach the same failure; the record is put
+        back when the env exits (:meth:`run_ad_server`).
+        """
+        from src.adapters import mock
+
+        self.run_ad_server(mock.ID, _failing_mock(fail_on_delivery=True))
 
     def approve_workflow_step(self, pending: PendingApproval) -> AdminResponse:
         """Approve the buy's approval step as the workflow review page's script does with fetch()."""

@@ -434,13 +434,8 @@ SILENT_ADVISORY_HANDLER_ALLOWLIST: set[tuple[str, str, int]] = {
     # FIXME(#1566): ONE handler left, response-degrading, with a FIXME at the source:
     # it drops the creative-agent referrals with nothing but a log line, so the buyer
     # reads "this seller federates to no creative agents" off a failed lookup.
-    #
-    # It used to be TWO. The sibling at ordinal 0 wrapped the inline Broadstreet
-    # format-building block, which is GONE: the adapter declares its own catalogue and
-    # the registry serves it to discovery and to sync alike (salesagent-zthsk), so the
-    # lookup that could silently degrade no longer happens in this function. The
-    # referral handler moves down to ordinal 0 -- ordinals are positional within the
-    # function, which is the property that makes a NEW third violation visible here.
+    # Ordinals are positional within the function, which is what makes a NEW violation
+    # visible here.
     #
     # (The other two handlers in this function -- the event-loop retry and the cursor
     # reset -- are silent fallbacks the detector exempts, and `_create_media_buy_impl`
@@ -1074,12 +1069,12 @@ class TestSilentHandlerRulePartition:
     def test_nested_handlers_are_out_of_scope_by_design(self):
         """Handlers nested inside another handler are seen by neither rule.
 
-        Best-effort cleanup inside a failure path (the audit-log write inside the
-        SERVICE_UNAVAILABLE handler of `_get_media_buy_delivery_impl`) is exempt in
+        Best-effort cleanup inside a failure path (deleting a just-created service
+        account when storing its key failed, in `GCPServiceAccountService`) is exempt in
         both rules. That is the reason the partition is "at most one" and not
         "exactly one", so the live instance is pinned rather than left implicit.
         """
-        relpath = "src/core/tools/media_buy_delivery.py"
+        relpath = "src/services/gcp_service_account_service.py"
         tree = parse_module(REPO_ROOT / relpath)
         nested = [
             inner
@@ -1088,8 +1083,8 @@ class TestSilentHandlerRulePartition:
             for inner in ast.walk(outer)
             if isinstance(inner, ast.ExceptHandler) and inner is not outer
         ]
-        assert any(h.name == "audit_err" for h in nested), (
-            f"the nested audit-log handler in {relpath} is gone — re-point this pin at a live "
+        assert any(h.name == "cleanup_error" for h in nested), (
+            f"the nested cleanup handler in {relpath} is gone — re-point this pin at a live "
             "nested handler rather than deleting it"
         )
         seen = {line for _, _, line in find_silent_loop_handlers(tree, relpath)} | {

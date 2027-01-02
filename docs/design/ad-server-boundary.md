@@ -137,8 +137,9 @@ Until #2483 lands that rule, the admin console deletes the product's row, and a 
 products were all deleted reaches no adapter: an update refuses it, a delivery read reports it
 with zero metrics and the advisory, a snapshot read answers `SNAPSHOT_UNSUPPORTED` for its
 packages, and a creative hold skips it and holds the creative on the creative's other buys. A
-creative push to it is refused and the operations page shows it without delivery metrics, as
-[Work outside a request](#work-outside-a-request) describes. The delivery read follows `get_media_buy_delivery.mdx:19` at v3.2.7:
+creative push to it is refused. The operations page shows the buy with the delivery read's answer,
+zero metrics and the advisory, as the daily delivery report does.
+The delivery read follows `get_media_buy_delivery.mdx:19` at v3.2.7:
 
 > If delivery data for a buy is genuinely unavailable (e.g., the ad server has not yet reported
 > a flight), the seller returns the buy in `media_buy_deliveries` with zero or partial metrics;
@@ -212,9 +213,11 @@ that follows a sync runs as the sync's caller.
 a creative, the operations page's delivery metrics, the daily delivery report) acts as the buy's
 owner on the buy's account. The work names the buy by its id. `identity_of(tenant_id,
 media_buy_id)` reads the buy's owner in a unit of work of its own and resolves the owner once,
-after that unit has closed. The owner doesn't resolve when the buy's principal is gone, or when its
-account is in a status that blocks operations (suspended, closed, payment required). The push and
-the operations page then refuse the buy, and the ad server is asked nothing.
+after that unit has closed. The operations page reads delivery through the daily report's read,
+`delivery_for_media_buy`, so the page and the report show the same figures for every buy. The owner
+doesn't resolve when the buy's principal is gone, or when its account is in a status that blocks
+operations (suspended, closed, payment required). The push and the operations page then refuse the
+buy, and the ad server is asked nothing.
 
 Two parts of this are interim:
 

@@ -215,8 +215,8 @@ under a `test_behavior` key. The adapter factory reads it with the mock's
 settings and builds the adapter with them for each request, and the next
 matching operation raises a typed error:
 
-- `fail_on_create`, `fail_on_update`, and `fail_on_upload` flag which
-  operation fails.
+- `fail_on_create`, `fail_on_update`, `fail_on_upload` and `fail_on_delivery` flag
+  which operation fails.
 - `fail_on_update_action` names one `update_media_buy` action (for example
   `update_package_budget`) to fail, leaving the others to succeed. An update
   request makes one adapter call per package change, so this fails a later call

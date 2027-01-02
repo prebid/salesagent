@@ -83,6 +83,7 @@ from src.core.adapter_factory import Adapter, BuyAdapters
 from src.core.database.models import MediaBuy
 from src.core.database.repositories import MediaBuyRepository, MediaBuyUoW
 from src.core.database.repositories.delivery import POLL_SEQUENCE_TASK_TYPE, DeliveryRepository
+from src.core.database.repositories.uow import AuditUoW, DeliveryUoW
 from src.core.resolved_identity import ResolvedIdentity, identity_of
 from src.core.schemas import (
     AggregatedTotals,
@@ -129,7 +130,40 @@ def _get_media_buy_delivery_impl(
     # (cross-field constraint the schema can't express, so it reaches us as valid).
     _validate_attribution_window(req.attribution_window)
 
-    return get_media_buy_delivery(req, identity=identity, webhook_context=False)
+    response = get_media_buy_delivery(req, identity=identity, webhook_context=False)
+    with DeliveryUoW(identity.tenant_id) as uow:
+        assert uow.deliveries is not None
+        stamp_poll_sequence(response, uow.deliveries, identity.principal_id)
+    return response
+
+
+def stamp_poll_sequence(
+    response: GetMediaBuyDeliveryResponse, deliveries: DeliveryRepository, principal_id: str
+) -> None:
+    """Number *response* in its buy's delivery sequence, and record that number: the one writer of the sequence.
+
+    For the callers that report delivery to the buyer, the buyer's poll and the scheduled
+    report, each once per answer. The read itself (:func:`get_media_buy_delivery`) writes
+    nothing to the delivery sequence, so an operator reading a buy's delivery leaves the
+    buyer's sequence as it was. It does write one audit record per failed adapter read
+    (:func:`_audit_delivery_failures`).
+    The sequence is the first reported buy's (persistent auto-increment per media buy via
+    WebhookDeliveryLog); an answer that reports no buy is not numbered.
+
+    The recorded row is a COUNTER, not a delivery -- nothing was sent and there is no
+    destination -- so it goes through the method that says so. Does not commit: the caller's
+    unit does.
+    """
+    if not response.media_buy_deliveries:
+        return
+    first_mb_id = response.media_buy_deliveries[0].media_buy_id
+    response.sequence_number = deliveries.get_max_sequence_number(first_mb_id, task_type=POLL_SEQUENCE_TASK_TYPE) + 1
+    deliveries.record_poll_sequence(
+        principal_id=principal_id,
+        media_buy_id=first_mb_id,
+        sequence_number=response.sequence_number,
+        notification_type=enum_value(response.notification_type),
+    )
 
 
 def delivery_for_media_buy(
@@ -138,34 +172,60 @@ def delivery_for_media_buy(
     *,
     start_date: str,
     end_date: str,
-) -> GetMediaBuyDeliveryResponse:
+) -> GetMediaBuyDeliveryResponse | None:
     """Delivery for ONE media buy over one window, for a SERVER-initiated read: webhook context.
 
-    The entry point for callers with no buyer and no request envelope -- the delivery
-    webhook scheduler is the one today. They ask a domain question and this answers it;
+    The entry point for callers with no buyer and no request envelope: the delivery webhook
+    scheduler and the operations page. They ask a domain question and this answers it;
     they neither build a buyer request nor re-enter through ``_get_media_buy_delivery_impl``,
     which would re-run an auth check that no server-initiated read can pass and skip every
     obligation the boundary performs for the calls that do.
 
-    Statuses are active + completed: the caller has already selected serving buys from the
-    database, so an ended campaign must still report rather than come back "not found".
-    ``pending_start`` is excluded -- a future-dated buy has no delivery to report.
+    Statuses are active + completed, so an ended campaign still reports. ``pending_start`` is
+    excluded -- a future-dated buy has no delivery to report. The caller names a buy that
+    exists, so a buy whose status the read does not report is answered ``None``, nothing to
+    report, decided by the rule a buyer's read applies (:func:`_get_target_media_buys`); the
+    read's MEDIA_BUY_NOT_FOUND advisory is for ids a buyer supplied.
 
     Raises:
         As :func:`~src.core.resolved_identity.identity_of` when the buy's owner does not
         resolve, and as :func:`get_media_buy_delivery`.
     """
-    return get_media_buy_delivery(
-        GetMediaBuyDeliveryRequest(
-            media_buy_ids=[media_buy_id],
-            status_filter=[MediaBuyStatus.active, MediaBuyStatus.completed],
-            start_date=start_date,
-            end_date=end_date,
-        ),
-        # Resolution from stored ids: the read acts as the buy's owner, on the buy's account.
-        identity=identity_of(tenant_id, media_buy_id),
-        webhook_context=True,
+    req = GetMediaBuyDeliveryRequest(
+        media_buy_ids=[media_buy_id],
+        status_filter=[MediaBuyStatus.active, MediaBuyStatus.completed],
+        start_date=start_date,
+        end_date=end_date,
     )
+    # Resolution from stored ids: the read acts as the buy's owner, on the buy's account.
+    identity = identity_of(tenant_id, media_buy_id)
+    with MediaBuyUoW(tenant_id) as uow:
+        assert uow.media_buys is not None
+        if not _get_target_media_buys(req, identity, uow.media_buys, datetime.now(UTC).date()):
+            return None
+    return get_media_buy_delivery(req, identity=identity, webhook_context=True)
+
+
+def _reporting_window(req: GetMediaBuyDeliveryRequest) -> tuple[datetime, datetime]:
+    """The (start, end) *req* reports over: its dates, or the last 30 days when it names none.
+
+    The window bounds the metrics only. A buy's status is its current one, evaluated at today
+    (get_media_buy_delivery.mdx, 3.2.7: ``status`` is the "Current status"), so an exclusive end that
+    reaches into tomorrow does not make a buy starting tomorrow active.
+
+    Raises:
+        AdCPValidationError: The start is not before the end.
+    """
+    if req.start_date and req.end_date:
+        # Use provided date range (make timezone-aware for AwareDatetime)
+        start_dt = datetime.strptime(req.start_date, "%Y-%m-%d").replace(tzinfo=UTC)
+        end_dt = datetime.strptime(req.end_date, "%Y-%m-%d").replace(tzinfo=UTC)
+        if start_dt >= end_dt:
+            raise AdCPValidationError(field="start_date")
+        return start_dt, end_dt
+    # Default to last 30 days
+    end_dt = datetime.now(UTC)
+    return end_dt - timedelta(days=30), end_dt
 
 
 def get_media_buy_delivery(
@@ -175,7 +235,9 @@ def get_media_buy_delivery(
 
     The service half of :func:`_get_media_buy_delivery_impl`. It asks nothing about
     transports, auth or idempotency, so a server-initiated read can reach it through
-    :func:`delivery_for_media_buy` without the front door.
+    :func:`delivery_for_media_buy` without the front door. It numbers nothing in the buyer's
+    delivery sequence: a caller that reports the answer to the buyer does, through
+    :func:`stamp_poll_sequence`.
 
     *webhook_context* says which answer the caller gets for a buy whose adapter reports
     the period unfinished (``expected_availability`` set). In webhook context the buy is
@@ -189,33 +251,24 @@ def get_media_buy_delivery(
     principal_id = identity.principal.principal_id
     tenant = identity.tenant
 
-    # Determine reporting period
-    if req.start_date and req.end_date:
-        # Use provided date range (make timezone-aware for AwareDatetime)
-        start_dt = datetime.strptime(req.start_date, "%Y-%m-%d").replace(tzinfo=UTC)
-        end_dt = datetime.strptime(req.end_date, "%Y-%m-%d").replace(tzinfo=UTC)
-
-        if start_dt >= end_dt:
-            raise AdCPValidationError(field="start_date")
-    else:
-        # Default to last 30 days
-        end_dt = datetime.now(UTC)
-        start_dt = end_dt - timedelta(days=30)
-
+    start_dt, end_dt = _reporting_window(req)
     reporting_period = MediaBuyReportingPeriod(start=start_dt, end=end_dt)
 
-    # Determine reference date for status calculations use end_date, it either will be today or the user provided end_date.
-    reference_date = end_dt.date()
+    # One instant for the whole read: every buy's status is its current one, and the adapter
+    # reports up to now. The window bounds the metrics only (:func:`_reporting_window`).
+    now = datetime.now(UTC)
 
     # Determine which media buys to fetch from database
     # UoW scope encompasses all code that accesses MediaBuy ORM objects to prevent
     # DetachedInstanceError — the session must stay open while we read attributes
     # like buy.start_date and the package rows' package_config.
+    # The buys whose adapter read failed, with the failure: audited once this unit has closed.
+    delivery_failures: list[tuple[str, Exception]] = []
     with MediaBuyUoW(tenant.tenant_id) as uow:
         assert uow.media_buys is not None
         repo = uow.media_buys
 
-        target_media_buys = _get_target_media_buys(req, identity, repo, reference_date)
+        target_media_buys = _get_target_media_buys(req, identity, repo, now.date())
         # Diff requested IDs vs found IDs to report missing ones
         not_found_errors: list[Error] = []
         # Per-buy adapter failures degrade (UC-004): record an advisory error and continue
@@ -278,9 +331,9 @@ def get_media_buy_delivery(
         total_spend = 0.0
         total_impressions = 0
         media_buy_count = 0
-        total_clicks = 0
         # Spec-optional ("if applicable") — stay None (omitted) unless at least
         # one buy reports the metric; never zeroed.
+        total_clicks: float | None = None
         total_conversions: float | None = None
         total_conversion_value: float | None = None
 
@@ -301,7 +354,7 @@ def get_media_buy_delivery(
                 # status_filter path and get_media_buys. A canceled, rejected,
                 # or draft buy inside its flight window must not report "active"
                 # just because the dates line up.
-                status = resolve_canonical_status(buy, end_dt.date())
+                status = resolve_canonical_status(buy, now.date())
 
                 # Override status when circuit breaker is open (reporting
                 # degraded). "reporting_delayed" means "delivery data temporarily
@@ -319,9 +372,8 @@ def get_media_buy_delivery(
                 adapter_ext: dict[str, Any] = {}  # Ext data from adapter response
                 total_spend_from_adapter = 0.0
                 total_impressions_from_adapter = 0
-                adapter_conversions: float | None = None
-                adapter_conversion_value: float | None = None
-                adapter_viewability: float | None = None
+                # The ad server's totals for the buy; none for a buy no adapter reaches.
+                ad_server_totals: DeliveryTotals | None = None
                 expected_availability: datetime | None = None
 
                 if adapter is None:
@@ -338,7 +390,7 @@ def get_media_buy_delivery(
                         adapter_response = adapter.get_media_buy_delivery(
                             media_buy_id=media_buy_id,
                             date_range=reporting_period,
-                            today=end_dt,
+                            today=now,
                         )
 
                         # Map adapter's by_package to package_id -> metrics
@@ -358,18 +410,11 @@ def get_media_buy_delivery(
                         # `totals`, but the SDK types them optional, so a None here is a
                         # non-conformant adapter response rather than a value to coerce.
                         # `or 0` would silently report zero delivery for one.
-                        totals = adapter_response.totals
-                        if totals.spend is None or totals.impressions is None:
+                        ad_server_totals = adapter_response.totals
+                        if ad_server_totals.spend is None or ad_server_totals.impressions is None:
                             raise AdCPInternalError(details=EntityRefDetails(media_buy_id=media_buy_id))
-                        spend = float(totals.spend)
-                        impressions = int(totals.impressions)
-                        raw_conversions = getattr(adapter_response.totals, "conversions", None)
-                        adapter_conversions = float(raw_conversions) if raw_conversions is not None else None
-                        raw_conversion_value = getattr(adapter_response.totals, "conversion_value", None)
-                        adapter_conversion_value = (
-                            float(raw_conversion_value) if raw_conversion_value is not None else None
-                        )
-                        adapter_viewability = getattr(adapter_response.totals, "viewability", None)
+                        spend = float(ad_server_totals.spend)
+                        impressions = int(ad_server_totals.impressions)
 
                         # The ad server has not finished reporting the period. Any buy, not only an
                         # active one: a buy that completed yesterday still has figures to come.
@@ -379,23 +424,7 @@ def get_media_buy_delivery(
 
                     except Exception as e:
                         logger.error("Error getting delivery for %s: %s", media_buy_id, e)
-                        # Write adapter failure to audit trail (NFR-003)
-                        try:
-                            from src.core.database.models import AuditLog
-
-                            audit_log = AuditLog(
-                                tenant_id=tenant.tenant_id,
-                                operation="adapter_delivery_failure",
-                                principal_id=principal_id,
-                                success=False,
-                                error_message=str(e),
-                                details=EntityRefDetails(media_buy_id=media_buy_id),
-                            )
-                            # FIXME(#2129): audit logging should use a repository
-                            if uow.session is not None:
-                                uow.session.add(audit_log)
-                        except Exception as audit_err:
-                            logger.error("Failed to write adapter failure audit log: %s", audit_err)
+                        delivery_failures.append((media_buy_id, e))
                         adapter_errors.append(
                             Error.of(  # structural-guard: advisory per-buy result in GetMediaBuyDeliveryResponse.errors[]
                                 ErrorCode.SERVICE_UNAVAILABLE,
@@ -467,11 +496,7 @@ def get_media_buy_delivery(
                         )
                     )
 
-                # Calculate clicks and CTR (click-through rate) where applicable
-
-                clicks = 0
-
-                ctr = (clicks / impressions) if clicks is not None and impressions > 0 else None
+                row_totals = _row_totals(spend, impressions, ad_server_totals)
 
                 # Validate the resolver's string against the library enum at the
                 # construction site (instead of casting a lie past mypy): a status
@@ -480,21 +505,15 @@ def get_media_buy_delivery(
                 status_typed = MediaBuyDeliveryStatus(status)
                 delivery_data = MediaBuyDeliveryData(
                     media_buy_id=media_buy_id,
+                    # The row's denomination is the stored buy's: get-media-buy-delivery-response.json
+                    # (3.2.7) /properties/media_buy_deliveries/items/properties/currency, "For
+                    # AdCP-authored buys it MUST equal the media-buy currency".
+                    currency=buy.currency,
                     status=status_typed,
                     pricing_model=PricingModel(
                         "cpm"
                     ),  # TODO: @yusuf - remove this from adcp protocol. MediaBuy itself doesn't have pricing model. It is in package level
-                    totals=DeliveryTotals(
-                        impressions=impressions,
-                        spend=spend,
-                        clicks=clicks,  # Optional field
-                        ctr=ctr,  # Optional field
-                        completed_views=None,  # Optional field
-                        completion_rate=None,  # Optional field
-                        conversions=adapter_conversions,  # From adapter totals
-                        conversion_value=adapter_conversion_value,  # From adapter totals
-                        viewability=adapter_viewability,  # From adapter totals
-                    ),
+                    totals=row_totals,
                     by_package=package_deliveries,
                     daily_breakdown=None,  # Optional field, not calculated in this implementation
                     expected_availability=expected_availability,
@@ -504,11 +523,12 @@ def get_media_buy_delivery(
                 total_spend += spend
                 total_impressions += impressions
                 media_buy_count += 1
-                total_clicks += clicks if clicks is not None else 0
-                if adapter_conversions is not None:
-                    total_conversions = (total_conversions or 0.0) + adapter_conversions
-                if adapter_conversion_value is not None:
-                    total_conversion_value = (total_conversion_value or 0.0) + adapter_conversion_value
+                if row_totals.clicks is not None:
+                    total_clicks = (total_clicks or 0.0) + row_totals.clicks
+                if row_totals.conversions is not None:
+                    total_conversions = (total_conversions or 0.0) + row_totals.conversions
+                if row_totals.conversion_value is not None:
+                    total_conversion_value = (total_conversion_value or 0.0) + row_totals.conversion_value
 
             except AdCPSalesAgentError:
                 # A typed AdCPSalesAgentError from per-buy processing propagates to the boundary
@@ -584,28 +604,6 @@ def get_media_buy_delivery(
         else:
             next_expected_at = None
 
-        # sequence_number: persistent auto-increment per media buy via WebhookDeliveryLog
-        sequence_number = None
-        # FIXME(#2129): delivery UoW should provide DeliveryRepository directly
-        if deliveries and uow.session is not None:
-            delivery_repo = DeliveryRepository(uow.session, tenant.tenant_id)
-            # Use the first media buy's sequence as the response-level sequence
-            first_mb_id = deliveries[0].media_buy_id
-            max_seq = delivery_repo.get_max_sequence_number(first_mb_id, task_type=POLL_SEQUENCE_TASK_TYPE)
-            sequence_number = max_seq + 1
-            # Persist the new sequence number. This row is a COUNTER, not a
-            # delivery — nothing was sent and there is no destination — so it goes
-            # through the method that says so. It used to be written with the same
-            # generic writer the two webhook senders used, spelling its own
-            # status/task_type/webhook_url at the call site, which is how a counter
-            # came to be indistinguishable from a successful delivery.
-            delivery_repo.record_poll_sequence(
-                principal_id=principal_id,
-                media_buy_id=first_mb_id,
-                sequence_number=sequence_number,
-                notification_type=notification_type,
-            )
-
         # Resolve campaign flight length (whole days) from the first target
         # buy so a ``unit=campaign`` attribution window echoes a concrete
         # day-count spanning the full flight (BR-RULE-092 INV-5).
@@ -636,33 +634,91 @@ def get_media_buy_delivery(
         # Normalize advisory error codes to guaranteed-standard wire codes.
         advisory_errors = not_found_errors + adapter_errors + suppressed_stream_errors
 
-        # Create AdCP-compliant response
-        response = GetMediaBuyDeliveryResponse(
-            reporting_period={"start": reporting_period.start, "end": reporting_period.end},
-            currency="USD",  # TODO: @yusuf - This is wrong. Currency should be at the media buy delivery level, not on aggregated totals.
-            aggregated_totals=AggregatedTotals(
+        # The response-wide currency "may be used only when every monetary value in the response
+        # has that denomination" (get-media-buy-delivery-response.json /properties/currency,
+        # 3.2.7), so it is the rows' one currency, or absent. The legacy aggregated_totals sums
+        # spend across the rows, and the schema's allOf/2 requires currency wherever it is present,
+        # so it goes with the currency: a read whose rows share no one currency, or that has no
+        # rows, carries neither.
+        row_currencies = {delivery.currency for delivery in deliveries}
+        currency = row_currencies.pop() if len(row_currencies) == 1 else None
+        aggregated_totals = (
+            AggregatedTotals(
                 impressions=float(total_impressions),
                 spend=total_spend,
-                clicks=float(total_clicks) if total_clicks else None,
+                clicks=total_clicks,
                 completed_views=None,
                 conversions=total_conversions,
                 conversion_value=total_conversion_value,
                 roas=roas,
                 cost_per_acquisition=cost_per_acquisition,
                 media_buy_count=media_buy_count,
-            ),
+            )
+            if currency is not None
+            else None
+        )
+
+        # Create AdCP-compliant response
+        response = GetMediaBuyDeliveryResponse(
+            reporting_period={"start": reporting_period.start, "end": reporting_period.end},
+            currency=currency,
+            aggregated_totals=aggregated_totals,
             media_buy_deliveries=deliveries,
             attribution_window=attribution_window,
             errors=advisory_errors or None,
             notification_type=notification_type,
-            sequence_number=sequence_number,
             next_expected_at=next_expected_at,
             message=f"Retrieved delivery data for {len(deliveries)} media buy{'s' if len(deliveries) != 1 else ''}."
             if deliveries
             else "No delivery data found for the specified period.",
         )
 
+    _audit_delivery_failures(tenant.tenant_id, principal_id, delivery_failures)
     return response
+
+
+def _row_totals(spend: float, impressions: int, reported: DeliveryTotals | None) -> DeliveryTotals:
+    """A delivery row's ``totals``: *spend* and *impressions*, and what the ad server reported beside them.
+
+    The one place the ad server's totals become the row's. Clicks, conversions, conversion value
+    and viewability are the ad server's (*reported*; ``None`` for a buy no adapter reaches).
+    ``ctr`` is derived as clicks / impressions and never copied: core/delivery-metrics.json
+    (3.2.7) defines it as "Click-through rate (clicks/impressions)" with ``maximum: 1``, and GAM's
+    ``average_ctr`` is a percentage.
+    """
+    clicks = reported.clicks if reported is not None else None
+    return DeliveryTotals(
+        impressions=impressions,
+        spend=spend,
+        clicks=clicks,
+        ctr=clicks / impressions if clicks is not None and impressions > 0 else None,
+        conversions=reported.conversions if reported is not None else None,
+        conversion_value=reported.conversion_value if reported is not None else None,
+        viewability=reported.viewability if reported is not None else None,
+    )
+
+
+def _audit_delivery_failures(tenant_id: str, principal_id: str, failures: list[tuple[str, Exception]]) -> None:
+    """Write one audit record per failed adapter read (NFR-003), on the audit unit's own session.
+
+    Runs after the delivery read's unit has closed, so the records commit on their own. A
+    failure to write them is logged: the buyer still gets the delivery answer.
+    """
+    if not failures:
+        return
+    try:
+        with AuditUoW(tenant_id) as audit:
+            assert audit.audit_logs is not None
+            for media_buy_id, error in failures:
+                audit.audit_logs.record(
+                    operation="adapter_delivery_failure",
+                    principal_id=principal_id,
+                    success=False,
+                    error_message=str(error),
+                    details=EntityRefDetails(media_buy_id=media_buy_id),
+                )
+    except Exception as audit_err:
+        logger.error("Failed to write adapter failure audit log: %s", audit_err)
 
 
 def _resolve_delivery_status_filter(
@@ -723,9 +779,12 @@ def _get_target_media_buys(
     req: GetMediaBuyDeliveryRequest,
     identity: ResolvedIdentity,
     repo: MediaBuyRepository,
-    reference_date: date,
+    today: date,
 ) -> list[tuple[str, MediaBuy]]:
-    """The caller's buys the request asks for and reaches (``get_by_principal``), each with its id."""
+    """The caller's buys the request asks for and reaches (``get_by_principal``), each with its id.
+
+    The status filter reads each buy's status at *today*, the status the read reports.
+    """
     principal_id = identity.principal_id
     # The internal delivery filter vocabulary is exactly the canonical status
     # set (pending_creatives, pending_start, active, paused, completed,
@@ -745,9 +804,9 @@ def _get_target_media_buys(
         principal_id, account_id=identity.account_id, media_buy_ids=req.media_buy_ids or None
     )
 
-    # Filter on the persisted status (authoritative), date-refined against the same
-    # reference date the reported status uses.
-    kept = [buy for buy in fetched_buys if resolve_canonical_status(buy, reference_date) in filter_statuses]
+    # Filter on the persisted status (authoritative), date-refined at today, as the reported
+    # status is.
+    kept = [buy for buy in fetched_buys if resolve_canonical_status(buy, today) in filter_statuses]
     repo.load_packages(kept)
     return [(buy.media_buy_id, buy) for buy in kept]
 

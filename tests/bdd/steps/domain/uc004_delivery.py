@@ -27,6 +27,7 @@ from tests.bdd.steps._outcome_helpers import (
     error_envelope_or_none,
     payload_or_none,
     require_payload,
+    wire_absent,
     wire_advisory_errors,
     wire_dict,
     wire_entry,
@@ -346,6 +347,54 @@ def given_media_buy_with_status_and_reach_unit(ctx: dict, mb_id: str, owner: str
     _ensure_media_buy_in_db(ctx, mb_id, owner, status)
 
 
+@given(parsers.parse('a media buy "{mb_id}" in {currency} owned by "{owner}" with status "{status}"'))
+def given_media_buy_in_currency(ctx: dict, mb_id: str, currency: str, owner: str, status: str) -> None:
+    """Create a media buy bought in *currency* (the ``MediaBuy.currency`` column), with the given status."""
+    ctx.setdefault("media_buys", {})[mb_id] = {"media_buy_id": mb_id, "owner": owner, "status": status}
+    _ensure_media_buy_in_db(ctx, mb_id, owner, status, currency=currency)
+
+
+@given(parsers.parse('a media buy "{mb_id}" owned by "{owner}", approved to start tomorrow'))
+def given_media_buy_approved_starting_tomorrow(ctx: dict, mb_id: str, owner: str) -> None:
+    """Create an approved buy whose flight starts tomorrow (UTC, the date production reads) and runs 30 days."""
+    from datetime import UTC, datetime, timedelta
+
+    tomorrow = datetime.now(UTC).date() + timedelta(days=1)
+    ctx.setdefault("media_buys", {})[mb_id] = {"media_buy_id": mb_id, "owner": owner, "status": "approved"}
+    _ensure_media_buy_in_db(
+        ctx,
+        mb_id,
+        owner,
+        "approved",
+        start_date=tomorrow.isoformat(),
+        end_date=(tomorrow + timedelta(days=30)).isoformat(),
+    )
+
+
+@given(
+    parsers.re(
+        r'a media buy "(?P<mb_id>[^"]+)" owned by "(?P<owner>[^"]+)", serving, '
+        r"whose flight (?P<phase>ended yesterday|runs through today|starts next month)$"
+    )
+)
+def given_serving_media_buy_in_flight_phase(ctx: dict, mb_id: str, owner: str, phase: str) -> None:
+    """A buy stored as serving (``active``) whose flight, relative to today (UTC), is in *phase*.
+
+    The stored status is the same for all three; only the flight differs, so the status the read
+    reports for each is its date refinement at today.
+    """
+    from datetime import UTC, datetime, timedelta
+
+    today = datetime.now(UTC).date()
+    start, end = {
+        "ended yesterday": (today - timedelta(days=30), today - timedelta(days=1)),
+        "runs through today": (today - timedelta(days=7), today + timedelta(days=7)),
+        "starts next month": (today + timedelta(days=30), today + timedelta(days=60)),
+    }[phase]
+    ctx.setdefault("media_buys", {})[mb_id] = {"media_buy_id": mb_id, "owner": owner, "status": "active"}
+    _ensure_media_buy_in_db(ctx, mb_id, owner, "active", start_date=start.isoformat(), end_date=end.isoformat())
+
+
 @given(parsers.parse('a media buy "{mb_id}" owned by "{owner}"'))
 def given_media_buy(ctx: dict, mb_id: str, owner: str) -> None:
     """Create a media buy owned by the given principal."""
@@ -502,6 +551,24 @@ def given_adapter_package_metrics(ctx: dict, impressions: int, spend: float, pkg
     """
     _report_package_figures(
         ctx, _latest_seeded_media_buy_id(ctx), [{"package": pkg_id, "impressions": impressions, "spend": spend}]
+    )
+
+
+@given(
+    parsers.parse(
+        'the ad server adapter reports {impressions:d} impressions, {spend:g} spend and {clicks:d} clicks for "{pkg_id}"'
+    )
+)
+def given_adapter_package_metrics_with_clicks(
+    ctx: dict, impressions: int, spend: float, clicks: int, pkg_id: str
+) -> None:
+    """The ad server reports these figures for *pkg_id* of the seeded buy, and *clicks* in the buy's totals."""
+    ctx["env"].set_adapter_response(
+        media_buy_id=_latest_seeded_media_buy_id(ctx),
+        package_id=pkg_id,
+        impressions=impressions,
+        spend=spend,
+        clicks=clicks,
     )
 
 
@@ -1388,6 +1455,15 @@ def when_request_no_identifiers(ctx: dict) -> None:
     dispatch_request(ctx)
 
 
+@when("the Buyer Agent requests delivery metrics without media_buy_ids, from today to the day after tomorrow")
+def when_request_no_identifiers_through_tomorrow(ctx: dict) -> None:
+    """Request every buy's delivery over a window whose exclusive end (the day after tomorrow) takes in tomorrow."""
+    from datetime import UTC, datetime, timedelta
+
+    today = datetime.now(UTC).date()
+    dispatch_request(ctx, start_date=today.isoformat(), end_date=(today + timedelta(days=2)).isoformat())
+
+
 # Restricted to the key=value identify-mode form (e.g. media_buy_ids=[...]
 # status_filter=[...]). The unrestricted parse-form matched *every* "...with X"
 # line and, because "{request_params}" sorts last, shadowed the specific steps
@@ -2136,6 +2212,60 @@ def then_delivery_omits(ctx: dict, mb_id: str, members: str) -> None:
     entry = wire_entry(ctx, "media_buy_deliveries", media_buy_id=mb_id)
     present = [path for path in re.findall(r'"([^"]+)"', members) if _dig(entry, path) is not WIRE_MISSING]
     assert present == [], f"the delivery of {mb_id!r} carries {present}: {entry}"
+
+
+@then(parsers.parse('the delivery of "{mb_id}" is denominated in "{currency}"'))
+def then_delivery_currency(ctx: dict, mb_id: str, currency: str) -> None:
+    """The buy's ``media_buy_deliveries[]`` entry on the wire carries ``currency`` *currency*.
+
+    get-media-buy-delivery-response.json (3.2.7), media_buy_deliveries[].currency: "For
+    AdCP-authored buys it MUST equal the media-buy currency".
+    """
+    entry = wire_entry(ctx, "media_buy_deliveries", media_buy_id=mb_id)
+    assert entry.get("currency") == currency, f"the delivery of {mb_id!r} is denominated in {entry.get('currency')!r}"
+
+
+@then(
+    parsers.parse(
+        'the delivery of "{mb_id}" reports {clicks:d} clicks over {impressions:d} impressions, a ctr of {ctr:g}'
+    )
+)
+def then_delivery_clicks_and_ctr(ctx: dict, mb_id: str, clicks: int, impressions: int, ctr: float) -> None:
+    """The buy's wire ``totals`` carry the ad server's clicks and impressions, and ctr = clicks / impressions.
+
+    core/delivery-metrics.json (3.2.7): ``ctr`` is "Click-through rate (clicks/impressions)", maximum 1.
+    """
+    totals = wire_entry(ctx, "media_buy_deliveries", media_buy_id=mb_id)["totals"]
+    _assert_clicks_and_ctr(
+        totals, clicks=clicks, impressions=impressions, ctr=ctr, subject=f"the delivery of {mb_id!r}"
+    )
+
+
+def _assert_clicks_and_ctr(totals: dict, *, clicks: int, impressions: int, ctr: float, subject: str) -> None:
+    """A wire totals object carries exactly these clicks and impressions, and this ctr."""
+    reported = (totals.get("clicks"), totals.get("impressions"), totals.get("ctr"))
+    assert reported == (clicks, impressions, pytest.approx(ctr)), (
+        f"{subject} reports (clicks, impressions, ctr) {reported}"
+    )
+
+
+@then(parsers.parse('the response is denominated in "{currency}"'))
+def then_response_currency(ctx: dict, currency: str) -> None:
+    """The response-wide ``currency`` on the wire is *currency*: every row of the read shares it."""
+    actual = wire_field(ctx, "currency")
+    assert actual == currency, f"the response is denominated in {actual!r}"
+
+
+@then("the response carries neither a response-wide currency nor aggregated_totals")
+def then_response_has_no_currency_or_aggregates(ctx: dict) -> None:
+    """Neither the response-wide ``currency`` nor ``aggregated_totals`` is on the wire.
+
+    get-media-buy-delivery-response.json (3.2.7): ``currency`` "may be used only when every
+    monetary value in the response has that denomination", and ``/allOf/2`` requires it wherever
+    ``aggregated_totals`` is present, so a read whose rows differ in currency carries neither.
+    """
+    wire_absent(ctx, "currency")
+    wire_absent(ctx, "aggregated_totals")
 
 
 @then("the aggregated impressions should equal the sum of individual impressions")
@@ -4166,13 +4296,15 @@ def _ensure_media_buy_in_db(
     status: str = "active",
     start_date: str | None = None,
     end_date: str | None = None,
+    currency: str | None = None,
 ) -> None:
     """Create a media buy in the test database using factories.
 
     Uses the env's integration DB session. If the env doesn't support
     DB operations (unit harness), this is a no-op — ctx state is enough.
     ``start_date``/``end_date`` (YYYY-MM-DD) override the factory's default
-    mid-flight window when a status needs a specific flight phase.
+    mid-flight window when a status needs a specific flight phase; ``currency``
+    overrides the factory's when the scenario names the buy's currency.
     """
     env = ctx["env"]
     if env is None or not hasattr(env, "_session"):
@@ -4212,6 +4344,8 @@ def _ensure_media_buy_in_db(
         mb_kwargs["start_date"] = _date.fromisoformat(start_date)
     if end_date is not None:
         mb_kwargs["end_date"] = _date.fromisoformat(end_date)
+    if currency is not None:
+        mb_kwargs["currency"] = currency
 
     MediaBuyFactory(**mb_kwargs)
 
