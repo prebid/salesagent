@@ -79,6 +79,8 @@ Feature: BR-UC-003 Update Media Buy
     And the response should contain affected_packages including "pkg_001"
     And the affected package should show the updated budget of 7500
     And the ad server received "update_package_budget" for packages "pkg_001"
+    And the ad server was handed package "pkg_001" at budget 7500
+    And every update the ad server was handed carried the buy's stored packages
     And the package budget should be persisted as 7500
 
   # LOCAL ADDITION: implementation_date is "ISO 8601 timestamp when changes take effect"
@@ -1170,6 +1172,27 @@ Feature: BR-UC-003 Update Media Buy
     Then the response status should be "completed"
     And the package "pkg_001" should have creative assignments [cr_lib]
     And the ad server received no update call
+
+  # LOCAL ADDITION: creative_ids replaces the package's assignments as creative_assignments does
+  # (BR-RULE-024 INV-2). A creative the new list names again stays assigned, the ones it leaves
+  # out are removed, and only the new one is added. Mirror upstream on BR-RULE-024.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/package-update.json pointer=/properties/creative_ids
+  @T-UC-003-local-creative-ids-replace @invariant @BR-RULE-024
+  Scenario: Creative update through creative_ids -- replaces the package's assignments, keeping a creative named again
+    Given the tenant is configured for auto-approval
+    And the package "pkg_001" has existing creative assignments [cr_c1, cr_c2, cr_c3]
+    And a valid update_media_buy request with:
+    | field        | value       |
+    | media_buy_id | mb_existing |
+    And the request includes 1 package update with:
+    | field      | value   |
+    | package_id | pkg_001 |
+    And the package update references creatives "cr_c2, cr_c4" via creative_ids
+    And all referenced creatives are valid
+    When the Buyer Agent sends the update_media_buy request
+    Then the response status should be "completed"
+    And the package "pkg_001" should have creative assignments [cr_c2, cr_c4]
+    And the old assignments [cr_c1, cr_c3] should be removed
 
   # LOCAL ADDITION: an update that names both flight bounds, or only a start, is checked against
   # the window it leaves: create_media_buy.mdx (v3.2.7) "Flight date validation", inverted dates
