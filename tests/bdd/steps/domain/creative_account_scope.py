@@ -36,6 +36,8 @@ def _sync(ctx: dict, account: dict[str, str], creative_id: str, name: str, **fie
     creative = CreativeAssetRequestFactory.payload(
         creative_id=creative_id, name=name, format_id={"id": format_id, "agent_url": agent_url}, assets=assets
     )
+    if "push_notification_config" in ctx:
+        fields["push_notification_config"] = ctx["push_notification_config"]
     dispatch_request(ctx, account=account, creatives=[creative], **fields)
 
 
@@ -48,15 +50,28 @@ def _named_account(ctx: dict, account: str) -> dict[str, str]:
 @given(
     parsers.re(
         r'the buyer synced creative "(?P<creative_id>[^"]+)" named "(?P<name>[^"]+)" '
-        r"on (?P<account>its first account|that account)$"
+        r"on (?P<account>its first account|that account)(?P<reviewed>, which the seller is reviewing)?$"
     )
 )
-def given_synced_on_account(ctx: dict, creative_id: str, name: str, account: str) -> None:
-    """A real sync on the account named, in a ctx of its own so the scenario's result is left alone."""
+def given_synced_on_account(ctx: dict, creative_id: str, name: str, account: str, reviewed: str | None) -> None:
+    """A real sync on the account named, in a ctx of its own so the scenario's result is left alone.
+
+    With *reviewed*, the review step the sync opened is kept by the account it names.
+    """
     ensure_tenant_principal(ctx, ctx["env"])
     syncing = {**ctx}
     _sync(syncing, _named_account(ctx, account), creative_id, name)
     assert syncing.get("error") is None, f"the buyer's sync of {creative_id!r} failed: {syncing.get('error')!r}"
+    if reviewed:
+        ctx.setdefault("review_steps", {})[account] = ctx["env"].newest_review_step(creative_id)
+
+
+@given(parsers.parse('the buyer\'s syncs ask to be notified at "{url}"'))
+def given_syncs_notify_at(ctx: dict, url: str) -> None:
+    """Each sync carries a push_notification_config, where the review's completion is reported."""
+    from tests.bdd.steps.generic.given_config import attach_push_notification_config
+
+    attach_push_notification_config(ctx, url)
 
 
 @given("the seller holds an account the buyer holds no grant to")
@@ -144,7 +159,9 @@ def when_list_filtered_to_account(ctx: dict, account: str) -> None:
 @when(parsers.parse('the seller approves creative "{creative_id}" on that account'))
 def when_seller_approves_on_that_account(ctx: dict, creative_id: str) -> None:
     """The operator's approval in the Admin UI's review queue, naming the creative by its whole key."""
-    ctx["env"].approve_creative_as_seller(creative_id, account_id=ctx["other_account_id"])
+    ctx["review_webhook_steps"] = ctx["env"].approve_creative_recording_review_webhooks(
+        creative_id, account_id=ctx["other_account_id"]
+    )
 
 
 @when(
@@ -255,3 +272,14 @@ def then_not_listed_on_that_account(ctx: dict, creative_id: str) -> None:
     wire = read_back(ctx, "list_creatives", {"account": _that_account(ctx)})
     listed = [c.get("creative_id") for c in wire.get("creatives") or []]
     assert creative_id not in listed, f"list_creatives on that account lists {creative_id!r} among {listed}"
+
+
+@then(parsers.parse('the review webhook reports the review step of creative "{creative_id}" on that account'))
+def then_review_webhook_reports_that_accounts_step(ctx: dict, creative_id: str) -> None:
+    """The one completion webhook names, as its task, the step the sync on that account opened."""
+    reported = ctx["review_webhook_steps"]
+    assert reported == [ctx["review_steps"]["that account"]], (
+        f"the review webhooks of {creative_id!r} reported steps {reported!r}, "
+        f"not that account's {ctx['review_steps']['that account']!r} (the first account's is "
+        f"{ctx['review_steps'].get('its first account')!r})"
+    )

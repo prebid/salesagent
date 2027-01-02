@@ -18,6 +18,13 @@ Existing creatives take an account only where the stored rows name one:
 
 Any other creative makes the upgrade raise with the count, as 889f77e96cb7 does for a buy
 with no account: the operator assigns each an account.
+
+A creative's workflow mapping (``object_workflow_mapping``) names the creative by its id, and
+its step's context names the tenant and the principal; the mapping gains the account, which a
+CHECK requires for a creative, so together they are the creative's whole key. Each existing
+creative mapping takes the account of the creative it names. A mapping that names no stored
+creative links a step to nothing and is deleted, as 1a88e4967119 deleted the orphan reviews
+and assignments.
 """
 
 from collections.abc import Sequence
@@ -38,6 +45,7 @@ _BUY_ACCOUNT_FK = "fk_creative_assignments_buy_account"
 _BUY_FK = "creative_assignments_media_buy_id_fkey"
 _BUY_ACCOUNT_UNIQUE = "uq_media_buys_id_account"
 _ACCOUNT_FK = "fk_creatives_account"
+_MAPPING_CHECK = "ck_object_workflow_mapping_creative_account"
 
 
 def _bind_existing_creatives() -> None:
@@ -83,6 +91,26 @@ def _bind_existing_creatives() -> None:
             f"{unbound} creatives name no single account: each is assigned to buys on several accounts, "
             "or is unassigned and its principal holds a grant to no account or to several; assign each an account"
         )
+
+
+def _bind_creative_mappings() -> None:
+    """Each creative mapping takes its creative's account; one naming no stored creative is deleted."""
+    op.add_column("object_workflow_mapping", sa.Column("account_id", sa.String(100), nullable=True))
+    conn = op.get_bind()
+    conn.execute(
+        sa.text(
+            """
+            UPDATE object_workflow_mapping m SET account_id = c.account_id
+            FROM workflow_steps s, contexts x, creatives c
+            WHERE m.object_type = 'creative' AND s.step_id = m.step_id AND x.context_id = s.context_id
+                AND c.creative_id = m.object_id AND c.tenant_id = x.tenant_id AND c.principal_id = x.principal_id
+            """
+        )
+    )
+    conn.execute(sa.text("DELETE FROM object_workflow_mapping WHERE object_type = 'creative' AND account_id IS NULL"))
+    op.create_check_constraint(
+        _MAPPING_CHECK, "object_workflow_mapping", "object_type <> 'creative' OR account_id IS NOT NULL"
+    )
 
 
 def _buy_fk_on_delete() -> str | None:
@@ -148,6 +176,8 @@ def upgrade() -> None:
         [*_CREATIVE_KEY, "account_id"],
     )
 
+    _bind_creative_mappings()
+
     on_delete = _buy_fk_on_delete()
     op.create_unique_constraint(_BUY_ACCOUNT_UNIQUE, "media_buys", ["media_buy_id", "account_id"])
     op.create_foreign_key(
@@ -176,6 +206,8 @@ def downgrade() -> None:
             f"{shared} creative ids are held on more than one account of their principal; "
             "the key without the account cannot hold both"
         )
+    op.drop_constraint(_MAPPING_CHECK, "object_workflow_mapping", type_="check")
+    op.drop_column("object_workflow_mapping", "account_id")
     op.drop_constraint(_BUY_ACCOUNT_FK, "creative_assignments", type_="foreignkey")
     op.drop_constraint(_BUY_ACCOUNT_UNIQUE, "media_buys", type_="unique")
     op.create_foreign_key(_BUY_FK, "creative_assignments", "media_buys", ["media_buy_id"], ["media_buy_id"])

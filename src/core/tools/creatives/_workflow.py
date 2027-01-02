@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 def _create_sync_workflow_steps(
     creatives_needing_approval: list[dict[str, Any]],
     principal_id: str,
+    account_id: str,
     tenant: TenantContext,
     approval_mode: str,
     push_notification_config: PushNotificationConfig | None,
@@ -104,6 +105,7 @@ def _create_sync_workflow_steps(
             step_id=step.step_id,
             object_type="creative",
             object_id=creative_info["creative_id"],
+            account_id=account_id,
             action="approval_required",
         )
 

@@ -937,6 +937,54 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
                 error=data.get("ai_review_error"),
             )
 
+    def approve_creative_recording_review_webhooks(self, creative_id: str, *, account_id: str) -> list[str]:
+        """The seller approves the creative on *account_id*; return the task ids its review webhooks report.
+
+        The approval runs on the admin app in this process on every transport
+        (``approve_creative_as_seller``), so the one send the review makes
+        (``_deliver_sync_creatives_webhook``, through the protocol webhook service) is
+        recorded here on every transport, and reaches no buyer. Each id is the workflow step
+        the webhook reports the review of.
+        """
+        from unittest.mock import MagicMock, patch
+
+        reported: list[str] = []
+
+        async def notify(_config: Any, *, task: Any, **_kwargs: Any) -> bool:
+            reported.append(task.task_id)
+            return True
+
+        service = MagicMock()
+        service.notify = notify
+        with patch("src.admin.blueprints.creatives.get_protocol_webhook_service", return_value=service):
+            self.approve_creative_as_seller(creative_id, account_id=account_id)
+        return reported
+
+    def newest_review_step(self, creative_id: str) -> str:
+        """The newest creative-approval step a sync of this principal opened for *creative_id*.
+
+        Read off the step rows, by the creative id the step's request names, over an independent
+        connection, and not through the mapping the code under test reads.
+        """
+        from sqlalchemy import select
+
+        from src.core.database.models import Context, WorkflowStep
+
+        with self._independent_session() as session:
+            step_id = session.scalars(
+                select(WorkflowStep.step_id)
+                .join(Context, WorkflowStep.context_id == Context.context_id)
+                .where(
+                    Context.tenant_id == self._tenant_id,
+                    Context.principal_id == self._principal_id,
+                    WorkflowStep.step_type == "creative_approval",
+                    WorkflowStep.request_data["creative_id"].as_string() == creative_id,
+                )
+                .order_by(WorkflowStep.created_at.desc())
+            ).first()
+        assert step_id is not None, f"no sync opened a review step for creative {creative_id!r}"
+        return step_id
+
     @realize_e2e(_e2e_ai_reviewer_runs_in_the_server)
     def let_the_ai_reviewer_run(self) -> None:
         """The seller's background AI reviewer runs the jobs a sync submits (:meth:`run_ai_review_for_real`)."""

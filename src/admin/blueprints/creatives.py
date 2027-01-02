@@ -178,7 +178,7 @@ async def _call_webhook_for_creative_status(
         with AdminCreativeUoW(tenant_id) as uow:
             assert uow.workflows is not None
             assert uow.creatives is not None
-            mapping = uow.workflows.get_latest_mapping_for_object("creative", creative_id)
+            mapping = uow.workflows.get_latest_mapping_for_creative(creative_id, principal_id, account_id=account_id)
 
             if not mapping:
                 logger.debug(f"No workflow mapping found for creative {creative_id}; skipping webhook notification")

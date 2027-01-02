@@ -112,7 +112,12 @@ def test_workflow_architecture(integration_db, sample_tenant, sample_principal):
                 },
                 response_data={"success": True, "creative_id": creative_id},
                 object_mappings=[
-                    {"object_type": "creative", "object_id": creative_id, "action": "create"},
+                    {
+                        "object_type": "creative",
+                        "object_id": creative_id,
+                        "account_id": "acct_test",
+                        "action": "create",
+                    },
                     {"object_type": "media_buy", "object_id": media_buy_id, "action": "add_creative"},
                 ],
             )

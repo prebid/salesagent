@@ -2502,12 +2502,21 @@ class ObjectWorkflowMapping(Base):
         nullable=False,
     )
     action: Mapped[str] = mapped_column(String(50), nullable=False)
+    # The account the object is bound to. A creative's id names one creative per library, and
+    # its library is its principal's (the step's context) on one account (#2924), so a creative
+    # mapping carries the account: with the object id and the context's tenant and principal it
+    # is the creative's whole key. NULL for objects whose id alone names them.
+    account_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
     # Relationships
     workflow_step = relationship("WorkflowStep", back_populates="object_mappings")
 
     __table_args__ = (
+        CheckConstraint(
+            "object_type <> 'creative' OR account_id IS NOT NULL",
+            name="ck_object_workflow_mapping_creative_account",
+        ),
         Index("idx_object_workflow_type_id", "object_type", "object_id"),
         Index("idx_object_workflow_step", "step_id"),
         Index("idx_object_workflow_created", "created_at"),

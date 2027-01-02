@@ -130,6 +130,8 @@ def build_workflow_step(
                 ObjectWorkflowMapping(
                     object_type=mapping["object_type"],
                     object_id=mapping["object_id"],
+                    # Required for a creative (ck_object_workflow_mapping_creative_account).
+                    account_id=mapping.get("account_id"),
                     step_id=step.step_id,
                     action=mapping.get("action", step_type),
                     created_at=datetime.now(UTC),
@@ -402,8 +404,14 @@ class WorkflowRepository(Repository):
     # ObjectWorkflowMapping reads
     # ------------------------------------------------------------------
 
-    def get_latest_mapping_for_object(self, object_type: str, object_id: str) -> ObjectWorkflowMapping | None:
-        """Get the most recent workflow mapping for a specific object within the tenant."""
+    def get_latest_mapping_for_object(
+        self, object_type: Literal["media_buy"], object_id: str
+    ) -> ObjectWorkflowMapping | None:
+        """Get the most recent workflow mapping for an object its id alone names, within the tenant.
+
+        A media buy. A creative's id does not name one creative, so its mapping is read by
+        :meth:`get_latest_mapping_for_creative`.
+        """
         return self._session.scalars(
             select(ObjectWorkflowMapping)
             .join(WorkflowStep, ObjectWorkflowMapping.step_id == WorkflowStep.step_id)
@@ -412,6 +420,28 @@ class WorkflowRepository(Repository):
                 ObjectWorkflowMapping.object_type == object_type,
                 ObjectWorkflowMapping.object_id == object_id,
                 DBContext.tenant_id == self._tenant_id,
+            )
+            .order_by(ObjectWorkflowMapping.created_at.desc())
+        ).first()
+
+    def get_latest_mapping_for_creative(
+        self, creative_id: str, principal_id: str, *, account_id: str
+    ) -> ObjectWorkflowMapping | None:
+        """The most recent workflow mapping of the creative with this whole key, within the tenant.
+
+        The principal is the step's context's, the account the mapping's: another library's
+        creative with the same id has its own steps, and none of them is read.
+        """
+        return self._session.scalars(
+            select(ObjectWorkflowMapping)
+            .join(WorkflowStep, ObjectWorkflowMapping.step_id == WorkflowStep.step_id)
+            .join(DBContext, WorkflowStep.context_id == DBContext.context_id)
+            .where(
+                ObjectWorkflowMapping.object_type == "creative",
+                ObjectWorkflowMapping.object_id == creative_id,
+                ObjectWorkflowMapping.account_id == account_id,
+                DBContext.tenant_id == self._tenant_id,
+                DBContext.principal_id == principal_id,
             )
             .order_by(ObjectWorkflowMapping.created_at.desc())
         ).first()
@@ -570,16 +600,20 @@ class WorkflowRepository(Repository):
         step_id: str,
         object_type: str,
         object_id: str,
+        account_id: str | None,
         action: str,
     ) -> ObjectWorkflowMapping:
         """Create and add an ObjectWorkflowMapping to the session.
 
+        ``account_id`` is the account the object is bound to: required for a creative
+        (``ck_object_workflow_mapping_creative_account``), whose id alone names no one row.
         Does NOT commit — the caller (or UoW) handles that.
         """
         mapping = ObjectWorkflowMapping(
             step_id=step_id,
             object_type=object_type,
             object_id=object_id,
+            account_id=account_id,
             action=action,
         )
         self._session.add(mapping)

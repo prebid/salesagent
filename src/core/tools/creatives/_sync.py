@@ -535,6 +535,7 @@ def sync_creatives(
             _create_sync_workflow_steps(
                 creatives_needing_approval=creatives_needing_approval,
                 principal_id=principal_id,
+                account_id=identity.account.account_id,
                 tenant=tenant,
                 approval_mode=approval_mode,
                 push_notification_config=req.push_notification_config,

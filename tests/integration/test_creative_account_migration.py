@@ -112,6 +112,32 @@ def _seed_assignment(
     )
 
 
+def _seed_review_step(engine, step_id: str, principal_id: str, creative_id: str) -> None:
+    """A creative-approval step a sync of *principal_id* opened for *creative_id*, with its mapping."""
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO contexts (context_id, tenant_id, principal_id, conversation_history) "
+                "VALUES (:ctx, :tid, :pid, '[]'::jsonb) ON CONFLICT DO NOTHING"
+            ),
+            {"ctx": f"ctx_{principal_id}", "tid": _TENANT, "pid": principal_id},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO workflow_steps (step_id, context_id, step_type, status, owner, comments) "
+                "VALUES (:sid, :ctx, 'creative_approval', 'requires_approval', 'publisher', '[]'::jsonb)"
+            ),
+            {"sid": step_id, "ctx": f"ctx_{principal_id}"},
+        )
+        conn.execute(
+            text(
+                "INSERT INTO object_workflow_mapping (object_type, object_id, step_id, action) "
+                "VALUES ('creative', :cid, :sid, 'approval_required')"
+            ),
+            {"cid": creative_id, "sid": step_id},
+        )
+
+
 def _columns(engine, table: str) -> set[str]:
     with engine.connect() as conn:
         return {column["name"] for column in inspect(conn).get_columns(table)}
@@ -131,6 +157,9 @@ def test_upgrade_binds_each_creative_to_the_one_account_its_rows_name(at_previou
     engine, db_url = at_previous
     _seed_creative(engine, "cr_assigned", _TWO_GRANTS, assigned_on=(_SECOND,))
     _seed_creative(engine, "cr_one_grant", _ONE_GRANT)
+    _seed_review_step(engine, "step_assigned", _TWO_GRANTS, "cr_assigned")
+    # A mapping naming a creative the library no longer holds links its step to nothing.
+    _seed_review_step(engine, "step_orphan", _TWO_GRANTS, "cr_deleted")
     with engine.begin() as conn:
         conn.execute(
             text(
@@ -153,6 +182,18 @@ def test_upgrade_binds_each_creative_to_the_one_account_its_rows_name(at_previou
     assert _stored(engine, "SELECT creative_id, account_id FROM creative_reviews WHERE tenant_id = :tid") == [
         ("cr_assigned", _SECOND)
     ]
+    assert _stored(
+        engine,
+        "SELECT object_id, account_id, step_id FROM object_workflow_mapping WHERE object_type = 'creative' ORDER BY 1",
+    ) == [("cr_assigned", _SECOND, "step_assigned")]
+    # A creative mapping names its account.
+    with pytest.raises(IntegrityError), engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO object_workflow_mapping (object_type, object_id, step_id, action) "
+                "VALUES ('creative', 'cr_assigned', 'step_assigned', 'approval_required')"
+            )
+        )
     # A creative is assigned only to a buy on its own account.
     with pytest.raises(IntegrityError), engine.begin() as conn:
         _seed_assignment(conn, "cr_assigned", _TWO_GRANTS, f"mb_{_FIRST}", account_id=_SECOND)
@@ -178,15 +219,19 @@ def test_upgrade_aborts_on_creatives_no_rule_binds_and_changes_nothing(at_previo
 def test_downgrade_restores_the_key_without_the_account(at_previous):
     engine, db_url = at_previous
     _seed_creative(engine, "cr_assigned", _TWO_GRANTS, assigned_on=(_SECOND,))
+    _seed_review_step(engine, "step_assigned", _TWO_GRANTS, "cr_assigned")
     run_alembic_upgrade(db_url, _REVISION)
 
     run_alembic_downgrade(db_url, _PREVIOUS)
 
     assert _primary_key(engine, "creatives") == ["creative_id", "tenant_id", "principal_id"]
-    for table in ("creatives", "creative_assignments", "creative_reviews"):
+    for table in ("creatives", "creative_assignments", "creative_reviews", "object_workflow_mapping"):
         assert "account_id" not in _columns(engine, table), table
     assert _stored(engine, "SELECT creative_id, media_buy_id FROM creative_assignments WHERE tenant_id = :tid") == [
         ("cr_assigned", f"mb_{_SECOND}")
+    ]
+    assert _stored(engine, "SELECT object_id, step_id FROM object_workflow_mapping WHERE object_type = 'creative'") == [
+        ("cr_assigned", "step_assigned")
     ]
 
 

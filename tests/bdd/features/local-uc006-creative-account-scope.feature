@@ -132,6 +132,19 @@ Feature: A creative belongs to the account that synced it (local)
     Then list_creatives on that account reports creative "cr-shared" in status "approved"
     And list_creatives on the buyer's first account reports creative "cr-shared" in status "pending_review"
 
+  # The review's completion webhook finds the review step through the creative's workflow mapping,
+  # which names the creative by its id and its account. The first account's sync comes last, so its
+  # step is the newest one for the id: a mapping read by the id alone would report it.
+  @T-UC-006-local-creative-account-review-webhook @creative_account_scope
+  Scenario: The review webhook for one account's creative reports that account's review step
+    Given the tenant has approval_mode "require-human"
+    And the buyer's syncs ask to be notified at "https://buyer.example.com/hooks/creative-review"
+    And the buyer holds another account
+    And the buyer synced creative "cr-shared" named "Second account banner" on that account, which the seller is reviewing
+    And the buyer synced creative "cr-shared" named "First account banner" on its first account, which the seller is reviewing
+    When the seller approves creative "cr-shared" on that account
+    Then the review webhook reports the review step of creative "cr-shared" on that account
+
   # sync_creatives is strict-only, so the refused assignment takes the request's creative with it.
   @T-UC-006-local-creative-account-assign-other @creative_account_scope
   Scenario: An assignment of the first account's creative to a buy on another account is refused, and nothing is written
