@@ -391,13 +391,36 @@ def main():
         print("\nℹ️  Nginx reverse proxy skipped (SKIP_NGINX=true)")
         print("Press Ctrl+C to stop all services")
 
-    # Keep the main thread alive
+    # Every child is a long-running server: one that exits leaves the container serving
+    # nothing, so the launcher stops the rest and exits non-zero for the orchestrator to restart.
     try:
-        while True:
-            time.sleep(1)
+        sys.exit(_wait_for_a_child_to_exit(threads))
     except KeyboardInterrupt:
         print("\n\nShutting down all services...")
         sys.exit(0)
+
+
+def _wait_for_a_child_to_exit(threads: list[threading.Thread]) -> int:
+    """Block until a child server exits; stop the others and answer the launcher's exit code.
+
+    The child's own code when it failed; 128 plus the signal for a child a signal ended, as a
+    shell reports it; and 1 for a child that exited 0, since a server is not meant to stop.
+    Each child's output thread is joined first, so the lines the child printed before it
+    exited reach the launcher's output.
+    """
+    while True:
+        for proc in list(processes):
+            code = proc.poll()
+            if code is None:
+                continue
+            for other in processes:
+                if other is not proc and other.poll() is None:
+                    other.terminate()
+            for thread in threads:
+                thread.join(timeout=5)
+            print(f"❌ {' '.join(proc.args)} exited with code {code}; stopping the launcher")
+            return code if code > 0 else 128 - code if code < 0 else 1
+        time.sleep(1)
 
 
 if __name__ == "__main__":

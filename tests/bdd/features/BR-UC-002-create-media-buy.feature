@@ -654,6 +654,9 @@ Feature: BR-UC-002 Create Media Buy
     And the package requests format "<format_id>" from "<agent_url>" supported by its product
     When the Buyer Agent sends the create_media_buy request
     Then the format selection creates a completed media buy
+    # LOCAL EDIT (2026-12-22): the generated broadstreet:// row is deleted with the Broadstreet
+    # adapter, the only ad server that published formats at a non-HTTP agent_url (4506a958d, #2523).
+    # It returns with that adapter's own pull request.
 
     Examples:
       | agent_url                              | format_id             |

@@ -38,7 +38,7 @@ from src.core.format_resolver import (
     creative_identity_of,
     find_format,
     find_operator_format_of_kind,
-    is_dialled_agent_format,
+    is_agent_backed,
     is_generative,
 )
 from src.core.helpers import _validate_creative_assets
@@ -396,7 +396,7 @@ def _no_previews_refusal(
     of ``if preview_result and preview_result.get("previews")`` on BOTH the create and the
     update path, which is the whole point of it existing: the two paths carried the same
     refusal and it had drifted one nesting level apart (salesagent-2je8o). The update's
-    copy sat on the ``else`` of ``if format_obj and is_dialled_agent_format(...)``, i.e. on
+    copy sat on the ``else`` of the check that the format resolved, i.e. on
     "the format did not resolve", so
 
     * an update whose format DID resolve and whose agent returned no previews was accepted
@@ -547,18 +547,17 @@ def _dialled_format_for(
     ``creative.format_id``, so a creative identified by ``format_kind`` was never previewed
     at all (salesagent-ol033.20.16).
 
-    ``is_dialled_agent_format``, not ``is_agent_backed``: an adapter-served format declares
-    a pseudo-URL with no host, and dialling it sends preview_creative at a url the egress
-    seam refuses (salesagent-zufx8). A format this seller serves but will not dial
-    (unresolved, or an adapter pseudo-URL) is processed with no external validation and no
-    preview fetched -- BR-RULE-035 INV-2, as ``is_dialled_agent_format`` states.
+    A format that doesn't resolve is processed with no preview fetched. No ad server serves
+    a format in process, and validation has already refused a reference to an agent_url the
+    egress seam will not dial (``_check_served_format``), so a resolved agent-backed format
+    names an agent this seller dials.
     """
     fmt = (
         find_format(all_formats, creative.format_id)
         if creative.format_id is not None
         else find_operator_format_of_kind(all_formats, identity.kind)
     )
-    return fmt if fmt is not None and is_dialled_agent_format(fmt) else None
+    return fmt if fmt is not None and is_agent_backed(fmt) else None
 
 
 def _preview_manifest(
