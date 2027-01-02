@@ -500,7 +500,7 @@ def sync_creatives(
             existing_creatives = creative_repo.list_by_principal(principal_id)
 
             for db_creative in existing_creatives:
-                if db_creative.creative_id not in payload_creative_ids and db_creative.status != "archived":
+                if db_creative.creative_id not in payload_creative_ids and db_creative.archived_at is None:
                     # sync_creatives.mdx (v3.2.7), best practice 6: creatives assigned to active,
                     # non-paused packages "cannot be updated or deleted via delete_missing", and
                     # the error table answers INVALID_STATE. Refused per creative, unarchived.
@@ -510,7 +510,7 @@ def sync_creatives(
                         failed_count += 1
                         results.append(_failed_sync_result(db_creative.creative_id, refusal))
                         continue
-                    db_creative.status = "archived"
+                    creative_repo.archive(db_creative)
                     deleted_count += 1
                     results.append(
                         SyncCreativeResult(

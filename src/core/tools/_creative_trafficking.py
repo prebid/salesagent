@@ -25,17 +25,16 @@ from typing import TYPE_CHECKING, Any
 from adcp.types.legacy import LegacyPackageRequest as AdcpPackageRequest
 
 from src.core.creative_to_traffic import TrafficRefusal, read_creative_to_traffic
+from src.core.creative_use import refuse_use
 from src.core.database.repositories.creative import CreativeRepository
 from src.core.errors.codes import ErrorCode
 from src.core.errors.details import (
     CreativeRefDetails,
     ErrorProblem,
-    InvalidStateDetails,
     ValidationDetails,
 )
 from src.core.exceptions import (
     AdCPCreativeNotFoundError,
-    AdCPGoneError,
     AdCPSalesAgentError,
     AdCPValidationError,
     problems_refusal,
@@ -282,22 +281,19 @@ def _validate_creatives_before_adapter_call(
     pairing_verdicts = _pairing_verdicts(package_creatives)
     verdict_at = _verdict_at(pairing_verdicts)
 
+    # A creative whose state refuses this use answers INVALID_STATE ("operation is not permitted
+    # for the resource's current status"), ahead of the field and format failures below, as the
+    # update and sync assignment gates do: one rule, ``creative_use.refuse_use``. On create
+    # (no stored packages) every creative is a new use; an approval's replay or a push
+    # traffics creatives already assigned, so an archived one among them keeps serving.
+    refuse_use(creatives_list, field=PACKAGES_FIELD, kept=all_creative_ids if stored is not None else ())
+
     validation_errors = []
-    # Terminal-state creatives are collected separately: the pinned enum codes
-    # "operation is not permitted for the resource's current status" as INVALID_STATE,
-    # a different condition from the field/format failures below, and update_media_buy
-    # already splits them the same way (_validate_creatives_for_assignment).
-    bad_state: list[Any] = []
     # Each creative as it is trafficked on each package naming it, read once here: the
     # adapter's pre-booking check and its upload are handed these, and nothing reads the rows
     # again for either.
     carriers: dict[CarrierKey, CreativeToTraffic] = {}
     for creative in creatives_list:
-        # BR-RULE-026: Reject creatives in terminal error states
-        if hasattr(creative, "status") and creative.status in ("error", "rejected"):
-            bad_state.append(creative)
-            continue
-
         # The ONE reader, on every package naming the creative, with the declaration that
         # package's product resolved to. A generative creative is read like any other: its
         # build output is what is served, and no build output is nothing to serve. A creative
@@ -308,36 +304,10 @@ def _validate_creatives_before_adapter_call(
         else:
             carriers.update(read)
 
-    if bad_state:
-        # The STATE per creative, not a joined sentence naming the ids: per-creative
-        # outcomes are per-ENTITY problems. Same shape and same code as the
-        # update_media_buy gate, so one condition reads identically on both tools.
-        raise AdCPGoneError(
-            details=InvalidStateDetails(
-                problems=[
-                    ErrorProblem(subject_type="creative", subject_id=c.creative_id, rejected_value=c.status)
-                    for c in bad_state
-                ]
-            ),
-            field=PACKAGES_FIELD,
-        )
-
     # The refusals those verdicts imply, acted on HERE rather than where they were computed.
-    #
-    # DO NOT MOVE THIS UP TO JOIN ITS COMPUTATION. The ``bad_state`` raise above answers a
-    # terminal-state creative GONE, and it sits between the computation and this block.
-    # Hoisting these refusals would let a creative that is BOTH terminal-state and
-    # format-refused answer UNSUPPORTED_FEATURE instead — the wrong answer, because what a
-    # buyer can act on for a creative in ``error``/``rejected`` is its STATE, not the
-    # product's format set.
-    #
-    # AND NOTHING GRADES THAT ORDER, which is why this comment is here rather than a test
-    # being here. Measured, not assumed: hoisting this block above the ``bad_state`` raise
-    # and running tests/bdd/test_uc002_create_media_buy.py plus tests/unit/test_media_buy.py
-    # reddens NOTHING (3 failed / 350 passed, and the 3 are a pre-existing account-sandbox
-    # family that fails at the baseline too). So the inversion is silent today. The missing
-    # scenario — one creative that is both terminal-state and outside its product's set — is
-    # filed; until it exists, this paragraph is the only thing standing in the way.
+    # They stay after the state refusal above (``refuse_use``): a creative that is BOTH refused
+    # by its state and format-refused answers its STATE, which is what a buyer can act on, not
+    # UNSUPPORTED_FEATURE for the product's format set.
     from src.core.format_satisfaction import creative_refusal
 
     refusals: list[tuple[str, AdCPSalesAgentError[Any]]] = []

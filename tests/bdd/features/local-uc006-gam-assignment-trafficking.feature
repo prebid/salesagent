@@ -328,6 +328,53 @@ Feature: UC-006 a Google Ad Manager seller traffics assigned creatives onto its 
     Then Google Ad Manager holds one creative, showing "https://example.com/banner.png"
     And Google Ad Manager holds that creative on line items "5000052, 5000053" as serving
 
+  # A creative the buyer archives keeps serving where it is already assigned, and the ad server is
+  # told nothing. enums/creative-status.json (AdCP 3.2.7) makes no archived creative ineligible for
+  # delivery (it says that of suspended alone): archived "is excluded from default queries" and
+  # "Archived creatives retain their data". sync_creatives.mdx :150 refuses delete_missing on a
+  # creative an active, non-paused package delivers, so this buy has not started. Archive is
+  # archived_at beside the review state, which stays approved, so the buy's approval and
+  # activation still see a creative cleared to serve.
+  @T-UC-006-local-gam-archived-creative-keeps-serving
+  Scenario: A creative the buyer archives keeps serving on the line item it is assigned to, and GAM is told nothing
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000061" in status "pending_start" whose package "pkg-kept" is line item "5000061" accepting 300x250
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-kept"
+    When the Buyer Agent archives creative "cr-banner", replacing the library without it
+    Then the creatives entry for "cr-banner" has action "deleted"
+    And the library creative "cr-banner" is archived
+    And the library creative "cr-banner" keeps its review state "approved"
+    And Google Ad Manager holds one creative, showing "https://example.com/banner.png"
+    And Google Ad Manager holds that creative on line items "5000061" as serving
+
+  # An archived creative takes no new work: assigning it to a package is refused INVALID_STATE
+  # ("Operation is not permitted for the resource's current status", enums/error-code.json), the
+  # rule create_media_buy and update_media_buy apply too, and GAM is asked to create nothing.
+  @T-UC-006-local-gam-archived-creative-not-newly-assigned
+  Scenario: An archived creative assigned to a package is refused, and GAM creates nothing
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000060" in status "pending_start" whose package "pkg-new" is line item "5000060" accepting 300x250, on a product selling '{"format_ids": [{"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_image"}, {"agent_url": "https://creative.adcontextprotocol.org", "id": "display_300x250_html"}]}'
+    And the buyer holds an approved 300x250 HTML creative "cr-html" with markup "<div>Example ad</div>", recorded with the creative agent's preview link "https://preview.example.com/cr-html" as its URL
+    And the Buyer Agent archives creative "cr-html", replacing the library without it
+    When the Buyer Agent references library creative "cr-html", without resending it, assigned to package "pkg-new"
+    Then the response contains error code INVALID_STATE
+    And the error recovery should be "correctable"
+    And Google Ad Manager created no creative
+
+  # The buyer unarchives a creative by resending it through sync_creatives
+  # (enums/creative-event-reason-code.json, AdCP 3.2.7, seller_archive: "unarchive via
+  # sync_creatives if the creative is needed again; no content change required"). It is back in its
+  # review state, the result reports the status change, and it can be assigned again.
+  @T-UC-006-local-gam-archived-creative-resent-unarchived
+  Scenario: Resending an archived creative unarchives it, and it can be assigned again
+    Given the buyer holds a buy booked in Google Ad Manager as order "6000062" in status "pending_start" whose package "pkg-again" is line item "5000062" accepting 300x250
+    And the buyer synced a 300x250 image creative "cr-banner" showing "https://example.com/banner.png"
+    And the Buyer Agent archives creative "cr-banner", replacing the library without it
+    And the buyer syncs a 300x250 image creative "cr-banner" showing "https://example.com/banner.png" assigned to package "pkg-again"
+    When the Buyer Agent syncs the creative with assignments
+    Then the creatives entry for "cr-banner" has action "updated"
+    And the library creative "cr-banner" is not archived
+    And the library creative "cr-banner" keeps its review state "approved"
+    And Google Ad Manager holds that creative on line items "5000062" as serving
+
   # The hold acts for the sync's caller on the account the request names: the creative's buys on
   # that account, through their products' adapters (owner ruling 2026-12-23). Every piece of state
   # "is scoped to the account that owns it" (docs/building/by-layer/L1/security.mdx v3.2.7 :280), so

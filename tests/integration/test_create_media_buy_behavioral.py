@@ -267,6 +267,7 @@ class TestCreativeMissingUrl:
 
         # Build a mock DB creative that is missing URL
         mock_creative = MagicMock()
+        mock_creative.archived_at = None  # not archived: archive refuses new use (creative_use.refuse_use)
         mock_creative.creative_id = "creative_1"
         # No agent_url: the factory's default is the reference agent's origin, the only one
         # at which the SDK maps this v1 id to a canonical kind. At a made-up agent the id
@@ -308,6 +309,7 @@ class TestCreativeMissingUrl:
         mock_package.creative_ids = ["creative_1"]
 
         mock_creative = MagicMock()
+        mock_creative.archived_at = None  # not archived: archive refuses new use (creative_use.refuse_use)
         mock_creative.creative_id = "creative_1"
         # The reference agent's origin, by default, for the reason the test above gives.
         stamp_format_identity(mock_creative, format_id="display_300x250_image")
@@ -491,6 +493,7 @@ class TestMultipleInvalidCreativesAccumulated:
         creatives = []
         for creative_index, format_id in enumerate(("display_300x250", "display_728x90", "display_970x250"), start=1):
             c = MagicMock()
+            c.archived_at = None  # not archived: archive refuses new use (creative_use.refuse_use)
             c.creative_id = f"creative_{creative_index}"
             stamp_format_identity(c, format_id=format_id)
             c.data = {}

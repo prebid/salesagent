@@ -20,9 +20,11 @@ THE THREE FACTS, and why ``status`` is an override rather than either of the oth
 
 * **the buyer's asset** -- ``creative_id``, ``name``, the format identity, and the eleven
   pinned fields held in ``data``.
-* **seller state** -- ``tenant_id``, ``principal_id``, ``group_id``, ``strategy_id``, the four
+* **seller state** -- ``tenant_id``, ``principal_id``, ``group_id``, ``strategy_id``, the five
   timestamps and ``approved_by``: the caller supplies them and the domain model never carries
-  them.
+  them. ``archived_at`` is written by the repository's archive and unarchive alone; a new row
+  is never archived, so :meth:`CreativeMapper.to_row` writes it as ``None`` and takes no value
+  for it.
 * **both, under one name** -- ``status``. The pin declares ``status`` on ``CreativeAsset`` and
   the row's column is SELLER workflow state (``pending_review`` -> ``approved``), written by
   the seller and never by the buyer. So the column is repository-owned on the way in and the
@@ -89,6 +91,7 @@ class CreativeMapper(RowMapper[CreativeAssetRequest, CreativeRow]):
             "updated_at",
             "approved_at",
             "approved_by",
+            "archived_at",
         }
     )
 
@@ -211,6 +214,8 @@ class CreativeMapper(RowMapper[CreativeAssetRequest, CreativeRow]):
             strategy_id=strategy_id,
             approved_at=approved_at,
             approved_by=approved_by,
+            # Archive is the repository's archive and unarchive alone; a new row is never archived.
+            archived_at=None,
         )
 
     def to_domain(self, row: CreativeRow, /) -> CreativeAssetRequest:
@@ -224,7 +229,9 @@ class CreativeMapper(RowMapper[CreativeAssetRequest, CreativeRow]):
 
         ``status`` comes off the COLUMN. It is the one field the pin declares that persistence
         also owns (see the module docstring), and the row is the authority for it: the stored
-        value is the seller's decision, not whatever the buyer asserted when they synced.
+        value is the seller's decision, not whatever the buyer asserted when they synced. It is
+        read as the buyer reads it (``Creative.wire_status``): ``archived`` once archived, else
+        the review state.
         """
         identity = CreativeFormatIdentity.from_row(row)
         document = row.data or {}
@@ -242,7 +249,7 @@ class CreativeMapper(RowMapper[CreativeAssetRequest, CreativeRow]):
                 "name": row.name,
                 **arm,
                 "format_option_ref": row.format_option_ref,
-                "status": row.status,
+                "status": row.wire_status,
                 **{name: document[name] for name in self.blob_fields if name in document},
             }
         )

@@ -371,7 +371,7 @@ def review_creatives(tenant_id, **kwargs):
                     # so this page cannot disagree with the buyer-facing one about what
                     # format a creative is.
                     "format": CreativeFormatIdentity.from_row(creative).label,
-                    "status": creative.status,
+                    "status": creative.wire_status,
                     "principal_name": principal_name,
                     "principal_id": creative.principal_id,
                     "group_id": creative.group_id,

@@ -33,6 +33,7 @@ _OWNED = frozenset(
         "updated_at",
         "approved_at",
         "approved_by",
+        "archived_at",
     }
 )
 

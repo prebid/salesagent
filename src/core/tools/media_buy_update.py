@@ -10,6 +10,7 @@ Handles media buy updates including:
 
 import logging
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -19,6 +20,7 @@ from adcp.server.helpers import MEDIA_BUY_STATE_MACHINE, is_terminal_status
 from adcp.types import GeneratedTaskStatus as AdcpTaskStatus
 from adcp.types import MediaBuyStatus
 
+from src.core.creative_use import refuse_use
 from src.core.tools._media_buy_status import UNSUPPORTED_ACTIONS, seller_valid_actions
 from src.core.tools._media_buy_transitions import advance_past_pending_creatives
 from src.core.tools.media_buy_list import _compute_status
@@ -499,6 +501,14 @@ def _requested_actions(req: UpdateMediaBuyRequest) -> list[str]:
     return actions
 
 
+def _held_creative_ids(uow: "MediaBuyUoW", media_buy_id: str, package_id: str) -> set[str]:
+    """The creatives assigned to *package_id* of *media_buy_id* now: what an update keeps, not new use."""
+    assert uow.assignments is not None
+    return {
+        assignment.creative_id for assignment in uow.assignments.get_by_media_buy_and_package(media_buy_id, package_id)
+    }
+
+
 def _replace_package_assignments(
     uow: "MediaBuyUoW",
     identity: AccountIdentity,
@@ -629,9 +639,12 @@ def _validate_creatives_for_assignment(
     product: "DBProduct | None",
     contract: "FormatContract | None",
     field: str,
+    kept: Collection[str],
     product_name: str | None = None,
 ) -> None:
     """Validate a set of creatives is assignable to a package.
+
+    *kept* is the creatives the package already holds: keeping one is not a new use of it.
 
     Shared by both the ``creative_ids`` and ``creative_assignments`` update
     paths so the existence / status / format-compatibility rules live in one
@@ -702,24 +715,13 @@ def _validate_creatives_for_assignment(
             field=field,
         )
 
-    # (b) Status — terminal-state creatives are not assignable.
-    bad_state = [c for c in creatives_list if c.status in ("error", "rejected")]
-    if bad_state:
-        # INVALID_STATE: "Operation is not permitted for the resource's current status".
-        # NOT CREATIVE_REJECTED -- the pin shapes that code's details as
-        # {policy_id, policy_url, reasons} (error-details/creative-rejected.json), a
-        # content-policy review outcome this path cannot populate. AdCPGoneError is this
-        # repo's INVALID_STATE carrier (see the state-machine raises below).
-        raise AdCPGoneError(
-            # The STATE per creative, not a joined sentence duplicating creative_ids.
-            # Per-creative outcomes are per-ENTITY problems, not fields.
-            details=InvalidStateDetails(
-                problems=[
-                    ErrorProblem(subject_type="creative", subject_id=c.creative_id, rejected_value=c.status)
-                    for c in bad_state
-                ]
-            ),
-        )
+    # (b) Status — a creative whose state refuses this use is not assignable: INVALID_STATE,
+    # "Operation is not permitted for the resource's current status", one problem per creative.
+    # NOT CREATIVE_REJECTED -- the pin shapes that code's details as {policy_id, policy_url,
+    # reasons} (error-details/creative-rejected.json), a content-policy review outcome this path
+    # cannot populate. The one rule (``creative_use.refuse_use``): an archived creative the
+    # package already holds (*kept*) stays; any other assignment of one is new use.
+    refuse_use(creatives_list, field=None, kept=kept)
 
     # (c) Format satisfaction against the package's product.
     if product is None:
@@ -1309,6 +1311,7 @@ def _update_media_buy_impl(
                             product=product,
                             contract=contract,
                             field=package_field_path("creative_ids", pkg_index),
+                            kept=_held_creative_ids(uow, actual_media_buy_id, pkg_update.package_id),
                         )
 
                         # Replace: drop the assignments not requested, then add the new ones.
@@ -1504,6 +1507,7 @@ def _update_media_buy_impl(
                             product=ca_product,
                             contract=ca_contract,
                             field=package_field_path("creative_assignments", pkg_index),
+                            kept=_held_creative_ids(uow, actual_media_buy_id, pkg_update.package_id),
                         )
 
                         # Validate placement_ids against product's available placements (adcp#208)

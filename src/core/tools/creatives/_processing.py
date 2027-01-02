@@ -80,9 +80,10 @@ _UPSERT_FIELDS = ("url", "click_url", "width", "height", "duration")
 #: "explicit operational/metadata fields `name`, `tags`, `status`, `weight`,
 #: `placement_refs`, and `placement_ids`" from revision content and says "a metadata-only
 #: mutation may still return `updated`" while preserving the current revision. Of those,
-#: ``name`` is the one change detection reports; everything else it reports (format
-#: identity, assets, the upsert fields) is revision-bearing.
-_METADATA_CHANGES = frozenset({"name"})
+#: ``name`` and ``status`` (an archived creative resent, so unarchived) are the ones change
+#: detection reports; everything else it reports (format identity, assets, the upsert
+#: fields) is revision-bearing.
+_METADATA_CHANGES = frozenset({"name", "status"})
 
 
 def _execution(selection: LibraryRepresentationSelection | None) -> tuple[Any, ...] | None:
@@ -196,12 +197,16 @@ class PriorCreativeState:
     #: The selection lineage the row holds, read back into the pinned model so it compares
     #: with the incoming one by value. ``None`` for a creative not resolved from a set.
     representation_selection: LibraryRepresentationSelection | None
+    #: Whether the row was archived. Resending an archived creative unarchives it, which the
+    #: result reports as a ``status`` change.
+    archived: bool
 
     @classmethod
     def from_row(cls, existing_creative) -> PriorCreativeState:
         row_data = existing_creative.data or {}
         selection = row_data.get("representation_selection")
         return cls(
+            archived=existing_creative.archived_at is not None,
             name=existing_creative.name,
             identity=CreativeFormatIdentity.from_row(existing_creative),
             upsert_fields={key: row_data.get(key) for key in _UPSERT_FIELDS},
@@ -289,6 +294,11 @@ def comparison_changes(
     # review is the execution fingerprint's question (``PriorCreativeState.enters_review``).
     if creative.representation_selection != prior.representation_selection:
         changes.append("representation_selection")
+    # A resent archived creative is unarchived (enums/creative-event-reason-code.json, AdCP
+    # 3.2.7: "unarchive via ``sync_creatives`` ... no content change required"), so its status
+    # changes even when nothing else does.
+    if prior.archived:
+        changes.append("status")
     return changes
 
 
@@ -789,6 +799,8 @@ def _update_existing_creative(
     # the identical comparison against the state an earlier entry previewed, which
     # is the only way the two branches can agree — see build_update_sync_result.
     prior = PriorCreativeState.from_row(existing_creative)
+    # Resending an archived creative unarchives it, back to its review state.
+    creative_repo.unarchive(existing_creative)
 
     # Upsert mode: update provided fields. Assignment stays guarded on `is not
     # None`; the comparison that decides whether `name` counts as changed lives in

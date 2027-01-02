@@ -546,7 +546,7 @@ def _list_creatives_impl(
             from src.core.schemas import CreativeStatus
 
             try:
-                status_enum = CreativeStatus(db_creative.status)
+                status_enum = CreativeStatus(db_creative.wire_status)
             except ValueError:
                 # Keep the existing processing fallback for unreadable stored status.
                 # CODE_TABLE owns the persisted-value advisory's terminal seller-repair

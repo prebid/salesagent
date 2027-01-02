@@ -1576,6 +1576,21 @@ Feature: BR-UC-002 Create Media Buy
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/creative-status.json
     # @source repo=adcp ref=v3.2.7 path=static/schemas/source/enums/error-code.json pointer=/enumDescriptions/INVALID_STATE
 
+  # LOCAL ADDITION: an archived creative takes no new assignment either. enums/creative-status.json
+  # (AdCP 3.2.7), archived: "excluded from default queries ... may be unarchived back to approved by
+  # the buyer"; booking it on a new buy is new use, an "Operation ... not permitted for the
+  # resource's current status": INVALID_STATE.
+  @T-UC-002-local-archived-creative-refused @invariant @BR-RULE-026 @error
+  Scenario: An archived creative cannot be assigned on a new buy
+    Given a valid create_media_buy request with creative assignments
+    And the account exists and is active
+    But a referenced creative is in "archived" state
+    When the Buyer Agent sends the create_media_buy request
+    Then the response is compliant with the create_media_buy error spec
+    And the operation should fail
+    And the error code should be "INVALID_STATE"
+    And the error should include "suggestion" field
+
   @T-UC-002-inv-026-4 @invariant @BR-RULE-026 @error
   Scenario: INV-4 violated -- creative format incompatible with product
     Given a valid create_media_buy request with creative assignments

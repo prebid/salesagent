@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, attributes
 
 from src.core.database.mapping.creative import CREATIVE_MAPPER
 from src.core.database.models import (
+    CREATIVE_ARCHIVED_STATUS,
     Creative,
     CreativeAssignment,
     CreativeReview,
@@ -34,10 +35,9 @@ from src.core.schemas import (
 
 logger = logging.getLogger(__name__)
 
-#: The one status an unfiltered read excludes, READ OFF the pinned enum rather than spelled
-#: here: core/creative-filters.json says archived creatives are excluded by default, and
-#: enums/creative-status.json is where the value lives.
-ARCHIVED_STATUS = CreativeStatus.archived.value
+#: The one wire status an unfiltered read excludes (core/creative-filters.json: archived creatives
+#: are excluded by default). Archive is ``Creative.archived_at``, never a stored ``status``.
+ARCHIVED_STATUS = CREATIVE_ARCHIVED_STATUS
 
 #: The statuses of a creative cleared to serve: what the approval gate requires, what a created
 #: buy's status reads, what the sync trafficking gate admits and what the push to the ad server
@@ -218,11 +218,13 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         # explicitly filter by status='archived' or include 'archived' in the statuses
         # array." So an explicit list is honoured verbatim (naming `archived` is how a
         # buyer asks for it) and an absent one excludes the archived rows rather than
-        # returning the whole table.
+        # returning the whole table. A status is matched as the buyer reads it
+        # (``Creative.wire_status``): ``archived`` is ``archived_at`` set, and every other
+        # status is the review state of a creative that is not archived.
         if statuses:
-            stmt = stmt.where(Creative.status.in_(statuses))
+            stmt = stmt.where(Creative.wire_status.in_(statuses))
         else:
-            stmt = stmt.where(Creative.status != ARCHIVED_STATUS)
+            stmt = stmt.where(Creative.archived_at.is_(None))
 
         if creative_ids:
             stmt = stmt.where(Creative.creative_id.in_(creative_ids))
@@ -321,7 +323,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         if sort_by == "name":
             sort_column = Creative.name
         elif sort_by == "status":
-            sort_column = Creative.status
+            sort_column = Creative.wire_status
         elif sort_by == "updated_date":
             sort_column = Creative.updated_at
         elif sort_by == "assignment_count":
@@ -437,6 +439,27 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         for column, value in _identity_columns(identity).items():
             setattr(creative, column, value)
 
+    def archive(self, creative: Creative) -> None:
+        """Archive a creative: stamp ``archived_at`` and leave its review state as it was.
+
+        enums/creative-status.json (AdCP 3.2.7), ``archived``: "Creative has been archived and is
+        excluded from default queries ... Archived creatives retain their data". The row is never
+        deleted, its assignments stand, and it keeps serving where it is already assigned; it
+        takes no new work (``src/core/creative_use.py``).
+        """
+        creative.archived_at = datetime.now(UTC)
+
+    def unarchive(self, creative: Creative) -> bool:
+        """Clear ``archived_at``; the creative is back in its review state. Returns whether it was archived.
+
+        enums/creative-event-reason-code.json (AdCP 3.2.7), ``seller_archive``: "unarchive via
+        ``sync_creatives`` if the creative is needed again; no content change required."
+        """
+        if creative.archived_at is None:
+            return False
+        creative.archived_at = None
+        return True
+
     def update_data(self, creative: Creative, data: dict) -> None:
         """Update the JSONB data field on a creative and flag it as modified."""
         creative.data = data
@@ -518,16 +541,16 @@ class CreativeRepository(SessionEffectsMixin, Repository):
             self._session.scalars(
                 select(Creative)
                 .filter_by(tenant_id=self._tenant_id)
-                .order_by(Creative.status, Creative.created_at.desc())
+                .order_by(Creative.wire_status, Creative.created_at.desc())
             ).all()
         )
 
     def admin_count_with_status(self, status: str) -> int:
-        """How many of the tenant's creatives have *status* (admin use)."""
+        """How many of the tenant's creatives that are not archived have *status* (admin use)."""
         stmt = (
             select(func.count())
             .select_from(Creative)
-            .where(Creative.tenant_id == self._tenant_id, Creative.status == status)
+            .where(Creative.tenant_id == self._tenant_id, Creative.status == status, Creative.archived_at.is_(None))
         )
         return self._session.scalar(stmt) or 0
 
