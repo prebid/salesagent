@@ -175,7 +175,7 @@ def test_a_product_declaring_neither_arm_is_refused_at_authoring_time(operator, 
         data=minimal_product_create_form(tag_selection, product_id="no_format_arm", format_options=""),
     )
 
-    assert response.status_code == 200, "a refusal re-renders the form rather than redirecting"
+    assert response.status_code == 400, "a refusal re-renders the form with its status rather than redirecting"
     assert b"at least one creative format" in response.data
     assert _stored(factory_session, tenant_id, "no_format_arm") is None
 
@@ -221,7 +221,7 @@ def test_a_legacy_only_profile_does_not_stand_in_for_canonical_declarations(oper
         ),
     )
 
-    assert response.status_code == 200, "a refusal re-renders the form rather than redirecting"
+    assert response.status_code == 400, "a refusal re-renders the form with its status rather than redirecting"
     assert b"at least one creative format" in response.data
     assert _stored(factory_session, tenant_id, "legacy_profile_linked") is None
 
@@ -235,7 +235,7 @@ def test_an_unparseable_declaration_is_refused(operator, seller, factory_session
         data=minimal_product_create_form(tag_selection, product_id="bad_json", format_options="[{format_kind: image}]"),
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 400
     assert b"not valid JSON" in response.data
     assert _stored(factory_session, tenant_id, "bad_json") is None
 
@@ -259,7 +259,7 @@ def test_a_format_kind_the_pin_does_not_define_is_refused(operator, seller, fact
         ),
     )
 
-    assert response.status_code == 200
+    assert response.status_code == 400
     assert b"not a valid canonical format declaration" in response.data
     assert _stored(factory_session, tenant_id, "unknown_kind") is None
 

@@ -237,7 +237,7 @@ Feature: BR-ADMIN-AD-SERVER-SETTINGS An ad server's saved settings build its ada
       | product_id | bdd_refused_config   |
       | name       | Refused Config Probe |
       | priority   | 99                   |
-    Then the page returns status 200
+    Then the page returns status 400
     And the page shows the "InvalidFormInput" refusal
     And the page contains "priority must be an integer between 1 and 16"
     And no product "bdd_refused_config" is stored
