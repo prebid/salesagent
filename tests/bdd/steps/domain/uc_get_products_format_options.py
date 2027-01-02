@@ -701,7 +701,7 @@ def then_operator_product_refused(ctx: dict) -> None:
     control that the same form is otherwise complete.
     """
     response = ctx["admin_response"]
-    assert response.status_code == 200, f"a refused form re-renders with 200, got {response.status_code}"
+    assert response.status_code == 400, f"a refused form re-renders with its refusal's 400, got {response.status_code}"
     assert FormatOptionsOutsideCommonIntersection.MESSAGE.encode() in response.data, (
         "the form was not refused for an option not every publisher accepts"
     )

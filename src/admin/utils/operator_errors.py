@@ -10,7 +10,7 @@ reference of :func:`src.core.operator_errors.safe_error_message`.
 """
 
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 
 from flask import Flask, flash, g, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
@@ -21,7 +21,7 @@ from src.admin.utils.helpers import caller_reads_json, json_failure, local_path
 from src.core.adapter_factory import TenantNotConfiguredError
 from src.core.operator_errors import AdServerNotConfigured, OperatorRefusal, RecordedFailure, safe_error_message
 
-__all__ = ["flash_refusal", "register_error_handler"]
+__all__ = ["redisplay_refused_form", "register_error_handler"]
 
 logger = logging.getLogger(__name__)
 
@@ -51,13 +51,16 @@ def _flash_errors(lines: Iterable[str]) -> None:
         flash(line, "error")
 
 
-def flash_refusal(refusal: OperatorRefusal) -> None:
-    """Flash *refusal*'s ``MESSAGE`` and its details, for a route that redisplays its own form.
+def redisplay_refused_form(refusal: OperatorRefusal, render_form: Callable[[], str]) -> ResponseReturnValue:
+    """The form *render_form* renders, shown again with *refusal*, and answered with the refusal's ``STATUS``.
 
     A route that can keep the operator's input by rendering the form again catches the
-    refusal for that alone; everything else is the error handler's answer.
+    refusal for that alone. The page shows the refusal's ``MESSAGE`` and details, and the
+    answer carries its class's ``STATUS``, as the error handler's does: a refused form is
+    never answered 200. Everything else is the error handler's answer.
     """
     _flash_errors((refusal.MESSAGE, *refusal.details()))
+    return render_form(), type(refusal).STATUS
 
 
 def set_error_page_back_url(url: str) -> None:
