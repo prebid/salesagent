@@ -12,8 +12,8 @@ from typing import Any
 from adcp.exceptions import ADCPConnectionError, ADCPError, ADCPTimeoutError
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 from pydantic import ValidationError
-from sqlalchemy import func, inspect, select
-from sqlalchemy.orm import joinedload
+from sqlalchemy import inspect, select
+from sqlalchemy.orm import Session, joinedload
 
 from src.adapters import gam
 
@@ -45,6 +45,7 @@ from src.core.database.models import (
 )
 from src.core.database.product_pricing import get_product_pricing_options
 from src.core.database.repositories.currency_limit import CurrencyLimitRepository
+from src.core.database.repositories.gam_inventory import GAMInventoryRepository
 from src.core.database.repositories.media_buy import MediaBuyRepository
 from src.core.database.repositories.principal import PrincipalRepository
 from src.core.database.repositories.product import offer_refusal
@@ -770,7 +771,7 @@ def _selectors_from_product_form(
     return selectors_or_refusal(field, id_selection(choices, authorized))
 
 
-def _render_add_product_form(db_session, tenant_id, tenant, adapter_type, currencies, form_data=None):
+def _render_add_product_form(db_session: Session, tenant_id, tenant, adapter_type, currencies, form_data=None):
     """Helper to render add product form with optional preserved form data.
 
     Args:
@@ -787,7 +788,6 @@ def _render_add_product_form(db_session, tenant_id, tenant, adapter_type, curren
         Rendered template response
     """
     from src.core.database.models import (
-        GAMInventory,
         InventoryProfile,
         PropertyTag,
         SignalsAgent,
@@ -810,10 +810,7 @@ def _render_add_product_form(db_session, tenant_id, tenant, adapter_type, curren
     # ast-grep-ignore: no-ad-server-id-branch
     if adapter_type == gam.ID:
         # Check if inventory has been synced
-        inventory_count = db_session.scalar(
-            select(func.count()).select_from(GAMInventory).filter_by(tenant_id=tenant_id)
-        )
-        inventory_synced = inventory_count > 0
+        inventory_synced = GAMInventoryRepository(db_session, tenant_id).any_synced()
 
         # Get signals agents
         signals_agents = db_session.scalars(select(SignalsAgent).filter_by(tenant_id=tenant_id, enabled=True)).all()
@@ -1862,10 +1859,7 @@ def edit_product(tenant_id, product_id):
         if adapter_type == gam.ID:
             from src.core.database.models import GAMInventory
 
-            inventory_count = db_session.scalar(
-                select(func.count()).select_from(GAMInventory).filter_by(tenant_id=tenant_id)
-            )
-            inventory_synced = inventory_count > 0
+            inventory_synced = GAMInventoryRepository(db_session, tenant_id).any_synced()
 
             # Fetch assigned inventory for this product
             from src.core.database.models import ProductInventoryMapping

@@ -189,6 +189,11 @@ class GAMInventoryRepository:
             counts.setdefault(inventory_type, {})[status] = count
         return counts
 
+    def any_synced(self) -> bool:
+        """Whether this tenant holds any synced inventory row."""
+        stmt = select(GAMInventory.id).where(GAMInventory.tenant_id == self._tenant_id).limit(1)
+        return self._session.scalar(stmt) is not None
+
     def last_synced(self) -> datetime | None:
         """When this tenant's inventory was last synced: the latest ``last_synced`` of its rows."""
         return self._session.scalar(
