@@ -67,7 +67,7 @@ def natural_key_clause(
 
 def accounts_named_by(
     tenant_id: str, refs: Sequence[LibraryAccountReferenceById | LibraryAccountReferenceByNaturalKey]
-) -> Select[tuple[str]]:
+) -> Select[str]:
     """The ids of the tenant's accounts *refs* name (core/account-ref.json: by id, or by natural key).
 
     A reference naming no account matches nothing. The caller intersects this with the accounts
