@@ -993,6 +993,21 @@ class GamSellerMixin:
         """
         self._fail_gam_order_approvals([reason] * times)
 
+    @realize_e2e(
+        e2e_unsupported("a real network decides its own approvals: a scenario cannot state when it refuses one")
+    )
+    def refuse_every_gam_order_approval(self, reason: str) -> None:
+        """The stand-in GAM network refuses every order approval with *reason*, however often it is asked.
+
+        The GAM client's own retry of a reason GAM asks to wait out (``retry_while_gam_asks_to_wait``)
+        sends more than one call per ask, so a counted list of refusals would run out before the
+        seller's asks do. The seller's approval ends on its own limit,
+        ``order_approval_service.SELLER_APPROVAL_ATTEMPTS`` asks, without waiting between them, as in
+        :meth:`refuse_first_gam_order_approvals`.
+        """
+        self.mock["gam_client"].return_value.order_approval_refusal = reason
+        self._ask_order_approvals_without_waiting()
+
     @realize_e2e(e2e_unsupported("a real network decides its own approvals: a scenario cannot cut its connection"))
     def cut_off_first_gam_order_approval(self, failure: str) -> None:
         """The next order approval sent to the stand-in GAM network gets no answer: *failure* is how it fails.
@@ -1011,11 +1026,15 @@ class GamSellerMixin:
 
     def _fail_gam_order_approvals(self, faults: list[Any]) -> None:
         """The stand-in network fails its next order approvals with *faults*, in order; the seller does not wait between asks."""
+        self.mock["gam_client"].return_value.order_approval_faults.extend(faults)
+        self._ask_order_approvals_without_waiting()
+
+    def _ask_order_approvals_without_waiting(self) -> None:
+        """The seller asks for an order approval again at once, and its background approval is joined before the env ends."""
         from unittest.mock import patch
 
         from src.services import order_approval_service
 
-        self.mock["gam_client"].return_value.order_approval_faults.extend(faults)
         for interval in ("BACKGROUND_APPROVAL_INTERVAL_SECONDS", "SELLER_APPROVAL_INTERVAL_SECONDS"):
             no_wait = patch.object(order_approval_service, interval, 0)
             no_wait.start()

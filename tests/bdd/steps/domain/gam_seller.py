@@ -1694,10 +1694,8 @@ def given_first_order_approval_gets_no_answer(ctx: dict, failure: str) -> None:
     )
 )
 def given_gam_refuses_every_seller_approval(ctx: dict, reason: str) -> None:
-    """GAM refuses each of the asks the seller's approval of a held buy makes (``SELLER_APPROVAL_ATTEMPTS``)."""
-    from src.services import order_approval_service
-
-    ctx["env"].refuse_first_gam_order_approvals(reason, times=order_approval_service.SELLER_APPROVAL_ATTEMPTS)
+    """GAM refuses every ask the seller's approval of a held buy makes, until its ``SELLER_APPROVAL_ATTEMPTS`` run out."""
+    ctx["env"].refuse_every_gam_order_approval(reason)
 
 
 @given("the seller's Google Ad Manager settings require its approval of every buy")

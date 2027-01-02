@@ -27,6 +27,7 @@ from tests.harness._base import BaseTestEnv
 from tests.harness._mixins import DeliveryPollMixin, buys_on_one_adapter
 from tests.harness._mock_uow import make_mock_uow
 from tests.harness.delivery_poll import DeliveryDispatchMixin
+from tests.helpers.flight import days_from_today
 
 
 class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
@@ -93,7 +94,7 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
         self,
         media_buy_id: str = "mb_001",
         start_date: date = date(2025, 1, 1),
-        end_date: date = date(2027, 12, 31),
+        end_date: date | None = None,
         budget: float = 10000.0,
         currency: str = "USD",
         raw_request: dict[str, Any] | None = None,
@@ -112,7 +113,7 @@ class DeliveryPollEnv(DeliveryDispatchMixin, DeliveryPollMixin, BaseTestEnv):
         buy = MagicMock()
         buy.media_buy_id = media_buy_id
         buy.start_date = start_date
-        buy.end_date = end_date
+        buy.end_date = end_date if end_date is not None else days_from_today(365)
         buy.start_time = None
         buy.end_time = None
         buy.budget = budget
