@@ -39,13 +39,41 @@ def _sync(ctx: dict, account: dict[str, str], creative_id: str, name: str, **fie
     dispatch_request(ctx, account=account, creatives=[creative], **fields)
 
 
-@given(parsers.parse('the buyer synced creative "{creative_id}" named "{name}" on its first account'))
-def given_synced_on_first_account(ctx: dict, creative_id: str, name: str) -> None:
-    """A real sync on the first account, in a ctx of its own so the scenario's result is left alone."""
+def _named_account(ctx: dict, account: str) -> dict[str, str]:
+    """The account a sentence names: the buyer's first account, or the one a Given opened."""
+    first = account in ("its first account", "the buyer's first account")
+    return _first_account(ctx) if first else _that_account(ctx)
+
+
+@given(
+    parsers.re(
+        r'the buyer synced creative "(?P<creative_id>[^"]+)" named "(?P<name>[^"]+)" '
+        r"on (?P<account>its first account|that account)$"
+    )
+)
+def given_synced_on_account(ctx: dict, creative_id: str, name: str, account: str) -> None:
+    """A real sync on the account named, in a ctx of its own so the scenario's result is left alone."""
     ensure_tenant_principal(ctx, ctx["env"])
     syncing = {**ctx}
-    _sync(syncing, _first_account(ctx), creative_id, name)
+    _sync(syncing, _named_account(ctx, account), creative_id, name)
     assert syncing.get("error") is None, f"the buyer's sync of {creative_id!r} failed: {syncing.get('error')!r}"
+
+
+@given("the seller holds an account the buyer holds no grant to")
+def given_ungranted_account(ctx: dict) -> None:
+    """An active account of the tenant's that the buyer cannot reach."""
+    from tests.factories.account import AccountFactory
+
+    env = ctx["env"]
+    ensure_tenant_principal(ctx, env)
+    account = AccountFactory(tenant=ctx["tenant"], account_id=mint_id("acc"), status="active")
+    env._commit_factory_data()
+    ctx["ungranted_account_id"] = account.account_id
+
+
+@given("the seller's AI reviewer runs the reviews a sync submits")
+def given_ai_reviewer_runs(ctx: dict) -> None:
+    ctx["env"].let_the_ai_reviewer_run()
 
 
 @given(parsers.re(r"the buyer holds (?P<kind>another account|a sandbox account)$"))
@@ -99,6 +127,28 @@ def when_sync_assigning_on_that_account(ctx: dict, creative_id: str, assigned: s
 
 @when(
     parsers.re(
+        r"the Buyer Agent lists its creatives filtered to "
+        r"(?P<account>its first account|that account|the account it holds no grant to)$"
+    )
+)
+def when_list_filtered_to_account(ctx: dict, account: str) -> None:
+    """list_creatives naming no account, with ``filters.accounts`` naming one (core/creative-filters.json)."""
+    named = (
+        {"account_id": ctx["ungranted_account_id"]}
+        if account == "the account it holds no grant to"
+        else _named_account(ctx, account)
+    )
+    dispatch_via_client(ctx, "list_creatives", {"filters": {"accounts": [named]}})
+
+
+@when(parsers.parse('the seller approves creative "{creative_id}" on that account'))
+def when_seller_approves_on_that_account(ctx: dict, creative_id: str) -> None:
+    """The operator's approval in the Admin UI's review queue, naming the creative by its whole key."""
+    ctx["env"].approve_creative_as_seller(creative_id, account_id=ctx["other_account_id"])
+
+
+@when(
+    parsers.re(
         r"the Buyer Agent lists its creatives on (?P<account>its first account|that account|no account it names)$"
     )
 )
@@ -141,9 +191,50 @@ def _listed_on(ctx: dict, account: dict[str, str], creative_id: str) -> dict:
     )
 )
 def then_listed_on_account_named(ctx: dict, account: str, creative_id: str, name: str) -> None:
-    named = _first_account(ctx) if account == "the buyer's first account" else _that_account(ctx)
-    listed = _listed_on(ctx, named, creative_id)
+    listed = _listed_on(ctx, _named_account(ctx, account), creative_id)
     assert listed.get("name") == name, f"creative {creative_id!r} is named {listed.get('name')!r}"
+
+
+@then(
+    parsers.re(
+        r"list_creatives on (?P<account>the buyer's first account|that account) reports creative "
+        r'"(?P<creative_id>[^"]+)" in status "(?P<status>[a-z_]+)"$'
+    )
+)
+def then_listed_on_account_status(ctx: dict, account: str, creative_id: str, status: str) -> None:
+    listed = _listed_on(ctx, _named_account(ctx, account), creative_id)
+    assert listed.get("status") == status, f"creative {creative_id!r} is in status {listed.get('status')!r}"
+
+
+@then("the listing reports every creative with the account it was synced on")
+def then_listing_reports_accounts(ctx: dict) -> None:
+    """list-creatives-response.json ``creatives[].account``: "Account that owns this creative"."""
+    expected = {"cr-first": _first_account(ctx)["account_id"], "cr-second": _that_account(ctx)["account_id"]}
+    reported = {c.get("creative_id"): (c.get("account") or {}).get("account_id") for c in wire_field(ctx, "creatives")}
+    assert reported == expected, f"list_creatives reported accounts {reported!r}"
+
+
+@then(
+    parsers.re(
+        r"the seller's AI reviewer reviewed creative \"(?P<creative_id>[^\"]+)\" on that account, "
+        r"and left the one on the buyer's first account unreviewed$"
+    )
+)
+def then_ai_review_on_that_account_only(ctx: dict, creative_id: str) -> None:
+    """The reviewer's outcome sits on that account's creative, and none on the first account's.
+
+    The verdict is seller state the wire does not carry (creatives[].status changes with it,
+    but a verdict may leave the status as it was), so it is read as the reviewer committed it.
+    """
+    env = ctx["env"]
+    reviewed = env.await_ai_review_of(creative_id, account_id=_that_account(ctx)["account_id"])
+    assert reviewed.verdict is not None or reviewed.error is not None, (
+        f"the reviewer committed no outcome for {creative_id!r} on that account: {reviewed!r}"
+    )
+    untouched = env.committed_ai_review(creative_id, account_id=_first_account(ctx)["account_id"])
+    assert (untouched.verdict, untouched.error) == (None, None), (
+        f"the reviewer wrote the first account's {creative_id!r}: {untouched!r}"
+    )
 
 
 @then(
@@ -153,8 +244,7 @@ def then_listed_on_account_named(ctx: dict, account: str, creative_id: str, name
     )
 )
 def then_listed_on_account_assigned(ctx: dict, account: str, creative_id: str, where: str) -> None:
-    named = _first_account(ctx) if account == "the buyer's first account" else _that_account(ctx)
-    listed = _listed_on(ctx, named, creative_id)
+    listed = _listed_on(ctx, _named_account(ctx, account), creative_id)
     assigned = [entry.get("package_id") for entry in (listed.get("assignments") or {}).get("assigned_packages") or []]
     expected = [] if where == "no package" else [ctx["package"].package_id]
     assert assigned == expected, f"creative {creative_id!r} is assigned to {assigned!r}"

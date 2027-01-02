@@ -161,23 +161,23 @@
             <!-- Action Buttons -->
             <div style="display: flex; gap: 0.5rem; margin-top: 1rem; padding-top: 1rem; border-top: 1px solid #e5e7eb;">
                 {% if creative.status == 'pending_review' %}
-                <button onclick="approveCreative({{ creative.creative_id|tojson|forceescape }})" class="btn btn-sm btn-primary">
+                <button onclick="approveCreative({{ creative.review_path|tojson|forceescape }})" class="btn btn-sm btn-primary">
                     ✅ Approve
                 </button>
-                <button onclick="rejectCreative({{ creative.creative_id|tojson|forceescape }})" class="btn btn-sm btn-secondary">
+                <button onclick="rejectCreative({{ creative.review_path|tojson|forceescape }})" class="btn btn-sm btn-secondary">
                     ❌ Reject
                 </button>
                 {% if has_ai_review %}
-                <button onclick="aiReviewCreative({{ creative.creative_id|tojson|forceescape }})" class="btn btn-sm btn-secondary">
+                <button onclick="aiReviewCreative({{ creative.review_path|tojson|forceescape }})" class="btn btn-sm btn-secondary">
                     🤖 AI Review
                 </button>
                 {% endif %}
                 {% elif creative.status == 'rejected' %}
-                <button onclick="approveCreative({{ creative.creative_id|tojson|forceescape }})" class="btn btn-sm btn-primary">
+                <button onclick="approveCreative({{ creative.review_path|tojson|forceescape }})" class="btn btn-sm btn-primary">
                     ✅ Approve Anyway
                 </button>
                 {% elif creative.status == 'approved' %}
-                <button onclick="rejectCreative({{ creative.creative_id|tojson|forceescape }})" class="btn btn-sm btn-secondary">
+                <button onclick="rejectCreative({{ creative.review_path|tojson|forceescape }})" class="btn btn-sm btn-secondary">
                     ❌ Revoke Approval
                 </button>
                 {% endif %}
@@ -308,10 +308,11 @@ function filterCreatives(status) {
 }
 
 // Approve creative
-function approveCreative(creativeId) {
+// reviewPath is the creative's key (principal, account, id), each part already URL-quoted.
+function approveCreative(reviewPath) {
     if (!confirm('Are you sure you want to approve this creative?')) return;
 
-    fetch(`${scriptRoot}/tenant/${tenantId}/creatives/review/${encodeURIComponent(creativeId)}/approve`, {
+    fetch(`${scriptRoot}/tenant/${tenantId}/creatives/review/${reviewPath}/approve`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
@@ -346,7 +347,8 @@ function approveCreative(creativeId) {
 }
 
 // Reject creative
-function rejectCreative(creativeId) {
+// reviewPath is the creative's key (principal, account, id), each part already URL-quoted.
+function rejectCreative(reviewPath) {
     const reason = prompt('Please provide a reason for rejection:');
     if (reason === null) return; // User cancelled
 
@@ -355,7 +357,7 @@ function rejectCreative(creativeId) {
         return;
     }
 
-    fetch(`${scriptRoot}/tenant/${tenantId}/creatives/review/${encodeURIComponent(creativeId)}/reject`, {
+    fetch(`${scriptRoot}/tenant/${tenantId}/creatives/review/${reviewPath}/reject`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
@@ -385,14 +387,15 @@ function rejectCreative(creativeId) {
 }
 
 // AI review creative
-function aiReviewCreative(creativeId) {
+// reviewPath is the creative's key (principal, account, id), each part already URL-quoted.
+function aiReviewCreative(reviewPath) {
     if (!confirm('Request AI review for this creative?')) return;
 
     const button = event.target;
     button.disabled = true;
     button.textContent = '🤖 Reviewing...';
 
-    fetch(`${scriptRoot}/tenant/${tenantId}/creatives/review/${encodeURIComponent(creativeId)}/ai-review`, {
+    fetch(`${scriptRoot}/tenant/${tenantId}/creatives/review/${reviewPath}/ai-review`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',

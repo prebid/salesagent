@@ -231,10 +231,12 @@ class TestApprovalRoutesRefuseForeignTenants:
         seeded = seed_pending_buy(starts_in_days=7)
         creative = CreativeFactory(tenant=seeded.tenant, principal=seeded.principal, status="pending")
         creative_id = creative.creative_id
+        # An operator route names a creative by its whole key: principal, account, id.
+        review_url = f"/tenant/{seeded.tenant_id}/creatives/review/{creative.principal_id}/{creative.account_id}/{creative_id}/approve"
 
         tenant_user_session(client, "outsider@example.com", tenant_id="some_other_tenant")
         client.post(
-            f"/tenant/{seeded.tenant_id}/creatives/review/{creative_id}/approve",
+            review_url,
             content_type="application/json",
             json={"approved_by": "outsider@example.com"},
         )
@@ -248,7 +250,7 @@ class TestApprovalRoutesRefuseForeignTenants:
         user_session(client, UserFactory(tenant=seeded.tenant, email="insider@example.com", role="admin"))
         with patch(ADAPTER_BOUNDARY, side_effect=adapter_success):
             client.post(
-                f"/tenant/{seeded.tenant_id}/creatives/review/{creative_id}/approve",
+                review_url,
                 content_type="application/json",
                 json={"approved_by": "insider@example.com"},
             )

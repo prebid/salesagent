@@ -1,16 +1,22 @@
-"""The account rule every buyer read of account-owned state applies.
+"""The account rules every buyer read of account-owned state applies, and the natural-key match.
 
 Its own module so the repositories of that state (media buys, creatives) apply one rule without
 importing the account repository, which the ownership bans keep to the resolver and the account
-surfaces (ruff-ownership.toml).
+surfaces (ruff-ownership.toml). The account repository matches a natural key with the same
+clause a creative filter does, so the two cannot disagree about which account a key names.
 """
 
 from __future__ import annotations
 
-from sqlalchemy import ColumnElement, select
+from collections.abc import Sequence
+
+from adcp.types.domains.core.account_ref import AccountReference1 as LibraryAccountReferenceById
+from adcp.types.domains.core.account_ref import AccountReference2 as LibraryAccountReferenceByNaturalKey
+from sqlalchemy import ColumnElement, Select, and_, or_, select
 from sqlalchemy.orm import InstrumentedAttribute
 
-from src.core.database.models import AgentAccountAccess
+from src.core.database.models import Account, AgentAccountAccess
+from src.core.helpers.brand_key import brand_key_parts
 
 
 def on_reached_account(
@@ -36,3 +42,43 @@ def on_reached_account(
             AgentAccountAccess.principal_id == principal_id,
         )
     )
+
+
+def natural_key_clause(
+    brand_domain: str, brand_id: str | None, operator: str, sandbox: bool | None
+) -> ColumnElement[bool]:
+    """The accounts a natural key names: operator and brand domain, brand_id when given, and sandbox.
+
+    An absent ``sandbox`` is a production account, stored as NULL or false
+    (``COALESCE(sandbox, false)`` is the unique index's spelling).
+    """
+    clauses: list[ColumnElement[bool]] = [
+        Account.operator == operator,
+        Account.brand["domain"].as_string() == brand_domain,
+    ]
+    if brand_id is not None:
+        clauses.append(Account.brand["brand_id"].as_string() == brand_id)
+    if sandbox is not None:
+        clauses.append(Account.sandbox == sandbox)
+    else:
+        clauses.append(Account.sandbox.is_(None) | (Account.sandbox == False))  # noqa: E712
+    return and_(*clauses)
+
+
+def accounts_named_by(
+    tenant_id: str, refs: Sequence[LibraryAccountReferenceById | LibraryAccountReferenceByNaturalKey]
+) -> Select[tuple[str]]:
+    """The ids of the tenant's accounts *refs* name (core/account-ref.json: by id, or by natural key).
+
+    A reference naming no account matches nothing. The caller intersects this with the accounts
+    the request reaches (:func:`on_reached_account`), so a reference to an account the buyer
+    holds no grant for matches nothing either: the filter fails closed and discloses nothing.
+    """
+    named: list[ColumnElement[bool]] = []
+    for ref in refs:
+        if isinstance(ref, LibraryAccountReferenceById):
+            named.append(Account.account_id == ref.account_id)
+        else:
+            brand_domain, brand_id = brand_key_parts(ref.brand)
+            named.append(natural_key_clause(brand_domain, brand_id, ref.operator, ref.sandbox))
+    return select(Account.account_id).where(Account.tenant_id == tenant_id, or_(*named))

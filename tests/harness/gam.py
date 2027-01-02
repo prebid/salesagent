@@ -762,15 +762,18 @@ class GamSellerMixin:
             **buy,
         )
 
-    def approve_creative_as_seller(self, creative_id: str) -> dict[str, Any]:
-        """The seller approves *creative_id* in the Admin UI's creative review queue, in this process.
+    def approve_creative_as_seller(
+        self, creative_id: str, *, account_id: str = DEFAULT_TEST_ACCOUNT_ID
+    ) -> dict[str, Any]:
+        """The seller approves the buyer's creative *creative_id* on *account_id* in the Admin UI's review queue.
 
+        In this process. The route names the creative by its whole key (principal, account, id).
         Returns the route's JSON answer, which is what the seller is told about the approval.
         """
         response = self.admin_request(
             self._tenant_id,
             "POST",
-            f"creatives/review/{creative_id}/approve",
+            f"creatives/review/{self._principal_id}/{account_id}/{creative_id}/approve",
             json={"approved_by": "seller@example.com"},
             in_process=True,
         )

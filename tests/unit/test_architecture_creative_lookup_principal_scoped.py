@@ -53,10 +53,7 @@ _ADMIN_REPO_METHODS = {"admin_get_by_id", "admin_get_by_ids", "admin_list_all"}
 # Explicit admin-by-design allowlist for the QUERY detector: tenant-scoped
 # lookups whose callers are the seller-side admin surface (Admin UI / GATE-PUSH
 # approve flow), never buyer input. Shrink-only.
-_QUERY_ALLOWLIST: set[tuple[str, str]] = {
-    ("src/core/database/repositories/creative.py", "admin_get_by_id"),
-    ("src/core/database/repositories/creative.py", "admin_get_by_ids"),
-}
+_QUERY_ALLOWLIST: set[tuple[str, str]] = set()
 
 # Explicit allowlist for the ADMIN-CALL detector: tools-layer functions that
 # are genuinely seller-side (reached from creative approval, not buyer input).

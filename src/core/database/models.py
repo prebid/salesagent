@@ -1072,6 +1072,15 @@ class Creative(Base):
     # Relationships
     tenant = relationship("Tenant", backref="creatives")
     reviews = relationship("CreativeReview", back_populates="creative", cascade="all, delete-orphan")
+    #: The account the creative is bound to, read for list-creatives-response.json
+    #: ``creatives[].account`` ("Account that owns this creative").
+    account = relationship(
+        "Account",
+        foreign_keys=[tenant_id, account_id],
+        primaryjoin="and_(Creative.tenant_id==Account.tenant_id, Creative.account_id==Account.account_id)",
+        overlaps="creatives,tenant",
+        viewonly=True,
+    )
 
     __table_args__ = (
         ForeignKeyConstraint(["tenant_id"], ["tenants.tenant_id"], ondelete="CASCADE"),

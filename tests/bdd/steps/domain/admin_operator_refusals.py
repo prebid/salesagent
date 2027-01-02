@@ -264,7 +264,11 @@ def when_delete_absent_profile(ctx: dict) -> None:
 _ABSENT_RECORD_REQUESTS: dict[str, tuple[str, str, dict[str, str] | None]] = {
     "principal": ("get", "/tenant/{tenant}/principal/bdd_absent_principal", None),
     "product": ("get", "/adapters/mock/config/{tenant}/bdd_absent_product", None),
-    "creative": ("post", "/tenant/{tenant}/creatives/review/bdd_absent_creative/approve", {}),
+    "creative": (
+        "post",
+        "/tenant/{tenant}/creatives/review/bdd_absent_principal/bdd_absent_account/bdd_absent_creative/approve",
+        {},
+    ),
     "signals agent": ("delete", f"/tenant/{{tenant}}/signals-agents/{_ABSENT_ROW_ID}/delete", None),
     "workflow step": ("post", "/tenant/{tenant}/workflows/bdd_absent_context/steps/bdd_absent_step/approve", {}),
     "GAM order": ("get", "/api/tenant/{tenant}/orders/bdd_absent_order", None),
@@ -356,7 +360,8 @@ def when_disable_setup_mode(ctx: dict) -> None:
 
 @when(parsers.parse('the creative review page asks for an AI review of that tenant\'s creative "{creative_id}"'))
 def when_ask_for_ai_review(ctx: dict, creative_id: str) -> None:
-    path = f"creatives/review/{creative_id}/ai-review"
+    # The route names a creative by its whole key; the tenant's AI is refused before any row is read.
+    path = f"creatives/review/bdd_principal/bdd_account/{creative_id}/ai-review"
     ctx["admin_page"] = _env(ctx).fetch_tenant_route(_other_tenant_id(ctx), path)
 
 

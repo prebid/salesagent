@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from src.core.database.integrity import resolve_or_write
 from src.core.database.models import Account, AgentAccountAccess
+from src.core.database.repositories.account_scope import natural_key_clause
 from src.core.database.repositories.base import Repository
 from src.core.errors.details import ConflictDetails
 from src.core.exceptions import AdCPConflictError
@@ -152,18 +153,10 @@ class AccountRepository(Repository):
 
         The brand field is JSONType containing {"domain": ..., "brand_id": ...}.
         """
-        operator, brand_domain, brand_id, sandbox = key.operator, key.brand_domain, key.brand_id, key.sandbox
         stmt = select(Account).where(
             Account.tenant_id == self._tenant_id,
-            Account.operator == operator,
-            Account.brand["domain"].as_string() == brand_domain,
+            natural_key_clause(key.brand_domain, key.brand_id, key.operator, key.sandbox),
         )
-        if brand_id is not None:
-            stmt = stmt.where(Account.brand["brand_id"].as_string() == brand_id)
-        if sandbox is not None:
-            stmt = stmt.where(Account.sandbox == sandbox)
-        else:
-            stmt = stmt.where(Account.sandbox.is_(None) | (Account.sandbox == False))  # noqa: E712
         return self._session.scalars(stmt).first()
 
     def list_by_natural_key(
@@ -185,27 +178,18 @@ class AccountRepository(Repository):
         nor later discloses the count of — accounts outside the agent's access
         (#1417).
         """
-        stmt = select(Account).where(
-            Account.tenant_id == self._tenant_id,
-            Account.operator == operator,
-            Account.brand["domain"].as_string() == brand_domain,
-        )
-        stmt = self._scope_natural_key(stmt, brand_id, sandbox, principal_id)
+        stmt = select(Account).where(Account.tenant_id == self._tenant_id)
+        stmt = self._scope_natural_key(stmt, operator, brand_domain, brand_id, sandbox, principal_id)
         return list(self._session.scalars(stmt.limit(limit)).all())
 
-    def _scope_natural_key(self, stmt, brand_id, sandbox, principal_id):
-        """Apply the shared natural-key filters (brand_id, sandbox, agent access).
+    def _scope_natural_key(self, stmt, operator, brand_domain, brand_id, sandbox, principal_id):
+        """Apply the shared natural-key filters (``natural_key_clause``) and agent access.
 
-        Centralizes the brand_id/sandbox/access predicates so list_by_natural_key
+        Centralizes the key and access predicates so list_by_natural_key
         and count_by_natural_key cannot drift — the count drifting from the
         detection scope is exactly the #1417 info leak.
         """
-        if brand_id is not None:
-            stmt = stmt.where(Account.brand["brand_id"].as_string() == brand_id)
-        if sandbox is not None:
-            stmt = stmt.where(Account.sandbox == sandbox)
-        else:
-            stmt = stmt.where(Account.sandbox.is_(None) | (Account.sandbox == False))  # noqa: E712
+        stmt = stmt.where(natural_key_clause(brand_domain, brand_id, operator, sandbox))
         if principal_id is not None:
             stmt = stmt.join(
                 AgentAccountAccess,
@@ -234,16 +218,8 @@ class AccountRepository(Repository):
         tenant-wide count to an agent who can access fewer is an info leak
         (#1417).
         """
-        stmt = (
-            select(func.count())
-            .select_from(Account)
-            .where(
-                Account.tenant_id == self._tenant_id,
-                Account.operator == operator,
-                Account.brand["domain"].as_string() == brand_domain,
-            )
-        )
-        stmt = self._scope_natural_key(stmt, brand_id, sandbox, principal_id)
+        stmt = select(func.count()).select_from(Account).where(Account.tenant_id == self._tenant_id)
+        stmt = self._scope_natural_key(stmt, operator, brand_domain, brand_id, sandbox, principal_id)
         return self._session.scalar(stmt) or 0
 
     # ------------------------------------------------------------------

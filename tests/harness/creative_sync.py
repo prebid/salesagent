@@ -293,6 +293,26 @@ def _e2e_ai_reviews_taken_up(self: CreativeSyncEnv, *, awaiting: list[str]) -> l
         time.sleep(_AI_REVIEW_POLL_SECONDS)
 
 
+def _e2e_ai_reviewer_runs_in_the_server(self: CreativeSyncEnv) -> None:
+    """Over e2e_rest the server's own executor runs every submitted review: nothing to set up."""
+
+
+def _e2e_await_ai_review_of(self: CreativeSyncEnv, creative_id: str, *, account_id: str) -> CommittedAIReview:
+    """The server reviewer's outcome for the creative on *account_id*, polled until one is committed or the bound."""
+    import time
+
+    deadline = time.monotonic() + _AI_REVIEW_WAIT_SECONDS
+    while True:
+        review = self.committed_ai_review(creative_id, account_id=account_id)
+        if review.verdict is not None or review.error is not None or time.monotonic() >= deadline:
+            return review
+        time.sleep(_AI_REVIEW_POLL_SECONDS)
+
+
+#: How many of the principal's creatives the e2e outcome read scans; a scenario holds a few.
+_AI_REVIEW_OUTCOME_LIMIT = 1000
+
+
 #: The ``data`` keys the background AI reviewer writes: its verdict, or the error it failed
 #: with -- the two branches of ``_ai_review_creative`` (src/admin/blueprints/creatives.py).
 AI_REVIEWER_DATA_KEYS = ("ai_review", "ai_review_error")
@@ -886,13 +906,16 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
         from src.core.database.repositories.creative import CreativeRepository
 
         with self._independent_session() as session:
-            rows = CreativeRepository(session, self._tenant_id).list_by_principal(
-                self._principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID
+            # Every account the principal holds a grant for: a creative on any of them is its own.
+            rows = (
+                CreativeRepository(session, self._tenant_id)
+                .get_by_principal(self._principal_id, account_id=None, limit=_AI_REVIEW_OUTCOME_LIMIT)
+                .creatives
             )
             return sorted(row.creative_id for row in rows if _has_ai_review_outcome(row))
 
-    def committed_ai_review(self, creative_id: str) -> CommittedAIReview:
-        """The verdict an INDEPENDENT connection can see for *creative_id*.
+    def committed_ai_review(self, creative_id: str, *, account_id: str = DEFAULT_TEST_ACCOUNT_ID) -> CommittedAIReview:
+        """The verdict an INDEPENDENT connection can see for the principal's *creative_id* on *account_id*.
 
         Same isolation as :meth:`_committed_creative_fingerprint` and for the same
         reason: the reviewer writes through its OWN unit of work, so only a
@@ -903,7 +926,7 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
 
         with self._independent_session() as session:
             row = CreativeRepository(session, self._tenant_id).get_by_id(
-                creative_id, self._principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID
+                creative_id, self._principal_id, account_id=account_id
             )
             if row is None:
                 return CommittedAIReview(status=None, verdict=None)
@@ -913,6 +936,17 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
                 verdict=data.get("ai_review"),
                 error=data.get("ai_review_error"),
             )
+
+    @realize_e2e(_e2e_ai_reviewer_runs_in_the_server)
+    def let_the_ai_reviewer_run(self) -> None:
+        """The seller's background AI reviewer runs the jobs a sync submits (:meth:`run_ai_review_for_real`)."""
+        self.run_ai_review_for_real()
+
+    @realize_e2e(_e2e_await_ai_review_of)
+    def await_ai_review_of(self, creative_id: str, *, account_id: str) -> CommittedAIReview:
+        """The review the reviewer committed for the principal's *creative_id* on *account_id*, once it finished."""
+        self.await_ai_review(creative_id)
+        return self.committed_ai_review(creative_id, account_id=account_id)
 
     @realize_e2e(_observe_at_the_held_slack_delivery)
     def observe_effects_at_notification(self) -> None:

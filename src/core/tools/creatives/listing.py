@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from typing import Any, cast, get_args
 
 from adcp.types import AssignedPackage, Assignments, SnapshotUnavailableReason
+from adcp.types.domains.core.account_ref import AccountReference1 as LibraryAccountReferenceById
 from adcp.types.domains.core.creative_item import CreativeItem
 from adcp.types.domains.core.creative_item import CreativeItem1 as MediaItem
 from adcp.types.domains.core.creative_item import CreativeItem2 as TextItem
@@ -14,6 +15,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from src.core.audit_logger import get_audit_logger
 from src.core.database.models import CreativeAssignment as DBCreativeAssignment
+from src.core.database.repositories.account_serialization import account_from_row
 from src.core.database.repositories.uow import CreativeUoW
 from src.core.errors.details import CapabilityRefusalDetails, EntityRefDetails, ValidationDetails
 from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPInvalidRequestError
@@ -412,6 +414,9 @@ def _list_creatives_impl(
             field="filters.has_served",
         )
     creative_ids = req_filters.creative_ids if req_filters else None
+    # core/creative-filters.json: "Filter creatives by owning accounts." Applied within the
+    # accounts the request reaches, so an account the buyer holds no grant for matches nothing.
+    filter_accounts = req_filters.accounts if req_filters and req_filters.accounts else None
     requested_format_ids = req_filters.format_ids if req_filters and req_filters.format_ids else None
     # The canonical kind is handed through as the buyer sent it: the pin's items are bare
     # strings from a closed vocabulary, the stored identity is the same vocabulary in a
@@ -486,6 +491,7 @@ def _list_creatives_impl(
         result = uow.creatives.get_by_principal(
             principal_id,
             account_id=account_id,
+            accounts=filter_accounts,
             statuses=statuses,
             tags=tags,
             tags_any=tags_any,
@@ -658,6 +664,9 @@ def _list_creatives_impl(
                 # "must_equal": "last_accepted_current_representation_selection". The sync
                 # stores the lineage the buyer sent whole, and only while it is current.
                 representation_selection=data_blob.get("representation_selection"),
+                # list-creatives-response.json creatives[].account: "Account that owns this
+                # creative", the account whose request synced it.
+                account=account_from_row(db_creative.account),
                 # Internal field (our extension)
                 principal_id=db_creative.principal_id,
             )
@@ -691,6 +700,12 @@ def _list_creatives_impl(
             filters_applied.append(f"tags_any={','.join(req.filters.tags_any)}")
         if req.filters.creative_ids:
             filters_applied.append(f"creative_ids={','.join(req.filters.creative_ids)}")
+        if filter_accounts:
+            named = [
+                ref.account_id if isinstance(ref, LibraryAccountReferenceById) else f"{ref.brand.domain}@{ref.operator}"
+                for ref in filter_accounts
+            ]
+            filters_applied.append(f"accounts={','.join(named)}")
         if req.filters.concept_ids:
             filters_applied.append(f"concept_ids={','.join(req.filters.concept_ids)}")
         if req.filters.created_after:

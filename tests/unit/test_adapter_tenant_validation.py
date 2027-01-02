@@ -29,7 +29,9 @@ class TestBlueprintTenantIdValidation:
         from src.admin.blueprints.creatives import _call_webhook_for_creative_status
 
         with pytest.raises(ValueError, match="tenant_id"):
-            await _call_webhook_for_creative_status(creative_id="cr_123", tenant_id=None)
+            await _call_webhook_for_creative_status(
+                creative_id="cr_123", tenant_id=None, principal_id="p1", account_id="acc1"
+            )
 
     @pytest.mark.asyncio
     async def test_call_webhook_rejects_empty_tenant_id(self):
@@ -37,4 +39,6 @@ class TestBlueprintTenantIdValidation:
         from src.admin.blueprints.creatives import _call_webhook_for_creative_status
 
         with pytest.raises(ValueError, match="tenant_id"):
-            await _call_webhook_for_creative_status(creative_id="cr_123", tenant_id="")
+            await _call_webhook_for_creative_status(
+                creative_id="cr_123", tenant_id="", principal_id="p1", account_id="acc1"
+            )

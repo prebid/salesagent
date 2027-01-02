@@ -8,6 +8,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import quote
 
 from adcp.types import (
     CreativeAction,
@@ -154,6 +155,8 @@ async def _deliver_sync_creatives_webhook(
 async def _call_webhook_for_creative_status(
     creative_id,
     tenant_id: str,
+    principal_id: str,
+    account_id: str,
 ):
     """Send protocol-level push notification for creative status update.
 
@@ -197,7 +200,9 @@ async def _call_webhook_for_creative_status(
 
             # Get creative statuses for all creatives in this task
             creative_ids = [m.object_id for m in all_mappings]
-            all_creatives = uow.creatives.admin_get_by_ids(creative_ids)
+            # The step's creatives are the ones one sync named, so they are in the reviewed
+            # creative's library: its principal's, on its account.
+            all_creatives = uow.creatives.get_by_ids(creative_ids, principal_id, account_id=account_id)
 
             # Check if ANY creative is still pending review
             pending_count = sum(1 for c in all_creatives if c.status == CreativeStatusEnum.pending_review.value)
@@ -375,6 +380,9 @@ def review_creatives(tenant_id, **kwargs):
                     "status": creative.status,
                     "principal_name": principal_name,
                     "principal_id": creative.principal_id,
+                    "account_id": creative.account_id,
+                    # The key part of this creative's review routes (approve, reject, ai-review).
+                    "review_path": _review_path(creative),
                     "group_id": creative.group_id,
                     "data": creative.data,
                     "created_at": creative.created_at,
@@ -481,7 +489,7 @@ def _send_post_commit_side_effects(
     All calls are best-effort — failures are logged but do not propagate.
 
     Args:
-        webhook_data: Dict with creative_id/tenant_id for webhook call.
+        webhook_data: Dict with the creative's key (creative_id, tenant_id, principal_id, account_id) for the webhook call.
         slack_data: Dict with slack_webhook_url and message.
         audit_data: Dict with details for audit logging.
         operation: Audit operation name (e.g. "approve_creative").
@@ -496,6 +504,8 @@ def _send_post_commit_side_effects(
             _call_webhook_for_creative_status(
                 creative_id=webhook_data["creative_id"],
                 tenant_id=webhook_data["tenant_id"],
+                principal_id=webhook_data["principal_id"],
+                account_id=webhook_data["account_id"],
             )
         )
 
@@ -522,10 +532,20 @@ def _send_post_commit_side_effects(
         )
 
 
-@creatives_bp.route("/review/<creative_id>/approve", methods=["POST"])
+#: A creative's key, in an operator route's path: the principal and the account it is bound to,
+#: then its id. The id alone names one creative per library, and a tenant holds many libraries.
+_CREATIVE_KEY_PATH = "/review/<principal_id>/<account_id>/<creative_id>"
+
+
+def _review_path(creative: Creative) -> str:
+    """The key part of *creative*'s operator review routes, each component URL-quoted."""
+    return "/".join(quote(part, safe="") for part in (creative.principal_id, creative.account_id, creative.creative_id))
+
+
+@creatives_bp.route(f"{_CREATIVE_KEY_PATH}/approve", methods=["POST"])
 @log_admin_action("approve_creative")
 @require_tenant_access()
-def approve_creative(tenant_id, creative_id, **kwargs):
+def approve_creative(tenant_id, principal_id, account_id, creative_id, **kwargs):
     """Approve a creative."""
     data = json_object_body()
     approved_by = data.get("approved_by", "admin")
@@ -543,7 +563,7 @@ def approve_creative(tenant_id, creative_id, **kwargs):
         assert uow.media_buys is not None
         assert uow.tenant_config is not None
 
-        creative = uow.creatives.require(uow.creatives.admin_get_by_id, creative_id)
+        creative = uow.creatives.require(uow.creatives.get_by_id, creative_id, principal_id, account_id=account_id)
 
         # Check if there was a prior AI review that disagreed
         prior_ai_review = uow.creatives.get_prior_ai_review(creative)
@@ -566,7 +586,12 @@ def approve_creative(tenant_id, creative_id, **kwargs):
         creative.approved_by = approved_by
 
         # Collect webhook data for post-commit
-        webhook_data = {"creative_id": creative_id, "tenant_id": tenant_id}
+        webhook_data = {
+            "creative_id": creative_id,
+            "tenant_id": tenant_id,
+            "principal_id": principal_id,
+            "account_id": account_id,
+        }
 
         # Collect Slack data for post-commit
         format_label = CreativeFormatIdentity.from_row(creative).label
@@ -703,10 +728,10 @@ def approve_creative(tenant_id, creative_id, **kwargs):
     return jsonify(response_body)
 
 
-@creatives_bp.route("/review/<creative_id>/reject", methods=["POST"])
+@creatives_bp.route(f"{_CREATIVE_KEY_PATH}/reject", methods=["POST"])
 @log_admin_action("reject_creative")
 @require_tenant_access()
-def reject_creative(tenant_id, creative_id, **kwargs):
+def reject_creative(tenant_id, principal_id, account_id, creative_id, **kwargs):
     """Reject a creative with comments."""
     data = json_object_body()
     rejected_by = data.get("rejected_by", "admin")
@@ -724,7 +749,7 @@ def reject_creative(tenant_id, creative_id, **kwargs):
         assert uow.creatives is not None
         assert uow.tenant_config is not None
 
-        creative = uow.creatives.admin_get_by_id(creative_id)
+        creative = uow.creatives.get_by_id(creative_id, principal_id, account_id=account_id)
 
         if not creative:
             return jsonify({"error": "Creative not found"}), 404
@@ -759,7 +784,12 @@ def reject_creative(tenant_id, creative_id, **kwargs):
         uow.creatives.update_data(creative, creative.data)
 
         # Collect webhook data for post-commit
-        webhook_data = {"creative_id": creative_id, "tenant_id": tenant_id}
+        webhook_data = {
+            "creative_id": creative_id,
+            "tenant_id": tenant_id,
+            "principal_id": principal_id,
+            "account_id": account_id,
+        }
 
         # Collect Slack data for post-commit
         format_label = CreativeFormatIdentity.from_row(creative).label
@@ -929,7 +959,11 @@ def _ai_review_creative(
         # function is a plain def on a pool worker with no running loop, but
         # that correctness would be incidental -- it was the live landmine
         # while the caller was async (#1972).
-        run_async_in_sync_context(_call_webhook_for_creative_status(creative_id=creative_id, tenant_id=tenant_id))
+        run_async_in_sync_context(
+            _call_webhook_for_creative_status(
+                creative_id=creative_id, tenant_id=tenant_id, principal_id=principal_id, account_id=account_id
+            )
+        )
         logger.info(f"[AI Review Async] Webhook called for {creative_id}")
 
 
@@ -1313,22 +1347,12 @@ def _ai_review_creative_impl_inner(
         return result_dict
 
 
-@creatives_bp.route("/review/<creative_id>/ai-review", methods=["POST"])
+@creatives_bp.route(f"{_CREATIVE_KEY_PATH}/ai-review", methods=["POST"])
 @log_admin_action("ai_review_creative")
 @require_tenant_access()
-def ai_review_creative(tenant_id, creative_id, **kwargs):
+def ai_review_creative(tenant_id, principal_id, account_id, creative_id, **kwargs):
     """Flask endpoint wrapper for AI review."""
-    # The route names the creative by creative_id alone, as every operator review route does;
-    # the review then runs on the whole key of the row that id reads.
-    with AdminCreativeUoW(tenant_id) as uow:
-        assert uow.creatives is not None
-        creative = uow.creatives.admin_get_by_id(creative_id)
-        key = (creative.principal_id, creative.account_id) if creative is not None else None
-    if key is None:
-        raise AIReviewUnavailable(
-            f"AI review of creative {creative_id}: Creative not found", details=("Creative not found",)
-        )
-    result = _ai_review_creative_impl(tenant_id, creative_id, principal_id=key[0], account_id=key[1])
+    result = _ai_review_creative_impl(tenant_id, creative_id, principal_id=principal_id, account_id=account_id)
 
     if "error" in result:
         raise AIReviewUnavailable(f"AI review of creative {creative_id}: {result['error']}", details=(result["error"],))

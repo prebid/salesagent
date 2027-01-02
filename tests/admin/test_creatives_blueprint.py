@@ -17,6 +17,7 @@ from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative, Principal, Tenant
 from src.core.tools.media_buy_create import CreativePushFailure
 from tests.factories import stamp_format_identity
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.principal import plaintext_token_for
 from tests.helpers.admin_session import admin_auth_session
 from tests.helpers.media_buy_approval import (
@@ -82,6 +83,18 @@ def test_tenant(integration_db):
     return _TENANT_ID
 
 
+def _review_url(
+    tenant_id: str,
+    creative_id: str,
+    action: str,
+    *,
+    principal_id: str = _PRINCIPAL_ID,
+    account_id: str = DEFAULT_TEST_ACCOUNT_ID,
+) -> str:
+    """The operator route *action* of a creative, named by its whole key: principal, account, id."""
+    return f"/tenant/{tenant_id}/creatives/review/{principal_id}/{account_id}/{creative_id}/{action}"
+
+
 def _create_creative(tenant_id: str, status: str = "pending") -> str:
     """Create a test creative in the database. Returns creative_id.
 
@@ -141,7 +154,7 @@ class TestCreativeApproval:
 
         with patch(_SIDE_EFFECTS_PATCH):
             response = client.post(
-                f"/tenant/{test_tenant}/creatives/review/{creative_id}/approve",
+                _review_url(test_tenant, creative_id, "approve"),
                 content_type="application/json",
                 json={"approved_by": "test@example.com"},
             )
@@ -170,7 +183,7 @@ class TestCreativeApproval:
 
         with patch(_SIDE_EFFECTS_PATCH):
             client.post(
-                f"/tenant/{test_tenant}/creatives/review/{creative_id}/approve",
+                _review_url(test_tenant, creative_id, "approve"),
                 content_type="application/json",
                 json={},
             )
@@ -191,7 +204,7 @@ class TestCreativeApproval:
         admin_auth_session(client, test_tenant)
         with patch(_SIDE_EFFECTS_PATCH):
             response = client.post(
-                f"/tenant/{test_tenant}/creatives/review/nonexistent_cre_id/approve",
+                _review_url(test_tenant, "nonexistent_cre_id", "approve"),
                 content_type="application/json",
                 json={},
             )
@@ -320,7 +333,7 @@ class TestCreativeApprovalRetroactivePush:
             patch(_PUSH_PATCH, return_value=None) as mock_push,
         ):
             response = client.post(
-                f"/tenant/{test_tenant}/creatives/review/{creative_id}/approve",
+                _review_url(test_tenant, creative_id, "approve"),
                 content_type="application/json",
                 json={"approved_by": "test@example.com"},
             )
@@ -345,7 +358,7 @@ class TestCreativeApprovalRetroactivePush:
             patch(_PUSH_PATCH, return_value=None) as mock_push,
         ):
             response = client.post(
-                f"/tenant/{test_tenant}/creatives/review/{creative_id}/approve",
+                _review_url(test_tenant, creative_id, "approve"),
                 content_type="application/json",
                 json={},
             )
@@ -365,7 +378,7 @@ class TestCreativeApprovalRetroactivePush:
             patch(_PUSH_PATCH, return_value=CreativePushFailure("GAM rejected the creative")),
         ):
             response = client.post(
-                f"/tenant/{test_tenant}/creatives/review/{creative_id}/approve",
+                _review_url(test_tenant, creative_id, "approve"),
                 content_type="application/json",
                 json={},
             )
@@ -386,7 +399,7 @@ class TestCreativeApprovalRetroactivePush:
             patch(_PUSH_PATCH, return_value=None) as mock_push,
         ):
             response = client.post(
-                f"/tenant/{test_tenant}/creatives/review/{creative_id}/approve",
+                _review_url(test_tenant, creative_id, "approve"),
                 content_type="application/json",
                 json={},
             )
@@ -406,7 +419,7 @@ class TestCreativeApprovalRetroactivePush:
             patch(_PUSH_PATCH, return_value=None) as mock_push,
         ):
             response = client.post(
-                f"/tenant/{test_tenant}/creatives/review/{creative_id}/approve",
+                _review_url(test_tenant, creative_id, "approve"),
                 content_type="application/json",
                 json={},
             )
@@ -431,7 +444,7 @@ class TestCreativeApprovalRetroactivePush:
             patch(_PUSH_PATCH, return_value=None) as mock_push,
         ):
             response = client.post(
-                f"/tenant/{test_tenant}/creatives/review/{creative_id}/approve",
+                _review_url(test_tenant, creative_id, "approve"),
                 content_type="application/json",
                 json={},
             )
@@ -456,7 +469,7 @@ class TestCreativeApprovalRetroactivePush:
             patch(_PUSH_PATCH, return_value=None) as mock_push,
         ):
             response = client.post(
-                f"/tenant/{test_tenant}/creatives/review/{creative_id}/approve",
+                _review_url(test_tenant, creative_id, "approve"),
                 content_type="application/json",
                 json={},
             )
@@ -511,7 +524,7 @@ class TestCreativeApprovalUnblocksMediaBuy:
             patch(ADAPTER_BOUNDARY, side_effect=adapter_success),
         ):
             response = client.post(
-                f"/tenant/{seeded.tenant_id}/creatives/review/{creative_id}/approve",
+                _review_url(seeded.tenant_id, creative_id, "approve", principal_id=seeded.creative.principal_id),
                 content_type="application/json",
                 json={"approved_by": "test@example.com"},
             )
@@ -555,7 +568,9 @@ class TestCreativeApprovalUnblocksMediaBuy:
             patch(ADAPTER_BOUNDARY, side_effect=adapter_success),
         ):
             response = client.post(
-                f"/tenant/{seeded.tenant_id}/creatives/review/{seeded.creative.creative_id}/approve",
+                _review_url(
+                    seeded.tenant_id, seeded.creative.creative_id, "approve", principal_id=seeded.creative.principal_id
+                ),
                 content_type="application/json",
                 json={"approved_by": "test@example.com"},
             )
@@ -579,7 +594,7 @@ class TestCreativeRejection:
 
         with patch(_SIDE_EFFECTS_PATCH):
             response = client.post(
-                f"/tenant/{test_tenant}/creatives/review/{creative_id}/reject",
+                _review_url(test_tenant, creative_id, "reject"),
                 content_type="application/json",
                 json={"rejection_reason": "Does not comply with brand guidelines"},
             )
@@ -605,7 +620,7 @@ class TestCreativeRejection:
 
         with patch(_SIDE_EFFECTS_PATCH):
             response = client.post(
-                f"/tenant/{test_tenant}/creatives/review/{creative_id}/reject",
+                _review_url(test_tenant, creative_id, "reject"),
                 content_type="application/json",
                 json={},
             )

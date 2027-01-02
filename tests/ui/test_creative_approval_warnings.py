@@ -64,7 +64,8 @@ def _approve_on_page(
         else:
             route.fulfill(response=response, json={**body, "warnings": added_warnings})
 
-    page.route(f"**/tenant/{tenant_id}/creatives/review/{creative_id}/approve", amend)
+    # The route names the creative by its whole key: principal, account, id.
+    page.route(f"**/tenant/{tenant_id}/creatives/review/*/*/{creative_id}/approve", amend)
 
     dialogs: list[str] = []
 

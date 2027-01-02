@@ -18,8 +18,10 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
+from adcp.types.domains.core.account_ref import AccountReference1 as LibraryAccountReferenceById
+from adcp.types.domains.core.account_ref import AccountReference2 as LibraryAccountReferenceByNaturalKey
 from sqlalchemy import ColumnElement, NotNullable, SQLColumnExpression, and_, case, func, or_, select, tuple_
-from sqlalchemy.orm import Session, attributes
+from sqlalchemy.orm import Session, attributes, selectinload
 
 from src.core.database.mapping.creative import CREATIVE_MAPPER
 from src.core.database.models import (
@@ -29,7 +31,7 @@ from src.core.database.models import (
     Principal,
     Product,
 )
-from src.core.database.repositories.account_scope import on_reached_account
+from src.core.database.repositories.account_scope import accounts_named_by, on_reached_account
 from src.core.database.repositories.base import Repository
 from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.operator_errors import CreativeNotFound
@@ -176,6 +178,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         principal_id: str,
         *,
         account_id: str | None,
+        accounts: Sequence[LibraryAccountReferenceById | LibraryAccountReferenceByNaturalKey] | None = None,
         statuses: list[str] | None = None,
         tags: list[str] | None = None,
         tags_any: list[str] | None = None,
@@ -200,7 +203,9 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         ``account_id`` is the account the request names, or None for a request that names
         none, which reaches every account the buyer holds a grant for (``on_reached_account``,
         the rule every buyer read of account-owned state applies). A creative on any other
-        account is not read.
+        account is not read. ``accounts`` is ``filters.accounts`` (core/creative-filters.json,
+        "Filter creatives by owning accounts"), which narrows that set to the accounts its
+        references name: a reference to an account outside it matches nothing.
 
         ``statuses`` is a LIST because that is what the filter is: AdCP.1
         core/creative-filters.json declares ``statuses`` (an array, minItems 1) and no
@@ -216,11 +221,17 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         why that is not the same thing as "the creatives that were synced canonically".
         """
         # Build base query - filter by tenant, principal AND account for security
-        stmt = select(Creative).where(
-            Creative.tenant_id == self._tenant_id,
-            Creative.principal_id == principal_id,
-            on_reached_account(Creative.account_id, self._tenant_id, principal_id, account_id),
+        stmt = (
+            select(Creative)
+            .where(
+                Creative.tenant_id == self._tenant_id,
+                Creative.principal_id == principal_id,
+                on_reached_account(Creative.account_id, self._tenant_id, principal_id, account_id),
+            )
+            .options(selectinload(Creative.account))
         )
+        if accounts is not None:
+            stmt = stmt.where(Creative.account_id.in_(accounts_named_by(self._tenant_id, accounts)))
 
         # Filter out creatives without valid assets (legacy data)
         stmt = stmt.where(Creative.data["assets"].isnot(None))
@@ -532,18 +543,10 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         ).first()
 
     # ------------------------------------------------------------------
-    # Admin-specific lookups (no principal_id required)
-    # Added for admin blueprint migration
+    # Admin-specific lookups (no principal_id required). There is no lookup by
+    # creative_id alone: an id names one creative per library, not per tenant, so
+    # an operator route names a creative by its whole key (``get_by_id``).
     # ------------------------------------------------------------------
-
-    def admin_get_by_id(self, creative_id: str) -> Creative | None:
-        """Get a creative by its ID within the tenant (admin use — no principal filter)."""
-        return self._session.scalars(
-            select(Creative).where(
-                Creative.tenant_id == self._tenant_id,
-                Creative.creative_id == creative_id,
-            )
-        ).first()
 
     def admin_list_all(self) -> list[Creative]:
         """Get all creatives for the tenant ordered by status then date (admin use)."""
@@ -552,19 +555,6 @@ class CreativeRepository(SessionEffectsMixin, Repository):
                 select(Creative)
                 .filter_by(tenant_id=self._tenant_id)
                 .order_by(Creative.status, Creative.created_at.desc())
-            ).all()
-        )
-
-    def admin_get_by_ids(self, creative_ids: list[str]) -> list[Creative]:
-        """Get multiple creatives by their IDs within the tenant (admin use)."""
-        if not creative_ids:
-            return []
-        return list(
-            self._session.scalars(
-                select(Creative).where(
-                    Creative.tenant_id == self._tenant_id,
-                    Creative.creative_id.in_(creative_ids),
-                )
             ).all()
         )
 

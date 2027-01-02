@@ -22,6 +22,14 @@
 # The error-code enum: CREATIVE_NOT_FOUND, "Sellers MUST return this code uniformly for any
 # creative_id not owned by the calling account."
 #
+# list-creatives-response.json creatives[].account: "Account that owns this creative".
+# filters.accounts narrows the listing to the accounts it names, within the ones the request
+# reaches: an account the buyer holds no grant for is not reached, so naming it matches nothing.
+#
+# The seller's own review reaches one creative too: the background AI review a sync queues,
+# and the operator's approval in the Admin UI, each act on the creative of the account the sync
+# named, never on another account's creative with the same id.
+#
 # A listing that names no account reads every account the buyer holds a grant for, the rule
 # get_media_buys follows (get-media-buys-request.json, account: "When omitted, returns data
 # across all accessible accounts"); local-request-account-scope.feature grades it for buys.
@@ -34,6 +42,8 @@
 # @source repo=adcp ref=v3.2.7 path=docs/creative/task-reference/sync_creatives.mdx
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/creative/sync-creatives-request.json pointer=/properties/account
 # @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/enums/error-code.json
+# @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/core/creative-filters.json pointer=/properties/accounts
+# @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/creative/list-creatives-response.json
 Feature: A creative belongs to the account that synced it (local)
 
   # The sandbox row is the issue's third case: a sandbox request changes the sandbox account's
@@ -75,6 +85,52 @@ Feature: A creative belongs to the account that synced it (local)
     When the Buyer Agent lists its creatives on no account it names
     Then the response should succeed
     And the listing does not include creative "cr-first"
+
+  @T-UC-006-local-creative-account-filter @creative_account_scope
+  Scenario Outline: filters.accounts lists the creatives of the accounts it names - <filter>
+    Given the buyer synced creative "cr-first" named "First account banner" on its first account
+    And the buyer holds another account
+    And the seller holds an account the buyer holds no grant to
+    When the Buyer Agent lists its creatives filtered to <filter>
+    Then the response should succeed
+    And the listing <outcome> creative "cr-first"
+
+    Examples:
+      | filter                          | outcome          |
+      | its first account               | includes         |
+      | that account                    | does not include |
+      | the account it holds no grant to | does not include |
+
+  @T-UC-006-local-creative-account-echo @creative_account_scope
+  Scenario: Every listed creative carries the account it was synced on
+    Given the buyer synced creative "cr-first" named "First account banner" on its first account
+    And the buyer holds another account
+    And the buyer synced creative "cr-second" named "Second account banner" on that account
+    When the Buyer Agent lists its creatives on no account it names
+    Then the response should succeed
+    And the listing reports every creative with the account it was synced on
+
+  # The review a sync queues (_processing._defer_ai_review) is handed the creative's whole key.
+  @T-UC-006-local-creative-account-ai-review @creative_account_scope
+  Scenario: The AI review a sync on another account queues leaves the first account's creative unreviewed
+    Given the buyer synced creative "cr-shared" named "First account banner" on its first account
+    And the buyer holds another account
+    And the tenant has approval_mode "ai-powered"
+    And the seller's AI reviewer runs the reviews a sync submits
+    When the Buyer Agent syncs creative "cr-shared" named "Second account banner" on that account
+    Then the response should succeed
+    And the seller's AI reviewer reviewed creative "cr-shared" on that account, and left the one on the buyer's first account unreviewed
+
+  # The operator's approval route names the creative by its whole key: principal, account, id.
+  @T-UC-006-local-creative-account-operator-approval @creative_account_scope
+  Scenario: The seller's approval of one account's creative leaves another account's creative with the same id in review
+    Given the tenant has approval_mode "require-human"
+    And the buyer synced creative "cr-shared" named "First account banner" on its first account
+    And the buyer holds another account
+    And the buyer synced creative "cr-shared" named "Second account banner" on that account
+    When the seller approves creative "cr-shared" on that account
+    Then list_creatives on that account reports creative "cr-shared" in status "approved"
+    And list_creatives on the buyer's first account reports creative "cr-shared" in status "pending_review"
 
   # sync_creatives is strict-only, so the refused assignment takes the request's creative with it.
   @T-UC-006-local-creative-account-assign-other @creative_account_scope
