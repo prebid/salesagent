@@ -18,7 +18,7 @@ from src.core.operator_errors import UpstreamFailure, safe_error_message
 from .auth import GAMAuthManager
 from .settings import Settings
 from .utils.error_handler import GAM_CALL_ERRORS as _GAM_CALL_ERRORS
-from .utils.error_handler import map_gam_exception, quota_retrying_client
+from .utils.error_handler import map_gam_exception, retrying_client
 from .utils.health_check import GAMHealthChecker, HealthCheckResult, HealthStatus
 
 logger = logging.getLogger(__name__)
@@ -184,7 +184,7 @@ class GAMClientManager:
             Exception: If client initialization fails
         """
         if self._client is None:
-            self._client = quota_retrying_client(self._init_client())
+            self._client = retrying_client(self._init_client())
         return self._client
 
     def _init_client(self) -> ad_manager.AdManagerClient:
