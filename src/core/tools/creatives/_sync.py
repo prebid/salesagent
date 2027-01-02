@@ -15,7 +15,7 @@ from src.core.errors.details import CapabilityRefusalDetails, ValidationDetails
 from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPGoneError, AdCPSalesAgentError, adcp_error_for
 from src.core.format_resolver import seller_format_catalogue
 from src.core.helpers import enum_value, log_tool_activity
-from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
+from src.core.resolved_identity import AccountIdentity
 from src.core.schemas import Format, SyncCreativeResult, SyncCreativesResponse
 from src.core.schemas.creative import SyncCreativeAsset, SyncCreativesRequest
 from src.core.tenant_context import TenantContext
@@ -77,7 +77,7 @@ def _sync_creatives_impl(
 def sync_creatives(
     req: SyncCreativesRequest,
     *,
-    identity: ResolvedIdentity,
+    identity: AccountIdentity,
     principal_id: str,
     tenant: TenantContext,
     assigned_by_caller: bool = False,

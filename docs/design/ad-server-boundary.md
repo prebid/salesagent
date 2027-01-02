@@ -131,9 +131,10 @@ completed buy whose product was deleted could no longer reach its adapter.
 Until #2483 lands that rule, the admin console deletes the product's row, and a stored buy whose
 products were all deleted reaches no adapter: an update refuses it, a delivery read reports it
 with zero metrics and the advisory, a snapshot read answers `SNAPSHOT_UNSUPPORTED` for its
-packages, and a creative hold skips it and holds the creative on the creative's other buys. A
-creative push to it is refused and the operations page shows it without delivery metrics, as
-[Work outside a request](#work-outside-a-request) describes. The delivery read follows `get_media_buy_delivery.mdx:19` at v3.2.7:
+packages, and a creative push to it is refused, as is the hold of a changed creative under review
+through it. The operations page shows
+the buy without delivery metrics, as [Work outside a request](#work-outside-a-request) describes.
+The delivery read follows `get_media_buy_delivery.mdx:19` at v3.2.7:
 
 > If delivery data for a buy is genuinely unavailable (e.g., the ad server has not yet reported
 > a flight), the seller returns the buy in `media_buy_deliveries` with zero or partial metrics;
@@ -210,6 +211,10 @@ owner. The admin's approval resolves that identity once from the stored ids,
 The push and the operations page act as the buy's principal with no account, as on main, and reach
 the ad server through the buy's products. They refuse a buy whose products were deleted
 ([Products under a live buy](#products-under-a-live-buy)), and the ad server is asked nothing.
+
+**The hold of a changed creative under review** acts for the sync's caller on the account the
+request names: the creative's buys on that account, through their products' adapters. A request on
+a sandbox account reaches the simulator, so it makes no live call (`sandbox.mdx` :232).
 
 One part of this is interim:
 
