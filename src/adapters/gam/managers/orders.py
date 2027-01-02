@@ -88,7 +88,7 @@ def _gam_placeholder(slot: dict[str, Any]) -> GamCreativePlaceholder:
     """One GAM ``creativePlaceholder`` from a slot in this seller's own vocabulary.
 
     The slot shape -- ``{width, height, expected_creative_count, is_native}`` -- is what
-    ``gam_product_config_service`` produces, both when it SEEDS a product's
+    ``product_config`` produces, both when it SEEDS a product's
     ``implementation_config["creative_placeholders"]`` and when it reads a format
     declaration's params. One translation serves both, which is what keeps a seeded slot and
     a declared slot from reaching GAM in two different shapes: the conversion used to be
@@ -96,7 +96,7 @@ def _gam_placeholder(slot: dict[str, Any]) -> GamCreativePlaceholder:
     way to reuse it.
 
     ``creativeSizeType`` is GAM's, and the native row of
-    ``gam_product_config_service._GAM_FAMILY_BY_KIND`` is where ``is_native`` is decided --
+    ``product_config._GAM_FAMILY_BY_KIND`` is where ``is_native`` is decided --
     a native line item takes a 1x1 slot and lets its creative template size the render.
     """
     return {
@@ -400,7 +400,7 @@ class GAMOrdersManager:
         Failures: the alternative is a line item whose slot contradicts the creative the
         buyer is about to send.
         """
-        from src.services.gam_product_config_service import gam_format_family
+        from src.adapters.gam.product_config import gam_format_family
 
         supported = impl_config.get("supported_format_types", ["display", "video", "native"])
         for declaration in package.formats_to_provide or ():
@@ -773,7 +773,7 @@ class GAMOrdersManager:
         # it through a seeded product cannot disagree (CLAUDE.md § DRY). A declaration
         # stating only a RANGE, or one of the four kinds GAM has no creative family for,
         # yields no slot -- and then the two branches below answer exactly as before.
-        from src.services.gam_product_config_service import declared_gam_slots
+        from src.adapters.gam.product_config import declared_gam_slots
 
         # The operator's gate runs on BOTH arms, which is the reason the kind -> family
         # table exists rather than a bare native check. Letting the canonical arm answer
@@ -802,7 +802,7 @@ class GAMOrdersManager:
             ]
 
         # Fall back to the PRODUCT's seeded slots only when the package declared none
-        # of its own on either arm. ``gam_product_config_service`` seeds them in the
+        # of its own on either arm. ``product_config`` seeds them in the
         # same vocabulary ``_gam_placeholder`` translates, which is why this is now one
         # call rather than a second spelling of the same three keys.
         if not creative_placeholders and impl_config.get("creative_placeholders"):

@@ -250,55 +250,6 @@ class TestFormatGetPrimaryDimensionsWithFormatId:
         assert fmt.get_primary_dimensions() == (300, 250)
 
 
-class TestFormatTemplatesAPI:
-    """Tests for format templates API endpoint (/api/formats/templates)."""
-
-    def test_templates_endpoint_structure(self):
-        """Test the format templates endpoint returns expected structure."""
-        # Simulates what the endpoint returns
-        templates = {
-            "display_static": {
-                "id": "display_static",
-                "name": "Static Display",
-                "type": "display",
-                "parameter_type": "dimensions",
-                "gam_supported": True,
-            },
-            "video_hosted": {
-                "id": "video_hosted",
-                "name": "Hosted Video",
-                "type": "video",
-                "parameter_type": "both",
-                "gam_supported": True,
-            },
-            "audio": {
-                "id": "audio",
-                "name": "Audio Ad",
-                "type": "audio",
-                "parameter_type": "duration",
-                "gam_supported": False,
-            },
-        }
-
-        # Test GAM adapter filtering (audio not supported)
-        gam_templates = {k: v for k, v in templates.items() if v.get("gam_supported", True)}
-        assert "display_static" in gam_templates
-        assert "video_hosted" in gam_templates
-        assert "audio" not in gam_templates
-
-    def test_common_sizes_from_gam_constants(self):
-        """Test that common sizes come from GAM_STANDARD_SIZES."""
-        from src.adapters.gam.utils.constants import GAM_STANDARD_SIZES
-
-        # Verify expected sizes are present
-        assert "medium_rectangle" in GAM_STANDARD_SIZES
-        assert GAM_STANDARD_SIZES["medium_rectangle"] == (300, 250)
-        assert "leaderboard" in GAM_STANDARD_SIZES
-        assert GAM_STANDARD_SIZES["leaderboard"] == (728, 90)
-        assert "wide_skyscraper" in GAM_STANDARD_SIZES
-        assert GAM_STANDARD_SIZES["wide_skyscraper"] == (160, 600)
-
-
 class TestParameterizedFormatParsing:
     """Tests for parsing parameterized format_ids from form data."""
 

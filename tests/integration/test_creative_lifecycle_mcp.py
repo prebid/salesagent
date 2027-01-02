@@ -1009,6 +1009,12 @@ class TestCreativeLifecycleMCP:
                 ],
             )
             mock_adapter_instance.manual_approval_required = False
+            # The create path asks every ad server for a product's configuration; this
+            # stand-in answers as the mock does: it seeds none and accepts any.
+            from src.adapters import mock as mock_ad_server
+            from tests.harness._mixins import answer_product_config_as
+
+            answer_product_config_as(mock_adapter_instance, mock_ad_server)
             # Mock upload_creatives to return platform creative IDs without validation
             mock_adapter_instance.upload_creatives.return_value = [
                 {"creative_id": "creative_display_1", "platform_creative_id": "gam_creative_1"},
