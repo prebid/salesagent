@@ -72,7 +72,7 @@ def test_add_product_page_offers_exactly_the_media_channel_enum(operator):
 
 
 def test_add_product_refuses_a_channel_outside_the_enum(operator, tenant, factory_session):
-    """The form re-rendered with the refusal flashed, and no row -- a stored product goes to the list."""
+    """The form re-rendered with the refusal flashed and its 400, and no row -- a stored product goes to the list."""
     selection = seed_property_tag_selection(tenant)
     factory_session.commit()
 
@@ -83,7 +83,7 @@ def test_add_product_refuses_a_channel_outside_the_enum(operator, tenant, factor
         ),
     )
 
-    assert page.status_code == 200, page.data[:2000]
+    assert page.status_code == 400, page.data[:2000]
     assert [category for category, message in page.flashes() if _REFUSAL in message] == ["error"]
     with ProductUoW(_TENANT_ID) as uow:
         assert uow.products is not None
