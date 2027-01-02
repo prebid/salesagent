@@ -352,13 +352,13 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
   @T-ADMIN-REFUSAL-006 @product-form @pricing
   Scenario: A pricing option the product form refuses is named on the form
     # The add form renders itself again rather than going back, so the GAM form can keep
-    # what the operator typed.
+    # what the operator typed, and answers with the refusal's status, 400.
     When the operator submits the add product form from its page with:
       | field           | value                 |
       | name            | Refused Pricing Probe |
       | pricing_model_0 | cpm_fixed             |
       | rate_0          |                       |
-    Then the page returns status 200
+    Then the page returns status 400
     And the page is the add product form
     And the page shows the "InvalidFormInput" refusal
     And the page contains "Rate is required for fixed pricing (pricing option 0)"
@@ -385,7 +385,7 @@ Feature: BR-ADMIN-OPERATOR-REFUSALS Expected refusals in the admin app
       | pricing_model_0 | <model> |
       | floor_0         | 2.00    |
       | <field>         | <value> |
-    Then the page returns status 200
+    Then the page returns status 400
     And the page is the add product form
     And the page shows the "InvalidFormInput" refusal
     And the page contains "<issue>"
