@@ -107,7 +107,6 @@ ALLOWLIST: frozenset[tuple[str, str, str]] = frozenset(
         ("src/admin/blueprints/auth.py", "tenant_login", "get_oidc_config_for_auth"),
         ("src/admin/blueprints/operations.py", "approve_media_buy", "approve_media_buy_through_writer"),
         ("src/admin/blueprints/principals.py", "list_principals", "get_tenant_config_from_db"),
-        ("src/admin/blueprints/products.py", "add_product", "_render_add_product_form"),
         ("src/admin/services/dashboard_service.py", "get_dashboard_metrics", "get_business_activities"),
         ("src/admin/tests/unit/test_auth.py", "test_is_super_admin_with_domain", "is_super_admin"),
         ("src/admin/tests/unit/test_auth.py", "test_is_super_admin_with_email", "is_super_admin"),
