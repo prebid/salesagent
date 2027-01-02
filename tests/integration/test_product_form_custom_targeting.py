@@ -77,7 +77,7 @@ def _edit_product(client, product, key_value_pairs: dict):
 def test_add_refuses_custom_targeting_gam_cannot_take(authenticated_admin_session, gam_tenant):
     response = _add_product(authenticated_admin_session, gam_tenant, "Malformed Targeting", MALFORMED)
 
-    assert response.status_code == 200
+    assert response.status_code == 400
     assert REFUSAL in response.get_data(as_text=True)
     assert "Malformed Targeting" not in _stored_products()
 
