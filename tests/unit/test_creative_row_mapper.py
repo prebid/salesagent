@@ -86,6 +86,7 @@ _SELLER_DOCUMENT: dict[str, Any] = {
 _OWNED: dict[str, Any] = {
     "tenant_id": "tenant_1",
     "principal_id": "principal_1",
+    "account_id": "account_1",
     "status": "approved",
     "created_at": datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC),
     "updated_at": datetime(2026, 1, 3, 3, 4, 5, tzinfo=UTC),

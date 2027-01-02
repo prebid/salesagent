@@ -185,6 +185,7 @@ def mb_creatives(integration_db, mb_identity):
                     creative_id=cid,
                     tenant_id=mb_identity.tenant_id,
                     principal_id=mb_identity.principal_id,
+                    account_id=DEFAULT_TEST_ACCOUNT_ID,
                     name=f"Test Creative {cid}",
                     data={},
                 )

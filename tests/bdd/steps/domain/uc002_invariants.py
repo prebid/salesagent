@@ -35,6 +35,7 @@ from tests.bdd.steps.generic.given_media_buy import (
     _ensure_request_defaults,
     given_creative_format_mismatch,
 )
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.creative_asset import LIBRARY_IMAGE_FORMAT, library_image_assets
 
 #: How far a resolved ASAP start may sit from the moment the seller recorded the buy.
@@ -385,7 +386,12 @@ def then_inline_creatives_in_library(ctx: dict) -> None:
     expected = _requested_creative_ids(ctx)
     with MediaBuyUoW(_tenant_id(ctx)) as uow:
         assert uow.creatives is not None
-        stored = sorted(c.creative_id for c in uow.creatives.get_by_ids(expected, ctx["principal"].principal_id))
+        stored = sorted(
+            c.creative_id
+            for c in uow.creatives.get_by_ids(
+                expected, ctx["principal"].principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID
+            )
+        )
     assert stored == expected, f"library holds {stored}, expected the uploaded {expected}"
 
 

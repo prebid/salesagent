@@ -26,7 +26,7 @@ from tests.helpers.media_buy_approval import (
     uploadable_creative,
 )
 from tests.helpers.media_buy_write_seam import MediaBuyState, assert_status_move_carried_bookkeeping
-from tests.utils.database_helpers import create_tenant_with_timestamps
+from tests.utils.database_helpers import create_tenant_with_timestamps, seed_buyer_account
 
 app = create_app()
 
@@ -106,6 +106,7 @@ def _create_creative(tenant_id: str, status: str = "pending") -> str:
     )
     stamp_format_identity(creative)
     with get_db_session() as session:
+        creative.account_id = seed_buyer_account(session, tenant_id)
         session.add(creative)
         session.commit()
     return creative_id

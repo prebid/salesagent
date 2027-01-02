@@ -73,6 +73,7 @@ class TestCrossPrincipalSecurity:
                 tenant_id="security_test_tenant",
                 creative_id="creative_owned_by_a",
                 principal_id="advertiser_a",
+                account_id=seed_buyer_account(session, "security_test_tenant"),
                 name="Advertiser A Creative",
                 status="approved",
                 data={
@@ -232,6 +233,7 @@ class TestCrossPrincipalSecurity:
                 tenant_id="second_tenant",
                 creative_id="creative_owned_by_c",
                 principal_id="advertiser_c",
+                account_id=seed_buyer_account(session, "second_tenant"),
                 name="Advertiser C Creative",
                 status="approved",
                 data={"url": "https://example.com/creative_c.jpg", "width": 300, "height": 250},

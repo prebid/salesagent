@@ -541,7 +541,7 @@ class TestExecuteApprovedEnrichesSellerConcept:
         # (4) The persisted concept is findable through the REAL #1407 reader filter.
         with get_db_session() as session:
             repo = CreativeRepository(session, tenant_id)
-            result = repo.get_by_principal(principal_id, concept_ids=[expected_concept])
+            result = repo.get_by_principal(principal_id, account_id=None, concept_ids=[expected_concept])
             returned = {c.creative_id for c in result.creatives}
             assert creative_id in returned, (
                 f"list_creatives concept_ids filter did not return the enriched creative; got {returned!r}"

@@ -84,7 +84,7 @@ def _db_creative(*, format_id: str = "display_300x250_image", **columns) -> DBCr
     mapping ``CreativeRepository.create`` uses — so a row seeded here and a row synced by
     production cannot differ in shape.
     """
-    creative = DBCreative(**columns)
+    creative = DBCreative(**{"account_id": ACCOUNT_ID, **columns})
     stamp_format_identity(creative, format_id=format_id)
     return creative
 
@@ -836,6 +836,7 @@ class TestCreativeLifecycleMCP:
             assignment = CreativeAssignment(
                 tenant_id=self.test_tenant_id,
                 principal_id=self.test_principal_id,
+                account_id=ACCOUNT_ID,
                 assignment_id=str(uuid.uuid4()),
                 creative_id="assignment_test_1",
                 media_buy_id=self.test_media_buy_id,

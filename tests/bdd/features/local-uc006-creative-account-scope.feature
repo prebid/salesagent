@@ -1,0 +1,98 @@
+# Hand-authored feature, not compiled from adcp-req.
+#
+# LOCALLY-ADDED (survives BR-*.feature regeneration).
+#
+# What it grades: a creative belongs to the account whose request synced it (#2924). The buyer
+# is one principal with two accounts. A sync, a listing and an assignment each reach only the
+# creatives of the account the request names, and a listing that names no account reaches the
+# accounts the buyer holds a grant for.
+#
+# AdCP 3.2.7 docs/building/by-layer/L1/security.mdx :280: "Every piece of state — media buys,
+# creatives, idempotency cache entries, session IDs, governance tokens — is scoped to the account
+# that owns it. Cross-account reads MUST return a generic "not found" rather than leak existence."
+# :284 "Bind on create — permanently associate each object (media buy, creative, session, etc.)
+# with the account used on the request that created it." :285 "Verify on access — on every
+# subsequent read or modification, verify the authenticated agent has access to the object's
+# bound account."
+#
+# docs/creative/task-reference/sync_creatives.mdx :135: accepted creatives "MUST be immediately
+# visible to subsequent list_creatives calls from the same account and authorized caller".
+# sync-creatives-request.json /properties/account: "Account that owns these creatives."
+# core/creative-filters.json /properties/accounts: "Filter creatives by owning accounts."
+# The error-code enum: CREATIVE_NOT_FOUND, "Sellers MUST return this code uniformly for any
+# creative_id not owned by the calling account."
+#
+# A listing that names no account reads every account the buyer holds a grant for, the rule
+# get_media_buys follows (get-media-buys-request.json, account: "When omitted, returns data
+# across all accessible accounts"); local-request-account-scope.feature grades it for buys.
+#
+# Ungraded by the storyboards.
+#
+# Transports: a2a, mcp, rest and e2e_rest.
+#
+# @source repo=adcp ref=v3.2.7 path=docs/building/by-layer/L1/security.mdx
+# @source repo=adcp ref=v3.2.7 path=docs/creative/task-reference/sync_creatives.mdx
+# @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/creative/sync-creatives-request.json pointer=/properties/account
+# @source repo=adcp ref=v3.2.7 path=dist/schemas/3.2.7/enums/error-code.json
+Feature: A creative belongs to the account that synced it (local)
+
+  # The sandbox row is the issue's third case: a sandbox request changes the sandbox account's
+  # creative, and the production creative keeps its content.
+  @T-UC-006-local-creative-account-sync @creative_account_scope
+  Scenario Outline: A sync on another account of the buyer's leaves the first account's creative unchanged - <account>
+    Given the buyer synced creative "cr-shared" named "First account banner" on its first account
+    And the buyer holds <account>
+    When the Buyer Agent syncs creative "cr-shared" named "Second account banner" on that account
+    Then the response should succeed
+    And the sync reports creative "cr-shared" as created
+    And list_creatives on the buyer's first account reports creative "cr-shared" named "First account banner"
+    And list_creatives on that account reports creative "cr-shared" named "Second account banner"
+
+    Examples:
+      | account           |
+      | another account   |
+      | a sandbox account |
+
+  @T-UC-006-local-creative-account-list @creative_account_scope
+  Scenario Outline: list_creatives reads the creatives of the account it names - <read>
+    Given the buyer synced creative "cr-first" named "First account banner" on its first account
+    And the buyer holds another account
+    When the Buyer Agent lists its creatives on <read>
+    Then the response should succeed
+    And the listing <outcome> creative "cr-first"
+
+    Examples:
+      | read                | outcome          |
+      | its first account   | includes         |
+      | that account        | does not include |
+      | no account it names | includes         |
+
+  @T-UC-006-local-creative-account-list-grant-revoked @creative_account_scope
+  Scenario: list_creatives naming no account does not read an account the buyer lost its grant to
+    Given the buyer synced creative "cr-first" named "First account banner" on its first account
+    And the buyer holds another account
+    And the buyer no longer holds a grant to its first account
+    When the Buyer Agent lists its creatives on no account it names
+    Then the response should succeed
+    And the listing does not include creative "cr-first"
+
+  # sync_creatives is strict-only, so the refused assignment takes the request's creative with it.
+  @T-UC-006-local-creative-account-assign-other @creative_account_scope
+  Scenario: An assignment of the first account's creative to a buy on another account is refused, and nothing is written
+    Given the buyer synced creative "cr-first" named "First account banner" on its first account
+    And the buyer holds another account
+    And the buyer holds a media buy with a package on that account
+    When the Buyer Agent syncs creative "cr-second" on that account, assigning creative "cr-first" to its package
+    Then the response contains error code CREATIVE_NOT_FOUND
+    And the error recovery should be "correctable"
+    And list_creatives on the buyer's first account reports creative "cr-first" assigned to no package
+    And list_creatives on that account lists no creative "cr-second"
+
+  # The control for the refusal above: the same assignment, of a creative on the buy's own account.
+  @T-UC-006-local-creative-account-assign-own @creative_account_scope
+  Scenario: An assignment of a creative to a buy on its own account is applied
+    Given the buyer holds another account
+    And the buyer holds a media buy with a package on that account
+    When the Buyer Agent syncs creative "cr-second" on that account, assigning creative "cr-second" to its package
+    Then the response should succeed
+    And list_creatives on that account reports creative "cr-second" assigned to its package

@@ -60,9 +60,10 @@ from ._assets import (
 )
 
 if TYPE_CHECKING:
+    from src.core.database.models import Creative
     from src.core.database.repositories.creative import CreativeRepository
     from src.core.database.repositories.media_buy import MediaBuyRepository
-    from src.core.resolved_identity import ResolvedIdentity
+    from src.core.resolved_identity import AccountIdentity
     from src.core.schemas import Format
 
 logger = logging.getLogger(__name__)
@@ -454,11 +455,10 @@ def _no_previews_refusal(
 
 def _defer_ai_review(
     creative_repo: CreativeRepository,
+    row: Creative,
     *,
-    creative_id: str,
     tenant: TenantContext,
     webhook_url: str | None,
-    principal_id: str,
 ) -> None:
     """Hand the creative to the background AI reviewer, AFTER this transaction commits.
 
@@ -475,9 +475,12 @@ def _defer_ai_review(
     over it. Deferring past the commit removes the race by construction.
 
     Captures scalars only. Holding the ORM row here would hand a detached
-    instance to a thread after this session is gone.
+    instance to a thread after this session is gone. The job is handed the creative's whole
+    key, so it reviews this creative and no other library's creative with the same id.
     """
     from src.admin.blueprints.creatives import _ai_review_executor, _ai_review_lock, _ai_review_tasks
+
+    creative_id, principal_id, account_id = row.creative_id, row.principal_id, row.account_id
 
     def _submit() -> None:
         from src.admin.blueprints.creatives import _ai_review_creative
@@ -487,6 +490,8 @@ def _defer_ai_review(
             _ai_review_creative,
             creative_id=creative_id,
             tenant_id=tenant.tenant_id,
+            principal_id=principal_id,
+            account_id=account_id,
             webhook_url=webhook_url,
             slack_webhook_url=tenant.slack_webhook_url,
             principal_name=principal_id,
@@ -670,11 +675,10 @@ def _generative_build_key(tenant: TenantContext, creative_format: Any) -> str:
 
 def _apply_approval_mode(
     creative_repo: CreativeRepository,
-    row: Any,
+    row: Creative,
     *,
     tenant: TenantContext,
     webhook_url: str | None,
-    principal_id: str,
 ) -> bool:
     """Set *row*'s review status from the tenant's approval mode. Returns whether it needs approval.
 
@@ -697,17 +701,11 @@ def _apply_approval_mode(
         return False
     row.status = CreativeStatusEnum.pending_review.value
     if tenant.approval_mode == "ai-powered":
-        _defer_ai_review(
-            creative_repo,
-            creative_id=row.creative_id,
-            tenant=tenant,
-            webhook_url=webhook_url,
-            principal_id=principal_id,
-        )
+        _defer_ai_review(creative_repo, row, tenant=tenant, webhook_url=webhook_url)
     return True
 
 
-def _refuse_change_in_active_delivery(media_buys: MediaBuyRepository, creative_id: str, principal_id: str) -> None:
+def _refuse_change_in_active_delivery(media_buys: MediaBuyRepository, creative: Creative) -> None:
     """Refuse a content change to a creative assigned to a package that is delivering.
 
     docs/creative/task-reference/sync_creatives.mdx (v3.2.7), best practice 6: "Creatives
@@ -717,12 +715,14 @@ def _refuse_change_in_active_delivery(media_buys: MediaBuyRepository, creative_i
     only: the savepoint per creative in ``sync_creatives`` undoes its writes.
     """
     today = datetime.now(UTC).date()
-    for buy, package in media_buys.buy_packages_of_creative(creative_id, principal_id):
+    for buy, package in media_buys.buy_packages_of_creative(
+        creative.creative_id, creative.principal_id, account_id=creative.account_id
+    ):
         status = resolve_canonical_status(buy, today)
         if status == "active" and not (package.package_config or {}).get("paused"):
             raise AdCPGoneError(
                 details=InvalidStateDetails(
-                    creative_id=creative_id,
+                    creative_id=creative.creative_id,
                     media_buy_id=buy.media_buy_id,
                     package_id=package.package_id,
                     current_status=status,
@@ -731,7 +731,7 @@ def _refuse_change_in_active_delivery(media_buys: MediaBuyRepository, creative_i
 
 
 def _hold_at_ad_server_after_commit(
-    creative_repo: CreativeRepository, identity: ResolvedIdentity, creative_id: str, ad_server_creative_id: str
+    creative_repo: CreativeRepository, identity: AccountIdentity, creative_id: str, ad_server_creative_id: str
 ) -> None:
     """Queue the ad server hold of a creative under review for when this sync commits (a dry_run never does)."""
 
@@ -748,11 +748,11 @@ def _hold_at_ad_server_after_commit(
 
 def _update_existing_creative(
     creative: CreativeAsset,
-    existing_creative: Any,
+    existing_creative: Creative,
     creative_repo: CreativeRepository,
     media_buys: MediaBuyRepository,
     format_value: Any,
-    identity: ResolvedIdentity,
+    identity: AccountIdentity,
     webhook_url: str | None,
     all_formats: list[Any],
     registry: Any,
@@ -780,7 +780,7 @@ def _update_existing_creative(
     Returns:
         Tuple of (SyncCreativeResult, needs_approval).
     """
-    tenant, principal_id = identity.tenant, identity.principal_id
+    tenant = identity.tenant
     # Update updated_at timestamp
     now = datetime.now(UTC)
     existing_creative.updated_at = now
@@ -830,7 +830,7 @@ def _update_existing_creative(
     changes = update_changes(creative, prior, incoming_identity, submitted)
     enters_review = prior.enters_review(creative, changes)
     if enters_review:
-        _refuse_change_in_active_delivery(media_buys, existing_creative.creative_id, principal_id)
+        _refuse_change_in_active_delivery(media_buys, existing_creative)
         # The next push of the creative, once it is approved, updates what the ad server holds.
         if "ad_server_creative_id" in data:
             data["ad_server_creative_outdated"] = True
@@ -854,7 +854,6 @@ def _update_existing_creative(
             existing_creative,
             tenant=tenant,
             webhook_url=webhook_url,
-            principal_id=principal_id,
         )
         if enters_review
         else False
@@ -1104,9 +1103,10 @@ def _create_new_creative(
     all_formats: list[Any],
     registry: Any,
     principal_id: str,
+    account_id: str,
     incoming_identity: CreativeFormatIdentity,
 ) -> tuple[SyncCreativeResult, bool]:
-    """Create a new creative and persist it to the database .
+    """Create a new creative of *principal_id* on *account_id* and persist it to the database .
 
     Handles the full create path: URL extraction, data dict construction,
     creative agent validation (generative build or static preview),
@@ -1330,6 +1330,7 @@ def _create_new_creative(
         # extraction did not name was dropped on the way in.
         identity=incoming_identity,
         principal_id=principal_id,
+        account_id=account_id,
         status=creative_status,
         data=data,
     )
@@ -1346,7 +1347,6 @@ def _create_new_creative(
         db_creative,
         tenant=tenant,
         webhook_url=webhook_url,
-        principal_id=principal_id,
     )
 
     return (

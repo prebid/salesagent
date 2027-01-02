@@ -1303,6 +1303,7 @@ def execute_approved_media_buy(
                 tenant_id,
                 buy_principal_id,
                 session=session,
+                account_id=buy_account_id,
                 stored={db_pkg.package_id: db_pkg for db_pkg in db_packages},
             )
 
@@ -1392,12 +1393,14 @@ def execute_approved_media_buy(
                 buy_packages = uow2.media_buys.get_packages(media_buy_id)
                 packages_by_creative = _package_assignments_by_creative(assignments, buy_packages, carriers)
 
-                # Load all creatives scoped to the buy's principal: the composite PK
-                # (creative_id, tenant_id, principal_id) allows the same creative_id
-                # under two principals — a tenant-only load keyed by bare creative_id
-                # could upload the wrong principal's creative to the ad server.
+                # Load all creatives scoped to the buy's principal and account: the composite
+                # PK (creative_id, tenant_id, principal_id, account_id) allows the same
+                # creative_id in two libraries — a tenant-only load keyed by bare creative_id
+                # could upload another library's creative to the ad server.
                 all_creative_ids = list(packages_by_creative.keys())
-                creatives = CreativeRepository(session, tenant_id).get_by_ids(all_creative_ids, buy_principal_id)
+                creatives = CreativeRepository(session, tenant_id).get_by_ids(
+                    all_creative_ids, buy_principal_id, account_id=buy_account_id
+                )
 
                 # Create creative map
                 creative_map = {c.creative_id: c for c in creatives}
@@ -1662,7 +1665,10 @@ def push_creative_to_existing_buy(
         buy_principal_id = identity.principal_id
         with AdminCreativeUoW(tenant_id) as buy_uow:
             assert buy_uow.media_buys is not None
-            adapter = BuyAdapters(identity, buy_uow).of(buy_uow.media_buys.get_by_ids([media_buy_id])).one().adapter
+            buys = buy_uow.media_buys.get_by_ids([media_buy_id])
+            adapter = BuyAdapters(identity, buy_uow).of(buys).one().adapter
+            # A creative is assigned only to buys on its own account, so the buy's account names it.
+            buy_account_id = buys[0].account_id
         # Raises when the ad server takes creatives but its adapter cannot upload them: the
         # failure below reports it.
         trafficker = _creative_trafficker(adapter)
@@ -1680,19 +1686,16 @@ def push_creative_to_existing_buy(
             if not tenant_obj:
                 return CreativePushFailure(f"Tenant {tenant_id} not found")
 
-            creative = uow.creatives.get_by_id(creative_id, buy_principal_id)
+            creative = uow.creatives.get_by_id(creative_id, buy_principal_id, account_id=buy_account_id)
             if not creative:
                 return CreativePushFailure(f"Creative {creative_id} not found")
             if creative.status not in CLEARED_TO_SERVE:
                 return CreativePushFailure(f"Creative {creative_id} is not approved (status={creative.status})")
 
-            all_assignments = uow.assignments.get_by_creative(creative_id)
             matching = [
                 a
-                for a in all_assignments
-                if a.media_buy_id == media_buy_id
-                and a.principal_id == buy_principal_id
-                and (package_ids is None or a.package_id in package_ids)
+                for a in uow.assignments.get_by_creative(creative)
+                if a.media_buy_id == media_buy_id and (package_ids is None or a.package_id in package_ids)
             ]
             if not matching:
                 return CreativePushFailure(f"No assignment of creative {creative_id} to media buy {media_buy_id}")
@@ -1723,6 +1726,7 @@ def push_creative_to_existing_buy(
             carriers,
             tenant_id=tenant_id,
             principal_id=buy_principal_id,
+            account_id=buy_account_id,
             creative_id=creative_id,
             revision=revision,
             media_buy_id=media_buy_id,
@@ -1745,6 +1749,7 @@ def _push_to_ad_server(
     *,
     tenant_id: str,
     principal_id: str,
+    account_id: str,
     creative_id: str,
     revision: datetime | None,
     media_buy_id: str,
@@ -1764,6 +1769,7 @@ def _push_to_ad_server(
         upload,
         tenant_id=tenant_id,
         principal_id=principal_id,
+        account_id=account_id,
         creative_id=creative_id,
         revision=revision,
         media_buy_id=media_buy_id,
@@ -1780,6 +1786,7 @@ def _upload_to_live_order(
     *,
     tenant_id: str,
     principal_id: str,
+    account_id: str,
     creative_id: str,
     revision: datetime | None,
     media_buy_id: str,
@@ -1806,7 +1813,7 @@ def _upload_to_live_order(
 
     with AdminCreativeUoW(tenant_id) as uow:
         assert uow.creatives is not None
-        creative = uow.creatives.get_by_id(creative_id, principal_id, lock=True)
+        creative = uow.creatives.get_by_id(creative_id, principal_id, account_id=account_id, lock=True)
         if not creative:
             return CreativePushFailure(f"Creative {creative_id} not found")
         if creative.updated_at != revision or creative.status not in CLEARED_TO_SERVE:
@@ -1841,7 +1848,7 @@ def _upload_to_live_order(
         return CreativePushFailure(f"Adapter did not report status for creative {creative_id}")
 
 
-def hold_creative_at_ad_server(*, identity: ResolvedIdentity, creative_id: str, ad_server_creative_id: str) -> None:
+def hold_creative_at_ad_server(*, identity: AccountIdentity, creative_id: str, ad_server_creative_id: str) -> None:
     """Stop the ad server serving a creative whose changed content awaits the seller's review.
 
     docs/creative/task-reference/sync_creatives.mdx (v3.2.7), Creative revisions: "The prior
@@ -1852,7 +1859,10 @@ def hold_creative_at_ad_server(*, identity: ResolvedIdentity, creative_id: str, 
     sync has already been answered.
 
     The hold acts for the sync's caller, *identity*, on every buy of the creative the seller still
-    reaches, through their products' adapters (:class:`BuyAdapters`). A request on a sandbox
+    reaches, through their products' adapters (:class:`BuyAdapters`). The creative is the one on
+    the request's account, and it is assigned only to that account's buys, so its ad server
+    creative serves on that account's line items alone: holding it leaves another account's
+    creative serving. A request on a sandbox
     account reaches the simulator, so it makes no live call (sandbox.mdx 3.2.7 :232). A buy whose products are gone reaches no adapter, and is logged. Trafficking is
     decided by :func:`_creative_trafficker`, as for the push.
     """
@@ -1861,7 +1871,9 @@ def hold_creative_at_ad_server(*, identity: ResolvedIdentity, creative_id: str, 
     try:
         with AdminCreativeUoW(identity.tenant_id) as uow:
             assert uow.media_buys is not None
-            assigned = uow.media_buys.buy_packages_of_creative(creative_id, identity.principal_id)
+            assigned = uow.media_buys.buy_packages_of_creative(
+                creative_id, identity.principal_id, account_id=identity.account.account_id
+            )
             stored = BuyAdapters(identity, uow).of(list(dict.fromkeys(buy for buy, _package in assigned)))
         for unreached in stored.unreached:
             logger.warning(
@@ -3173,6 +3185,7 @@ async def _create_media_buy_impl(
                 principal_id,
                 ctx_manager,
                 step,
+                account_id=identity.account.account_id,
             )
             # Update existing workflow step to require approval
             ctx_manager.update_workflow_step(
@@ -3343,11 +3356,14 @@ async def _create_media_buy_impl(
 
                     creatives_map: dict[str, Any] = {}
                     if all_creative_ids:
-                        # Principal-scoped: the assignment rows below are inserted under
-                        # the requester's principal_id, so a cross-principal creative in
-                        # the map would violate the composite FK (creative_id, tenant_id,
-                        # principal_id) — it must resolve to "not found" here instead.
-                        creatives_list = assign_uow.creatives.get_by_ids(all_creative_ids, principal_id)
+                        # Principal- and account-scoped: the assignment rows below are inserted
+                        # under the requester's principal_id and account, so another library's
+                        # creative in the map would violate the composite FK (creative_id,
+                        # tenant_id, principal_id, account_id) — it must resolve to "not found"
+                        # here instead.
+                        creatives_list = assign_uow.creatives.get_by_ids(
+                            all_creative_ids, principal_id, account_id=identity.account.account_id
+                        )
                         creatives_map = {str(c.creative_id): c for c in creatives_list}
                         logger.info(f"[CREATIVE_ASSIGN_DEBUG] Loaded {len(creatives_map)} creatives from database")
 
@@ -3381,6 +3397,7 @@ async def _create_media_buy_impl(
                                     package_id=pkg_id,
                                     creative_id=creative_id,
                                     principal_id=principal_id,
+                                    account_id=identity.account.account_id,
                                     inline=creative_id in inline_ids,
                                 )
                                 logger.info(
@@ -3767,7 +3784,9 @@ async def _create_media_buy_impl(
 
         # PRE-VALIDATE: Check all creatives have required fields BEFORE calling adapter
         # This prevents GAM order creation when creatives are invalid (all-or-nothing approach)
-        carriers = _pre_validate_package_creatives(packages, tenant.tenant_id, principal_id, ctx_manager, step)
+        carriers = _pre_validate_package_creatives(
+            packages, tenant.tenant_id, principal_id, ctx_manager, step, account_id=identity.account.account_id
+        )
         carriers = await _with_html5_bundles(adapter, carriers, packages)
 
         # What the adapters read, projected off the buyer's request ONCE and handed to
@@ -3851,7 +3870,9 @@ async def _create_media_buy_impl(
                 # writes (unknown ids were refused before the adapter ran), so their stored
                 # state decides the status, through the statuses the approval gate counts as
                 # cleared. A failure in that step leaves this row committed; that is #2393.
-                creatives_approved = not create_uow.creatives.uncleared_ids(named_creative_ids, principal_id)
+                creatives_approved = not create_uow.creatives.uncleared_ids(
+                    named_creative_ids, principal_id, account_id=identity.account.account_id
+                )
                 media_buy_status = _determine_media_buy_status(
                     manual_approval_required=False,  # This path only runs when approval NOT required
                     has_creatives=has_creatives,
@@ -3928,10 +3949,12 @@ async def _create_media_buy_impl(
 
                 creatives_by_id: dict[str, Any] = {}
                 if all_creative_ids:
-                    # Principal-scoped: assignment rows below are inserted under the
-                    # requester's principal_id (composite FK) — a cross-principal
-                    # creative must resolve to "not found" here, never load.
-                    creatives_list = creative_uow.creatives.get_by_ids(all_creative_ids, principal_id)
+                    # Principal- and account-scoped: assignment rows below are inserted under
+                    # the requester's principal_id and account (composite FK) — another
+                    # library's creative must resolve to "not found" here, never load.
+                    creatives_list = creative_uow.creatives.get_by_ids(
+                        all_creative_ids, principal_id, account_id=identity.account.account_id
+                    )
                     creatives_by_id = {str(c.creative_id): c for c in creatives_list}
 
                     # Validate all creative IDs exist (match update_media_buy behavior)
@@ -3987,6 +4010,7 @@ async def _create_media_buy_impl(
                                 package_id=response_package_id,
                                 creative_id=creative_id,
                                 principal_id=principal_id,
+                                account_id=identity.account.account_id,
                                 inline=creative_id in inline_ids,
                             )
                             if creative.status == "pending_review":
@@ -4030,7 +4054,7 @@ async def _create_media_buy_impl(
                         assert enrichment_uow.creatives is not None
                         for uploaded_status in upload_result or []:
                             creative = enrichment_uow.creatives.get_by_id(
-                                uploaded_status.creative_id or "", principal_id
+                                uploaded_status.creative_id or "", principal_id, account_id=identity.account.account_id
                             )
                             if creative is None:
                                 continue

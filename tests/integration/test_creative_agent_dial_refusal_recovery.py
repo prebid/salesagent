@@ -52,6 +52,7 @@ import pytest
 
 from src.core.schemas import CreativeFormatIdentity
 from src.core.security.outbound_http import OutboundRequestBlocked
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.creative_asset import CreativeAssetFactory
 from tests.harness.creative_sync import CreativeSyncEnv
 from tests.harness.transport import Transport
@@ -197,7 +198,9 @@ class TestOperatorDialRefusalIsTerminalNotTransient:
 
             with CreativeUoW(env._tenant_id) as uow:
                 assert uow.creatives is not None
-                persisted = uow.creatives.get_by_ids([creative_id], env._principal_id)
+                persisted = uow.creatives.get_by_ids(
+                    [creative_id], env._principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID
+                )
                 assert persisted, f"creative {creative_id!r} must still exist"
                 stored = persisted[0]
                 assert stored.name == original_name, (

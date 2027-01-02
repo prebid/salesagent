@@ -1011,6 +1011,12 @@ class Creative(Base):
     creative_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(50), primary_key=True)
     principal_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    # The account whose request synced the creative, part of the key. security.mdx (v3.2.7)
+    # :284 "Bind on create — permanently associate each object (media buy, creative, session,
+    # etc.) with the account used on the request that created it". In the key, so each account
+    # of one buyer holds its own library: the same creative_id synced on two accounts is two
+    # creatives, and neither request reads or changes the other's.
+    account_id: Mapped[str] = mapped_column(String(100), primary_key=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     # THE FORMAT IDENTITY. The spec is canonical-first and the projection between the two
     # identities runs ONE WAY -- v1 -> v2 resolves through a normative order, and a seller
@@ -1070,6 +1076,9 @@ class Creative(Base):
     __table_args__ = (
         ForeignKeyConstraint(["tenant_id"], ["tenants.tenant_id"], ondelete="CASCADE"),
         ForeignKeyConstraint(["tenant_id", "principal_id"], ["principals.tenant_id", "principals.principal_id"]),
+        ForeignKeyConstraint(
+            ["tenant_id", "account_id"], ["accounts.tenant_id", "accounts.account_id"], name="fk_creatives_account"
+        ),
         Index("idx_creatives_tenant", "tenant_id"),
         Index("idx_creatives_principal", "tenant_id", "principal_id"),
         Index("idx_creatives_status", "status"),
@@ -1098,6 +1107,7 @@ class CreativeReview(Base):
         String(50), ForeignKey("tenants.tenant_id", ondelete="CASCADE"), nullable=False
     )
     principal_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    account_id: Mapped[str] = mapped_column(String(100), nullable=False)
 
     # Review metadata
     reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
@@ -1123,8 +1133,9 @@ class CreativeReview(Base):
 
     __table_args__ = (
         ForeignKeyConstraint(
-            ["creative_id", "tenant_id", "principal_id"],
-            ["creatives.creative_id", "creatives.tenant_id", "creatives.principal_id"],
+            ["creative_id", "tenant_id", "principal_id", "account_id"],
+            ["creatives.creative_id", "creatives.tenant_id", "creatives.principal_id", "creatives.account_id"],
+            name="fk_creative_reviews_creative_composite",
             ondelete="CASCADE",
         ),
         Index("ix_creative_reviews_creative_id", "creative_id"),
@@ -1151,6 +1162,10 @@ class CreativeAssignment(Base):
     )
     creative_id: Mapped[str] = mapped_column(String(100), nullable=False)
     principal_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    # The account of both the creative and the buy: one column in two foreign keys, so a
+    # creative is assigned only to a buy on its own account, and the line items an ad server
+    # creative is associated with are that account's alone.
+    account_id: Mapped[str] = mapped_column(String(100), nullable=False)
     media_buy_id: Mapped[str] = mapped_column(String(100), nullable=False)
     package_id: Mapped[str] = mapped_column(String(100), nullable=False)
     weight: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
@@ -1168,10 +1183,15 @@ class CreativeAssignment(Base):
 
     __table_args__ = (
         ForeignKeyConstraint(
-            ["creative_id", "tenant_id", "principal_id"],
-            ["creatives.creative_id", "creatives.tenant_id", "creatives.principal_id"],
+            ["creative_id", "tenant_id", "principal_id", "account_id"],
+            ["creatives.creative_id", "creatives.tenant_id", "creatives.principal_id", "creatives.account_id"],
+            name="fk_creative_assignments_creative_composite",
         ),
-        ForeignKeyConstraint(["media_buy_id"], ["media_buys.media_buy_id"]),
+        ForeignKeyConstraint(
+            ["media_buy_id", "account_id"],
+            ["media_buys.media_buy_id", "media_buys.account_id"],
+            name="fk_creative_assignments_buy_account",
+        ),
         # The package is one its buy holds (media_packages' primary key).
         ForeignKeyConstraint(
             ["media_buy_id", "package_id"],
@@ -1652,6 +1672,9 @@ class MediaBuy(Base):
         Index("idx_media_buys_status", "status"),
         Index("idx_media_buys_strategy", "strategy_id"),
         Index("idx_media_buys_account", "account_id"),
+        # The target of creative_assignments' (media_buy_id, account_id) foreign key, which
+        # keeps a creative on buys of its own account.
+        UniqueConstraint("media_buy_id", "account_id", name="uq_media_buys_id_account"),
         # Dup-booking backstop, scoped per the spec's idempotency tuple
         # (agent + account + key) EXACTLY — no extra dimensions in uniqueness.
         # Partial so keyless legacy rows stay out of the index.

@@ -19,7 +19,7 @@ from src.core.exceptions import (
 from src.core.format_resolver import FormatContract, booked_format_contract
 from src.core.format_satisfaction import creative_refusal, creative_satisfies, require_covered
 from src.core.logging_config import log_safe
-from src.core.resolved_identity import ResolvedIdentity
+from src.core.resolved_identity import AccountIdentity
 from src.core.schemas import SyncCreativeResult
 from src.core.tools._media_buy_transitions import advance_past_pending_creatives
 from src.core.tools.creatives._processing import _failed_sync_result
@@ -27,13 +27,14 @@ from src.core.tools.creatives._processing import _failed_sync_result
 logger = logging.getLogger(__name__)
 
 
-def _resolve_creative_for_assignment(assignment_repo, creative_id: str, principal_id: str):
+def _resolve_creative_for_assignment(assignment_repo, creative_id: str, principal_id: str, account_id: str):
     """Resolve the creative state this assignment must be graded against.
 
     The creative writes this request made are visible as flushed rows in the sync's one
-    transaction. Returns the DB row, or ``None`` when the creative does not exist.
+    transaction. Returns the DB row, or ``None`` when the principal holds no creative with
+    that id on *account_id*.
     """
-    return assignment_repo.get_creative_by_id(creative_id, principal_id)
+    return assignment_repo.get_creative_by_id(creative_id, principal_id, account_id=account_id)
 
 
 #: What one assignment entry asks for beyond naming the package: the pinned
@@ -184,7 +185,7 @@ def _process_assignments(
     assignments: dict | list | None,
     results: list[SyncCreativeResult],
     uow: CreativeUoW,
-    identity: ResolvedIdentity,
+    identity: AccountIdentity,
 ) -> list:
     """Process creative-to-package assignments and update results in-place.
 
@@ -212,6 +213,7 @@ def _process_assignments(
     from src.core.schemas import CreativeAssignment
 
     principal_id = identity.principal_id
+    account_id = identity.account.account_id
 
     assignment_list: list[CreativeAssignment] = []
     # Track assignments per creative for response population
@@ -264,13 +266,13 @@ def _process_assignments(
 
             # A creative_id absent from the creative library never existed —
             # inserting its assignment would also violate the creatives FK (#1418).
-            # Principal-scoped: the composite PK is (creative_id, tenant_id,
-            # principal_id), so another principal's creative must resolve to
-            # "not found" here — never pass the gate on their row (which the
+            # Principal- and account-scoped: the composite PK is (creative_id, tenant_id,
+            # principal_id, account_id), so another principal's or account's creative must
+            # resolve to "not found" here — never pass the gate on their row (which the
             # FK insert below would then violate) or read their fields.
             # Resolve the creative once up front and report the skipped packages
             # via assignment_errors (same convention as package-not-found below).
-            creative_row = _resolve_creative_for_assignment(assignment_repo, creative_id, principal_id)
+            creative_row = _resolve_creative_for_assignment(assignment_repo, creative_id, principal_id, account_id)
             if creative_row is None:
                 # Entity-specific spec code (pinned enum: CREATIVE_NOT_FOUND,
                 # correctable, MANDATED uniformly for unowned creative_ids) —
@@ -287,9 +289,7 @@ def _process_assignments(
 
             for package_id, (requested_weight, placement_ids) in terms_by_package.items():
                 # Find which of the caller's media buys, on the request's account, this package belongs to
-                pkg_result = uow.media_buys.find_package_with_media_buy(
-                    package_id, principal_id, account_id=identity.account_id
-                )
+                pkg_result = uow.media_buys.find_package_with_media_buy(package_id, principal_id, account_id=account_id)
 
                 media_buy_id = None
                 actual_package_id = None
@@ -328,6 +328,7 @@ def _process_assignments(
                     package_id=actual_package_id,
                     creative_id=creative_id,
                     principal_id=principal_id,
+                    account_id=account_id,
                 )
 
                 # The pinned sync-creatives-request.json: weight is "Relative delivery
@@ -359,6 +360,7 @@ def _process_assignments(
                         package_id=actual_package_id,
                         creative_id=creative_id,
                         principal_id=principal_id,
+                        account_id=account_id,
                         weight=weight,
                         placement_ids=placement_ids,
                     )

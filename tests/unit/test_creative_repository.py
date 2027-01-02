@@ -47,7 +47,7 @@ class TestCreativeRepositoryGetById:
         session.scalars.return_value.first.return_value = fake_creative
 
         repo = CreativeRepository(session, "t1")
-        result = repo.get_by_id("c1", "p1")
+        result = repo.get_by_id("c1", "p1", account_id="a1")
 
         assert result is fake_creative
         session.scalars.assert_called_once()
@@ -58,7 +58,7 @@ class TestCreativeRepositoryGetById:
         session.scalars.return_value.first.return_value = None
 
         repo = CreativeRepository(session, "t1")
-        result = repo.get_by_id("nonexistent", "p1")
+        result = repo.get_by_id("nonexistent", "p1", account_id="a1")
 
         assert result is None
 
@@ -73,7 +73,7 @@ class TestCreativeRepositoryGetByPrincipal:
         session.scalars.return_value.all.return_value = [MagicMock(), MagicMock()]
 
         repo = CreativeRepository(session, "t1")
-        result = repo.get_by_principal("p1")
+        result = repo.get_by_principal("p1", account_id="a1")
 
         assert isinstance(result, CreativeListResult)
         assert result.total_count == 5
@@ -86,7 +86,7 @@ class TestCreativeRepositoryGetByPrincipal:
         session.scalars.return_value.all.return_value = []
 
         repo = CreativeRepository(session, "t1")
-        result = repo.get_by_principal("p1")
+        result = repo.get_by_principal("p1", account_id="a1")
 
         assert result.total_count == 0
         assert result.creatives == []
@@ -98,7 +98,7 @@ class TestCreativeRepositoryGetByPrincipal:
         session.scalars.return_value.all.return_value = []
 
         repo = CreativeRepository(session, "t1")
-        result = repo.get_by_principal("p1")
+        result = repo.get_by_principal("p1", account_id="a1")
 
         assert result.total_count == 0
 
@@ -113,7 +113,7 @@ class TestCreativeRepositoryListByPrincipal:
         session.scalars.return_value.all.return_value = fakes
 
         repo = CreativeRepository(session, "t1")
-        result = repo.list_by_principal("p1")
+        result = repo.list_by_principal("p1", account_id="a1")
 
         assert len(result) == 3
         session.scalars.assert_called_once()
@@ -132,6 +132,7 @@ class TestCreativeRepositoryCreate:
             name="Test Banner",
             identity=LEGACY_IDENTITY,
             principal_id="p1",
+            account_id="a1",
             data={"assets": build_assets(image_spec("banner", url="https://example.com/banner.png"))},
         )
 
@@ -162,6 +163,7 @@ class TestCreativeRepositoryCreate:
             name="Auto ID",
             identity=LEGACY_IDENTITY,
             principal_id="p1",
+            account_id="a1",
         )
 
         db_obj = session.add.call_args[0][0]
@@ -223,7 +225,7 @@ class TestCreativeAssignmentRepositoryGetByCreative:
         session.scalars.return_value.all.return_value = fakes
 
         repo = CreativeAssignmentRepository(session, "t1")
-        result = repo.get_by_creative("c1")
+        result = repo.get_by_creative(MagicMock(creative_id="c1", principal_id="p1", account_id="a1"))
 
         assert len(result) == 2
         session.scalars.assert_called_once()
@@ -254,7 +256,7 @@ class TestCreativeAssignmentRepositoryGetExisting:
         session.scalars.return_value.first.return_value = fake_assignment
 
         repo = CreativeAssignmentRepository(session, "t1")
-        result = repo.get_existing("mb1", "pkg1", "c1", "p1")
+        result = repo.get_existing("mb1", "pkg1", "c1", "p1", account_id="a1")
 
         assert result is fake_assignment
 
@@ -264,7 +266,7 @@ class TestCreativeAssignmentRepositoryGetExisting:
         session.scalars.return_value.first.return_value = None
 
         repo = CreativeAssignmentRepository(session, "t1")
-        result = repo.get_existing("mb1", "pkg1", "nonexistent", "p1")
+        result = repo.get_existing("mb1", "pkg1", "nonexistent", "p1", account_id="a1")
 
         assert result is None
 
@@ -282,6 +284,7 @@ class TestCreativeAssignmentRepositoryCreate:
             package_id="pkg1",
             creative_id="c1",
             principal_id="p1",
+            account_id="a1",
             weight=75,
         )
 
@@ -303,6 +306,7 @@ class TestCreativeAssignmentRepositoryCreate:
             package_id="pkg1",
             creative_id="c1",
             principal_id="p1",
+            account_id="a1",
         )
 
         db_obj = session.add.call_args[0][0]

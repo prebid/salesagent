@@ -93,7 +93,12 @@ NAMED_BY_ID = {
     "principal": lambda w: PrincipalFactory(tenant_id="t1", principal_id="p2"),
     "gam inventory": lambda w: GAMInventoryFactory(tenant_id="t1"),
     "creative assignment": lambda w: CreativeAssignmentFactory(
-        tenant_id="t1", creative_id="c1", principal_id="p1", media_buy_id="mb1", package_id="pkg_001"
+        tenant_id="t1",
+        creative_id="c1",
+        principal_id="p1",
+        account_id=DEFAULT_TEST_ACCOUNT_ID,
+        media_buy_id="mb1",
+        package_id="pkg_001",
     ),
     "media package": lambda w: MediaPackageFactory(
         media_buy_id="mb1",
@@ -119,26 +124,30 @@ def test_a_parent_named_by_id_is_not_built(world, call):
 REFUSED = {
     "creative without creative_id": (
         lambda w: CreativeAssignmentFactory(tenant_id="t1", principal_id="p1", media_buy_id="mb1"),
-        "CreativeAssignmentFactory builds no creative here: pass creative_id, or creative",
+        "CreativeAssignmentFactory builds no creative here: pass creative_id and account_id, or creative",
     ),
     "media buy beside a creative named by id": (
-        lambda w: CreativeAssignmentFactory(tenant_id="t1", creative_id="c1", principal_id="p1"),
+        lambda w: CreativeAssignmentFactory(
+            tenant_id="t1", creative_id="c1", principal_id="p1", account_id=DEFAULT_TEST_ACCOUNT_ID
+        ),
         "CreativeAssignmentFactory builds no media_buy beside a creative named by id: "
         "pass media_buy_id and package_id, or media_buy",
     ),
     "package of a media buy named by id": (
-        lambda w: CreativeAssignmentFactory(tenant_id="t1", creative_id="c1", principal_id="p1", media_buy_id="mb1"),
+        lambda w: CreativeAssignmentFactory(
+            tenant_id="t1", creative_id="c1", principal_id="p1", account_id=DEFAULT_TEST_ACCOUNT_ID, media_buy_id="mb1"
+        ),
         "CreativeAssignmentFactory builds no media_buy here: pass package_id, or media_buy",
     ),
     "creative beside a media buy named by id": (
         lambda w: CreativeAssignmentFactory(media_buy_id="mb1"),
         "CreativeAssignmentFactory builds no creative beside a given media_buy: "
-        "pass tenant_id and creative_id and principal_id, or creative",
+        "pass tenant_id and creative_id and principal_id and account_id, or creative",
     ),
     "creative beside a media buy and package named by id": (
         lambda w: CreativeAssignmentFactory(media_buy_id="mb1", package_id="pkg_001"),
         "CreativeAssignmentFactory builds no creative beside a given media_buy: "
-        "pass tenant_id and creative_id and principal_id, or creative",
+        "pass tenant_id and creative_id and principal_id and account_id, or creative",
     ),
     "media buy from another tenant than the creative's": (
         lambda w: CreativeAssignmentFactory(creative=w.creative, media_buy=w.other_tenant_media_buy),

@@ -26,6 +26,7 @@ from tests.factories import (
     TenantFactory,
     seeded_format_identity,
 )
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
 from tests.factories.creative_asset import build_assets, image_spec
 from tests.harness._base import IntegrationEnv
 
@@ -74,7 +75,7 @@ class TestCreativeRepoGetById:
             )
             session = env.get_session()
             repo = CreativeRepository(session, "test_tenant")
-            result = repo.get_by_id("c1", "p1")
+            result = repo.get_by_id("c1", "p1", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert result is not None
         assert result.creative_id == "c1"
@@ -85,7 +86,7 @@ class TestCreativeRepoGetById:
             TenantFactory(tenant_id="test_tenant")
             session = env.get_session()
             repo = CreativeRepository(session, "test_tenant")
-            result = repo.get_by_id("nonexistent", "p1")
+            result = repo.get_by_id("nonexistent", "p1", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert result is None
 
@@ -107,7 +108,7 @@ class TestCreativeRepoGetById:
 
             session = env.get_session()
             repo_t2 = CreativeRepository(session, "t2")
-            result = repo_t2.get_by_id("c_t1", "p1")
+            result = repo_t2.get_by_id("c_t1", "p1", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert result is None
 
@@ -129,7 +130,7 @@ class TestCreativeRepoGetByPrincipal:
 
             session = env.get_session()
             repo = CreativeRepository(session, "test_tenant")
-            result = repo.get_by_principal("p1")
+            result = repo.get_by_principal("p1", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert isinstance(result, CreativeListResult)
         assert result.total_count == 5
@@ -141,7 +142,7 @@ class TestCreativeRepoGetByPrincipal:
             TenantFactory(tenant_id="test_tenant")
             session = env.get_session()
             repo = CreativeRepository(session, "test_tenant")
-            result = repo.get_by_principal("nonexistent")
+            result = repo.get_by_principal("nonexistent", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert result.total_count == 0
         assert result.creatives == []
@@ -160,8 +161,8 @@ class TestCreativeRepoGetByPrincipal:
 
             session = env.get_session()
             repo = CreativeRepository(session, "test_tenant")
-            page1 = repo.get_by_principal("p1", limit=2, offset=0)
-            page2 = repo.get_by_principal("p1", limit=2, offset=2)
+            page1 = repo.get_by_principal("p1", account_id=DEFAULT_TEST_ACCOUNT_ID, limit=2, offset=0)
+            page2 = repo.get_by_principal("p1", account_id=DEFAULT_TEST_ACCOUNT_ID, limit=2, offset=2)
 
         assert len(page1.creatives) == 2
         assert len(page2.creatives) == 2
@@ -187,8 +188,8 @@ class TestCreativeRepoGetByPrincipal:
 
             session = env.get_session()
             repo = CreativeRepository(session, "test_tenant")
-            one = repo.get_by_principal("p1", statuses=["approved"])
-            two = repo.get_by_principal("p1", statuses=["approved", "rejected"])
+            one = repo.get_by_principal("p1", account_id=DEFAULT_TEST_ACCOUNT_ID, statuses=["approved"])
+            two = repo.get_by_principal("p1", account_id=DEFAULT_TEST_ACCOUNT_ID, statuses=["approved", "rejected"])
 
         assert one.total_count == 1
         assert one.creatives[0].creative_id == "c_approved"
@@ -210,8 +211,8 @@ class TestCreativeRepoGetByPrincipal:
 
             session = env.get_session()
             repo = CreativeRepository(session, "test_tenant")
-            default_read = repo.get_by_principal("p1")
-            named = repo.get_by_principal("p1", statuses=["archived"])
+            default_read = repo.get_by_principal("p1", account_id=DEFAULT_TEST_ACCOUNT_ID)
+            named = repo.get_by_principal("p1", account_id=DEFAULT_TEST_ACCOUNT_ID, statuses=["archived"])
 
         assert [creative.creative_id for creative in default_read.creatives] == ["c_live"]
         assert default_read.total_count == 1
@@ -231,7 +232,7 @@ class TestCreativeRepoListByPrincipal:
 
             session = env.get_session()
             repo = CreativeRepository(session, "test_tenant")
-            result = repo.list_by_principal("p1")
+            result = repo.list_by_principal("p1", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert len(result) == 3
 
@@ -260,6 +261,7 @@ class TestCreativeRepoCreate:
                 # path runs, so the kind is derived rather than asserted here.
                 identity=seeded_format_identity(format_id="display_300x250"),
                 principal_id="p1",
+                account_id=seed_default_account("test_tenant", "p1"),
                 data={"assets": build_assets(image_spec("banner"))},
             )
 
@@ -280,6 +282,7 @@ class TestCreativeRepoCreate:
                 name="Auto ID",
                 identity=seeded_format_identity(format_id="display_300x250"),
                 principal_id="p1",
+                account_id=seed_default_account("test_tenant", "p1"),
             )
 
         assert result.creative_id is not None
@@ -298,13 +301,13 @@ class TestCreativeRepoUpdateData:
 
             session = env.get_session()
             repo = CreativeRepository(session, "test_tenant")
-            db_creative = repo.get_by_id("c_upd", "p1")
+            db_creative = repo.get_by_id("c_upd", "p1", account_id=DEFAULT_TEST_ACCOUNT_ID)
             new_data = {"assets": build_assets(image_spec("banner"))}
             repo.update_data(db_creative, new_data)
             repo.flush()
 
             # Re-query to verify persistence
-            refreshed = repo.get_by_id("c_upd", "p1")
+            refreshed = repo.get_by_id("c_upd", "p1", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert refreshed.data == new_data
 
@@ -340,13 +343,14 @@ class TestAssignmentRepoGetByCreative:
                 tenant_id=tenant.tenant_id,
                 creative_id=creative.creative_id,
                 principal_id=principal.principal_id,
+                account_id=creative.account_id,
                 media_buy_id=media_buy.media_buy_id,
                 package_id=pkg.package_id,
             )
 
             session = env.get_session()
             repo = CreativeAssignmentRepository(session, "test_tenant")
-            result = repo.get_by_creative("c1")
+            result = repo.get_by_creative(creative)
 
         assert len(result) == 1
 
@@ -366,6 +370,7 @@ class TestAssignmentRepoGetByPackage:
                 tenant_id=tenant.tenant_id,
                 creative_id=creative.creative_id,
                 principal_id=principal.principal_id,
+                account_id=creative.account_id,
                 media_buy_id=media_buy.media_buy_id,
                 package_id=pkg.package_id,
             )
@@ -392,13 +397,16 @@ class TestAssignmentRepoGetExisting:
                 tenant_id=tenant.tenant_id,
                 creative_id=creative.creative_id,
                 principal_id=principal.principal_id,
+                account_id=creative.account_id,
                 media_buy_id=media_buy.media_buy_id,
                 package_id=pkg.package_id,
             )
 
             session = env.get_session()
             repo = CreativeAssignmentRepository(session, "test_tenant")
-            result = repo.get_existing(media_buy.media_buy_id, pkg.package_id, "c1", "p1")
+            result = repo.get_existing(
+                media_buy.media_buy_id, pkg.package_id, "c1", "p1", account_id=DEFAULT_TEST_ACCOUNT_ID
+            )
 
         assert result is not None
         assert result.assignment_id == assignment.assignment_id
@@ -409,7 +417,7 @@ class TestAssignmentRepoGetExisting:
             TenantFactory(tenant_id="test_tenant")
             session = env.get_session()
             repo = CreativeAssignmentRepository(session, "test_tenant")
-            result = repo.get_existing("mb_none", "pkg_none", "c_none", "p_none")
+            result = repo.get_existing("mb_none", "pkg_none", "c_none", "p_none", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert result is None
 
@@ -430,7 +438,7 @@ class TestAssignmentRepoGetCreativeById:
 
             session = env.get_session()
             repo = CreativeAssignmentRepository(session, "test_tenant")
-            result = repo.get_creative_by_id("c1", "p1")
+            result = repo.get_creative_by_id("c1", "p1", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert result is not None
         assert result.creative_id == "c1"
@@ -446,7 +454,7 @@ class TestAssignmentRepoGetCreativeById:
 
             session = env.get_session()
             repo = CreativeAssignmentRepository(session, "test_tenant")
-            result = repo.get_creative_by_id("c_owned", "p_other")
+            result = repo.get_creative_by_id("c_owned", "p_other", account_id=DEFAULT_TEST_ACCOUNT_ID)
 
         assert result is None
 
@@ -505,6 +513,7 @@ class TestAssignmentRepoCreate:
                 package_id=pkg.package_id,
                 creative_id="c1",
                 principal_id="p1",
+                account_id=creative.account_id,
                 weight=75,
             )
             session.flush()
@@ -529,6 +538,7 @@ class TestAssignmentRepoCreate:
                 package_id=pkg.package_id,
                 creative_id="c1",
                 principal_id="p1",
+                account_id=creative.account_id,
             )
             session.flush()
 
@@ -550,6 +560,7 @@ class TestAssignmentRepoDelete:
                 tenant_id=tenant.tenant_id,
                 creative_id=creative.creative_id,
                 principal_id=principal.principal_id,
+                account_id=creative.account_id,
                 media_buy_id=media_buy.media_buy_id,
                 package_id=pkg.package_id,
             )

@@ -24,6 +24,7 @@ from sqlalchemy import select
 from src.core.database.database_session import get_db_session
 from src.core.database.models import Creative as DBCreative
 from src.core.database.repositories.uow import CreativeUoW
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.creative_asset import build_assets, image_spec, named_format_assets, prompt_assets, text_spec
 from tests.harness import CreativeSyncEnv, Transport, assert_envelope
 from tests.helpers.creative_test_helpers import (
@@ -645,7 +646,7 @@ class TestGenerativeBuildUpdatePreserve:
 
         # Verify existing generative data is preserved in DB
         with CreativeUoW("test_tenant") as uow:
-            db_creative = uow.creatives.get_by_id("c_gen_07", "test_principal")
+            db_creative = uow.creatives.get_by_id("c_gen_07", "test_principal", account_id=DEFAULT_TEST_ACCOUNT_ID)
             assert db_creative is not None
             assert db_creative.data.get("generative_status") == "draft"
             assert db_creative.data.get("generative_context_id") == "ctx-test-123"

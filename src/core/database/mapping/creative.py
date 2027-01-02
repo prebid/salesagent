@@ -20,7 +20,7 @@ THE THREE FACTS, and why ``status`` is an override rather than either of the oth
 
 * **the buyer's asset** -- ``creative_id``, ``name``, the format identity, and the eleven
   pinned fields held in ``data``.
-* **seller state** -- ``tenant_id``, ``principal_id``, ``group_id``, ``strategy_id``, the four
+* **seller state** -- ``tenant_id``, ``principal_id``, ``account_id``, ``group_id``, ``strategy_id``, the four
   timestamps and ``approved_by``: the caller supplies them and the domain model never carries
   them.
 * **both, under one name** -- ``status``. The pin declares ``status`` on ``CreativeAsset`` and
@@ -83,6 +83,7 @@ class CreativeMapper(RowMapper[CreativeAssetRequest, CreativeRow]):
         {
             "tenant_id",
             "principal_id",
+            "account_id",
             "group_id",
             "strategy_id",
             "created_at",
@@ -173,6 +174,7 @@ class CreativeMapper(RowMapper[CreativeAssetRequest, CreativeRow]):
         identity: CreativeFormatIdentity,
         tenant_id: str,
         principal_id: str,
+        account_id: str,
         status: str,
         created_at: datetime,
         seller_document: Mapping[str, Any] | None = None,
@@ -190,9 +192,9 @@ class CreativeMapper(RowMapper[CreativeAssetRequest, CreativeRow]):
         spec), which is a lookup, not a translation. So the caller that has the registry does
         the projection and hands over the result.
 
-        THE FIVE REQUIRED KEYWORDS ARE THE ONES WHOSE ABSENCE IS ALWAYS A DEFECT -- a row
-        scoped to no tenant, owned by no principal, in no status, with no creation time, or
-        with no format identity. The five defaulted ones are columns a LATER lifecycle step
+        THE SIX REQUIRED KEYWORDS ARE THE ONES WHOSE ABSENCE IS ALWAYS A DEFECT -- a row
+        scoped to no tenant, owned by no principal, bound to no account, in no status, with no
+        creation time, or with no format identity. The five defaulted ones are columns a LATER lifecycle step
         writes (an approval, a group assignment, a strategy), and defaulting them is not the
         same leniency: the column is nullable because the state legitimately does not exist
         yet.
@@ -203,6 +205,7 @@ class CreativeMapper(RowMapper[CreativeAssetRequest, CreativeRow]):
             **self.identity_columns(identity),
             tenant_id=tenant_id,
             principal_id=principal_id,
+            account_id=account_id,
             status=status,
             data=self.blob_columns(obj, seller_document),
             created_at=created_at,

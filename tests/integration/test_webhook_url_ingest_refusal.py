@@ -78,6 +78,7 @@ from urllib.parse import urlsplit
 import pytest
 
 from src.core.errors.codes import CODE_TABLE
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.harness.media_buy_create import MediaBuyCreateEnv
 from tests.harness.media_buy_dual import MediaBuyDualEnv
 from tests.harness.transport import Transport
@@ -561,7 +562,9 @@ class TestSyncCreativesRefusedPushNotificationConfigUrl:
 
             with CreativeUoW(env._tenant_id) as uow:
                 assert uow.creatives is not None
-                persisted = uow.creatives.get_by_ids([creative_id], env._principal_id)
+                persisted = uow.creatives.get_by_ids(
+                    [creative_id], env._principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID
+                )
             assert persisted == [], (
                 f"a sync refused for its push_notification_config.url must apply no "
                 f"creative writes, found {[c.creative_id for c in persisted]}"

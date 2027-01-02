@@ -165,7 +165,7 @@ def ca_account(factory_session, ca_tenant, ca_principal):
 
 
 @pytest.fixture
-def ca_creatives(integration_db, ca_tenant, ca_principal):
+def ca_creatives(integration_db, ca_tenant, ca_principal, ca_account):
     """Create test creatives required for creative_assignments FK."""
     creative_ids = ["c_regress_1", "c_regress_2"]
     with get_db_session() as session:
@@ -182,6 +182,7 @@ def ca_creatives(integration_db, ca_tenant, ca_principal):
                     creative_id=cid,
                     tenant_id=ca_tenant["tenant_id"],
                     principal_id=ca_principal["principal_id"],
+                    account_id=ca_account,
                     name=f"Regression Creative {cid}",
                     data={
                         "url": "https://example.com/creative.jpg",

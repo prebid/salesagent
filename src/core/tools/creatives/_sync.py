@@ -15,7 +15,7 @@ from src.core.errors.details import CapabilityRefusalDetails, ValidationDetails
 from src.core.exceptions import AdCPCapabilityNotSupportedError, AdCPGoneError, AdCPSalesAgentError, adcp_error_for
 from src.core.format_resolver import seller_format_catalogue
 from src.core.helpers import enum_value, log_tool_activity
-from src.core.resolved_identity import AccountIdentity, ResolvedIdentity
+from src.core.resolved_identity import AccountIdentity
 from src.core.schemas import Format, SyncCreativeResult, SyncCreativesResponse
 from src.core.schemas.creative import SyncCreativeAsset, SyncCreativesRequest
 from src.core.tenant_context import TenantContext
@@ -77,7 +77,7 @@ def _sync_creatives_impl(
 def sync_creatives(
     req: SyncCreativesRequest,
     *,
-    identity: ResolvedIdentity,
+    identity: AccountIdentity,
     principal_id: str,
     tenant: TenantContext,
     assigned_by_caller: bool = False,
@@ -326,13 +326,17 @@ def sync_creatives(
                 # queued AI-review submit down with it (#1970).
                 with creative_repo.savepoint():
                     # Check if creative already exists (always check for upsert/patch behavior)
-                    # SECURITY: Must filter by principal_id to prevent cross-principal modification
+                    # SECURITY: Must filter by principal_id AND the request's account: another
+                    # principal's or account's creative with this id is another library's
+                    # (security.mdx v3.2.7 :280), never this sync's to change.
                     # Locked: a push uploading the creative holds the row until its enrichment
                     # is written, so this update starts from what the push wrote, never from a
                     # copy read before it (_upload_to_live_order).
                     existing_creative = None
                     if creative.creative_id:
-                        existing_creative = creative_repo.get_by_id(creative.creative_id, principal_id, lock=True)
+                        existing_creative = creative_repo.get_by_id(
+                            creative.creative_id, principal_id, account_id=identity.account.account_id, lock=True
+                        )
 
                     # The identity this item names, read ONCE: it is what the row stores and
                     # what an operator's review record names (``label``), whichever arm the
@@ -403,6 +407,7 @@ def sync_creatives(
                             all_formats=all_formats,
                             registry=registry,
                             principal_id=principal_id,
+                            account_id=identity.account.account_id,
                             incoming_identity=incoming_identity,
                         )
 
@@ -495,9 +500,9 @@ def sync_creatives(
             payload_creative_ids = {_get_field(c, "creative_id") for c in creatives}
             payload_creative_ids.discard(None)
 
-            # Query for existing creatives belonging to this tenant+principal
+            # Query for existing creatives of this principal on the request's account
             # that are NOT in the payload and NOT already archived
-            existing_creatives = creative_repo.list_by_principal(principal_id)
+            existing_creatives = creative_repo.list_by_principal(principal_id, account_id=identity.account.account_id)
 
             for db_creative in existing_creatives:
                 if db_creative.creative_id not in payload_creative_ids and db_creative.status != "archived":
@@ -505,7 +510,7 @@ def sync_creatives(
                     # non-paused packages "cannot be updated or deleted via delete_missing", and
                     # the error table answers INVALID_STATE. Refused per creative, unarchived.
                     try:
-                        _refuse_change_in_active_delivery(uow.media_buys, db_creative.creative_id, principal_id)
+                        _refuse_change_in_active_delivery(uow.media_buys, db_creative)
                     except AdCPGoneError as refusal:
                         failed_count += 1
                         results.append(_failed_sync_result(db_creative.creative_id, refusal))

@@ -3093,13 +3093,16 @@ class IntegrationEnv(BaseTestEnv):
         The same rows on e2e: the live server reads the shared database.
         """
         from src.core.database.models import MediaBuy
-        from src.core.database.repositories.account import AccountRepository
 
         media_buy = self.get_one(MediaBuy, media_buy_id=media_buy_id)
-        revoked = AccountRepository(self._session, media_buy.tenant_id).revoke_access(
-            media_buy.principal_id, media_buy.account_id
-        )
-        assert revoked, f"the principal of {media_buy_id!r} held no grant to account {media_buy.account_id!r}"
+        self.revoke_account_access(media_buy.principal_id, media_buy.account_id)
+
+    def revoke_account_access(self, principal_id: str, account_id: str) -> None:
+        """*principal_id* loses its grant to *account_id*. The same rows on e2e."""
+        from src.core.database.repositories.account import AccountRepository
+
+        revoked = AccountRepository(self._session, self._tenant_id).revoke_access(principal_id, account_id)
+        assert revoked, f"principal {principal_id!r} held no grant to account {account_id!r}"
         self._commit_factory_data()
 
     def buy_account_reference(self, media_buy_id: str) -> dict[str, str]:

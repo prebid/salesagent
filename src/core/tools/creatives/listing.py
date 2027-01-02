@@ -248,7 +248,7 @@ def _items_from_assets(assets: Any) -> list[CreativeItem] | None:
     return items or None
 
 
-def _assignments_block(assignments_by_creative: dict[str, list[DBCreativeAssignment]], creative_id: str) -> Assignments:
+def _assignments_block(assignments: list[DBCreativeAssignment]) -> Assignments:
     """The creative's package assignments in the shape the response schema declares.
 
     ``assignment_count`` is REQUIRED on the block (list-creatives-response.json), so a
@@ -257,10 +257,11 @@ def _assignments_block(assignments_by_creative: dict[str, list[DBCreativeAssignm
     ``assigned_date`` comes from the assignment row's own created_at, the only timestamp
     that records when the assignment was made.
     """
-    rows = assignments_by_creative.get(creative_id, [])
     return Assignments(
-        assignment_count=len(rows),
-        assigned_packages=[AssignedPackage(package_id=row.package_id, assigned_date=row.created_at) for row in rows],
+        assignment_count=len(assignments),
+        assigned_packages=[
+            AssignedPackage(package_id=row.package_id, assigned_date=row.created_at) for row in assignments
+        ],
     )
 
 
@@ -450,6 +451,11 @@ def _list_creatives_impl(
     # an anonymous caller; the ResolvedIdentity carries the principal by type.
     principal_id = identity.principal.principal_id
     tenant = identity.tenant
+    # The library is the account's (security.mdx v3.2.7 :280; sync_creatives.mdx :135, accepted
+    # creatives are "immediately visible to subsequent list_creatives calls from the same
+    # account"): a request naming an account reads that account's creatives, and one naming
+    # none reads every account the buyer holds a grant for, as get_media_buys does.
+    account_id = identity.account_id
 
     creatives = []
     total_count = 0
@@ -471,7 +477,7 @@ def _list_creatives_impl(
         format_ids = (
             [
                 key
-                for key, stored in uow.creatives.legacy_format_references(principal_id)
+                for key, stored in uow.creatives.legacy_format_references(principal_id, account_id=account_id)
                 if any(equivalent_formats(stored, wanted) for wanted in requested_format_ids)
             ]
             if requested_format_ids is not None
@@ -479,6 +485,7 @@ def _list_creatives_impl(
         )
         result = uow.creatives.get_by_principal(
             principal_id,
+            account_id=account_id,
             statuses=statuses,
             tags=tags,
             tags_any=tags_any,
@@ -502,9 +509,7 @@ def _list_creatives_impl(
         # include_assignments DEFAULTS TO TRUE (list-creatives-request.json), so the block
         # is built unless the buyer switched it off, and one query answers the whole page.
         assignments_by_creative = (
-            uow.creatives.assignments_by_creative([row.creative_id for row in db_creatives], principal_id)
-            if req.include_assignments is not False
-            else {}
+            uow.creatives.assignments_by_creative(db_creatives) if req.include_assignments is not False else {}
         )
 
         # Convert to schema objects
@@ -624,7 +629,7 @@ def _list_creatives_impl(
                 concept_name=_coerce_blob_scalar(
                     data_blob.get("concept_name"), "concept_name", log_context=row_log_context
                 ),
-                assignments=_assignments_block(assignments_by_creative, db_creative.creative_id)
+                assignments=_assignments_block(assignments_by_creative.get(db_creative, []))
                 if req.include_assignments is not False
                 else None,
                 # A requested snapshot is DECLINED, with the machine-readable reason the pin

@@ -14,6 +14,7 @@ from adcp.types import (
 )
 from adcp.webhooks import GeneratedTaskStatus
 
+from src.core.database.models import Creative
 from src.core.database.repositories.creative import CreativeRepository
 from src.core.exceptions import AdCPValidationError
 from src.core.schemas import CreativeFormatIdentity
@@ -331,7 +332,7 @@ def review_creatives(tenant_id, **kwargs):
             principal_name = uow.creatives.get_principal_name(creative.principal_id)
 
             # Get all media buy assignments for this creative
-            assignments = uow.assignments.get_by_creative(creative.creative_id)
+            assignments = uow.assignments.get_by_creative(creative)
 
             # Get media buy details for each assignment
             media_buys = []
@@ -434,24 +435,23 @@ def analyze(tenant_id, **kwargs):
 
 def _create_human_review_record(
     creative_repo: CreativeRepository,
+    creative: Creative,
     *,
-    creative_id: str,
-    tenant_id: str,
-    principal_id: str,
     reviewer_email: str,
     reason: str,
     is_override: bool,
     final_decision: str,
 ):
-    """Create and add a human CreativeReview record via the repository."""
+    """Create and add a human CreativeReview record of *creative* via the repository, on its whole key."""
     from src.core.database.models import CreativeReview
 
     review_id = f"review_{uuid.uuid4().hex[:12]}"
     human_review = CreativeReview(
         review_id=review_id,
-        creative_id=creative_id,
-        tenant_id=tenant_id,
-        principal_id=principal_id,
+        creative_id=creative.creative_id,
+        tenant_id=creative.tenant_id,
+        principal_id=creative.principal_id,
+        account_id=creative.account_id,
         reviewed_at=datetime.now(UTC),
         review_type="human",
         reviewer_email=reviewer_email,
@@ -546,16 +546,14 @@ def approve_creative(tenant_id, creative_id, **kwargs):
         creative = uow.creatives.require(uow.creatives.admin_get_by_id, creative_id)
 
         # Check if there was a prior AI review that disagreed
-        prior_ai_review = uow.creatives.get_prior_ai_review(creative_id)
+        prior_ai_review = uow.creatives.get_prior_ai_review(creative)
 
         # Check if this is a human override (AI recommended reject, human approved)
         is_override = bool(prior_ai_review and prior_ai_review.ai_decision in ["rejected", "reject"])
 
         _create_human_review_record(
             uow.creatives,
-            creative_id=creative_id,
-            tenant_id=tenant_id,
-            principal_id=creative.principal_id,
+            creative,
             reviewer_email=approved_by,
             reason="Human approval",
             is_override=is_override,
@@ -591,7 +589,7 @@ def approve_creative(tenant_id, creative_id, **kwargs):
         }
 
         # Check if this creative approval unblocks any media buys
-        assignments = uow.assignments.get_by_creative(creative_id)
+        assignments = uow.assignments.get_by_creative(creative)
         # Snapshot IDs as plain strings — ORM objects expire on session close (#1038).
         # Each buy once: a creative assigned to two packages of a buy has two assignments,
         # and the buy is executed, or the creative pushed to it, once with both packages.
@@ -732,16 +730,14 @@ def reject_creative(tenant_id, creative_id, **kwargs):
             return jsonify({"error": "Creative not found"}), 404
 
         # Check if there was a prior AI review that disagreed
-        prior_ai_review = uow.creatives.get_prior_ai_review(creative_id)
+        prior_ai_review = uow.creatives.get_prior_ai_review(creative)
 
         # Check if this is a human override (AI recommended approve, human rejected)
         is_override = bool(prior_ai_review and prior_ai_review.ai_decision in ["approved", "approve"])
 
         _create_human_review_record(
             uow.creatives,
-            creative_id=creative_id,
-            tenant_id=tenant_id,
-            principal_id=creative.principal_id,
+            creative,
             reviewer_email=rejected_by,
             reason=rejection_reason,
             is_override=is_override,
@@ -804,6 +800,8 @@ def reject_creative(tenant_id, creative_id, **kwargs):
 def _ai_review_creative(
     creative_id: str,
     tenant_id: str,
+    principal_id: str,
+    account_id: str,
     webhook_url: str | None = None,
     slack_webhook_url: str | None = None,
     principal_name: str | None = None,
@@ -820,6 +818,9 @@ def _ai_review_creative(
     Args:
         creative_id: Creative to review
         tenant_id: Tenant ID
+        principal_id: The creative's principal
+        account_id: The creative's account. With the principal, it names the one creative the
+            sync queued: another library may hold a creative with the same id.
         webhook_url: Optional webhook to call on completion
         slack_webhook_url: Optional Slack webhook for notifications
         principal_name: Principal name for Slack notification
@@ -841,13 +842,18 @@ def _ai_review_creative(
 
             # Run AI review
             ai_result = _ai_review_creative_impl(
-                tenant_id=tenant_id, creative_id=creative_id, db_session=uow.session, promoted_offering=None
+                tenant_id=tenant_id,
+                creative_id=creative_id,
+                principal_id=principal_id,
+                account_id=account_id,
+                db_session=uow.session,
+                promoted_offering=None,
             )
 
             logger.info(f"[AI Review Async] Review completed for {creative_id}: {ai_result['status']}")
 
             # Update creative status in database
-            creative = uow.creatives.admin_get_by_id(creative_id)
+            creative = uow.creatives.get_by_id(creative_id, principal_id, account_id=account_id)
 
             if creative:
                 creative.status = ai_result["status"]
@@ -892,7 +898,7 @@ def _ai_review_creative(
             # UoW auto-commits here
 
     if review.operator_message is not None:
-        _record_ai_review_failure(tenant_id, creative_id, review.operator_message)
+        _record_ai_review_failure(tenant_id, creative_id, principal_id, account_id, review.operator_message)
         return
 
     logger.info(f"[AI Review Async] Database updated for {creative_id}: status={ai_result['status']}")
@@ -927,7 +933,9 @@ def _ai_review_creative(
         logger.info(f"[AI Review Async] Webhook called for {creative_id}")
 
 
-def _record_ai_review_failure(tenant_id: str, creative_id: str, operator_message: str) -> None:
+def _record_ai_review_failure(
+    tenant_id: str, creative_id: str, principal_id: str, account_id: str, operator_message: str
+) -> None:
     """Park a creative whose AI review raised at ``pending_review``, with ``ai_review_error`` saying so.
 
     The review's failure is already logged; *operator_message* is the text it was answered
@@ -938,7 +946,7 @@ def _record_ai_review_failure(tenant_id: str, creative_id: str, operator_message
         with AdminCreativeUoW(tenant_id) as uow:
             assert uow.creatives is not None
 
-            creative = uow.creatives.admin_get_by_id(creative_id)
+            creative = uow.creatives.get_by_id(creative_id, principal_id, account_id=account_id)
 
             if creative:
                 creative.status = "pending_review"
@@ -981,17 +989,14 @@ def get_ai_review_status(task_id: str) -> dict:
 
 def _create_review_record(
     creative_repo: "CreativeRepository",
-    creative_id: str,
-    tenant_id: str,
+    creative: Creative,
     ai_result: dict,
-    principal_id: str | None = None,
 ):
     """Create a CreativeReview record from AI review result.
 
     Args:
         creative_repo: CreativeRepository instance (handles DB access)
-        creative_id: Creative ID
-        tenant_id: Tenant ID
+        creative: The reviewed creative; the record names its whole key
         ai_result: Result dict from AI review with keys:
             - status: "approved", "pending", or "rejected"
             - reason: Explanation from AI
@@ -999,7 +1004,6 @@ def _create_review_record(
             - confidence_score: Float 0.0-1.0
             - policy_triggered: Policy that was triggered
             - ai_recommendation: Optional AI recommendation if different from final
-        principal_id: Principal ID (required for composite FK to creatives)
     """
     from src.core.database.models import CreativeReview
 
@@ -1007,9 +1011,10 @@ def _create_review_record(
 
     review_record = CreativeReview(
         review_id=review_id,
-        creative_id=creative_id,
-        tenant_id=tenant_id,
-        principal_id=principal_id,
+        creative_id=creative.creative_id,
+        tenant_id=creative.tenant_id,
+        principal_id=creative.principal_id,
+        account_id=creative.account_id,
         reviewed_at=datetime.now(UTC),
         review_type="ai",
         reviewer_email=None,
@@ -1024,11 +1029,13 @@ def _create_review_record(
 
     creative_repo.create_review(review_record)
 
-    logger.debug(f"Created review record {review_id} for creative {creative_id}")
+    logger.debug(f"Created review record {review_id} for creative {creative.creative_id}")
 
 
-def _ai_review_creative_impl(tenant_id, creative_id, db_session=None, promoted_offering=None):
-    """Internal implementation: Run AI review and return dict result.
+def _ai_review_creative_impl(
+    tenant_id, creative_id, *, principal_id, account_id, db_session=None, promoted_offering=None
+):
+    """Internal implementation: Run AI review of the creative on its whole key and return dict result.
 
     When db_session is provided (e.g. from a caller's UoW), uses that session.
     When db_session is None (e.g. from Flask endpoint), creates its own UoW.
@@ -1054,6 +1061,8 @@ def _ai_review_creative_impl(tenant_id, creative_id, db_session=None, promoted_o
         return _ai_review_creative_impl_inner(
             tenant_id=tenant_id,
             creative_id=creative_id,
+            principal_id=principal_id,
+            account_id=account_id,
             db_session=db_session,
             promoted_offering=promoted_offering,
         )
@@ -1078,6 +1087,8 @@ def _ai_review_creative_impl(tenant_id, creative_id, db_session=None, promoted_o
 def _ai_review_creative_impl_inner(
     tenant_id,
     creative_id,
+    principal_id,
+    account_id,
     db_session,
     promoted_offering,
 ):
@@ -1136,7 +1147,7 @@ def _ai_review_creative_impl_inner(
                 "reason": "AI review unavailable - requires manual approval",
             }
 
-        creative = creative_repo.admin_get_by_id(creative_id)
+        creative = creative_repo.get_by_id(creative_id, principal_id, account_id=account_id)
 
         if not creative:
             return {"status": "pending_review", "error": "Creative not found", "reason": "Configuration error"}
@@ -1213,13 +1224,7 @@ def _ai_review_creative_impl_inner(
                 "confidence_score": confidence_score,
                 "policy_triggered": "sensitive_category",
             }
-            _create_review_record(
-                creative_repo,
-                creative_id,
-                tenant_id,
-                result_dict,
-                principal_id=creative.principal_id,
-            )
+            _create_review_record(creative_repo, creative, result_dict)
             # Record metrics
             record_ai_review(tenant_id=tenant_id, decision="pending_review", policy_triggered="sensitive_category")
             ai_review_confidence.labels(decision="pending_review").observe(confidence_score)
@@ -1238,13 +1243,7 @@ def _ai_review_creative_impl_inner(
                     "confidence_score": confidence_score,
                     "policy_triggered": "auto_approve",
                 }
-                _create_review_record(
-                    creative_repo,
-                    creative_id,
-                    tenant_id,
-                    result_dict,
-                    principal_id=creative.principal_id,
-                )
+                _create_review_record(creative_repo, creative, result_dict)
                 # Record metrics
                 record_ai_review(tenant_id=tenant_id, decision="approved", policy_triggered="auto_approve")
                 ai_review_confidence.labels(decision="approved").observe(confidence_score)
@@ -1259,13 +1258,7 @@ def _ai_review_creative_impl_inner(
                     "ai_recommendation": "approve",
                     "ai_reason": review_result.reason,
                 }
-                _create_review_record(
-                    creative_repo,
-                    creative_id,
-                    tenant_id,
-                    result_dict,
-                    principal_id=creative.principal_id,
-                )
+                _create_review_record(creative_repo, creative, result_dict)
                 # Record metrics
                 record_ai_review(
                     tenant_id=tenant_id, decision="pending_review", policy_triggered="low_confidence_approval"
@@ -1283,13 +1276,7 @@ def _ai_review_creative_impl_inner(
                     "confidence_score": confidence_score,
                     "policy_triggered": "auto_reject",
                 }
-                _create_review_record(
-                    creative_repo,
-                    creative_id,
-                    tenant_id,
-                    result_dict,
-                    principal_id=creative.principal_id,
-                )
+                _create_review_record(creative_repo, creative, result_dict)
                 # Record metrics
                 record_ai_review(tenant_id=tenant_id, decision="rejected", policy_triggered="auto_reject")
                 ai_review_confidence.labels(decision="rejected").observe(confidence_score)
@@ -1304,13 +1291,7 @@ def _ai_review_creative_impl_inner(
                     "ai_recommendation": "reject",
                     "ai_reason": review_result.reason,
                 }
-                _create_review_record(
-                    creative_repo,
-                    creative_id,
-                    tenant_id,
-                    result_dict,
-                    principal_id=creative.principal_id,
-                )
+                _create_review_record(creative_repo, creative, result_dict)
                 # Record metrics
                 record_ai_review(tenant_id=tenant_id, decision="pending_review", policy_triggered="uncertain_rejection")
                 ai_review_confidence.labels(decision="pending_review").observe(confidence_score)
@@ -1325,13 +1306,7 @@ def _ai_review_creative_impl_inner(
             "policy_triggered": "uncertain",
             "ai_reason": review_result.reason,
         }
-        _create_review_record(
-            creative_repo,
-            creative_id,
-            tenant_id,
-            result_dict,
-            principal_id=creative.principal_id,
-        )
+        _create_review_record(creative_repo, creative, result_dict)
         # Record metrics
         record_ai_review(tenant_id=tenant_id, decision="pending_review", policy_triggered="uncertain")
         ai_review_confidence.labels(decision="pending_review").observe(confidence_score)
@@ -1343,7 +1318,17 @@ def _ai_review_creative_impl_inner(
 @require_tenant_access()
 def ai_review_creative(tenant_id, creative_id, **kwargs):
     """Flask endpoint wrapper for AI review."""
-    result = _ai_review_creative_impl(tenant_id, creative_id)
+    # The route names the creative by creative_id alone, as every operator review route does;
+    # the review then runs on the whole key of the row that id reads.
+    with AdminCreativeUoW(tenant_id) as uow:
+        assert uow.creatives is not None
+        creative = uow.creatives.admin_get_by_id(creative_id)
+        key = (creative.principal_id, creative.account_id) if creative is not None else None
+    if key is None:
+        raise AIReviewUnavailable(
+            f"AI review of creative {creative_id}: Creative not found", details=("Creative not found",)
+        )
+    result = _ai_review_creative_impl(tenant_id, creative_id, principal_id=key[0], account_id=key[1])
 
     if "error" in result:
         raise AIReviewUnavailable(f"AI review of creative {creative_id}: {result['error']}", details=(result["error"],))

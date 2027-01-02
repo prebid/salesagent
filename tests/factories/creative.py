@@ -13,6 +13,7 @@ from src.core.database.repositories.creative import _identity_columns
 from src.core.format_resolver import creative_identity_of, find_format
 from src.core.schemas import CreativeFormatIdentity, Format, FormatId
 from src.core.schemas.creative import CreativeAssetRequest
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID, seed_default_account
 from tests.factories.core import ParentRow, ParentRowsFactory, TenantFactory
 
 from .creative_asset import build_assets, image_spec
@@ -283,6 +284,10 @@ class CreativeFactory(SQLAlchemyModelFactory):
     tenant_id = factory.LazyAttribute(lambda o: o.tenant.tenant_id)
     principal = factory.SubFactory(PrincipalFactory, tenant=factory.SelfAttribute("..tenant"))
     principal_id = factory.LazyAttribute(lambda o: o.principal.principal_id)
+    # The account whose request synced the creative, part of the key (security.mdx v3.2.7
+    # :284, "Bind on create"). The tenant's default account, the one the harness's requests
+    # name, as MediaBuyFactory does; the Account row is seeded because the key carries an FK.
+    account_id = factory.LazyAttribute(lambda o: seed_default_account(o.tenant_id))
 
     # Required fields
     name = factory.LazyAttribute(lambda o: f"Test Creative {o.creative_id}")
@@ -326,6 +331,17 @@ class CreativeFactory(SQLAlchemyModelFactory):
 
         approved = factory.Trait(status="approved")
 
+    @factory.post_generation
+    def grant_account_access(obj, create, extracted, **kwargs):  # noqa: N805 — factory_boy hook signature
+        """Let the creative's principal reach the default account it is on, as MediaBuyFactory does.
+
+        A request naming the account is resolved only for a principal holding a grant to it.
+        A creative on another account is left to the caller, who seeded that account.
+        """
+        if not create or extracted is False or obj.account_id != DEFAULT_TEST_ACCOUNT_ID:
+            return
+        seed_default_account(obj.tenant_id, obj.principal_id)
+
 
 def _lowest_package_id(media_buy: MediaBuy) -> str:
     """The package an assignment names in *media_buy*: its lowest package id.
@@ -344,7 +360,7 @@ class CreativeAssignmentFactory(ParentRowsFactory):
         exclude = ("creative", "media_buy")
 
     assignment_id = factory.Sequence(lambda n: f"assignment_{n:04d}")
-    creative = ParentRow(("tenant_id", "creative_id", "principal_id"), CreativeFactory)
+    creative = ParentRow(("tenant_id", "creative_id", "principal_id", "account_id"), CreativeFactory)
     media_buy = ParentRow(
         ("media_buy_id",), MediaBuyFactory, within="creative", derived={"package_id": _lowest_package_id}
     )

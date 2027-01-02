@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 import pytest
 
 from src.core.database.database_session import get_db_session
-from src.core.database.models import Creative, CreativeReview, Principal, Tenant
+from src.core.database.models import Account, Creative, CreativeReview, Principal, Tenant
 from src.core.database.queries import (
     get_ai_review_stats,
     get_creative_reviews,
@@ -25,6 +25,9 @@ from src.core.database.queries import (
 from tests.factories import stamp_format_identity
 from tests.factories.principal import plaintext_token_for
 from tests.utils.database_helpers import vhost_for
+
+#: The account each helper-built creative and its reviews are on: part of the creative's key.
+_ACCOUNT_ID = "acct_test"
 
 
 def _create_test_tenant_with_creative(session, tenant_id: str, creative_id: str):
@@ -54,12 +57,14 @@ def _create_test_tenant_with_creative(session, tenant_id: str, creative_id: str)
         platform_mappings={"mock": {"id": "test_advertiser"}},
     )
     session.add(principal)
+    session.add(Account(tenant_id=tenant_id, account_id=_ACCOUNT_ID, name="Test Account", status="active"))
     session.commit()
 
     creative = Creative(
         creative_id=creative_id,
         tenant_id=tenant_id,
         principal_id=principal_id,
+        account_id=_ACCOUNT_ID,
         name="Test Creative",
         status="pending",
         data={},
@@ -84,6 +89,7 @@ def test_get_creative_reviews_query(integration_db):
                 creative_id=creative_id,
                 tenant_id=tenant_id,
                 principal_id=f"principal_{tenant_id}",
+                account_id=_ACCOUNT_ID,
                 reviewed_at=datetime.now(UTC),
                 review_type="ai",
                 ai_decision="approve",
@@ -136,6 +142,7 @@ def test_get_creative_reviews_filters_by_review_type(integration_db):
                 creative_id=creative_id,
                 tenant_id=tenant_id,
                 principal_id=f"principal_{tenant_id}",
+                account_id=_ACCOUNT_ID,
                 reviewed_at=datetime.now(UTC),
                 review_type="ai" if i < 2 else "human",
                 ai_decision="approve" if i < 2 else None,
@@ -186,6 +193,7 @@ def test_get_creative_reviews_tenant_isolation(integration_db):
                     creative_id=shared_creative_id,
                     tenant_id=tenant_a,
                     principal_id=f"principal_{tenant_a}",
+                    account_id=_ACCOUNT_ID,
                     reviewed_at=datetime.now(UTC),
                     review_type="ai",
                     ai_decision="approve",
@@ -205,6 +213,7 @@ def test_get_creative_reviews_tenant_isolation(integration_db):
                     creative_id=shared_creative_id,
                     tenant_id=tenant_b,
                     principal_id=f"principal_{tenant_b}",
+                    account_id=_ACCOUNT_ID,
                     reviewed_at=datetime.now(UTC),
                     review_type="human",
                     ai_decision=None,
@@ -254,6 +263,7 @@ def test_get_creative_with_latest_review_tenant_isolation(integration_db):
                 creative_id=shared_creative_id,
                 tenant_id=tenant_a,
                 principal_id=f"principal_{tenant_a}",
+                account_id=_ACCOUNT_ID,
                 reviewed_at=datetime.now(UTC),
                 review_type="ai",
                 ai_decision="approve",
@@ -272,6 +282,7 @@ def test_get_creative_with_latest_review_tenant_isolation(integration_db):
                 creative_id=shared_creative_id,
                 tenant_id=tenant_b,
                 principal_id=f"principal_{tenant_b}",
+                account_id=_ACCOUNT_ID,
                 reviewed_at=datetime.now(UTC),
                 review_type="human",
                 ai_decision=None,

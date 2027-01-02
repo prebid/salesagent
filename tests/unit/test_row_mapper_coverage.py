@@ -27,6 +27,7 @@ _OWNED = frozenset(
     {
         "tenant_id",
         "principal_id",
+        "account_id",
         "group_id",
         "strategy_id",
         "created_at",

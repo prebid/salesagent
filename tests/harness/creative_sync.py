@@ -85,6 +85,7 @@ from src.core.creative_agent_registry import (
 )
 from src.core.schemas import Format, FormatId, SyncCreativesRequest, SyncCreativesResponse
 from tests.e2e.webhook_capture_service import PEER_BUILD_TOOL, PEER_PREVIEW_TOOL
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.mint import mint
 from tests.harness._base import IntegrationEnv
 from tests.harness._mixins import AdServerRecordMixin
@@ -605,7 +606,8 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
         self.ai_review_commit_observations[kwargs["creative_id"]] = self._committed_creative_fingerprint(
             creative_id=kwargs["creative_id"],
             tenant_id=kwargs["tenant_id"],
-            principal_id=kwargs["principal_name"],
+            principal_id=kwargs["principal_id"],
+            account_id=kwargs["account_id"],
         )
         return MagicMock()
 
@@ -632,7 +634,7 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
         return dict(self.ai_review_commit_observations)
 
     def _committed_creative_fingerprint(
-        self, *, creative_id: str, tenant_id: str, principal_id: str
+        self, *, creative_id: str, tenant_id: str, principal_id: str, account_id: str
     ) -> tuple[str, str] | None:
         """The creative as a SEPARATE connection sees it, or None if not committed.
 
@@ -645,7 +647,9 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
         from src.core.database.repositories.creative import CreativeRepository
 
         with self._independent_session() as independent_session:
-            row = CreativeRepository(independent_session, tenant_id).get_by_id(creative_id, principal_id)
+            row = CreativeRepository(independent_session, tenant_id).get_by_id(
+                creative_id, principal_id, account_id=account_id
+            )
             return None if row is None else creative_fingerprint(row)
 
     def committed_creative_fingerprints(self) -> dict[str, tuple[str, str]]:
@@ -660,7 +664,9 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
         with self._independent_session() as session:
             return {
                 row.creative_id: creative_fingerprint(row)
-                for row in CreativeRepository(session, self._tenant_id).list_by_principal(self._principal_id)
+                for row in CreativeRepository(session, self._tenant_id).list_by_principal(
+                    self._principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID
+                )
             }
 
     # --- the workflow-step / assignment oracle (GH #2002) ---
@@ -880,7 +886,9 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
         from src.core.database.repositories.creative import CreativeRepository
 
         with self._independent_session() as session:
-            rows = CreativeRepository(session, self._tenant_id).list_by_principal(self._principal_id)
+            rows = CreativeRepository(session, self._tenant_id).list_by_principal(
+                self._principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID
+            )
             return sorted(row.creative_id for row in rows if _has_ai_review_outcome(row))
 
     def committed_ai_review(self, creative_id: str) -> CommittedAIReview:
@@ -894,7 +902,9 @@ class CreativeSyncEnv(AdServerRecordMixin, GamSellerMixin, AdminOperatorMixin, P
         from src.core.database.repositories.creative import CreativeRepository
 
         with self._independent_session() as session:
-            row = CreativeRepository(session, self._tenant_id).get_by_id(creative_id, self._principal_id)
+            row = CreativeRepository(session, self._tenant_id).get_by_id(
+                creative_id, self._principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID
+            )
             if row is None:
                 return CommittedAIReview(status=None, verdict=None)
             data = row.data if isinstance(row.data, dict) else {}

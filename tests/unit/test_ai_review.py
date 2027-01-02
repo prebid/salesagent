@@ -115,7 +115,9 @@ class TestAIReviewCreative:
             confidence="high",
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         assert result["status"] == "approved"
         assert result["confidence"] == "high"
@@ -141,7 +143,9 @@ class TestAIReviewCreative:
             confidence="medium",  # 0.6 < 0.9
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         assert result["status"] == "pending_review"
         assert result["confidence"] == "medium"
@@ -174,7 +178,9 @@ class TestAIReviewCreative:
             confidence="high",
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         assert result["status"] == "pending_review"
         assert result["policy_triggered"] == "sensitive_category"
@@ -199,7 +205,9 @@ class TestAIReviewCreative:
             confidence="low",  # 0.3 < 0.9 threshold
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         # Note: With confidence=low (0.3), it's < 0.9 threshold, so it goes to pending for human review
         assert result["status"] == "pending_review"
@@ -224,7 +232,9 @@ class TestAIReviewCreative:
             confidence="medium",  # 0.6 < 0.9
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         assert result["status"] == "pending_review"
         assert result["confidence"] == "medium"
@@ -253,7 +263,9 @@ class TestAIReviewCreative:
             confidence="medium",
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         assert result["status"] == "pending_review"
         assert result["policy_triggered"] == "uncertain"
@@ -271,7 +283,9 @@ class TestAIReviewCreative:
         mock_factory.build.return_value = None
         mock_factory_class.return_value = mock_factory
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         assert result["status"] == "pending_review"
         assert result["error"] == "AI not configured"
@@ -306,7 +320,9 @@ class TestAIReviewCreative:
             confidence="high",
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         expected = TenantAIConfig(provider="anthropic", model="claude-x", api_key="tenant-key")
         mock_factory.build.assert_called_once_with(expected)
@@ -324,7 +340,9 @@ class TestAIReviewCreative:
         mock_factory.build.return_value = MagicMock()
         mock_factory_class.return_value = mock_factory
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         assert result["status"] == "pending_review"
         assert result["error"] == "Creative review criteria not configured"
@@ -345,7 +363,9 @@ class TestAIReviewCreative:
 
         mock_review_async.side_effect = AIProviderError("ModelHTTPError: API rate limit exceeded")
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         assert result["status"] == "pending_review"
         assert result["error"].startswith("AI review failed. The details have been logged (reference ")
@@ -371,7 +391,9 @@ class TestAIReviewCreative:
             confidence="high",  # Exactly 0.9
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         # At 0.90, should auto-approve (>= threshold)
         assert result["status"] == "approved"
@@ -397,7 +419,9 @@ class TestAIReviewCreative:
             confidence="medium",  # 0.6 < 0.9
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         # Below 0.90, should require human review
         assert result["status"] == "pending_review"
@@ -426,7 +450,9 @@ class TestAIReviewCreative:
             confidence="low",  # 0.3
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         # At 0.30 with threshold 0.30, should auto-reject (>= threshold)
         assert result["status"] == "rejected"
@@ -455,7 +481,9 @@ class TestAIReviewCreative:
             confidence="high",
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         assert result["status"] == "pending_review"
         assert result["policy_triggered"] == "sensitive_category"
@@ -483,7 +511,9 @@ class TestAIReviewCreative:
             confidence="high",
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         assert result["status"] == "pending_review"
         assert result["policy_triggered"] == "sensitive_category"
@@ -511,7 +541,9 @@ class TestAIReviewCreative:
             confidence="high",
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         # Should still work, just no category detection
         assert result["status"] == "approved"
@@ -533,7 +565,9 @@ class TestAIReviewCreative:
         session.commit = Mock()
         session.close = Mock()
 
-        result = _ai_review_creative_impl("nonexistent_tenant", "test_creative_123", db_session=session)
+        result = _ai_review_creative_impl(
+            "nonexistent_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=session
+        )
 
         assert result["status"] == "pending_review"
         assert result["error"] == "Tenant not found"
@@ -570,7 +604,9 @@ class TestAIReviewCreative:
         session.commit = Mock()
         session.close = Mock()
 
-        result = _ai_review_creative_impl("test_tenant", "nonexistent_creative", db_session=session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "nonexistent_creative", principal_id="p1", account_id="acc1", db_session=session
+        )
 
         assert result["status"] == "pending_review"
         assert result["error"] == "Creative not found"
@@ -598,7 +634,9 @@ class TestAIReviewCreative:
             confidence="high",
         )
 
-        result = _ai_review_creative_impl("test_tenant", "test_creative_123", db_session=mock_db_session)
+        result = _ai_review_creative_impl(
+            "test_tenant", "test_creative_123", principal_id="p1", account_id="acc1", db_session=mock_db_session
+        )
 
         # Should use default thresholds (0.90 for approve)
         assert result["status"] == "approved"

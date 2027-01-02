@@ -206,6 +206,7 @@ def _validate_creatives_before_adapter_call(
     principal_id: str,
     session: "Session",
     *,
+    account_id: str,
     stored: "Mapping[str, DBMediaPackage] | None",
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """Validate all creatives have required fields BEFORE calling adapter.
@@ -219,11 +220,12 @@ def _validate_creatives_before_adapter_call(
         packages: List of Package objects with creative_ids
         tenant_id: Tenant ID for database lookup
         principal_id: Owning principal — the creatives PK is composite
-            (creative_id, tenant_id, principal_id), so the existence gate must
-            match the full key: another principal's creative resolves to
-            "not found" (uniform, no field leak) instead of passing the gate
-            on their row and violating the composite FK on assignment insert.
+            (creative_id, tenant_id, principal_id, account_id), so the existence gate
+            must match the full key: another principal's or account's creative resolves
+            to "not found" (uniform, no field leak) instead of passing the gate on their
+            row and violating the composite FK on assignment insert.
         session: SQLAlchemy session (from UoW).
+        account_id: The buy's account, whose creatives alone it may carry.
         stored: each stored package's row by package id, or None on create
             (:func:`_package_creatives`).
 
@@ -242,8 +244,10 @@ def _validate_creatives_before_adapter_call(
         # No creatives to validate
         return {}
 
-    # Fetch all creatives in one principal-scoped query
-    creatives_list = CreativeRepository(session, tenant_id).get_by_ids(list(all_creative_ids), principal_id)
+    # Fetch all creatives in one query scoped to the principal and the buy's account
+    creatives_list = CreativeRepository(session, tenant_id).get_by_ids(
+        list(all_creative_ids), principal_id, account_id=account_id
+    )
 
     # Referenced creative_ids that don't exist are rejected up front so BOTH
     # approval paths fail identically before anything is persisted (the pending
@@ -695,6 +699,8 @@ def _pre_validate_package_creatives(
     principal_id: str,
     ctx_manager: Any,
     step: Any,
+    *,
+    account_id: str,
 ) -> dict[CarrierKey, CreativeToTraffic]:
     """Run pre-adapter creative validation inside its own UoW, and return the creatives it read.
 
@@ -713,7 +719,7 @@ def _pre_validate_package_creatives(
             assert pre_validate_uow.session is not None
             # On create the buy is being booked now: its products' contracts are the booked ones.
             return _validate_creatives_before_adapter_call(
-                packages, tenant_id, principal_id, session=pre_validate_uow.session, stored=None
+                packages, tenant_id, principal_id, session=pre_validate_uow.session, account_id=account_id, stored=None
             )
     except AdCPSalesAgentError:
         # Validation failed - creative validation errors already logged

@@ -612,6 +612,7 @@ def _validate_creatives_for_assignment(
     *,
     uow: "MediaBuyUoW",
     principal_id: str,
+    account_id: str,
     product: "DBProduct | None",
     contract: "FormatContract | None",
     field: str,
@@ -648,6 +649,8 @@ def _validate_creatives_for_assignment(
         creative_ids: Creative IDs referenced by the package update.
         uow: Tenant-scoped unit of work exposing ``creatives``.
         principal_id: The requesting buyer's principal (from ResolvedIdentity).
+        account_id: The account the request names, which the buy is on: only its creatives
+            are assignable.
         product: The package's product ORM record (or ``None`` if the package
             has no resolvable product, in which case the format check is skipped).
         contract: The format contract the package was booked on, set whenever
@@ -660,7 +663,7 @@ def _validate_creatives_for_assignment(
             product's name, then the product_id).
 
     Raises:
-        AdCPCreativeNotFoundError: If any creative_id is not owned by this principal.
+        AdCPCreativeNotFoundError: If any creative_id is not owned by this principal on this account.
         AdCPGoneError: If any creative is in a terminal (``error``/``rejected``) state.
         AdCPValidationError: If any creative's format is not one the product declares.
     """
@@ -669,9 +672,9 @@ def _validate_creatives_for_assignment(
 
     requested_ids = list(dict.fromkeys(creative_ids))  # de-dup, preserve order
 
-    # (a) Existence — principal-scoped multi-get via repository.
+    # (a) Existence — principal- and account-scoped multi-get via repository.
     assert uow.creatives is not None, "MediaBuyUoW.creatives required for creative validation"
-    creatives_list = uow.creatives.get_by_ids(requested_ids, principal_id)
+    creatives_list = uow.creatives.get_by_ids(requested_ids, principal_id, account_id=account_id)
     found_by_id = {c.creative_id: c for c in creatives_list}
     missing_ids = [cid for cid in requested_ids if cid not in found_by_id]
     if missing_ids:
@@ -1292,6 +1295,7 @@ def _update_media_buy_impl(
                             pkg_update.creative_ids,
                             uow=uow,
                             principal_id=principal_id,
+                            account_id=identity.account.account_id,
                             product=product,
                             contract=contract,
                             field=package_field_path("creative_ids", pkg_index),
@@ -1312,6 +1316,7 @@ def _update_media_buy_impl(
                                 package_id=pkg_update.package_id,
                                 creative_id=creative_id,
                                 principal_id=principal_id,
+                                account_id=identity.account.account_id,
                             )
 
                         # If media buy was approved (approved_at set) but is in draft status
@@ -1460,6 +1465,7 @@ def _update_media_buy_impl(
                             [ca.creative_id for ca in pkg_update.creative_assignments],
                             uow=uow,
                             principal_id=principal_id,
+                            account_id=identity.account.account_id,
                             product=ca_product,
                             contract=ca_contract,
                             field=package_field_path("creative_assignments", pkg_index),
@@ -1507,15 +1513,16 @@ def _update_media_buy_impl(
                             weight = ca.weight
                             placement_ids = ca.placement_ids
 
-                            # Find or create assignment record. principal_id is part of
-                            # the match key: the same creative_id can exist under two
-                            # principals (composite creatives PK), and the create branch
-                            # below inserts under the requester's principal.
+                            # Find or create assignment record. The principal and the account
+                            # are part of the match key: the same creative_id can exist in two
+                            # libraries (composite creatives PK), and the create branch below
+                            # inserts under the requester's principal and account.
                             db_assignment = uow.assignments.get_existing(
                                 actual_media_buy_id,
                                 pkg_update.package_id,
                                 creative_id,
                                 principal_id,
+                                account_id=identity.account.account_id,
                             )
 
                             if db_assignment:
@@ -1533,6 +1540,7 @@ def _update_media_buy_impl(
                                     package_id=pkg_update.package_id,
                                     creative_id=creative_id,
                                     principal_id=principal_id,
+                                    account_id=identity.account.account_id,
                                     weight=int(weight) if weight is not None else 100,
                                     # adcp#208: placement-specific targeting
                                     placement_ids=placement_ids,

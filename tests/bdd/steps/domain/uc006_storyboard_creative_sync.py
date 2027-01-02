@@ -58,6 +58,7 @@ from tests.bdd.steps.domain.uc006_sync_creatives import (
 )
 from tests.bdd.steps.generic._account_resolution import ensure_tenant_principal
 from tests.bdd.steps.generic._dispatch import read_back
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.factories.creative import format_option_ref_for_scope
 from tests.factories.creative_asset import (
     build_assets,
@@ -673,7 +674,7 @@ def then_format_id_roundtrips_verbatim(ctx: dict) -> None:
     # ── REDUNDANT in-process check (localizes a wire/DB disagreement) ──────
     session = env.get_session()
     repo = CreativeRepository(session, env._tenant_id)
-    db_creative = repo.get_by_id(first.creative_id, env._principal_id)
+    db_creative = repo.get_by_id(first.creative_id, env._principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID)
     assert db_creative is not None, f"Creative {first.creative_id!r} not found in DB after sync"
     # The row keeps the buyer's reference VERBATIM in ``legacy_format_id``; ``assertion`` is
     # that reference, which is the half this step grades. The canonical comparison key beside

@@ -34,6 +34,7 @@ import pytest
 
 from src.core.schemas import AssetStatus
 from src.core.tools.media_buy_create import push_creative_to_existing_buy
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.media_buy_approval import uploadable_creative
 
@@ -117,7 +118,7 @@ def _persisted_creative_data(tenant_id: str, creative_id: str, principal_id: str
 
     with CreativeUoW(tenant_id) as uow:
         assert uow.creatives is not None
-        row = uow.creatives.get_by_id(creative_id, principal_id)
+        row = uow.creatives.get_by_id(creative_id, principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID)
         assert row is not None, "the seeded creative row is missing"
         return dict(row.data or {})
 

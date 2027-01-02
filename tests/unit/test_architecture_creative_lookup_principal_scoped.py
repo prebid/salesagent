@@ -1,4 +1,4 @@
-"""Guard: buyer-path creative lookups must be principal-scoped.
+"""Guard: buyer-path creative lookups must be principal- and account-scoped.
 
 Disease pattern (PR #1430 review, cross-principal FK-500/leak; guard
 extended in the #1430 re-review round): the creatives PK is composite ``(creative_id, tenant_id,
@@ -14,7 +14,9 @@ AND every module under ``src/core/tools/``:
    (``Creative``, ``CreativeReview``, ``CreativeAssignment``, under ANY import
    alias such as ``DBCreative``/``CreativeModel``/``DBAssignment``) that
    compares ``creative_id`` (via ``==``, ``filter_by`` kwargs, or ``.in_()``)
-   without also comparing ``principal_id`` **in the same query chain**
+   without also comparing ``principal_id`` AND ``account_id`` **in the same query chain**
+   (the creatives PK gained ``account_id``: a creative is bound to the account that synced
+   it, security.mdx v3.2.7 :284, so a lookup missing it reads another account's library)
    (per-QUERY granularity: a scoped query cannot credit an unscoped sibling
    in the same function).
 
@@ -40,9 +42,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _CREATIVE_REPO = _REPO_ROOT / "src" / "core" / "database" / "repositories" / "creative.py"
 _TOOLS_DIR = _REPO_ROOT / "src" / "core" / "tools"
 
-# ORM models whose PK/FK carries principal_id — lookups by creative_id on any
-# of them are principal-ambiguous unless the query also pins principal_id.
+# ORM models whose PK/FK carries principal_id and account_id — lookups by creative_id on
+# any of them are ambiguous unless the query also pins both.
 _CREATIVE_MODELS = {"Creative", "CreativeReview", "CreativeAssignment"}
+
+_OWNER_COLUMNS = {"principal_id", "account_id"}
 
 _ADMIN_REPO_METHODS = {"admin_get_by_id", "admin_get_by_ids", "admin_list_all"}
 
@@ -52,12 +56,6 @@ _ADMIN_REPO_METHODS = {"admin_get_by_id", "admin_get_by_ids", "admin_list_all"}
 _QUERY_ALLOWLIST: set[tuple[str, str]] = {
     ("src/core/database/repositories/creative.py", "admin_get_by_id"),
     ("src/core/database/repositories/creative.py", "admin_get_by_ids"),
-    # CreativeReview lookup; callers are the admin AI-review blueprint + the
-    # GATE-PUSH flow. Naming drift (no admin_ prefix) — rename is a follow-up.
-    ("src/core/database/repositories/creative.py", "get_prior_ai_review"),
-    # CreativeAssignmentRepository: tenant-scoped assignment reads for the
-    # admin surface (creative approval fan-out).
-    ("src/core/database/repositories/creative.py", "get_by_creative"),
 }
 
 # Explicit allowlist for the ADMIN-CALL detector: tools-layer functions that
@@ -218,7 +216,7 @@ def _function_at(funcs: list, lineno: int) -> str:
 
 
 def find_unscoped_creative_queries(tree: ast.Module) -> list[tuple[int, str]]:
-    """Return (lineno, description) per QUERY comparing creative_id without principal_id."""
+    """Return (lineno, description) per QUERY comparing creative_id without principal_id and account_id."""
     aliases = _model_aliases(tree)
     funcs = _enclosing_function_map(tree)
     violations: list[tuple[int, str]] = []
@@ -247,7 +245,7 @@ def find_unscoped_creative_queries(tree: ast.Module) -> list[tuple[int, str]]:
         if not (select_call.args and isinstance(select_call.args[0], ast.Name) and select_call.args[0].id in aliases):
             continue
         compared = _attrs_compared_in_chain(parts, aliases)
-        if "creative_id" in compared and "principal_id" not in compared:
+        if "creative_id" in compared and not _OWNER_COLUMNS <= compared:
             func_name = _function_at(funcs, select_call.lineno)
             violations.append((select_call.lineno, func_name))
     return violations
@@ -285,8 +283,9 @@ class TestCreativeLookupPrincipalScoped:
             _QUERY_ALLOWLIST,
             fix_hint=(
                 "Creative-family lookups comparing creative_id must ALSO compare principal_id "
-                "in the SAME query (composite PK — tenant-only matching enables the "
-                "cross-principal FK-500/leak, PR #1430 review). "
+                "and account_id in the SAME query (composite PK — tenant-only matching enables "
+                "the cross-principal FK-500/leak, PR #1430 review, and principal-only matching "
+                "reads another account's library, #2924). "
                 "Admin-by-design lookups belong in _QUERY_ALLOWLIST (shrink-only)."
             ),
         )
@@ -356,10 +355,11 @@ class TestDetectorMetaTests:
         """A principal-scoped query must NOT credit an unscoped sibling in the same function."""
         tree = ast.parse(
             "from src.core.database.models import Creative\n"
-            "def two_queries(session, cid, tid, pid):\n"
+            "def two_queries(session, cid, tid, pid, aid):\n"
             "    scoped = session.scalars(select(Creative).where(\n"
             "        Creative.tenant_id == tid,\n"
             "        Creative.principal_id == pid,\n"
+            "        Creative.account_id == aid,\n"
             "        Creative.creative_id == cid,\n"
             "    )).first()\n"
             "    unscoped = session.scalars(select(Creative).where(\n"
@@ -374,11 +374,12 @@ class TestDetectorMetaTests:
     def test_detector_passes_scoped_and_non_creative_models(self):
         tree = ast.parse(
             "from src.core.database.models import Creative\n"
-            "def get_thing(self, creative_id, principal_id):\n"
+            "def get_thing(self, creative_id, principal_id, account_id):\n"
             "    return self._session.scalars(select(Creative).where(\n"
             "        Creative.tenant_id == self._tenant_id,\n"
             "        Creative.creative_id == creative_id,\n"
             "        Creative.principal_id == principal_id,\n"
+            "        Creative.account_id == account_id,\n"
             "    )).first()\n"
             "def other_model(session, x):\n"
             "    return session.scalars(select(Product).where(Product.creative_id == x)).all()\n"
@@ -413,14 +414,15 @@ class TestDetectorMetaTests:
 
     @pytest.mark.arch_guard
     def test_detector_merges_accumulated_principal_scope(self):
-        """principal_id pinned in a LATER accumulation statement scopes the whole
-        query — the merged grading must not flag it (no false positive)."""
+        """principal_id and account_id pinned in LATER accumulation statements scope the
+        whole query — the merged grading must not flag it (no false positive)."""
         tree = ast.parse(
             "from src.core.database.models import Creative\n"
-            "def accumulate(session, tid, pid, ids):\n"
+            "def accumulate(session, tid, pid, aid, ids):\n"
             "    stmt = select(Creative).filter_by(tenant_id=tid)\n"
             "    stmt = stmt.where(Creative.creative_id.in_(ids))\n"
             "    stmt = stmt.where(Creative.principal_id == pid)\n"
+            "    stmt = stmt.where(Creative.account_id == aid)\n"
             "    return session.scalars(stmt).all()\n"
         )
         assert find_unscoped_creative_queries(tree) == []

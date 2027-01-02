@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from googleads.ad_manager import AdManagerClient as _AD_MANAGER_CLIENT
 
 from src.core.security.outbound_http import send as _send
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.harness._realize import E2EUnsupportedSetup, e2e_unsupported, realize_e2e
 from tests.helpers.gam_client import (
     GAM_REPORT_DOWNLOAD_TARGET,
@@ -887,7 +888,7 @@ class GamSellerMixin:
 
         with AdminCreativeUoW(self._tenant_id) as uow:
             assert uow.creatives is not None
-            creative = uow.creatives.get_by_id(creative_id, principal_id)
+            creative = uow.creatives.get_by_id(creative_id, principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID)
             assert creative is not None, f"creative {creative_id} is not stored for principal {principal_id}"
             creative.status = "pending_review"
             creative.updated_at = datetime.now(UTC)

@@ -72,6 +72,7 @@ import uuid
 
 import pytest
 
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.harness.transport import Transport
 from tests.integration.property_list_helpers import enforce_egress_policy
 
@@ -220,7 +221,9 @@ class TestRefusedCreativeAgentUrlOnTheWire:
 
             with CreativeUoW(env._tenant_id) as uow:
                 assert uow.creatives is not None
-                persisted = uow.creatives.get_by_ids([creative_id], env._principal_id)
+                persisted = uow.creatives.get_by_ids(
+                    [creative_id], env._principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID
+                )
             assert persisted == [], (
                 "a sync refused for its format_id.agent_url must apply no creative writes, "
                 f"found {[c.creative_id for c in persisted]}"

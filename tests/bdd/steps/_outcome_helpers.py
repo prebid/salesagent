@@ -14,6 +14,7 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 from tests.harness.transport import TransportResult
 
 if TYPE_CHECKING:
@@ -500,7 +501,7 @@ def stored_creative_column(ctx: dict, creative_id: str, column: str) -> Any:
     assert tenant is not None and principal is not None, "No tenant/principal in ctx — conftest must seed them"
     with CreativeUoW(tenant.tenant_id) as uow:
         assert uow.creatives is not None
-        row = uow.creatives.get_by_id(creative_id, principal.principal_id)
+        row = uow.creatives.get_by_id(creative_id, principal.principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID)
         assert row is not None, f"no creative {creative_id!r} was stored for principal {principal.principal_id!r}"
         return getattr(row, column)
 
@@ -537,7 +538,10 @@ def assert_sync_entry_refused_and_not_stored(
     # access, which would surface as a DetachedInstanceError instead of this assertion.
     with CreativeUoW(ctx["tenant"].tenant_id) as uow:
         assert uow.creatives is not None
-        stored = {c.creative_id for c in uow.creatives.list_by_principal(ctx["principal"].principal_id)}
+        stored = {
+            c.creative_id
+            for c in uow.creatives.list_by_principal(ctx["principal"].principal_id, account_id=DEFAULT_TEST_ACCOUNT_ID)
+        }
     assert creative_id not in stored, f"the seller refused {creative_id!r} on the wire but STORED it anyway"
 
 

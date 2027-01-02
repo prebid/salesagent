@@ -26,6 +26,7 @@ from __future__ import annotations
 import pytest
 
 from src.core.database.repositories.uow import CreativeUoW
+from tests.factories.account import DEFAULT_TEST_ACCOUNT_ID
 
 TENANT_ID = "tenant-effect-boundary"
 PRINCIPAL_ID = "principal-effect-boundary"
@@ -98,7 +99,7 @@ class TestAfterCommitEffectBoundary:
         def effect() -> None:
             with CreativeUoW(TENANT_ID) as inner:
                 assert inner.creatives is not None
-                read_back.append(inner.creatives.list_by_principal(PRINCIPAL_ID))
+                read_back.append(inner.creatives.list_by_principal(PRINCIPAL_ID, account_id=DEFAULT_TEST_ACCOUNT_ID))
 
         with CreativeUoW(TENANT_ID) as uow:
             assert uow.creatives is not None

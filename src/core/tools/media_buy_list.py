@@ -666,19 +666,24 @@ def _fetch_creative_approvals(
     if not assignments:
         return {}
 
-    # Fetch all referenced creatives in one principal-scoped query. The map is
-    # keyed by bare creative_id, but the creatives PK is composite (creative_id,
-    # tenant_id, principal_id) — a tenant-only load could resolve a colliding id
-    # to ANOTHER principal's row and show their approval status to this buyer.
-    creative_ids = [a.creative_id for a in assignments]
+    # Fetch the referenced creatives scoped to the principal and to each assignment's account
+    # (a buy's, and so its creatives'). The creatives PK is composite (creative_id, tenant_id,
+    # principal_id, account_id) — a load by bare creative_id could resolve a colliding id to
+    # ANOTHER library's row and show its approval status to this buyer.
+    creative_ids_by_account: dict[str, list[str]] = {}
+    for assignment in assignments:
+        creative_ids_by_account.setdefault(assignment.account_id, []).append(assignment.creative_id)
+    repo = CreativeRepository(session, tenant_id)
     creatives = {
-        c.creative_id: c for c in CreativeRepository(session, tenant_id).get_by_ids(creative_ids, principal_id)
+        (c.account_id, c.creative_id): c
+        for account_id, creative_ids in creative_ids_by_account.items()
+        for c in repo.get_by_ids(creative_ids, principal_id, account_id=account_id)
     }
 
     # Build approval objects grouped by (media_buy_id, package_id)
     result: dict[tuple[str, str], list[CreativeApproval]] = {}
     for assignment in assignments:
-        creative = creatives.get(assignment.creative_id)
+        creative = creatives.get((assignment.account_id, assignment.creative_id))
         if creative is None:
             continue
 

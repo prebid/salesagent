@@ -3,16 +3,22 @@
 Core invariant: every query includes tenant_id in the WHERE clause. The tenant_id
 is set at construction time and injected into all queries automatically.
 
+A creative's key is ``(creative_id, tenant_id, principal_id, account_id)``: it belongs to the
+account whose request synced it (security.mdx v3.2.7 :284, "Bind on create"). So every
+buyer-path read and write here takes the account as well as the principal, and matches the
+whole key.
+
 """
 
 from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any, NamedTuple
 
-from sqlalchemy import NotNullable, SQLColumnExpression, case, func, or_, select
+from sqlalchemy import ColumnElement, NotNullable, SQLColumnExpression, and_, case, func, or_, select, tuple_
 from sqlalchemy.orm import Session, attributes
 
 from src.core.database.mapping.creative import CREATIVE_MAPPER
@@ -23,6 +29,7 @@ from src.core.database.models import (
     Principal,
     Product,
 )
+from src.core.database.repositories.account_scope import on_reached_account
 from src.core.database.repositories.base import Repository
 from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.operator_errors import CreativeNotFound
@@ -63,6 +70,16 @@ class CreativeListResult(NamedTuple):
 _identity_columns = CREATIVE_MAPPER.identity_columns
 
 
+def _assignment_of(creative: type[Creative]) -> ColumnElement[bool]:
+    """The assignment rows of *creative*: the assignment's foreign key to it, the whole key."""
+    return and_(
+        CreativeAssignment.tenant_id == creative.tenant_id,
+        CreativeAssignment.creative_id == creative.creative_id,
+        CreativeAssignment.principal_id == creative.principal_id,
+        CreativeAssignment.account_id == creative.account_id,
+    )
+
+
 def _assignment_count_of(creative: type[Creative]) -> SQLColumnExpression[int]:
     """A creative's active package-assignment count, as a correlated subquery.
 
@@ -70,15 +87,7 @@ def _assignment_count_of(creative: type[Creative]) -> SQLColumnExpression[int]:
     not a column: it is the size of the creative's assignment set. A subquery keeps it
     orderable without a GROUP BY that would change what the surrounding SELECT returns.
     """
-    return (
-        select(func.count())
-        .select_from(CreativeAssignment)
-        .where(
-            CreativeAssignment.tenant_id == creative.tenant_id,
-            CreativeAssignment.creative_id == creative.creative_id,
-        )
-        .scalar_subquery()
-    )
+    return select(func.count()).select_from(CreativeAssignment).where(_assignment_of(creative)).scalar_subquery()
 
 
 class CreativeRepository(SessionEffectsMixin, Repository):
@@ -109,8 +118,8 @@ class CreativeRepository(SessionEffectsMixin, Repository):
     # Single Creative lookups
     # ------------------------------------------------------------------
 
-    def get_by_id(self, creative_id: str, principal_id: str, *, lock: bool = False) -> Creative | None:
-        """Get a creative by its ID and principal within the tenant.
+    def get_by_id(self, creative_id: str, principal_id: str, *, account_id: str, lock: bool = False) -> Creative | None:
+        """Get the creative *creative_id* of *principal_id* on *account_id*, within the tenant.
 
         With *lock*, the row is read ``FOR UPDATE``: another writer of it waits until this
         unit ends, and this read waits for one that holds it, then sees what it committed.
@@ -118,17 +127,17 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         stmt = select(Creative).where(
             Creative.tenant_id == self._tenant_id,
             Creative.principal_id == principal_id,
+            Creative.account_id == account_id,
             Creative.creative_id == creative_id,
         )
         return self._session.scalars(stmt.with_for_update() if lock else stmt).first()
 
-    def get_by_ids(self, creative_ids: list[str], principal_id: str) -> list[Creative]:
-        """Get multiple creatives by their IDs for a principal within the tenant.
+    def get_by_ids(self, creative_ids: list[str], principal_id: str, *, account_id: str) -> list[Creative]:
+        """The creatives *creative_ids* of *principal_id* on *account_id*, within the tenant.
 
-        The creatives PK is composite (creative_id, tenant_id, principal_id) —
-        buyer-path bulk loads must match the full key so another principal's
-        creative resolves to "not found" instead of passing existence gates
-        (and then violating the composite FK on assignment insert).
+        Buyer-path bulk loads match the full key, so another principal's or another account's
+        creative resolves to "not found" instead of passing existence gates (and then
+        violating the composite FK on assignment insert).
         """
         if not creative_ids:
             return []
@@ -137,21 +146,25 @@ class CreativeRepository(SessionEffectsMixin, Repository):
                 select(Creative).where(
                     Creative.tenant_id == self._tenant_id,
                     Creative.principal_id == principal_id,
+                    Creative.account_id == account_id,
                     Creative.creative_id.in_(creative_ids),
                 )
             ).all()
         )
 
-    def uncleared_ids(self, creative_ids: list[str], principal_id: str) -> list[str]:
-        """Of *creative_ids*, the ones with no creative of *principal_id* cleared to serve.
+    def uncleared_ids(self, creative_ids: list[str], principal_id: str, *, account_id: str) -> list[str]:
+        """Of *creative_ids*, the ones with no creative of *principal_id* on *account_id* cleared to serve.
 
-        The principal-scoped, by-id form of the approval gate's question, for a buy whose
-        assignments are about to be written. ``get_by_ids`` matches the full key
-        ``(creative_id, tenant_id, principal_id)``, so another principal's creative with the
-        same id is never read. An id with no row is not cleared. Each id is reported once,
-        in the order given.
+        The by-id form of the approval gate's question, for a buy whose assignments are about
+        to be written. ``get_by_ids`` matches the full key, so another principal's or
+        account's creative with the same id is never read. An id with no row is not cleared.
+        Each id is reported once, in the order given.
         """
-        cleared = {c.creative_id for c in self.get_by_ids(creative_ids, principal_id) if c.status in CLEARED_TO_SERVE}
+        cleared = {
+            c.creative_id
+            for c in self.get_by_ids(creative_ids, principal_id, account_id=account_id)
+            if c.status in CLEARED_TO_SERVE
+        }
         return [cid for cid in dict.fromkeys(creative_ids) if cid not in cleared]
 
     # ------------------------------------------------------------------
@@ -162,6 +175,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         self,
         principal_id: str,
         *,
+        account_id: str | None,
         statuses: list[str] | None = None,
         tags: list[str] | None = None,
         tags_any: list[str] | None = None,
@@ -183,6 +197,11 @@ class CreativeRepository(SessionEffectsMixin, Repository):
 
         Returns a CreativeListResult with the matching creatives and total count.
 
+        ``account_id`` is the account the request names, or None for a request that names
+        none, which reaches every account the buyer holds a grant for (``on_reached_account``,
+        the rule every buyer read of account-owned state applies). A creative on any other
+        account is not read.
+
         ``statuses`` is a LIST because that is what the filter is: AdCP.1
         core/creative-filters.json declares ``statuses`` (an array, minItems 1) and no
         singular sibling. It used to be a single ``status`` string, which silently
@@ -196,21 +215,21 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         ``format_kind`` COLUMN, which is the identity — see the where-clause note below for
         why that is not the same thing as "the creatives that were synced canonically".
         """
-        # Build base query - filter by tenant AND principal for security
-        stmt = select(Creative).filter_by(
-            tenant_id=self._tenant_id,
-            principal_id=principal_id,
+        # Build base query - filter by tenant, principal AND account for security
+        stmt = select(Creative).where(
+            Creative.tenant_id == self._tenant_id,
+            Creative.principal_id == principal_id,
+            on_reached_account(Creative.account_id, self._tenant_id, principal_id, account_id),
         )
 
         # Filter out creatives without valid assets (legacy data)
         stmt = stmt.where(Creative.data["assets"].isnot(None))
 
-        # Apply media_buy_ids filter via join
+        # Apply media_buy_ids filter via join, on the assignment's foreign key to the creative
         if media_buy_ids:
-            stmt = stmt.join(
-                CreativeAssignment,
-                Creative.creative_id == CreativeAssignment.creative_id,
-            ).where(CreativeAssignment.media_buy_id.in_(media_buy_ids))
+            stmt = stmt.join(CreativeAssignment, _assignment_of(Creative)).where(
+                CreativeAssignment.media_buy_id.in_(media_buy_ids)
+            )
 
         # core/creative-filters.json, on the filter object itself: "By default,
         # archived creatives are excluded from results. To include archived creatives,
@@ -338,31 +357,34 @@ class CreativeRepository(SessionEffectsMixin, Repository):
 
         return CreativeListResult(creatives=db_creatives, total_count=total_count)
 
-    def assignments_by_creative(
-        self, creative_ids: list[str], principal_id: str
-    ) -> dict[str, list[CreativeAssignment]]:
-        """The active package assignments of each named creative, keyed by creative_id.
+    def assignments_by_creative(self, creatives: Sequence[Creative]) -> dict[Creative, list[CreativeAssignment]]:
+        """The active package assignments of each of *creatives*, keyed by the creative.
 
-        One query for the whole page rather than one per creative, and scoped by tenant AND
-        principal like every other read here — an assignment names a media buy, so leaking
-        one across principals would leak the other principal's buy ids.
+        One query for the whole page rather than one per creative, matched on each
+        creative's whole key: an assignment names a media buy, so leaking one across
+        principals or accounts would leak another library's buy ids.
         """
-        if not creative_ids:
+        if not creatives:
             return {}
-        rows = self._session.scalars(
-            select(CreativeAssignment).where(
-                CreativeAssignment.tenant_id == self._tenant_id,
-                CreativeAssignment.principal_id == principal_id,
-                CreativeAssignment.creative_id.in_(creative_ids),
+        rows = self._session.execute(
+            select(Creative, CreativeAssignment)
+            .join(CreativeAssignment, _assignment_of(Creative))
+            .where(
+                Creative.tenant_id == self._tenant_id,
+                tuple_(Creative.creative_id, Creative.principal_id, Creative.account_id).in_(
+                    [(c.creative_id, c.principal_id, c.account_id) for c in creatives]
+                ),
             )
         ).all()
-        grouped: dict[str, list[CreativeAssignment]] = {}
-        for row in rows:
-            grouped.setdefault(row.creative_id, []).append(row)
+        grouped: dict[Creative, list[CreativeAssignment]] = {}
+        for creative, assignment in rows:
+            grouped.setdefault(creative, []).append(assignment)
         return grouped
 
-    def legacy_format_references(self, principal_id: str) -> list[tuple[FormatKey, dict[str, Any]]]:
-        """Each distinct legacy reference the principal's creatives retain, with its comparison key.
+    def legacy_format_references(
+        self, principal_id: str, *, account_id: str | None
+    ) -> list[tuple[FormatKey, dict[str, Any]]]:
+        """Each distinct legacy reference the creatives a read naming *account_id* reaches retain, with its key.
 
         The deprecated ``format_ids`` filter of ``list_creatives`` matches a creative by the
         canonical shape its reference normalizes to, which is not a column. The caller
@@ -372,18 +394,23 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         rows = self._session.execute(
             select(NotNullable(Creative.legacy_format_key), NotNullable(Creative.legacy_format_id))
             .filter_by(tenant_id=self._tenant_id, principal_id=principal_id)
-            .where(Creative.legacy_format_key.isnot(None), Creative.legacy_format_id.isnot(None))
+            .where(
+                on_reached_account(Creative.account_id, self._tenant_id, principal_id, account_id),
+                Creative.legacy_format_key.isnot(None),
+                Creative.legacy_format_id.isnot(None),
+            )
             .distinct()
         ).all()
         return [(FormatKey(key), document) for key, document in rows]
 
-    def list_by_principal(self, principal_id: str) -> list[Creative]:
-        """Get all creatives for a principal within the tenant (no pagination)."""
+    def list_by_principal(self, principal_id: str, *, account_id: str) -> list[Creative]:
+        """Every creative of *principal_id* on *account_id* within the tenant (no pagination)."""
         return list(
             self._session.scalars(
                 select(Creative).filter_by(
                     tenant_id=self._tenant_id,
                     principal_id=principal_id,
+                    account_id=account_id,
                 )
             ).all()
         )
@@ -399,6 +426,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         name: str,
         identity: CreativeFormatIdentity,
         principal_id: str,
+        account_id: str,
         # Must stay a member of the AdCP CreativeStatus enum: list_creatives parses this
         # value through the closed spec enum, so a non-member default (this was "pending")
         # is unreadable to the buyer-facing reader. Pinned by
@@ -406,7 +434,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         status: str = "pending_review",
         data: dict | None = None,
     ) -> Creative:
-        """Create a new creative within this tenant.
+        """Create a new creative of *principal_id* on *account_id*, within this tenant.
 
         Generates a creative_id if not provided.
         Does NOT commit - the caller handles that.
@@ -417,6 +445,7 @@ class CreativeRepository(SessionEffectsMixin, Repository):
             name=name,
             **_identity_columns(identity),
             principal_id=principal_id,
+            account_id=account_id,
             status=status,
             created_at=datetime.now(UTC),
             data=data or {},
@@ -487,11 +516,17 @@ class CreativeRepository(SessionEffectsMixin, Repository):
         ).first()
         return principal.name if principal else principal_id
 
-    def get_prior_ai_review(self, creative_id: str) -> CreativeReview | None:
-        """Get the most recent AI review for a creative within the tenant."""
+    def get_prior_ai_review(self, creative: Creative) -> CreativeReview | None:
+        """The most recent AI review of *creative*, matched on its whole key."""
         return self._session.scalars(
             select(CreativeReview)
-            .filter_by(creative_id=creative_id, tenant_id=self._tenant_id, review_type="ai")
+            .filter_by(
+                creative_id=creative.creative_id,
+                tenant_id=self._tenant_id,
+                principal_id=creative.principal_id,
+                account_id=creative.account_id,
+                review_type="ai",
+            )
             .order_by(CreativeReview.reviewed_at.desc())
             .limit(1)
         ).first()
@@ -556,13 +591,15 @@ class CreativeAssignmentRepository:
     # Lookups
     # ------------------------------------------------------------------
 
-    def get_by_creative(self, creative_id: str) -> list[CreativeAssignment]:
-        """Get all assignments for a creative within the tenant."""
+    def get_by_creative(self, creative: Creative) -> list[CreativeAssignment]:
+        """Every assignment of *creative*, matched on its whole key."""
         return list(
             self._session.scalars(
                 select(CreativeAssignment).where(
                     CreativeAssignment.tenant_id == self._tenant_id,
-                    CreativeAssignment.creative_id == creative_id,
+                    CreativeAssignment.creative_id == creative.creative_id,
+                    CreativeAssignment.principal_id == creative.principal_id,
+                    CreativeAssignment.account_id == creative.account_id,
                 )
             ).all()
         )
@@ -589,19 +626,26 @@ class CreativeAssignmentRepository:
         alone, and that column is buyer-supplied, so another tenant's row with a
         colliding id was read for its status and blocked the approval.
 
-        Cleared means a status in ``CLEARED_TO_SERVE``.
+        Cleared means a status in ``CLEARED_TO_SERVE``. Each creative is read through its
+        assignment's foreign key, so it is the assigned creative itself, never another
+        principal's or account's row with the same buyer-supplied id.
 
         An empty assignment list yields an empty result — a buy with no creatives
         is not waiting on any, which is what UC-002-ALT-MANUAL-APPROVAL-REQUIRED-08
         grades.
         """
-        assignments = self.get_by_media_buy(media_buy_id)
-        if not assignments:
-            return []
-        creatives = CreativeRepository(self._session, self._tenant_id).admin_get_by_ids(
-            [a.creative_id for a in assignments]
+        return list(
+            self._session.scalars(
+                select(Creative.creative_id)
+                .join(CreativeAssignment, _assignment_of(Creative))
+                .where(
+                    CreativeAssignment.tenant_id == self._tenant_id,
+                    CreativeAssignment.media_buy_id == media_buy_id,
+                    Creative.status.not_in(CLEARED_TO_SERVE),
+                )
+                .distinct()
+            ).all()
         )
-        return [c.creative_id for c in creatives if c.status not in CLEARED_TO_SERVE]
 
     def get_by_package(self, package_id: str) -> list[CreativeAssignment]:
         """Get all assignments for a package within the tenant."""
@@ -646,12 +690,7 @@ class CreativeAssignmentRepository:
         self._session.flush()
         rows = self._session.execute(
             select(Creative, CreativeAssignment.placement_ids)
-            .join(
-                CreativeAssignment,
-                (CreativeAssignment.creative_id == Creative.creative_id)
-                & (CreativeAssignment.tenant_id == Creative.tenant_id)
-                & (CreativeAssignment.principal_id == Creative.principal_id),
-            )
+            .join(CreativeAssignment, _assignment_of(Creative))
             .where(
                 CreativeAssignment.tenant_id == self._tenant_id,
                 CreativeAssignment.media_buy_id == media_buy_id,
@@ -666,12 +705,14 @@ class CreativeAssignmentRepository:
         package_id: str,
         creative_id: str,
         principal_id: str,
+        *,
+        account_id: str,
     ) -> CreativeAssignment | None:
         """Get an existing assignment by its unique composite key.
 
-        principal_id is part of the key: the same creative_id can exist under
-        two principals in one tenant (composite creatives PK), so an assignment
-        match must pin the owning principal.
+        The principal and the account are part of the key: the same creative_id can exist
+        under two principals, or two accounts of one, in one tenant (composite creatives PK),
+        so an assignment match must pin the owning creative.
         """
         return self._session.scalars(
             select(CreativeAssignment).filter_by(
@@ -680,6 +721,7 @@ class CreativeAssignmentRepository:
                 package_id=package_id,
                 creative_id=creative_id,
                 principal_id=principal_id,
+                account_id=account_id,
             )
         ).first()
 
@@ -694,15 +736,17 @@ class CreativeAssignmentRepository:
         package_id: str,
         creative_id: str,
         principal_id: str,
+        account_id: str,
         weight: int = 100,
         placement_ids: list[str] | None = None,
         inline: bool = False,
     ) -> CreativeAssignment:
         """Create a new assignment within this tenant.
 
-        ``principal_id`` is required — the column is NOT NULL (part of the
-        composite FK to creatives), so a defaulted None here would only fail
-        at flush time, far from the caller.
+        ``principal_id`` and ``account_id`` are required — the columns are NOT NULL (part of
+        the composite FK to creatives; the account is also the buy's, through the FK to
+        media_buys), so a defaulted None here would only fail at flush time, far from the
+        caller.
 
         ``placement_ids`` is placement-specific targeting (adcp#208), carried for
         the ``creative_assignments`` branch of ``update_media_buy``; None leaves the
@@ -724,6 +768,7 @@ class CreativeAssignmentRepository:
             package_id=package_id,
             creative_id=creative_id,
             principal_id=principal_id,
+            account_id=account_id,
             weight=weight,
             placement_ids=placement_ids,
             inline=inline,
@@ -763,21 +808,18 @@ class CreativeAssignmentRepository:
     # Cross-model lookups (for assignment workflow)
     # ------------------------------------------------------------------
 
-    def get_creative_by_id(self, creative_id: str, principal_id: str) -> Creative | None:
-        """Get a creative by its full composite key (tenant + principal + creative_id).
+    def get_creative_by_id(self, creative_id: str, principal_id: str, *, account_id: str) -> Creative | None:
+        """Get a creative by its full composite key (tenant + principal + account + creative_id).
 
-        The creatives PK is (creative_id, tenant_id, principal_id) — a tenant-only
-        lookup would match ANOTHER principal's row, letting a cross-principal
-        reference pass the assignment existence gate and crash on the FK insert
-        (and leak the other principal's fields into the requester's errors).
-        Principal-scoped for the same reason as the sync lookup in _sync.py
-        (SECURITY comment there). ``principal_id`` is required: the column is
-        NOT NULL, so a None here would compile to ``IS NULL`` and silently
-        match nothing instead of failing loudly.
+        A tenant-only lookup would match ANOTHER principal's or account's row, letting a
+        cross-library reference pass the assignment existence gate and crash on the FK insert
+        (and leak the other library's fields into the requester's errors).
 
         Delegates to CreativeRepository — the canonical composite-key lookup.
         """
-        return CreativeRepository(self._session, self._tenant_id).get_by_id(creative_id, principal_id)
+        return CreativeRepository(self._session, self._tenant_id).get_by_id(
+            creative_id, principal_id, account_id=account_id
+        )
 
     def get_product_by_id(self, product_id: str) -> Product | None:
         """Get a product by tenant + product_id.

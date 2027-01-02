@@ -895,6 +895,7 @@ def given_pre_2417_assignment_to_other_buyers_package(ctx: dict, creative_id: st
         tenant_id=ctx["tenant"].tenant_id,
         creative_id=creative_id,
         principal_id=ctx["principal"].principal_id,
+        account_id=ctx["env"].default_account_reference().account_id,
         media_buy_id=ctx["other_buyers_media_buy"].media_buy_id,
         package_id=package,
     )

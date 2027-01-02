@@ -21,12 +21,12 @@ from sqlalchemy import ColumnElement, and_, select
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from src.core.database.models import (
-    AgentAccountAccess,
     CreativeAssignment,
     MediaBuy,
     MediaPackage,
     PersistedMediaBuyStatus,
 )
+from src.core.database.repositories.account_scope import on_reached_account
 from src.core.database.repositories.effects import SessionEffectsMixin
 from src.core.errors.details import EntityRefDetails
 from src.core.idempotency_canonical import canonical_request_hash
@@ -101,25 +101,8 @@ def stored_package_of(package: MediaPackage) -> StoredPackage:
 
 
 def _on_account(tenant_id: str, principal_id: str, account_id: str | None) -> ColumnElement[bool]:
-    """THE account rule, as the clause every read on a buyer's behalf applies: the buys a request reaches.
-
-    docs/building/by-layer/L1/security.mdx (v3.2.7): state "is scoped to the account that owns
-    it", and "Isolation requires both checks", the principal's and the account's. A request that
-    names an account reaches only the buys on it, so the reader answers a buy on another account
-    as one that does not exist; the boundary has already checked the principal's grant to that
-    account. ``None`` is a request that names no account, which reaches the principal's buys on
-    every account the principal holds a grant for (get-media-buys-request.json and
-    get-media-buy-delivery-request.json, ``account``: "When omitted, returns data across all
-    accessible accounts").
-    """
-    if account_id is not None:
-        return MediaBuy.account_id == account_id
-    return MediaBuy.account_id.in_(
-        select(AgentAccountAccess.account_id).where(
-            AgentAccountAccess.tenant_id == tenant_id,
-            AgentAccountAccess.principal_id == principal_id,
-        )
-    )
+    """THE account rule (:func:`~src.core.database.repositories.account_scope.on_reached_account`), for buys."""
+    return on_reached_account(MediaBuy.account_id, tenant_id, principal_id, account_id)
 
 
 class MediaBuyRepository(SessionEffectsMixin):
@@ -297,11 +280,15 @@ class MediaBuyRepository(SessionEffectsMixin):
         """Every package of the buy as an adapter reads it (``stored_package_of``)."""
         return [stored_package_of(package) for package in self.get_packages(media_buy_id)]
 
-    def buy_packages_of_creative(self, creative_id: str, principal_id: str) -> list[tuple[MediaBuy, MediaPackage]]:
-        """Each package of the principal's own buys that the principal's creative is assigned to, with its buy.
+    def buy_packages_of_creative(
+        self, creative_id: str, principal_id: str, *, account_id: str
+    ) -> list[tuple[MediaBuy, MediaPackage]]:
+        """Each package the creative *creative_id* of *principal_id* on *account_id* is assigned to, with its buy.
 
         Reads the buys the creative is assigned on, with their packages, and takes each assigned
-        package off ``buy.packages``, the buy's one package collection.
+        package off ``buy.packages``, the buy's one package collection. A creative is assigned
+        only to buys on its own account (the assignment's foreign key to media_buys), so these
+        are that account's buys.
         """
         rows = self._session.execute(
             select(MediaBuy, CreativeAssignment.package_id)
@@ -310,12 +297,14 @@ class MediaBuyRepository(SessionEffectsMixin):
                 and_(
                     CreativeAssignment.tenant_id == MediaBuy.tenant_id,
                     CreativeAssignment.principal_id == MediaBuy.principal_id,
+                    CreativeAssignment.account_id == MediaBuy.account_id,
                     CreativeAssignment.media_buy_id == MediaBuy.media_buy_id,
                 ),
             )
             .where(
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
+                MediaBuy.account_id == account_id,
                 CreativeAssignment.creative_id == creative_id,
             )
             .options(selectinload(MediaBuy.packages))

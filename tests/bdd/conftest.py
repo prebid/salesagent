@@ -84,6 +84,7 @@ pytest_plugins = [
     "tests.bdd.steps.domain.uc002_creative_kind",
     "tests.bdd.steps.domain.gam_seller",
     "tests.bdd.steps.domain.request_account_scope",
+    "tests.bdd.steps.domain.creative_account_scope",
     "tests.bdd.steps.domain.uc003_update_media_buy",
     "tests.bdd.steps.domain.uc003_ext_error_scenarios",
     "tests.bdd.steps.domain.uc003_storyboard_generic_client",
@@ -6770,6 +6771,14 @@ ENV_ROUTES: list[EnvRoute] = [
     EnvRoute(
         tag="ad-server-factory-sync",
         when=lambda m: "ad_server_factory_sync" in m,
+        env_builder=_env("tests.harness.creative_sync.CreativeSyncEnv"),
+        seed=_seed_sync_naming_its_account,
+    ),
+    # local-uc006-creative-account-scope (#2924): syncs on two accounts of one buyer, and the
+    # list_creatives reads of each, on the sync env the client also reads through.
+    EnvRoute(
+        tag="creative-account-scope",
+        when=lambda m: "creative_account_scope" in m,
         env_builder=_env("tests.harness.creative_sync.CreativeSyncEnv"),
         seed=_seed_sync_naming_its_account,
     ),
