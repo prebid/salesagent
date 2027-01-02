@@ -133,7 +133,8 @@ def _get_media_buy_delivery_impl(
 
 
 def delivery_for_media_buy(
-    media_buy: MediaBuy,
+    tenant_id: str,
+    media_buy_id: str,
     *,
     start_date: str,
     end_date: str,
@@ -149,16 +150,20 @@ def delivery_for_media_buy(
     Statuses are active + completed: the caller has already selected serving buys from the
     database, so an ended campaign must still report rather than come back "not found".
     ``pending_start`` is excluded -- a future-dated buy has no delivery to report.
+
+    Raises:
+        As :func:`~src.core.resolved_identity.identity_of` when the buy's owner does not
+        resolve, and as :func:`get_media_buy_delivery`.
     """
     return get_media_buy_delivery(
         GetMediaBuyDeliveryRequest(
-            media_buy_ids=[media_buy.media_buy_id],
+            media_buy_ids=[media_buy_id],
             status_filter=[MediaBuyStatus.active, MediaBuyStatus.completed],
             start_date=start_date,
             end_date=end_date,
         ),
-        # Resolution from stored ids: the job acts as the buy's owner, on the buy's account.
-        identity=identity_of(media_buy.tenant_id, media_buy.principal_id, media_buy.account_id),
+        # Resolution from stored ids: the read acts as the buy's owner, on the buy's account.
+        identity=identity_of(tenant_id, media_buy_id),
         webhook_context=True,
     )
 

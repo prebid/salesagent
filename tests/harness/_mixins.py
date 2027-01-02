@@ -15,6 +15,7 @@ import json
 import os
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
@@ -800,6 +801,34 @@ def make_adapter_update_side_effect() -> Any:
     return _update_response
 
 
+@dataclass
+class DeliveryReader:
+    """One adapter the factory built, the identity it acts for, and the buys whose delivery it read."""
+
+    adapter_class: Any
+    principal_id: str | None
+    account_id: str | None
+    media_buy_ids: list[str]
+
+    @classmethod
+    def recording(cls, adapter: Any, adapter_class: Any, identity: Any) -> DeliveryReader:
+        """Record the build, and every ``get_media_buy_delivery`` call *adapter* is asked to answer."""
+        reader = cls(
+            adapter_class=adapter_class,
+            principal_id=getattr(identity, "principal_id", None),
+            account_id=getattr(identity, "account_id", None),
+            media_buy_ids=[],
+        )
+        read = adapter.get_media_buy_delivery
+
+        def get_media_buy_delivery(*args: Any, **kwargs: Any) -> Any:
+            reader.media_buy_ids.append(kwargs["media_buy_id"] if "media_buy_id" in kwargs else args[0])
+            return read(*args, **kwargs)
+
+        adapter.get_media_buy_delivery = get_media_buy_delivery
+        return reader
+
+
 def stand_in_builders(builder: MagicMock, *, is_real: Callable[[], bool] = lambda: False) -> Any:
     """A ``patch`` of the adapter factory's construction: every adapter it builds is *builder*'s answer.
 
@@ -811,17 +840,22 @@ def stand_in_builders(builder: MagicMock, *, is_real: Callable[[], bool] = lambd
     this line, so each build appends it to ``builder.built_adapters`` with the settings, as
     ``(adapter_class, settings)``: a Then that names the adapter built reads that, not the record.
     While *is_real* answers True the real constructor builds instead, which is how an env hands
-    the decision back to production.
+    the decision back to production. Each real build is also recorded in
+    ``builder.delivery_readers`` as a :class:`DeliveryReader`: the identity it acts for, and the
+    buys whose delivery it was asked for.
     """
     from src.core import adapter_factory
 
     original = adapter_factory._instantiate
     builder.built_adapters = []
+    builder.delivery_readers = []
 
     def instantiate(adapter_class: Any, settings: Any, identity: Any) -> Any:
         builder.built_adapters.append((adapter_class, settings))
         if is_real():
-            return original(adapter_class, settings, identity)
+            adapter = original(adapter_class, settings, identity)
+            builder.delivery_readers.append(DeliveryReader.recording(adapter, adapter_class, identity))
+            return adapter
         return builder(settings, identity)
 
     return patch.object(adapter_factory, "_instantiate", instantiate)
@@ -1116,6 +1150,18 @@ class DeliveryPollMixin(AdServerStandInMixin):
             by_placement,
         )
         self._realize_adapter_response(resp)
+
+    def simulate_delivery(self, media_buy_id: str, *, impressions: int, spend: float) -> None:
+        """The seller's simulating adapter (``mock.Adapter``) reports *impressions* and *spend* for *media_buy_id*.
+
+        The seeded row production's own simulator reads (#1418), written on every transport:
+        unlike :meth:`set_adapter_response`, it answers where the factory builds the real
+        simulator, as it does for a buy on a sandbox account once the tenant sells through an
+        ad server (``sell_through_tenant_adapter``). No other adapter reads the row.
+        """
+        _persist_simulation_config(
+            self, self._build_adapter_delivery(media_buy_id, impressions, spend, "pkg_001", None, None)
+        )
 
     @realize_e2e(_persist_simulation_config)
     def _realize_adapter_response(self, resp: AdapterGetMediaBuyDeliveryResponse) -> None:

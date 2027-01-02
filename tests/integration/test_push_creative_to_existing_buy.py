@@ -1,6 +1,6 @@
 """The retroactive creative push PERSISTS its adapter enrichment.
 
-``push_creative_to_existing_buy`` (#1038) is the third GAM push path: a creative that was
+``push_approved_creative_as_buy_owner`` (#1038) is the third GAM push path: a creative that was
 in pending_review when its buy was approved gets pushed later, on its own approval. Its
 last act is a WRITE — ``uow.creatives.update_data(creative, merged_data)`` — and that write
 is the whole point of the function: without it the creative carries no
@@ -33,7 +33,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from src.core.schemas import AssetStatus
-from src.core.tools.media_buy_create import push_creative_to_existing_buy
+from src.core.tools.media_buy_create import push_approved_creative_as_buy_owner
 from tests.harness._mixins import ad_server_stand_in
 from tests.helpers.media_buy_approval import uploadable_creative
 
@@ -127,8 +127,7 @@ def test_push_persists_the_adapter_enrichment(integration_db, factory_session):
     tenant_id, creative_id, media_buy_id, principal_id = _seed_live_buy_with_assigned_creative()
 
     with ad_server_stand_in(_adapter_reporting(creative_id)):
-        failure = push_creative_to_existing_buy(
-            identity=None,
+        failure = push_approved_creative_as_buy_owner(
             creative_id=creative_id,
             media_buy_id=media_buy_id,
             tenant_id=tenant_id,
