@@ -297,14 +297,16 @@ class MediaBuyRepository(SessionEffectsMixin):
                 and_(
                     CreativeAssignment.tenant_id == MediaBuy.tenant_id,
                     CreativeAssignment.principal_id == MediaBuy.principal_id,
-                    CreativeAssignment.account_id == MediaBuy.account_id,
                     CreativeAssignment.media_buy_id == MediaBuy.media_buy_id,
                 ),
             )
             .where(
                 MediaBuy.tenant_id == self._tenant_id,
                 MediaBuy.principal_id == principal_id,
-                MediaBuy.account_id == account_id,
+                # The buys on the creative's account. An assignment's account is its buy's
+                # (the foreign key to media_buys), so these assignments name that account's
+                # creative and no other library's with the same id.
+                _on_account(self._tenant_id, principal_id, account_id),
                 CreativeAssignment.creative_id == creative_id,
             )
             .options(selectinload(MediaBuy.packages))
