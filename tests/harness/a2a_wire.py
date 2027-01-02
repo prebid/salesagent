@@ -173,14 +173,25 @@ def _a2a_protobuf_task(task: Any) -> dict[str, Any]:
     return restore_a2a_integer_types(json_format.MessageToDict(task))
 
 
-def send_inprocess_a2a(request: Any, context: Any) -> TransportResult:
-    """Call the native handler once and preserve any original delivery exception."""
+def send_inprocess_a2a(request: Any, context: Any, *, settle: bool = False) -> TransportResult:
+    """Call the native handler once and preserve any original delivery exception.
+
+    With *settle*, the background work the request started finishes before the loop
+    closes (``tests/harness/background_tasks.py``).
+    """
     from a2a.types import Task
 
     from src.a2a_server.adcp_a2a_server import AdCPRequestHandler
+    from tests.harness.background_tasks import settle_pinned_tasks
+
+    async def _send() -> Any:
+        sent = await AdCPRequestHandler().on_message_send(request, context)
+        if settle:
+            await settle_pinned_tasks()
+        return sent
 
     try:
-        task = asyncio.run(AdCPRequestHandler().on_message_send(request, context))
+        task = asyncio.run(_send())
         if not isinstance(task, Task):
             raise TypeError(f"Expected Task, got {type(task).__name__}: {task}")
         return native_task_result(Transport.A2A, _a2a_protobuf_task(task))

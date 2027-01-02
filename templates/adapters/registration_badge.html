@@ -1,0 +1,2 @@
+{# A principal's registration under a platform whose adapter declares no badge of its own (adapters/<id>/registration_badge.html). #}
+<small class="badge bg-info me-1" title="{{ platform }}">{{ platform }}: {{ config if config is string else config|first if config is iterable else config }}</small>

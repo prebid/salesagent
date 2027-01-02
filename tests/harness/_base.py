@@ -635,6 +635,12 @@ class BaseTestEnv:
     # select a parser from request CONTENT override response_parser() instead.
     RESPONSE_MODEL: Any = None
     use_real_db: bool = False
+    # Whether a dispatch returns only after the background work its request started
+    # (a completed step's webhook) has finished; see tests/harness/background_tasks.py.
+    # True on the envs that observe deliveries (LocalOriginMixin). Elsewhere that work is
+    # cancelled with the dispatch's loop, as before: settling it there would make every
+    # dispatch that registers an unreachable webhook wait out the send's retries.
+    SETTLES_BACKGROUND_TASKS: bool = False
 
     def __init__(
         self,
@@ -1724,7 +1730,7 @@ class BaseTestEnv:
         request = SendMessageRequest(message=message)
         if protocol_push_config is not None:
             request.configuration.CopyFrom(_a2a_send_message_configuration(protocol_push_config))
-        return send_inprocess_a2a(request, context)
+        return send_inprocess_a2a(request, context, settle=self.SETTLES_BACKGROUND_TASKS)
 
     def _refuse_unsignable(self, signed: SignatureRealization) -> None:
         """Use the signing capability's diagnostic before an unsigned fallback."""
@@ -1824,6 +1830,7 @@ class BaseTestEnv:
         from fastmcp import Client
 
         from src.core.main import mcp
+        from tests.harness.background_tasks import settle_pinned_tasks
         from tests.harness.transport import NO_IDENTITY_OVERRIDE
 
         self._commit_factory_data()
@@ -1845,7 +1852,9 @@ class BaseTestEnv:
                     )
                     structured = result.structured_content
                     assert structured is not None, f"MCP tools/call for {tool_name!r} returned no structuredContent"
-                    return DeliverResult(payload=structured, wire_response=structured)
+                if self.SETTLES_BACKGROUND_TASKS:
+                    await settle_pinned_tasks()
+                return DeliverResult(payload=structured, wire_response=structured)
 
         try:
             return asyncio.run(_call())
@@ -1918,8 +1927,6 @@ class BaseTestEnv:
         startup rewrites the process-global route table and shutdown does not
         undo it (``tests/helpers/app_state.py``, salesagent-66a1).
         """
-        from starlette.testclient import TestClient
-
         from src.app import app
         from tests.helpers.app_state import preserved_global_app_state
 
@@ -1932,7 +1939,7 @@ class BaseTestEnv:
         # bearer and used without one would differ from the anonymous request under
         # test by more than the credential.
         credentialed = _presents_a_credential(credential)
-        with preserved_global_app_state(), TestClient(app) as client:
+        with preserved_global_app_state(), self._test_client(app) as client:
             session_id = self._mcp_open_session(client, credentialed=credentialed)
             envelope, response = self._mcp_post(
                 client,
@@ -2392,6 +2399,14 @@ class BaseTestEnv:
         """
         return _wire_envelope(data)
 
+    def _test_client(self, app: Any, **kwargs: Any) -> Any:
+        """A ``TestClient`` on *app* for an in-process dispatch; one that settles if this env does."""
+        from starlette.testclient import TestClient
+
+        from tests.harness.background_tasks import SettlingTestClient
+
+        return (SettlingTestClient if self.SETTLES_BACKGROUND_TASKS else TestClient)(app, **kwargs)
+
     def get_rest_client(self) -> Any:
         """Return FastAPI TestClient with auth dependency overridden.
 
@@ -2443,12 +2458,10 @@ class BaseTestEnv:
             with httpx.Client(base_url=self.e2e_config.base_url, timeout=30, follow_redirects=False) as client:
                 return client.request(method, path, **kwargs)
         if lifespan:
-            from starlette.testclient import TestClient
-
             from src.app import app
             from tests.helpers.app_state import preserved_global_app_state
 
-            with preserved_global_app_state(), TestClient(app, follow_redirects=False) as client:
+            with preserved_global_app_state(), self._test_client(app, follow_redirects=False) as client:
                 return client.request(method, path, **kwargs)
         return self.get_rest_client().request(method, path, **kwargs)
 
@@ -3295,11 +3308,9 @@ class IntegrationEnv(BaseTestEnv):
         headers and the server resolves it, the same way MCP and A2A do.
         """
         if self._rest_client is None:
-            from starlette.testclient import TestClient
-
             from src.app import app
 
-            self._rest_client = TestClient(app, raise_server_exceptions=self.REST_RAISE_SERVER_EXCEPTIONS)
+            self._rest_client = self._test_client(app, raise_server_exceptions=self.REST_RAISE_SERVER_EXCEPTIONS)
 
         return self._rest_client
 

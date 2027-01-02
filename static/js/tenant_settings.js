@@ -1311,7 +1311,16 @@ document.addEventListener('DOMContentLoaded', function() {
     checkForInProgressSync();
 });
 
-// Adapter selection functions (called from template onclick handlers)
+// Each ad server's chooser card (templates/adapters/<id>/chooser_card.html) selects the ad server
+// its data-ad-server names, which the page renders from the registry: one handler for every card,
+// so no card states its id a second time.
+document.addEventListener('click', function(e) {
+    const card = e.target.closest('.adapter-cards [data-ad-server]');
+    if (card) {
+        selectAdapter(card.dataset.adServer);
+    }
+});
+
 function selectAdapter(adapterType) {
     // Save the adapter selection via API
     fetch(`${scriptRoot}/tenant/${config.tenantId}/settings/adapter`, {
@@ -1335,10 +1344,6 @@ function selectAdapter(adapterType) {
     .catch(error => {
         alert('Error: ' + error.message);
     });
-}
-
-function selectGAMAdapter() {
-    selectAdapter('google_ad_manager');
 }
 
 // Copy A2A configuration to clipboard
