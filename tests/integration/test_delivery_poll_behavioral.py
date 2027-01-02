@@ -27,18 +27,7 @@ from src.core.exceptions import (
 from src.core.schemas import GetMediaBuyDeliveryResponse, PricingModel
 from tests.factories import PricingOptionFactory
 from tests.factories.media_buy import request_package
-
-
-def _flight_around_today() -> dict[str, date]:
-    """A flight that started 30 days ago and ends in 30 days: a serving buy is active today.
-
-    A buy's status is evaluated at today, not at the request's end date (get_media_buy_delivery.mdx,
-    3.2.7: ``status`` is the "Current status"), so a test grading an active buy needs a flight
-    around today, whatever window it reads.
-    """
-    today = datetime.now(UTC).date()
-    return {"start_date": today - timedelta(days=30), "end_date": today + timedelta(days=30)}
-
+from tests.helpers.flight import days_from_today
 
 # ---------------------------------------------------------------------------
 # UC-004-ALT-WEBHOOK-PUSH-REPORTING-03
@@ -66,7 +55,8 @@ class TestWebhookNotificationTypeScheduled:
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
-                **_flight_around_today(),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -219,7 +209,8 @@ class TestWebhookSequenceNumber:
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
-                **_flight_around_today(),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -825,7 +816,8 @@ class TestPackageLevelBreakdowns:
                 principal=principal,
                 media_buy_id="mb_active",
                 status="active",
-                **_flight_around_today(),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
                 raw_request={
                     "packages": [
                         request_package(package_id="pkg_X", product_id="prod_X"),
@@ -1012,7 +1004,8 @@ class TestPackageDeliveryStatus:
                 principal=principal,
                 media_buy_id="mb_active",
                 status="active",
-                **_flight_around_today(),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             env.set_adapter_response("mb_active", impressions=1000, spend=50.0)
 
@@ -1084,7 +1077,8 @@ class TestPackageDeliveryStatus:
                 principal=principal,
                 media_buy_id="mb_active",
                 status="active",
-                **_flight_around_today(),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             MediaBuyFactory(
                 tenant=tenant,
@@ -1153,7 +1147,8 @@ class TestLegacyPersistedStatusNotStranded:
                 principal=principal,
                 media_buy_id="mb_legacy",
                 status=legacy_status,
-                **_flight_around_today(),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             env.set_adapter_response("mb_legacy", impressions=1000, spend=50.0)
 
@@ -1965,7 +1960,8 @@ class TestCircuitBreakerReportingDelayed:
                     tenant=tenant,
                     principal=principal,
                     status="active",
-                    **_flight_around_today(),
+                    start_date=days_from_today(-30),
+                    end_date=days_from_today(30),
                 )
                 env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -2003,7 +1999,8 @@ class TestCircuitBreakerReportingDelayed:
                     tenant=tenant,
                     principal=principal,
                     status="active",
-                    **_flight_around_today(),
+                    start_date=days_from_today(-30),
+                    end_date=days_from_today(30),
                 )
                 env.set_adapter_response(buy.media_buy_id, impressions=5000)
 
@@ -2046,14 +2043,16 @@ class TestPartialFailureTolerance:
                 principal=principal,
                 media_buy_id="mb_ok",
                 status="active",
-                **_flight_around_today(),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             buy_2 = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
                 media_buy_id="mb_fail",
                 status="active",
-                **_flight_around_today(),
+                start_date=days_from_today(-30),
+                end_date=days_from_today(30),
             )
             env.set_adapter_response("mb_ok", impressions=5000, spend=250.0)
             env.set_adapter_response("mb_fail", impressions=3000, spend=150.0)
@@ -2122,17 +2121,18 @@ class TestStartTimeFallbackForStatus:
             tenant = TenantFactory(tenant_id="t1")
             principal = PrincipalFactory(tenant=tenant, principal_id="p1")
 
-            # start_date says 2025-01-01..2027-12-31 (active for any reasonable date)
-            # but start_time says 2028-01-01..2028-12-31 (not yet started)
+            # start_date..end_date contains today (active by the dates)
+            # but start_time..end_time begins after today (not yet started)
             # If start_time is used, status should be "pending_start" (not yet active)
+            starts = datetime.now(UTC) + timedelta(days=400)
             buy = MediaBuyFactory(
                 tenant=tenant,
                 principal=principal,
                 media_buy_id="mb_time",
                 start_date=date(2025, 1, 1),
-                end_date=date(2027, 12, 31),
-                start_time=datetime(2028, 1, 1, tzinfo=UTC),
-                end_time=datetime(2028, 12, 31, tzinfo=UTC),
+                end_date=days_from_today(365),
+                start_time=starts,
+                end_time=starts + timedelta(days=365),
             )
 
             env.set_adapter_response("mb_time", impressions=0, spend=0.0)

@@ -68,6 +68,30 @@ Feature: BR-UC-004 Deliver Media Buy Metrics
       | pkg_A   | 10000       | 500.00 |
       | pkg_B   | 5000        | 250.00 |
 
+  # LOCAL ADDITION. A report for several buys lists under each buy only the packages that buy
+  # carries: by_package is the breakdown of its own media_buy_deliveries[] entry.
+  # @source repo=adcp ref=v3.2.7 path=static/schemas/source/media-buy/get-media-buy-delivery-response.json pointer=/properties/media_buy_deliveries/items/properties/by_package
+  @T-UC-004-local-two-buys-own-packages @main-flow @polling @post-s2
+  Scenario: A report for two buys lists each buy's own packages
+    Given a media buy "mb-001" owned by "buyer-001" with status "active"
+    And package "pkg_A" uses pricing_model "cpm" with rate 50.00 and currency "USD"
+    And the ad server adapter reports these package figures for "mb-001":
+      | package | impressions | spend  |
+      | pkg_A   | 10000       | 500.00 |
+    And a media buy "mb-002" owned by "buyer-001" with status "active"
+    And package "pkg_B" uses pricing_model "cpm" with rate 50.00 and currency "USD"
+    And the ad server adapter reports these package figures for "mb-002":
+      | package | impressions | spend  |
+      | pkg_B   | 5000        | 250.00 |
+    When the Buyer Agent requests delivery metrics for media_buy_ids ["mb-001", "mb-002"]
+    Then the response is compliant with the get_media_buy_delivery spec
+    And the delivery report for "mb-001" has exactly these packages:
+      | package | impressions | spend  |
+      | pkg_A   | 10000       | 500.00 |
+    And the delivery report for "mb-002" has exactly these packages:
+      | package | impressions | spend  |
+      | pkg_B   | 5000        | 250.00 |
+
   # LOCAL ADDITION. A report for one buy carries that buy's own totals, and leaves out the
   # optional members the ad server did not report (daily_breakdown, totals.completed_views have
   # no required constraint in get-media-buy-delivery-response.json). aggregated_totals is
