@@ -1023,6 +1023,29 @@ class TenantAuthConfig(Base):
             self.oidc_client_secret_encrypted = encrypt_api_key(value)
 
 
+class SandboxCreativeAudit(Base):
+    """Only a controller-owned seed can anchor observations. Retiring it retires the evidence."""
+
+    __tablename__ = "sandbox_creative_audits"
+    tenant_id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    principal_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    account_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    creative_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    product_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    revision: Mapped[str] = mapped_column(String(64), nullable=False)
+    observations: Mapped[list[dict]] = mapped_column(JSONType, nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "product_id"], ["products.tenant_id", "products.product_id"], ondelete="CASCADE"
+        ),
+        ForeignKeyConstraint(
+            ["creative_id", "tenant_id", "principal_id"],
+            ["creatives.creative_id", "creatives.tenant_id", "creatives.principal_id"],
+            ondelete="CASCADE",
+        ),
+    )
+
+
 class Creative(Base):
     """Creative database model matching the actual creatives table schema."""
 

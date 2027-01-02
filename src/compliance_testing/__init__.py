@@ -25,8 +25,15 @@ request (:mod:`src.compliance_testing.sdk`) to this seller's ``TestControllerSto
 """
 
 from src.compliance_testing.controller import SCENARIOS, _comply_test_controller_impl
+from src.compliance_testing.provenance import observe_assignments
 from src.compliance_testing.schemas import ComplyTestControllerRequest
 
 TOOL_NAME = "comply_test_controller"
 
-__all__ = ["SCENARIOS", "TOOL_NAME", "ComplyTestControllerRequest", "_comply_test_controller_impl"]
+__all__ = [
+    "observe_assignments",
+    "SCENARIOS",
+    "TOOL_NAME",
+    "ComplyTestControllerRequest",
+    "_comply_test_controller_impl",
+]

@@ -560,6 +560,12 @@ def sync_creatives(
             tenant=tenant,
         )
 
+        if identity.in_sandbox and assignment_list and not dry_run:
+            from src.core.tools.registry import sandbox_assignment_observer
+
+            if sandbox_assignment_observer is not None:
+                sandbox_assignment_observer(identity, uow, assignment_list, synced_creatives)
+
     # The audit writer opens a unit and a session of its own, so it runs only once no unit of
     # this sync is open: after the caller's commit when the sync joined one, and after this
     # service's own unit closed otherwise. Run inside a joined transaction it would record a

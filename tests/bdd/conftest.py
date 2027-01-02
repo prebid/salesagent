@@ -7712,6 +7712,7 @@ def installed_controller(monkeypatch):
         yield
         return
     monkeypatch.setenv("ADCP_COMPLY_TEST_CONTROLLER", "true")
+    monkeypatch.setattr(registry, "sandbox_assignment_observer", None)
     monkeypatch.setattr(registry, "_COMPLIANCE_TESTING_SCENARIOS", ())
     with patch.dict(registry._TOOLS):
         registry._install_compliance_testing()

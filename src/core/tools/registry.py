@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import importlib
 import logging
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Protocol, get_type_hints
@@ -345,6 +345,7 @@ _TOOLS: dict[str, ToolSpec] = {
 #: The scenarios the sandbox controller implements, or ``()`` when it is not wired. Set
 #: only by :func:`_install_compliance_testing`, so production code that renders the
 #: capability block (``compliance_testing_scenarios``) never imports the package itself.
+sandbox_assignment_observer: Callable[..., None] | None = None
 _COMPLIANCE_TESTING_SCENARIOS: tuple[str, ...] = ()
 
 
@@ -365,7 +366,7 @@ def _install_compliance_testing() -> None:
     gets the transport's ordinary unknown-tool error (comply-test-controller.mdx, Sandbox
     gating).
     """
-    global _COMPLIANCE_TESTING_SCENARIOS
+    global _COMPLIANCE_TESTING_SCENARIOS, sandbox_assignment_observer
     from src.core.config import comply_test_controller_requested
 
     if not comply_test_controller_requested():
@@ -390,6 +391,7 @@ def _install_compliance_testing() -> None:
         # REST route would be a third place for the tool to exist.
         rest=None,
     )
+    sandbox_assignment_observer = compliance_testing.observe_assignments
     _COMPLIANCE_TESTING_SCENARIOS = compliance_testing.SCENARIOS
 
 
