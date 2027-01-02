@@ -696,13 +696,13 @@ def _execute_adapter_media_buy_creation(
         )
         for i, pkg in enumerate(response.packages):
             logger.info(f"[ADAPTER] Response package {i}: {pkg.package_id}")
-        return response
     except Exception as adapter_error:
         import traceback
 
         error_traceback = traceback.format_exc()
         logger.error(f"[ADAPTER] create_media_buy failed:\n{error_traceback}")
         raise
+    return response
 
 
 def _persist_adapter_package_ids(

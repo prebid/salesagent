@@ -1535,9 +1535,8 @@ def is_agent_backed(fmt: Format) -> bool:
 
     Asks the format, rather than probing it: ``fmt.agent_url`` is a declared
     property on the local Format (schemas/_base.py), not an attribute that may
-    or may not be there. Compose with — do not duplicate —
-    :func:`is_dialled_agent_url`: an adapter pseudo-URL is agent-backed but
-    never dialled.
+    or may not be there. No ad server serves a format in process, so every
+    agent-backed format names an agent the egress seam judges when it is dialled.
     """
     return fmt.agent_url is not None
 
@@ -1551,36 +1550,6 @@ def is_generative(fmt: Format) -> bool:
     actually surprise — went undefended.
     """
     return bool(fmt.output_format_ids)
-
-
-def is_dialled_agent_url(agent_url: str) -> bool:
-    """Whether *agent_url* names an endpoint we will actually dial over HTTP.
-
-    False for a pseudo-URL. No registered ad server publishes formats at one, so a creative's
-    reference is fetched whatever its agent_url, and the egress seam refuses one it will not
-    dial. Read only by
-    :func:`is_dialled_agent_format`, for a Format a creative agent's catalogue declares.
-    """
-    return agent_url.startswith(("http://", "https://"))
-
-
-def is_dialled_agent_format(fmt: Format) -> bool:
-    """Whether a creative in this format is served by an agent we will DIAL.
-
-    THE COMPOSITION :func:`is_agent_backed`'s docstring prescribes, in one place rather
-    than as the same two-clause condition written at each call site. An adapter-served
-    format is agent-backed -- it declares an ``agent_url`` -- and is never dialled,
-    because that url is a pseudo-URL with no host: the adapter serves the format in process.
-
-    Gating on ``is_agent_backed`` alone sends the seller at its own pseudo-URL:
-    ``sync_creatives``' agent-backed branch fetches a preview (or a generative build) from
-    ``format_obj.agent_url``, the egress seam refuses the scheme, and the creative comes back
-    ``failed`` (salesagent-zufx8).
-
-    A format that fails this is still a format the seller SERVES. It is processed with no
-    external validation and no preview fetched, which is what BR-RULE-035 INV-2 states.
-    """
-    return is_agent_backed(fmt) and is_dialled_agent_url(fmt.agent_url or "")
 
 
 def fetch_format_spec(agent_url: str, format_id: str, *, provenance: UrlProvenance | None = None) -> Format | None:

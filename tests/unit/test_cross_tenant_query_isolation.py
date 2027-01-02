@@ -158,7 +158,7 @@ class TestApproveMediaBuyTenantIsolation:
 # not cross-tenant; the call site passes [] when tenant_id is absent, matching the old raw
 # query's NULL comparison, which matched nothing.)
 #
-# The original NOTE, still true: Broadstreet MediaPackage queries are not covered here
+# MediaPackage queries are not covered here
 # because MediaPackage has no tenant_id column -- its isolation comes through the
 # media_buy_id FK to MediaBuy (globally unique PK).
 

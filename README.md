@@ -192,7 +192,7 @@ defined in `src/adapters/base.py`.
 
 | Adapter | Key(s) | Notes |
 |---------|--------|-------|
-| **Google Ad Manager** | `gam`, `google_ad_manager` | The most developed adapter (`src/adapters/gam/`). Supports CPM, VCPM, CPC, and FLAT_RATE pricing with automatic line-item-type selection. See [docs/adapters/](docs/adapters/). |
+| **Google Ad Manager** | `google_ad_manager` | The most developed adapter (`src/adapters/gam/`). Supports CPM, VCPM, CPC, and FLAT_RATE pricing with automatic line-item-type selection. See [docs/adapters/](docs/adapters/). |
 | **Mock** | `mock` | Simulated ad server for testing and local development (`src/adapters/mock/adapter.py`). Supports all AdCP pricing models; zero real spend. |
 
 ## Capabilities
@@ -268,7 +268,7 @@ salesagent/
 │   ├── adapters/              # Ad server integrations
 │   │   ├── base.py            # Base adapter interface
 │   │   ├── gam/               # Google Ad Manager adapter
-│   │   └── mock_ad_server.py  # Mock adapter
+│   │   └── mock/              # Mock adapter
 │   ├── a2a_server/            # A2A (agent-to-agent) server
 │   └── admin/                 # Admin UI (Flask)
 ├── scripts/                   # Setup, dev, ops, and deploy scripts

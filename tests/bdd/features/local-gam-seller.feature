@@ -182,7 +182,10 @@ Feature: A Google Ad Manager seller books the buyer's media buy in Google Ad Man
 
   # A refusal GAM will not change by being asked again (any reason but one it may clear, such as
   # NO_FORECAST_YET) ends the seller's approval of a held buy at the first ask: the approval fails,
-  # and no background approval asks again. The seller's ad server declined the buy, so the code is
+  # and no background approval asks again. Here GAM declines the order itself:
+  # OrderActionError.CANNOT_APPROVE_COMPANY_CREDIT_STATUS_NOT_ACTIVE, "Cannot approve because
+  # company credit status is not active" (Ad Manager API v202608, OrderService.OrderActionError).
+  # The seller's ad server declined the buy, so the code is
   # MEDIA_BUY_REJECTED, terminal: the platform code the mock adapter answers when its ad server
   # declines a buy. The pinned error-code.json (3.2.7) has no code for an ad server refusing an
   # order. The seller's approval is no buyer request, so its outcome is the typed error the admin

@@ -1,0 +1,40 @@
+# No code outside an adapter module writes the names an ad server's settings are posted under (#2523).
+#
+# Part of the boundary rules; their reasons are in no-ad-server-id-branch.yml. Each adapter
+# module's Settings declare the names its settings are posted under (POSTED_NAMES), the settings
+# an operator posts under their own names (POSTED_AS_NAMED), its OAuth token's name
+# (POSTED_OAUTH_TOKEN) and its network id's name (POSTED_NETWORK_ID). Host code reads them from
+# there, or from the registry (adapter_factory.registered_posted_names,
+# registered_named_settings), so a new ad server adds its names in its own module and nowhere else.
+#
+# WHAT THIS BANS, in src/ outside src/adapters/: a string literal whose whole value is one of the
+# posted names the registered adapters declare today. That covers every form the names took in
+# host code (dict keys, tuple items, a call's argument, a subscript); a name built at run time is
+# not matched. A new adapter's posted names join the regex with its module.
+#
+# Of the settings posted under their own names, the regex holds those whose spelling host code
+# has no other use for: network_currency, network_timezone and the three axe_* keys. The rest
+# (network_code, trafficker_id, order_name_template, line_item_name_template,
+# secondary_currencies) are spelled the same as tenant policy columns, form-issue fields and GAM
+# API answer fields that host code names legitimately, so a literal ban cannot tell a hand-written
+# settings list from those uses. The declaration is what keeps those lists out.
+#
+# No site is allowlisted, and none may be: an `ast-grep-ignore` naming this rule is counted by
+# .pre-commit-hooks/check_ad_server_id_branch_count.py (`unlisted_ignores`, baseline 0).
+#
+# Enforced by `ast-grep scan` in `make quality` and the ast-grep-structural-rules pre-commit hook.
+id: no-adapter-posted-name-in-host
+language: Python
+severity: error
+message: >-
+  No code outside an adapter module writes the name an ad server's setting is posted under. Read
+  it from the module's Settings (POSTED_NAMES, POSTED_AS_NAMED, POSTED_OAUTH_TOKEN, POSTED_NETWORK_ID)
+  or from adapter_factory.registered_posted_names() / registered_named_settings(). This rule matches
+  a string literal whose whole value is such a name.
+files:
+  - "src/**/*.py"
+ignores:
+  - "src/adapters/**"
+rule:
+  kind: string
+  regex: ^["'](gam_network_code|gam_trafficker_id|gam_refresh_token|gam_manual_approval_required|gam_manual_approval|mock_manual_approval|network_currency|network_timezone|axe_include_key|axe_exclude_key|axe_macro_key)["']$
